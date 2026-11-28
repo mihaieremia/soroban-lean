@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +31,47 @@ def executable(path, name):
 
 def run(command, cwd):
     subprocess.run([str(item) for item in command], cwd=cwd, check=True)
+
+
+def wasm_evidence(path, inspector):
+    if not path:
+        return None, None
+    wasm = path.read_bytes()
+    wasm_hash = hashlib.sha256(wasm).hexdigest()
+    if not inspector:
+        return wasm_hash, None
+
+    with tempfile.TemporaryDirectory(prefix="soroban-lean-inspect-") as directory:
+        artifact = Path(directory) / "contract.wasm"
+        artifact.write_bytes(wasm)
+        result = subprocess.run(
+            [str(inspector.resolve()), "--inspect", str(artifact)],
+            check=False, capture_output=True, text=True,
+        )
+    if result.returncode != 0:
+        raise ValueError(f"Wasm inspection failed: {result.stdout.strip() or result.stderr.strip()}")
+    report = json.loads(result.stdout)
+    if not isinstance(report, dict) or report.get("status") != "ok":
+        raise ValueError(f"invalid Wasm inspection report: {report!r}")
+
+    inventory = json.loads((ROOT / "coverage" / "protocol-30.json").read_text())
+    proofs = json.loads((ROOT / "coverage" / "proofs.json").read_text())
+    known = {
+        tuple(target["import"]): target
+        for target in inventory["targets"]
+        if "import" in target
+    }
+    for entry in report["imports"]:
+        target = known.get((entry["module"], entry["field"]))
+        entry["target"] = target["id"] if target else None
+        entry["proof_scope"] = proofs.get(entry["target"], {}).get("scope")
+        entry["protocol_eligible"] = bool(target and all(
+            (target["min_protocol"] is None or target["min_protocol"] <= version)
+            and (target["max_protocol"] is None or version <= target["max_protocol"])
+            for version in (report["ledger_protocol"], report["interface_protocol"])
+        ))
+    report["host_revision"] = inventory["host_revision"]
+    return wasm_hash, report
 
 
 def build_package(args, output):
@@ -74,13 +116,15 @@ def extract(args):
         raise ValueError(f"choose an empty output directory: {output}")
     charon = executable(args.charon, "charon")
     aeneas = executable(args.aeneas, "aeneas")
+    wasm_hash, inspection = wasm_evidence(args.wasm, args.wasm_inspector)
     output.mkdir(parents=True, exist_ok=True)
     code = output / args.name / "Code"
     code.mkdir(parents=True)
     llbc = output / "contract.llbc"
     roots = [token for name in args.root for token in ("--start-from", name)]
+    opaque = [token for name in args.opaque for token in ("--opaque", name)]
     cargo = ["--", *args.cargo_arg] if args.cargo_arg else []
-    run([charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *roots, *cargo], crate)
+    run([charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *roots, *opaque, *cargo], crate)
     run([
         aeneas, "-backend", "lean", "-dest", output,
         "-subdir", f"{args.name}/Code", "-namespace", f"{args.name}.Code",
@@ -103,12 +147,14 @@ def extract(args):
         "manifest": str(manifest),
         "manifest_sha256": digest(manifest),
         "rust_roots": args.root,
+        "opaque_items": args.opaque,
         "cargo_arguments": args.cargo_arg,
         "cargo_lock_sha256": digest(crate / "Cargo.lock") if (crate / "Cargo.lock").is_file() else None,
         "llbc_sha256": digest(llbc),
         "aeneas_sha256": digest(Path(aeneas)),
         "charon_sha256": digest(Path(charon)),
-        "wasm_sha256": digest(args.wasm) if args.wasm else None,
+        "wasm_sha256": wasm_hash,
+        "wasm_inspection": inspection,
         "bridge_sha256": digest(bridge) if args.bridge else None,
         "scope": "rust-source-model",
         "lean_build_checked": False,
@@ -134,6 +180,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--root", action="append", default=[], help="Charon item filter")
+    parser.add_argument("--opaque", action="append", default=[], help="delegate a Rust item to a Lean model")
     parser.add_argument("--cargo-arg", action="append", default=[], help="argument to pass to Cargo")
     parser.add_argument("--charon", type=Path)
     parser.add_argument("--aeneas", type=Path)
@@ -142,6 +189,7 @@ def main():
     parser.add_argument("--bridge", type=Path, help="Lean file importing generated and host modules")
     parser.add_argument("--theorem", action="append", default=[], help="fully qualified theorem")
     parser.add_argument("--wasm", type=Path, help="record an independently built Wasm hash")
+    parser.add_argument("--wasm-inspector", type=Path, help="use the built soroban-vm to inspect Wasm")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not MODULE_NAME.fullmatch(args.name):
@@ -150,6 +198,8 @@ def main():
         parser.error("--theorem requires fully qualified Lean identifiers")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
+    if args.wasm_inspector and not args.wasm:
+        parser.error("--wasm-inspector requires --wasm")
     try:
         extract(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

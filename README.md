@@ -42,6 +42,22 @@ The Lean runner loads the binary, checks Wasm types and the Soroban interface ve
 
 The Lean runner uses a step limit and configured allocation caps. Stellar CPU and memory accounting and the remaining host imports need their own execution and correspondence proofs.
 
+## Compare storage transactions
+
+Build the storage fixture and use the runner and host oracle from the preceding section.
+
+```sh
+(cd examples/storage-ledger && stellar contract build --locked)
+python3 scripts/test_storage.py \
+	--wasm examples/storage-ledger/target/wasm32v1-none/release/storage_ledger.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The sequence runner commits storage after each successful invocation and retains the previous store if the call fails. Each call gets a fresh table of relative object handles. The fixture uses U64 keys and values for persistent, temporary, and instance storage. It also covers both per-key TTL imports and checks that overwrites and inserts roll back after a trap.
+
+The comparison uses the pinned host's fixed test ledger and recording footprint. Lean uses the same ledger settings and a read-write footprint for the fixture. The library adapter also accepts a caller-supplied footprint. The exercise covers the tested results and ledger state observations. Production metering, state restoration, and proof of correspondence to the native host remain open.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.
@@ -59,9 +75,12 @@ python3 scripts/extract.py \
 	--bridge examples/checked-credit/Bridge.lean \
 	--theorem CreditProof.Bridge.credit_amount_matches_host \
 	--wasm examples/checked-credit/target/wasm32v1-none/release/checked_credit.wasm \
+	--wasm-inspector .lake/build/bin/soroban-vm \
 	--check
 ```
 
 Extraction builds Rust inputs. Run it on a checkout you trust or inside an isolated worker. Charon produces LLBC and Aeneas generates Lean. The output package imports the generated code and `SorobanLean`. Supply `--external-models` when Aeneas emits templates for foreign definitions. Supply `--bridge`, `--theorem`, and `--check` to import and audit a proof that relates generated code to a Soroban Lean theorem.
 
-The extraction report records source and tool inputs and distinguishes generation from a successful Lean build. Use `--wasm` to record a release artifact's hash. A source-model theorem has source-model scope until an execution correspondence proof connects it to that artifact.
+The extraction report records source and tool inputs and distinguishes generation from a successful Lean build. Use `--wasm` to record a release artifact's hash. Add `--wasm-inspector` to validate those same bytes and record their protocol version, function exports, and host import proof scopes. A source-model theorem has source-model scope until an execution correspondence proof connects it to that artifact.
+
+Charon and Aeneas can generate Lean for the unchanged storage fixture's `crate::StorageLedger::put`. Pass `--opaque crate::write` to hold its SDK write helper at the modeling boundary. The generated write signature returns `Result Unit` without a post-state. Proving the source method's ledger effects through Aeneas requires an explicit state model for that operation.

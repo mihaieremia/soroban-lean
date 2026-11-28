@@ -392,6 +392,137 @@ theorem global_get_step (m : Module) (host : Host σ) (limits : LimitsConfig)
           code := rest, stack := value :: state.frame.stack } } := by
   cases h : state.inst.globals[i]? <;> simp [step, instruction, index, h, outputStack] <;> rfl
 
+/-- Covers both decoded local writes. A tee keeps the input on the stack. -/
+theorem local_write_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (i : Nat) (keep : Bool) :
+    let op := if keep then Instr.localTee i else Instr.localSet i
+    let before := { state with frame := { state.frame with code := op :: rest } }
+    step m host limits before =
+      match state.frame.stack with
+      | [] => .done (.error .stackUnderflow) before
+      | value :: tail =>
+        match state.frame.locals[i]? with
+        | none => .done (.error .badIndex) before
+        | some old =>
+          if old.type = value.type then
+            .next { state with frame := { state.frame with
+              locals := state.frame.locals.setIfInBounds i value
+              stack := if keep then value :: tail else tail
+              code := rest } }
+          else .done (.error .typeMismatch) before := by
+  cases keep <;> cases hs : state.frame.stack with
+  | nil => simp [step, instruction, setLocal, hs] <;> rfl
+  | cons value tail =>
+    cases hl : state.frame.locals[i]? with
+    | none => simp [step, instruction, setLocal, index, hs, hl] <;> rfl
+    | some old =>
+      by_cases hty : old.type = value.type <;>
+        simp [step, instruction, setLocal, index, hs, hl, hty] <;> rfl
+
+theorem global_set_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (i : Nat) :
+    let before := { state with frame := { state.frame with code := .globalSet i :: rest } }
+    step m host limits before =
+      match m.globals[i]? with
+      | none => .done (.error .badIndex) before
+      | some decl =>
+        if decl.mutable then
+          match state.frame.stack with
+          | [] => .done (.error .stackUnderflow) before
+          | value :: tail =>
+            if decl.init.type = value.type then
+              .next { state with
+                inst := { state.inst with globals := state.inst.globals.setIfInBounds i value }
+                frame := { state.frame with stack := tail, code := rest } }
+            else .done (.error .typeMismatch) before
+        else .done (.error .immutableGlobal) before := by
+  cases hg : m.globals[i]? with
+  | none => simp [step, instruction, index, hg] <;> rfl
+  | some decl =>
+    cases hm : decl.mutable with
+    | false => simp [step, instruction, index, hg, hm] <;> rfl
+    | true =>
+      cases hs : state.frame.stack with
+      | nil => simp [step, instruction, index, hg, hm, hs] <;> rfl
+      | cons value tail =>
+        by_cases hty : decl.init.type = value.type <;>
+          simp [step, instruction, index, hg, hm, hs, hty] <;> rfl
+
+theorem branch_to_loop (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (depth : Nat) (rest body : List Instr) (target : Label)
+    (outer : List Label) (selected : state.frame.labels.drop depth = target :: outer)
+    (loop : target.kind = .loop body) :
+    step m host limits { state with frame := { state.frame with code := .br depth :: rest } } =
+      .next { state with frame := { state.frame with
+        stack := target.base, labels := target :: outer, code := body } } := by
+  have inside : depth ≠ state.frame.labels.length := by
+    intro h
+    simp [h] at selected
+  simp [step, instruction, branch, inside, selected, loop] <;> rfl
+
+theorem branch_bad_depth (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (depth : Nat) (rest : List Instr) (beyond : state.frame.labels.length < depth) :
+    let before := { state with frame := { state.frame with code := .br depth :: rest } }
+    step m host limits before = .done (.error .badBranch) before := by
+  have empty : state.frame.labels.drop depth = [] :=
+    List.drop_eq_nil_of_le (Nat.le_of_lt beyond)
+  simp [step, instruction, branch, Nat.ne_of_gt beyond, empty] <;> rfl
+
+theorem branch_to_block (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (depth : Nat) (rest : List Instr) (target : Label)
+    (outer : List Label) (selected : state.frame.labels.drop depth = target :: outer)
+    (block : target.kind = .block) :
+    let before := { state with frame := { state.frame with code := .br depth :: rest } }
+    let next := fun (result : Option Value) =>
+      Step.next { state with frame := { state.frame with
+        stack := result.toList ++ target.base, labels := outer, code := target.continuation } }
+    step m host limits before =
+      match target.result, state.frame.stack with
+      | none, _ => next none
+      | some _, [] => .done (.error .stackUnderflow) before
+      | some ty, value :: _ =>
+        if value.type = ty then next (some value)
+        else .done (.error .typeMismatch) before := by
+  have inside : depth ≠ state.frame.labels.length := by
+    intro h
+    simp [h] at selected
+  cases hr : target.result with
+  | none => simp [step, instruction, branch, inside, selected, block, takeResult, pushResult, hr] <;> rfl
+  | some ty =>
+    cases hs : state.frame.stack with
+    | nil =>
+      simp [step, instruction, branch, inside, selected, block, takeResult, pushResult, hr, hs] <;> rfl
+    | cons value tail =>
+      by_cases hty : value.type = ty <;>
+        simp [step, instruction, branch, inside, selected, block, takeResult, pushResult, hr, hs, hty] <;>
+        rfl
+
+theorem branch_to_function (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) :
+    let before := { state with frame := { state.frame with
+      code := .br state.frame.labels.length :: rest } }
+    let next := fun (result : Option Value) =>
+      match state.callers with
+      | [] => Step.done (.ok result) { state with frame := { state.frame with code := rest } }
+      | caller :: callers =>
+        .next { state with frame := { caller with stack := result.toList ++ caller.stack }, callers }
+    step m host limits before =
+      match state.frame.result, state.frame.stack with
+      | none, _ => next none
+      | some _, [] => .done (.error .stackUnderflow) before
+      | some ty, value :: _ =>
+        if value.type = ty then next (some value)
+        else .done (.error .typeMismatch) before := by
+  cases hr : state.frame.result with
+  | none => simp [step, instruction, branch, takeResult, finish, pushResult, hr] <;> rfl
+  | some ty =>
+    cases hs : state.frame.stack with
+    | nil => simp [step, instruction, branch, takeResult, hr, hs] <;> rfl
+    | cons value tail =>
+      by_cases hty : value.type = ty <;>
+        simp [step, instruction, branch, takeResult, finish, pushResult, hr, hs, hty] <;>
+        rfl
+
 theorem branch_if_zero (m : Module) (host : Host σ) (limits : LimitsConfig)
     (state : State σ) (depth : Nat) (rest : List Instr) :
     step m host limits { state with frame := { state.frame with

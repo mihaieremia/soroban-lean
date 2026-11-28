@@ -1,45 +1,108 @@
 import Lean
-import SorobanLean.Wasm.Binary
-import SorobanLean.Wasm.SorobanMeta
-import SorobanLean.Wasm.Validate
-import SorobanLean.Host.GuestU64
+import SorobanLean.Host.GuestStorage
+import SorobanLean.Host.Transaction
+import SorobanLean.Wasm.Contract
 
-open Lean SorobanLean.Wasm
+open Lean SorobanLean.Wasm SorobanLean.Host
 
-private def printError (kind : String) (detail : String := "") : IO Unit :=
-  IO.println <| (Json.mkObj [
-    ("status", toJson "error"), ("kind", toJson kind), ("detail", toJson detail)]).compress
+private def errorJson (kind : String) (detail : String := "") : Json :=
+  Json.mkObj [("status", toJson "error"), ("kind", toJson kind), ("detail", toJson detail)]
+
+private def printJson (json : Json) : IO Unit := IO.println json.compress
+
+private def loadError : Contract.Error → Json
+  | .binary error => errorJson "decode" (reprStr error)
+  | .validation error => errorJson "validate" (reprStr error)
+  | .metadata error => errorJson "metadata" (reprStr error)
+
+private def hostErrorJson (kind code : UInt32) : Json :=
+  let kinds := #["Contract", "WasmVm", "Context", "Storage", "Object", "Crypto",
+    "Events", "Budget", "Value", "Auth"]
+  let codes := #["ArithDomain", "IndexBounds", "InvalidInput", "MissingValue", "ExistingValue",
+    "ExceededLimit", "InvalidAction", "InternalError", "UnexpectedType", "UnexpectedSize"]
+  let kindName := kinds[kind.toNat]?.getD (toString kind)
+  let codeJson := if kind = 0 then toJson code.toNat else toJson (codes[code.toNat]?.getD (toString code))
+  Json.mkObj [("status", toJson "error"), ("kind", toJson kindName), ("code", codeJson)]
+
+private def resultJson : Except Trap (BitVec 64) → Json
+  | .ok result => Json.mkObj [("status", toJson "ok"), ("value", toJson (toString result.toNat))]
+  | .error .unreachable => errorJson "unreachable"
+  | .error (.hostError kind code) => hostErrorJson kind code
+  | .error error => errorJson "execution" (reprStr error)
+
+private def parseU64 (arg : String) : Except String (BitVec 64) := do
+  let some value := arg.toNat? | throw arg
+  if value ≥ 2^64 then throw arg
+  return BitVec.ofNat 64 value
+
+private inductive Request where
+  | invoke (name : String) (args : Array (BitVec 64))
+  | ttl (durability : Storage.Durability) (key : BitVec 64)
+
+private def parseRequest (spec : String) : Except String Request := do
+  let [name, rawArgs] := spec.splitOn ":" | throw spec
+  if name.isEmpty then throw spec
+  let args ← (if rawArgs.isEmpty then [] else rawArgs.splitOn ",").mapM parseU64
+  if name != "@ttl" then return .invoke name args.toArray
+  let [durability, key] := args | throw spec
+  if durability = 0 then return .ttl .temporary key
+  if durability = 1 then return .ttl .persistent key
+  throw spec
+
+private def storageContext : GuestStorage.Ctx :=
+  { currentContract := (), footprint := fun _ => some .readWrite,
+    temporaryMinLiveUntil := 15, persistentMinLiveUntil := 4095 }
+
+private def execute (core : SorobanLean.Wasm.Module) (store : GuestStorage.Store) :
+    Request → Except Trap (BitVec 64 × GuestStorage.Store)
+  | .invoke name args => GuestStorage.runExport core storageContext store name args
+  | .ttl durability key => do
+    let some ttl := Storage.ttlAt store (storageContext.slot durability key)
+      | throw (.hostError 3 3)
+    return (BitVec.ofNat 64 ttl.toNat, store)
+
+private def inspect {bytes : ByteArray} {ledger : UInt32} (loaded : Contract.Loaded bytes ledger) : Json :=
+  let imports := loaded.core.imports.map fun entry =>
+    Json.mkObj [("module", toJson entry.moduleName), ("field", toJson entry.fieldName),
+      ("type_index", toJson entry.typeIndex)]
+  let exports := loaded.core.exports.filterMap fun entry =>
+    if entry.kind = .func then
+      some (Json.mkObj [("name", toJson entry.name), ("index", toJson entry.index)])
+    else none
+  Json.mkObj [("status", toJson "ok"), ("ledger_protocol", toJson ledger.toNat),
+    ("interface_protocol", toJson loaded.interfaceVersion.protocol.toNat),
+    ("interface_prerelease", toJson loaded.interfaceVersion.preRelease.toNat),
+    ("imports", .arr imports), ("function_exports", .arr exports)]
 
 def main : List String → IO UInt32
-  | path :: name :: values => do
-    let mut args : Array (BitVec 64) := #[]
-    for arg in values do
-      let some n := arg.toNat? | do
-        printError "invalidU64" arg
-        return 2
-      if n ≥ 2^64 then
-        printError "invalidU64" arg
-        return 2
-      args := args.push (BitVec.ofNat 64 n)
+  | ["--inspect", path] => do
     let bytes ← IO.FS.readBinFile path
-    match Binary.decode bytes with
-    | .error error =>
-      printError "decode" (reprStr error)
-      return 2
-    | .ok decoded =>
-      if let .error error := Validate.validate decoded then
-        printError "validate" (reprStr error)
-        return 2
-      if let .error error := SorobanMeta.check decoded then
-        printError "metadata" (reprStr error)
-        return 2
-      match SorobanLean.Host.GuestU64.runExport decoded name args with
-      | .error .unreachable => printError "unreachable"
-      | .error error => printError "execution" (reprStr error)
-      | .ok result =>
-        IO.println <| (Json.mkObj [
-          ("status", toJson "ok"), ("value", toJson (toString result.toNat))]).compress
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded => printJson (inspect loaded); return 0
+  | "--sequence" :: path :: specs => do
+    let requests ← match specs.mapM parseRequest with
+      | .ok requests => pure requests
+      | .error text => printJson (errorJson "invalidRequest" text); return 2
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded =>
+      let (results, _) := Transaction.run (execute loaded.core) (fun _ => none) requests
+      printJson (.arr (results.map resultJson).toArray)
+      return 0
+  | path :: name :: values => do
+    let args ← match values.mapM parseU64 with
+      | .ok args => pure args.toArray
+      | .error arg => printJson (errorJson "invalidU64" arg); return 2
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded =>
+      printJson (resultJson (GuestU64.runExport loaded.core name args))
       return 0
   | _ => do
     IO.eprintln "usage: soroban-vm <wasm> <export> [<u64>...]"
+    IO.eprintln "       soroban-vm --sequence <wasm> <export>:<args> ..."
+    IO.eprintln "       soroban-vm --inspect <wasm>"
     return 2

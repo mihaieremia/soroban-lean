@@ -1,17 +1,29 @@
 use soroban_env_host::xdr::{
-    AccountId, HostFunction, InvokeContractArgs, PublicKey, ScError, ScVal, Uint256,
+    AccountId, ContractDataDurability, HostFunction, InvokeContractArgs, PublicKey, ScAddress,
+    ScError, ScSymbol, ScVal, Uint256, VecM,
 };
-use soroban_env_host::{Host, TryFromVal, Val, VERSION};
-use std::{env, error::Error, fs, process::ExitCode};
+use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
+use std::{env, error::Error, ffi::OsStr, fs, process::ExitCode};
 
-const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]";
+const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
+                    or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
+                    or: soroban-host-oracle --storage-context\n\
+                    or: soroban-host-oracle --version";
 
-fn report_error(error: ScError) {
+enum Step {
+    Call { name: ScSymbol, args: VecM<ScVal> },
+    InspectTtl { durability: StorageType, key: u64 },
+}
+
+fn report_ok(value: u64) -> String {
+    format!(r#"{{"status":"ok","value":"{value}"}}"#)
+}
+
+fn report_error(error: ScError) -> String {
     let kind = error.discriminant().name();
     let code = match error {
         ScError::Contract(code) => {
-            println!(r#"{{"status":"error","kind":"{kind}","code":{code}}}"#);
-            return;
+            return format!(r#"{{"status":"error","kind":"{kind}","code":{code}}}"#);
         }
         ScError::WasmVm(code)
         | ScError::Context(code)
@@ -23,56 +35,177 @@ fn report_error(error: ScError) {
         | ScError::Value(code)
         | ScError::Auth(code) => code.name(),
     };
-    println!(r#"{{"status":"error","kind":"{kind}","code":"{code}"}}"#);
+    format!(r#"{{"status":"error","kind":"{kind}","code":"{code}"}}"#)
+}
+
+fn parse_u64(arg: &OsStr) -> Result<u64, String> {
+    arg.to_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| format!("expected a u64 argument, got {arg:?}"))
+}
+
+fn contract_call(name: &str, args: Vec<u64>) -> Result<Step, Box<dyn Error>> {
+    let name = name
+        .try_into()
+        .map_err(|_| "export name exceeds the ScSymbol length limit")?;
+    let args = args.into_iter().map(ScVal::U64).collect::<Vec<_>>();
+    Ok(Step::Call {
+        name,
+        args: args.try_into()?,
+    })
+}
+
+fn parse_step(step: &OsStr) -> Result<Step, Box<dyn Error>> {
+    let raw = step.to_str().ok_or("sequence steps must be UTF-8")?;
+    let (name, args) = raw.split_once(':').ok_or("expected <export>:<u64>,...")?;
+    if name.is_empty() {
+        return Err("sequence steps require an export or @ttl".into());
+    }
+    let args = if args.is_empty() {
+        Vec::new()
+    } else {
+        args.split(',')
+            .map(|value| parse_u64(OsStr::new(value)))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if name == "@ttl" {
+        let [durability, key] = args.as_slice() else {
+            return Err("expected @ttl:<durability>,<key>".into());
+        };
+        let durability = match durability {
+            0 => StorageType::Temporary,
+            1 => StorageType::Persistent,
+            _ => return Err("@ttl durability must be 0 (temporary) or 1 (persistent)".into()),
+        };
+        return Ok(Step::InspectTtl {
+            durability,
+            key: *key,
+        });
+    }
+    contract_call(name, args)
+}
+
+fn register(host: &Host, wasm_path: &OsStr) -> Result<ScAddress, Box<dyn Error>> {
+    let wasm = fs::read(wasm_path)?;
+    let deployer = AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([1; 32])));
+    let address = host.register_test_contract_wasm_from_source_account(&wasm, deployer, [0; 32])?;
+    let address = ScVal::try_from_val(host, &Val::from(address))
+        .map_err(|error| format!("could not read the registered contract address: {error:?}"))?;
+    let ScVal::Address(contract_address @ ScAddress::Contract(_)) = address else {
+        return Err("Wasm registration did not return a contract address".into());
+    };
+    Ok(contract_address)
+}
+
+fn observe_live_until(
+    host: &Host,
+    address: &ScAddress,
+    durability: StorageType,
+    key: u64,
+) -> Result<Result<u64, HostError>, Box<dyn Error>> {
+    let ScAddress::Contract(id) = address else {
+        return Err("TTL observation requires a contract address".into());
+    };
+    let key = Val::try_from_val(host, &ScVal::U64(key))
+        .map_err(|error| format!("could not encode TTL key: {error:?}"))?;
+    let name = Symbol::try_from_small_str("ttlprobe")
+        .map_err(|error| format!("could not encode TTL probe name: {error:?}"))?;
+    let mut ttl = 0;
+    let result = host.with_test_contract_frame(id.clone(), name, || {
+        ttl = host.get_contract_data_live_until_ledger(key, durability)?;
+        Ok(Val::VOID.into())
+    });
+    Ok(result.map(|_| u64::from(ttl)))
+}
+
+fn execute_step(host: &Host, address: &ScAddress, step: Step) -> Result<String, Box<dyn Error>> {
+    let result = match step {
+        Step::Call { name, args } => {
+            let invocation = HostFunction::InvokeContract(InvokeContractArgs {
+                contract_address: address.clone(),
+                function_name: name,
+                args,
+            });
+            match host.invoke_function(invocation) {
+                Ok(ScVal::U64(value)) => Ok(value),
+                Ok(value) => {
+                    return Err(format!("expected a u64 contract result, got {value:?}").into());
+                }
+                Err(error) => Err(error),
+            }
+        }
+        Step::InspectTtl { durability, key } => observe_live_until(host, address, durability, key)?,
+    };
+    match result {
+        Ok(value) => Ok(report_ok(value)),
+        Err(error) => Ok(report_error(error.error.try_into()?)),
+    }
+}
+
+fn report_storage_context(host: &Host) -> Result<(), Box<dyn Error>> {
+    let ledger = host.with_ledger_info(|ledger| Ok(ledger.clone()))?;
+    let sequence = ledger.sequence_number;
+    let temp_min = ledger
+        .min_live_until_ledger_checked(ContractDataDurability::Temporary)
+        .ok_or("temporary live-until overflows")?;
+    let persistent_min = ledger
+        .min_live_until_ledger_checked(ContractDataDurability::Persistent)
+        .ok_or("persistent live-until overflows")?;
+    let max = ledger
+        .max_live_until_ledger_checked()
+        .ok_or("maximum live-until overflows")?;
+    println!(
+        concat!(
+            r#"{{"ledger_sequence":{sequence},"temporary_min_live_until":{temp_min},"#,
+            r#""persistent_min_live_until":{persistent_min},"max_live_until":{max}}}"#
+        ),
+        sequence = sequence,
+        temp_min = temp_min,
+        persistent_min = persistent_min,
+        max = max,
+    );
+    Ok(())
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let wasm_path = args.next().ok_or(USAGE)?;
-    if wasm_path == "--version" && args.len() == 0 {
+    let first = args.next().ok_or(USAGE)?;
+    if first == "--version" && args.len() == 0 {
         let protocol = VERSION.interface.protocol;
         let revision = VERSION.rev;
         println!(r#"{{"protocol":{protocol},"host_revision":"{revision}"}}"#);
         return Ok(());
     }
-    let export = args
-        .next()
-        .ok_or(USAGE)?
-        .into_string()
-        .map_err(|_| "export name must be UTF-8")?;
-    let function_name = export
-        .as_str()
-        .try_into()
-        .map_err(|_| "export name exceeds the ScSymbol length limit")?;
-    let args = args
-        .map(|arg| {
-            arg.to_str()
-                .and_then(|value| value.parse::<u64>().ok())
-                .map(ScVal::U64)
-                .ok_or_else(|| format!("expected a u64 argument, got {arg:?}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .try_into()?;
-    let wasm = fs::read(wasm_path)?;
 
     let host = Host::test_host_with_recording_footprint();
-    let deployer = AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([1; 32])));
-    let address = host.register_test_contract_wasm_from_source_account(&wasm, deployer, [0; 32])?;
-    let address = ScVal::try_from_val(&host, &Val::from(address))
-        .map_err(|error| format!("could not read the registered contract address: {error:?}"))?;
-    let ScVal::Address(contract_address) = address else {
-        return Err("Wasm registration did not return a contract address".into());
-    };
-    let invocation = HostFunction::InvokeContract(InvokeContractArgs {
-        contract_address,
-        function_name,
-        args,
-    });
-    match host.invoke_function(invocation) {
-        Ok(ScVal::U64(value)) => println!(r#"{{"status":"ok","value":"{value}"}}"#),
-        Ok(value) => return Err(format!("expected a u64 contract result, got {value:?}").into()),
-        Err(error) => report_error(error.error.try_into()?),
+    if first == "--storage-context" && args.len() == 0 {
+        return report_storage_context(&host);
     }
+    if first == "--sequence" {
+        let wasm_path = args.next().ok_or(USAGE)?;
+        if args.len() == 0 {
+            return Err(USAGE.into());
+        }
+        let steps = args
+            .map(|arg| parse_step(&arg))
+            .collect::<Result<Vec<_>, _>>()?;
+        let address = register(&host, &wasm_path)?;
+        let results = steps
+            .into_iter()
+            .map(|step| execute_step(&host, &address, step))
+            .collect::<Result<Vec<_>, _>>()?;
+        println!("[{}]", results.join(","));
+        return Ok(());
+    }
+
+    let export = args.next().ok_or(USAGE)?;
+    let export = export.to_str().ok_or("export name must be UTF-8")?;
+    let params = args
+        .map(|arg| parse_u64(&arg))
+        .collect::<Result<Vec<_>, _>>()?;
+    let step = contract_call(export, params)?;
+    let address = register(&host, &first)?;
+    println!("{}", execute_step(&host, &address, step)?);
     Ok(())
 }
 
