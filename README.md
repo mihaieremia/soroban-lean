@@ -592,6 +592,21 @@ python3 scripts/test_native_refcell_effects.py \
 
 The checker also requires the pinned Rust toolchain's `rust-src` component. Charon extracts the exact host call, standard-library acquisition, mutable dereference, and guard destruction. The checker verifies their reviewed LLBC bodies and reads the counter operations from the extraction. Lean checks that the interpreted payload has the exact proved charge state while the guard still holds the borrow and that destruction restores the idle counter. The interpretation uses the Rust pointer and `UnsafeCell` projection laws for a live `Rc` referent on normal return paths. The report includes the direct Aeneas diagnostic for these standard-library bodies.
 
+## Check shared Host state across dispatch
+
+```sh
+python3 scripts/test_native_dispatch_rc.py \
+  --host /path/to/rs-soroban-env \
+  --engine /path/to/soroban-wasmi-0.31.1-soroban.29.0.0.crate \
+  --output .soroban-lean/native-dispatch-rc \
+  --charon /path/to/release/charon \
+  --aeneas /path/to/release/aeneas
+```
+
+The checker audits the pinned `Caller::data`, `Store::data`, derived Host and Budget clones, field accesses, and ordinary `Rc` drop. For a live allocation whose strong count can be incremented, Lean checks that the dispatch clone refers to the same Host, ledger cell, and budget allocation. Dropping the temporary Host restores the original count and preserves writes to both fields. A native Wasmi callback exercises the sharing through an actual `Caller<Host>` and observes the ledger and budget changes through the store.
+
+The report records the pinned Rust source, reviewed Charon LLBC, Lean theorems, and native observation. The Lean interpretation assumes Rust pointer and field projection laws and successful field effects. Direct Aeneas translation encounters an unsupported `NonNull` type. The audit covers nonfinal drops and dispatch's borrowed budget handle, along with the separate `budget_cloned` helper.
+
 ## Prove the pinned Wasmi fuel refill
 
 ```sh
