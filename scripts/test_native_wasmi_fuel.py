@@ -17,9 +17,11 @@ EXAMPLE = ROOT / "examples/native-wasmi-fuel"
 PACKAGE = "soroban-wasmi"
 ARCHIVE_SHA256 = "3c596eadd9cbbbef8a33972972bd3c482de5ad44f42a3e8f2c69be21ec8e6d00"
 STORE_SOURCE = "src/store.rs"
+CALLER_SOURCE = "src/func/caller.rs"
 ENTRY = "src/lib.rs"
 SOURCE_HASHES = {
     STORE_SOURCE: "b9016f901590b02d276b99e6c8de3f49ccc5c35b8b151e8c761bac3d673a8051",
+    CALLER_SOURCE: "e3b2cbbd9f83ce2436752f50e6a56254bce832c2e7fc5c6b19fa8cda0e0889f5",
     ENTRY: "7b2612ddc5d4ef46152eae3d3f3bef89361d0c6a36bfe81cec53dd4d1134d749",
     "src/engine/mod.rs": "22156714c5fba9a7e41f0991e0ab5b832c930c31e05c8e5b325fbcd1bdf828fe",
     "src/engine/config.rs": "eb16cecefa228044764d5c7a2506194d5ee9db02f3a1688aa1ea282f9ed6e9fd",
@@ -58,25 +60,39 @@ METHODS = {
     },
     **{
         f"NativeWasmiFuel.Code.store.Store.{name}": f"NativeWasmiFuel.Bridge.store_{name}_matches"
-        for name in ("add_fuel", "reset_fuel", "fuel_consumed")
+        for name in ("add_fuel", "reset_fuel", "fuel_consumed", "fuel_total")
+    },
+    **{
+        f"NativeWasmiFuel.Code.func.caller.Caller.{name}": f"NativeWasmiFuel.Bridge.caller_{name}_matches"
+        for name in ("add_fuel", "reset_fuel", "fuel_consumed", "fuel_total")
     },
 }
-THEOREMS = [*METHODS.values(), "NativeWasmiFuel.Bridge.refill_clean_counter"]
+THEOREMS = [*METHODS.values(), "NativeWasmiFuel.Bridge.add_fuel_clean_counter",
+            "NativeWasmiFuel.Bridge.refill_clean_counter"]
 LINKED_THEOREMS = [
     "NativeWasmiFuel.Linked.refill_from_pinned_budget",
     "NativeWasmiFuel.Linked.refill_store_from_pinned_budget",
 ]
 WRAPPERS = """
 pub mod native_fuel_proof {
-    use crate::{errors::FuelError, store::Fuel, Store};
+    use crate::{errors::FuelError, store::Fuel, Caller, Store};
 
     pub fn reset_counter(counter: &mut Fuel) { counter.reset_fuel(); }
     pub fn consumed_counter(counter: &Fuel) -> u64 { counter.fuel_consumed() }
     pub fn add_counter(counter: &mut Fuel, delta: u64) { counter.add_fuel(delta); }
     pub fn consumed_store(state: &Store<()>) -> Option<u64> { state.fuel_consumed() }
+    pub fn total_store(state: &Store<()>) -> Option<u64> { state.fuel_total() }
     pub fn reset_store(state: &mut Store<()>) -> Result<(), FuelError> { state.reset_fuel() }
     pub fn add_store(state: &mut Store<()>, delta: u64) -> Result<(), FuelError> {
         state.add_fuel(delta)
+    }
+    pub fn consumed_caller(state: &Caller<'_, ()>) -> Option<u64> { state.fuel_consumed() }
+    pub fn total_caller(state: &Caller<'_, ()>) -> Option<u64> { state.fuel_total() }
+    pub fn add_caller(state: &mut Caller<'_, ()>, delta: u64) -> Result<(), FuelError> {
+        state.add_fuel(delta)
+    }
+    pub fn reset_caller(state: &mut Caller<'_, ()>) -> Result<(), FuelError> {
+        state.reset_fuel()
     }
 }
 """
@@ -135,7 +151,9 @@ def check(args):
         "--external-models", str(EXAMPLE), "--cargo-arg=--lib", "--check",
         *tools,
     ]
-    for root in ("reset_counter", "consumed_counter", "add_counter", "reset_store", "add_store", "consumed_store"):
+    for root in ("reset_counter", "consumed_counter", "add_counter", "reset_store", "add_store",
+                 "consumed_store", "total_store", "consumed_caller", "total_caller", "add_caller",
+                 "reset_caller"):
         command.extend(("--root", f"crate::native_fuel_proof::{root}"))
     for boundary in OPAQUE_TYPES:
         command.extend(("--opaque", boundary))
@@ -147,7 +165,8 @@ def check(args):
     translation = json.loads((extraction / "translation.json").read_text())
     native_methods = {
         item["lean_name"] for item in translation["functions"]
-        if item["is_local"] and not item["is_opaque"] and item["source"]["file"] == STORE_SOURCE
+        if item["is_local"] and not item["is_opaque"]
+        and item["source"]["file"] in (STORE_SOURCE, CALLER_SOURCE)
     }
     external_functions = {
         item["rust_name"] for item in translation["functions"] if item["is_opaque"]

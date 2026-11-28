@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link pinned Soroban fuel settlement, native Wasmi counters, and budget charge."""
+"""Link pinned Soroban fuel settlement and refill to Wasmi and the host budget."""
 
 import argparse
 import json
@@ -20,6 +20,10 @@ SOURCE = "soroban-env-host/src/vm/fuel_refillable.rs"
 SOURCE_SHA256 = "b8e65b7971534028a2e4f2e865653cee23252a4b750ba5c9da35071b7b1cb110"
 METHOD = "NativeFuelSettlement.Code.vm.fuel_refillable.FuelRefillable.return_fuel_to_host.default"
 RUST_METHOD = "soroban_env_host::vm::fuel_refillable::FuelRefillable::return_fuel_to_host"
+REFILL_METHODS = {
+    METHOD.replace("return_fuel_to_host", name): RUST_METHOD.replace("return_fuel_to_host", name)
+    for name in ("is_clean", "add_fuel_to_vm")
+}
 OPAQUE_MODULES = ["crate::host", "crate::budget"]
 EXTERNAL_FUNCTIONS = {
     "soroban_env_host::budget::{impl soroban_env_host::budget::AsBudget for soroban_env_host::host::Host}::as_budget",
@@ -51,6 +55,10 @@ LINKED_THEOREMS = [
     "NativeFuelSettlement.Linked.settleWithRefCell_enabled",
     "NativeFuelSettlement.Linked.settleWithRefCell_contended",
     "NativeFuelSettlement.Linked.settleWithRefCell_rejected",
+]
+REFILL_THEOREMS = [
+    f"NativeFuelSettlement.Refill.{name}"
+    for name in ("caller_cleanliness", "caller_refill", "caller_refill_contended", "caller_refill_matches_meter")
 ]
 WRAPPER = b"""
 
@@ -187,6 +195,13 @@ def check(args):
     ]
     if translation["crate"] != "soroban_env_host" or len(methods) != 1:
         raise ValueError("the original Rust settlement body was not translated")
+    refills = {
+        item["lean_name"]: item["rust_name"] for item in translation["functions"]
+        if item["lean_name"] in REFILL_METHODS and item["is_local"] and not item["is_opaque"]
+        and item["source"]["file"] == SOURCE
+    }
+    if refills != REFILL_METHODS:
+        raise ValueError("the original Rust cleanliness and refill bodies were not translated")
     if evidence["translated_local_sources_sha256"].get(SOURCE) != entry_hash:
         raise ValueError("the translation did not use the pinned settlement source")
     external_functions = {
@@ -216,18 +231,20 @@ def check(args):
     ], check=True)
     check_refcell_effects(args, output / "refcell", wasmi / "budget")
     linked = EXAMPLE / "Linked.lean"
+    refill = EXAMPLE / "Refill.lean"
     libraries = [str(path / "proof/.lake/build/lib/lean") for path in (wasmi, wasmi / "budget")]
     lean_path = os.pathsep.join(filter(None, (*libraries, os.environ.get("LEAN_PATH"))))
-    subprocess.run(
-        ["lake", "env", "lean", str(linked)],
-        cwd=extraction, env={**os.environ, "LEAN_PATH": lean_path}, check=True,
-    )
+    for proof in (linked, refill):
+        subprocess.run(
+            ["lake", "env", "lean", str(proof)],
+            cwd=extraction, env={**os.environ, "LEAN_PATH": lean_path}, check=True,
+        )
 
     wasmi_report = "wasmi/native-wasmi-fuel.json"
     budget_report = "wasmi/budget/native-budget.json"
     refcell_report = "refcell/refcell-effects.json"
     report = {
-        "scope": "pinned-host-fuel-settlement-with-refcell-receipt",
+        "scope": "pinned-host-fuel-settlement-and-refill-with-refcell-receipts",
         "budget_boundary": "native outer return with reviewed LLBC normal-path cell effects",
         "protocol": inventory["protocol"],
         "host_revision": revision,
@@ -235,13 +252,15 @@ def check(args):
         "upstream_source_sha256": SOURCE_SHA256,
         "extraction_entry_sha256": entry_hash,
         "translated_method": methods[0],
+        "refill_methods": refills,
         "external_functions": sorted(external_functions),
         "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
         "generated_lean_qualification": qualification,
         "generated_discriminant_instances": discriminants,
-        "checked_theorems": [*THEOREMS, *LINKED_THEOREMS],
+        "checked_theorems": [*THEOREMS, *LINKED_THEOREMS, *REFILL_THEOREMS],
         "linked_proof_sha256": digest(linked.read_bytes()),
+        "refill_proof_sha256": digest(refill.read_bytes()),
         "wasmi_report": wasmi_report,
         "budget_report": budget_report,
         "refcell_report": refcell_report,

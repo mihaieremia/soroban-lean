@@ -66,6 +66,11 @@ def core.cell.RefMut.Insts.CoreOpsDerefDerefMut.deref_mut {T : Type _} (guard : 
     Result (T × (T → core.cell.RefMut T) × (core.cell.RefMut T → core.cell.RefMut T)) :=
   .ok (guard.contents, fun contents => ⟨contents⟩, id)
 
+@[rust_fun "core::cell::{core::ops::deref::Deref<core::cell::RefMut<'0, @T>, @T>}::deref"]
+def core.cell.RefMut.Insts.CoreOpsDerefDeref.deref {T : Type _} (guard : core.cell.RefMut T) :
+    Result T :=
+  .ok guard.contents
+
 @[rust_fun "alloc::rc::{core::ops::deref::Deref<alloc::rc::Rc<@T>, @T>}::deref"]
 def alloc.rc.Rc.Insts.CoreOpsDerefDeref.deref {T : Type _} (_ : Type _) (receiver : alloc.rc.Rc T) :
     Result T :=

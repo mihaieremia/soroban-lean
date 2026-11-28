@@ -65,4 +65,26 @@ theorem charge_writes_payload_before_guard_drop (cell : Cell) (kind : ContractCo
   cases charged : implCharge cell.contents kind iterations input
   simp [run, free, charged, unusedCounter, acquiredCounter, dropDelta]
 
+/-- The reviewed fuel query dereferences an exclusive guard for a read and
+drops it on return. A contended cell retains its existing borrower. -/
+def readFuel (cell : Cell) : Result (core.result.Result U64 HostError × Cell) :=
+  if cell.borrowCount = unusedCounter then
+    let held : Cell := ⟨acquiredCounter, cell.contents⟩
+    Aeneas.Std.bind (BudgetImpl.get_wasmi_fuel_remaining held.contents) fun result =>
+      .ok (result, { held with borrowCount := held.borrowCount + dropDelta })
+  else .ok (.Err failedBorrow, cell)
+
+theorem readFuel_matches_native_and_preserves_cell (cell : Cell) :
+    readFuel cell = Aeneas.Std.bind (Budget.get_wasmi_fuel_remaining cell)
+      (fun result => .ok (result, cell)) := by
+  rw [Bridge.outer_fuel_result_projection]
+  by_cases idle : cell.borrowCount = 0
+  · have restored : (⟨0, cell.contents⟩ : Cell) = cell := by
+      cases cell
+      simp_all
+    simp only [readFuel, unusedCounter, acquiredCounter, dropDelta, idle, ite_true]
+    exact congrArg (Aeneas.Std.bind (BudgetImpl.get_wasmi_fuel_remaining cell.contents))
+      (funext fun status => congrArg (fun budget => Result.ok (status, budget)) restored)
+  · simp [readFuel, unusedCounter, idle]
+
 end NativeBudget.RefCellEffects

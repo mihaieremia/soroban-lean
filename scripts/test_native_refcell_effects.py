@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit a source-pinned LLBC interpretation of Soroban's RefCell charge lifecycle."""
+"""Audit source-pinned LLBC RefCell lifecycles for a charge and the fuel query."""
 
 import argparse
 import json
@@ -28,6 +28,7 @@ HOST_CLOSURE = (
     "impl_TryBorrowOrErr_for_RefCell::try_borrow_mut_or_err::{closure}<T>}::call_once"
 )
 OUTER = "soroban_env_host::budget::{Budget}::bulk_charge"
+OUTER_FUEL = "soroban_env_host::budget::{Budget}::get_wasmi_fuel_remaining"
 RC_DROP = "alloc::rc::{impl core::ops::drop::Drop for _}::drop"
 # These whole bodies include the guard's pointer origin and normal-path drop order.
 REVIEWED_BODIES = {
@@ -39,11 +40,14 @@ REVIEWED_BODIES = {
         "0948171dc76ec29f79451a7059cd8bd278b12053679ed0b4500897927703933c",
     "core::cell::{impl DerefMut<T> for RefMut<'_0, T>}::deref_mut":
         "fa1a4a2f8d1fbc213e5ea3d2bf0ab82d6789691eeb82e2f66e21170ac05a0af6",
+    "core::cell::{impl Deref<T> for RefMut<'_0, T>}::deref":
+        "bf394e3ca1b520b0917d0f16e25b225464b09e62e534f1bf9d699ac20f9f5954",
     "alloc::rc::{impl Deref<T> for Rc<T>}::deref":
         "4005da70635ddd9df49f0e3e2e88d8fae090c3b86516840fd9843c0cb4476457",
     HOST_HELPER: "0fde736713c1745a0c8369656b1d89c3034056490aa14170f5ca1be93584aee4",
     HOST_CLOSURE: "f39d541417c7c2188d9e4342406723d82bb5f535d2a6b28b6200acf25bd2ee5f",
     OUTER: "c5364df6b7357da1e7f87105b4d353b3e8bb1df2dbebc7cb519220bf67942a5a",
+    OUTER_FUEL: "6a4ab2caeca007359dbd02937fcd29aa82f40ee1e53d4398a1401e5e0d2808fd",
 }
 THEOREMS = [
     f"NativeBudget.RefCellEffects.{name}"
@@ -52,6 +56,7 @@ THEOREMS = [
         "run_matches_native_result",
         "contention_skips_charge_and_drop",
         "charge_writes_payload_before_guard_drop",
+        "readFuel_matches_native_and_preserves_cell",
     )
 ]
 
@@ -59,10 +64,13 @@ THEOREMS = [
 def read_bodies(llbc_text):
     bodies = {}
     for name, expected in REVIEWED_BODIES.items():
-        marker = f"// Full name: {name}\n"
+        # Charon prints the fully qualified name on this declaration itself.
+        marker = f"fn {name}<'_0>" if name == OUTER_FUEL else f"// Full name: {name}\n"
         text = llbc_text.partition(marker)[2]
         body, close, _ = text.partition("\n}\n")
         body += close
+        if name == OUTER_FUEL:
+            body = marker + body
         if not close or llbc_text.count(marker) != 1 or digest(body.encode()) != expected:
             raise ValueError(f"reviewed LLBC body drifted: {name}")
         bodies[name] = body
@@ -102,6 +110,7 @@ def check_effects(args, output, budget):
     command = [
         str(charon), "cargo", "--preset=aeneas", "--precise-drops", "--sysroot", "default",
         "--dest-file", str(output / "refcell.llbc"), "--start-from", "crate::budget::native_budget_bulk_charge",
+        "--start-from", "crate::budget::native_budget_outer_fuel",
     ]
     for item in ("core::cell", "core::ptr::non_null", "alloc::rc"):
         command.extend(("--include", item))

@@ -527,6 +527,20 @@ theorem bulk_charge_releases_and_writes_back (cell : core.cell.RefCell BudgetImp
       (charged.1, ⟨0, charged.2⟩) := by
   simp [bulkChargeWithRefCell, core.cell.RefCell.acquireMut, core.cell.RefCell.releaseMut, free]
 
+/-- The outer fuel query borrows the same budget cell exclusively. The
+translated result exposes a borrow failure without evaluating the fuel quote. -/
+theorem outer_fuel_result_projection (cell : core.cell.RefCell BudgetImpl) :
+    Budget.get_wasmi_fuel_remaining cell =
+      if cell.borrowCount = 0 then BudgetImpl.get_wasmi_fuel_remaining cell.contents
+      else .ok (.Err failedBorrow) := by
+  by_cases available : cell.borrowCount = 0 <;>
+    simp [Budget.get_wasmi_fuel_remaining, alloc.rc.Rc.Insts.CoreOpsDerefDeref.deref,
+      try_borrow_mut_or_err_spec, core.result.Result.Insts.CoreOpsTry.branch_mut,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.cell.RefMut.Insts.CoreOpsDerefDeref.deref, available,
+      Code.host.error.HostError.Insts.CoreConvertFrom.from, core.convert.FromSame.from, failedBorrow]
+
 /-- The native CPU budget-to-fuel conversion uses the Wasm instruction rate
 and a denominator of at least one. -/
 theorem get_wasmi_fuel_remaining_spec (budget : BudgetImpl) :

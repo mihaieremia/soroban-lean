@@ -27,6 +27,7 @@ EXTERNAL_FUNCTIONS = {
     "alloc::rc::{impl core::ops::deref::Deref<T> for alloc::rc::Rc<T>}::deref",
     "core::cell::{core::cell::RefCell<T>}::try_borrow_mut",
     "core::cell::{impl core::ops::deref::DerefMut<T> for core::cell::RefMut<'_0, T>}::deref_mut",
+    "core::cell::{impl core::ops::deref::Deref<T> for core::cell::RefMut<'_0, T>}::deref",
     "core::num::{u64}::saturating_mul",
     "core::option::{core::option::Option<T>}::ok_or_else",
     "soroban_env_common::error::{impl core::convert::From<("
@@ -49,6 +50,7 @@ EVALUATE_METHOD = (
 LIMIT_METHOD = "budget.dimension.BudgetDimension.check_budget_limit"
 IMPL_CHARGE_METHOD = "budget.BudgetImpl.charge"
 BULK_CHARGE_METHOD = "budget.Budget.bulk_charge"
+OUTER_FUEL_METHOD = "budget.Budget.get_wasmi_fuel_remaining"
 BORROW_MUT_METHOD = (
     "core.cell.RefCell.Insts.Soroban_env_hostHostErrorTryBorrowOrErr.try_borrow_mut_or_err"
 )
@@ -68,6 +70,7 @@ METHODS = {
     ),
     f"NativeBudget.Code.{BORROW_MUT_METHOD}": (("try_borrow_mut_or_err_spec",), HOST_ERROR_SOURCE),
     f"NativeBudget.Code.{BULK_CHARGE_METHOD}": (("bulk_charge_result_projection",), ENTRY),
+    f"NativeBudget.Code.{OUTER_FUEL_METHOD}": (("outer_fuel_result_projection",), ENTRY),
     "NativeBudget.Code.budget.BudgetImpl.get_wasmi_fuel_remaining": (
         ("get_wasmi_fuel_remaining_spec", "available_wasmi_fuel_matches_host"), ENTRY
     ),
@@ -148,6 +151,11 @@ pub(crate) fn native_budget_bulk_charge(
 pub(crate) fn native_budget_fuel(implementation: &BudgetImpl) -> Result<u64, HostError> {
     implementation.get_wasmi_fuel_remaining()
 }
+
+#[allow(dead_code)]
+pub(crate) fn native_budget_outer_fuel(cell: &Budget) -> Result<u64, HostError> {
+    cell.get_wasmi_fuel_remaining()
+}
 """
 
 
@@ -197,13 +205,14 @@ def check(args):
         "--root", "crate::budget::native_budget_impl_charge",
         "--root", "crate::budget::native_budget_bulk_charge",
         "--root", "crate::budget::native_budget_fuel",
+        "--root", "crate::budget::native_budget_outer_fuel",
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib",
         "--cargo-arg=--locked",
         "--bridge", str(ROOT / "examples/native-budget/Bridge.lean"),
         "--external-models", str(ROOT / "examples/native-budget/SourceModels"),
         "--annotate-lean-bool-binding", LIMIT_METHOD, "over_limit",
         "--specialize-lean-mut-borrows", IMPL_CHARGE_METHOD,
-        "--specialize-lean-refcell-borrows", BORROW_MUT_METHOD, BULK_CHARGE_METHOD,
+        "--specialize-lean-refcell-borrows", BORROW_MUT_METHOD, BULK_CHARGE_METHOD, OUTER_FUEL_METHOD,
         "--check",
     ]
     for item in OPAQUE_ITEMS:
@@ -262,16 +271,17 @@ def check(args):
     refcell = evidence["lean_refcell_borrow_specialization"]
     if (
         refcell["helper"] != BORROW_MUT_METHOD or refcell["caller"] != BULK_CHARGE_METHOD
+        or refcell.get("additional_callers") != [OUTER_FUEL_METHOD]
         or digest(functions) != refcell["specialized_functions_sha256"]
     ):
         raise ValueError("expected generated RefCell borrow adapters")
-    for writeback, adapter, original in (
-        ("  let (r1, _) ←\n    core.result.Result.", "map_err_refmut\n", "map_err\n"),
-        ("  let (cf, _) ← core.result.Result.Insts.CoreOpsTry.", "branch_mut r\n", "branch r\n"),
+    for writeback, adapter, original, count in (
+        ("  let (r1, _) ←\n    core.result.Result.", "map_err_refmut\n", "map_err\n", 1),
+        ("  let (cf, _) ← core.result.Result.Insts.CoreOpsTry.", "branch_mut r\n", "branch r\n", 2),
     ):
         rewritten = (writeback + adapter).encode()
-        if functions.count(rewritten) != 1:
-            raise ValueError(f"expected one generated RefCell adapter {adapter.strip()}")
+        if functions.count(rewritten) != count:
+            raise ValueError(f"expected {count} generated RefCell adapter calls to {adapter.strip()}")
         functions = functions.replace(rewritten, (writeback + original).encode())
     if digest(functions) != refcell["input_functions_sha256"]:
         raise ValueError("RefCell adapters changed unexpected generated code")

@@ -5,11 +5,12 @@ namespace NativeWasmiFuel.Bridge
 
 open Aeneas.Std
 open Code.store (Fuel Store FuelError)
+open Code.func.caller (Caller)
 open SorobanLean.Host.Budget
 
 private def toWord (x : U64) : UInt64 := ⟨x.bv⟩
 
-private def fromWord (x : UInt64) : U64 := ⟨x.toBitVec⟩
+def fromWord (x : UInt64) : U64 := ⟨x.toBitVec⟩
 
 private theorem fromWord_toWord (x : U64) : fromWord (toWord x) = x := by
   cases x
@@ -51,11 +52,8 @@ theorem add_fuel_matches (counter : Fuel) (delta : U64) :
     simp [lift, bind_ok, core.option.Option.unwrap_or_else, fits, total_matches]
     rfl
 
-theorem refill_clean_counter (counter : Fuel) (schedule : Schedule) (meter : Meter)
-    (clean : budgetCounters counter = {}) :
-    Fuel.add_fuel counter (fromWord (availableWasmiFuel schedule meter)) =
-      .ok { remaining := fromWord (availableWasmiFuel schedule meter),
-            total := fromWord (availableWasmiFuel schedule meter) } := by
+theorem add_fuel_clean_counter (counter : Fuel) (amount : U64) (clean : budgetCounters counter = {}) :
+    Fuel.add_fuel counter amount = .ok { remaining := amount, total := amount } := by
   have totalWord : toWord counter.total = 0 := congrArg VmFuel.total clean
   have remainingWord : toWord counter.remaining = 0 := by
     have consumed := congrArg VmFuel.consumed clean
@@ -66,14 +64,21 @@ theorem refill_clean_counter (counter : Fuel) (schedule : Schedule) (meter : Met
   have totalZero : counter.total = 0#u64 := by
     rw [← fromWord_toWord counter.total, totalWord]
     rfl
-  have fits : counter.total.val + (fromWord (availableWasmiFuel schedule meter)).val ≤ U64.max := by
+  have fits : counter.total.val + amount.val ≤ U64.max := by
     rw [totalZero, U64.max_eq]
-    have bound := (fromWord (availableWasmiFuel schedule meter)).bv.isLt
-    change (fromWord (availableWasmiFuel schedule meter)).val < 2^64 at bound
-    change 0 + (fromWord (availableWasmiFuel schedule meter)).val ≤ _
+    have bound := amount.bv.isLt
+    change amount.val < 2^64 at bound
+    change 0 + amount.val ≤ _
     omega
   rw [add_fuel_matches, ite_eq_left fits, totalWord, remainingWord]
   simp [fromWord_toWord]
+
+theorem refill_clean_counter (counter : Fuel) (schedule : Schedule) (meter : Meter)
+    (clean : budgetCounters counter = {}) :
+    Fuel.add_fuel counter (fromWord (availableWasmiFuel schedule meter)) =
+      .ok { remaining := fromWord (availableWasmiFuel schedule meter),
+            total := fromWord (availableWasmiFuel schedule meter) } :=
+  add_fuel_clean_counter counter _ clean
 
 /-- Metering follows the engine configuration stored alongside the counters. -/
 def meteringEnabled {T : Type} (state : Store T) : Bool :=
@@ -125,5 +130,39 @@ theorem store_fuel_consumed_matches {T : Type} (state : Store T) :
     simp [Store.fuel_consumed, check_metering, enabled, bind_ok, fuel_consumed_matches,
       core.result.Result.ok, core.option.Option.Insts.CoreOpsTry_traitTry.branch,
       core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
+
+/-- The supplied total stays visible when all supplied fuel is still unspent. -/
+theorem store_fuel_total_matches {T : Type} (state : Store T) :
+    Store.fuel_total state =
+      .ok (if meteringEnabled state then some (fromWord (budgetCounters state.inner.fuel).total)
+        else none) := by
+  by_cases enabled : meteringEnabled state <;>
+    simp [Store.fuel_total, check_metering, enabled, bind_ok, budgetCounters, fromWord_toWord,
+      core.result.Result.ok, core.option.Option.Insts.CoreOpsTry_traitTry.branch,
+      core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
+
+def withCallerStore {T : Type} (caller : Caller T) (state : Store T) : Caller T :=
+  { caller with ctx := { store := state } }
+
+theorem caller_fuel_consumed_matches {T : Type} (caller : Caller T) :
+    Caller.fuel_consumed caller = Store.fuel_consumed caller.ctx.store := rfl
+
+theorem caller_fuel_total_matches {T : Type} (caller : Caller T) :
+    Caller.fuel_total caller = Store.fuel_total caller.ctx.store := rfl
+
+/-- Wasmi gives the caller its updated store and retains the caller metadata. -/
+theorem caller_add_fuel_matches {T : Type} (caller : Caller T) (delta : U64) :
+    Caller.add_fuel caller delta = (do
+      let (result, updated) ← Store.add_fuel caller.ctx.store delta
+      .ok (result, withCallerStore caller updated,
+        fun caller' => withCallerStore caller caller'.ctx.store)) := by
+  rfl
+
+theorem caller_reset_fuel_matches {T : Type} (caller : Caller T) :
+    Caller.reset_fuel caller = (do
+      let (result, updated) ← Store.reset_fuel caller.ctx.store
+      .ok (result, withCallerStore caller updated,
+        fun caller' => withCallerStore caller caller'.ctx.store)) := by
+  rfl
 
 end NativeWasmiFuel.Bridge

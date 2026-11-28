@@ -604,9 +604,9 @@ python3 scripts/test_native_wasmi_fuel.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-The checker extracts the budget method and Wasmi's fuel and store methods. Lean proves that refilling a clean, metered store with the amount from the native budget sets both fuel counters and preserves the rest of the projected store. Other theorems cover disabled metering, reset, and counter overflow. The refill proof assumes a clean store. The Soroban host's dirty-state check and full dispatch require separate proofs.
+The checker extracts the budget method and Wasmi's fuel, store, and caller methods. Lean proves that refilling a clean, metered store with the amount from the native budget sets both fuel counters and preserves the rest of the projected store. Other theorems cover disabled metering, reset, and counter overflow. The settlement and refill checker below covers Soroban's cleanliness check and budget borrow.
 
-## Prove the pinned Wasmi fuel settlement
+## Prove the pinned Soroban fuel settlement and refill
 
 ```sh
 python3 scripts/test_native_fuel_settlement.py \
@@ -621,6 +621,8 @@ python3 scripts/test_native_fuel_settlement.py \
 The checker extracts Soroban's `return_fuel_to_host` and links it to the extracted Wasmi store methods. Lean proves that settlement reads consumed fuel, charges `WasmInsnExec` with that count and no input, and resets fuel after a successful charge. The linked theorem follows the extracted `BudgetImpl::charge` and retains its CPU, memory, and tracker updates, including writes made before a returned budget error. The Wasmi error adapter and the projected host error code are explicit in the proof.
 
 The checked RefCell receipt links settlement to the extracted outer charge result and the reviewed LLBC cell effects. Borrow contention returns the host borrow error before the inner charge or fuel reset. A charge rejection returns the original store with the charged budget payload and the borrow counter restored to idle. Successful settlement resets only the store's fuel counters. The report links the pinned RefCell proof and its live-referent assumptions.
+
+The same checker links Soroban's extracted `add_fuel_to_vm` and `is_clean` methods to Wasmi's extracted caller methods and the host's budget query. It checks both counters, the dirty-store error, disabled metering, and the borrow error on a clean caller with a contended budget. On success, it proves that the caller receives the Lean model's remaining fuel and the reviewed RefCell read restores the budget cell. The Wasmi error adapter, diagnostic side effects, and the dispatcher's `VmCaller` lookup are explicit boundaries.
 
 ## Prove the pinned Rust value ABI
 

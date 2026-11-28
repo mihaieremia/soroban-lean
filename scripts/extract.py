@@ -248,12 +248,13 @@ def specialize_generated_mut_borrows(path, function):
     }
 
 
-def specialize_generated_refcell_borrows(path, helper, caller):
+def specialize_generated_refcell_borrows(path, helper, caller, *additional_callers):
     text = path.read_text()
     input_sha256 = digest(path)
     sites = (
         (f"\ndef\n  {helper}\n", "  let (r1, _) ←\n    core.result.Result.map_err\n", "map_err", "map_err_refmut"),
-        (f"\ndef {caller}\n", "  let (cf, _) ← core.result.Result.Insts.CoreOpsTry.branch r\n", "branch", "branch_mut"),
+        *((f"\ndef {name}\n", "  let (cf, _) ← core.result.Result.Insts.CoreOpsTry.branch r\n",
+           "branch", "branch_mut") for name in (caller, *additional_callers)),
     )
     for header, original, operation, adapter in sites:
         before, declaration, rest = text.partition(header)
@@ -268,6 +269,7 @@ def specialize_generated_refcell_borrows(path, helper, caller):
         "specialized_functions_sha256": digest(path),
         "helper": helper,
         "caller": caller,
+        **({"additional_callers": list(additional_callers)} if additional_callers else {}),
     }
 
 
@@ -455,8 +457,8 @@ def main():
                         help="annotate one generated monadic binding as Bool")
     parser.add_argument("--specialize-lean-mut-borrows", metavar="FUNCTION",
                         help="select mutable Option and Result models for writebacks in one generated function")
-    parser.add_argument("--specialize-lean-refcell-borrows", nargs=2, metavar=("HELPER", "CALLER"),
-                        help="select callback-returning Result models for two generated RefCell borrow call sites")
+    parser.add_argument("--specialize-lean-refcell-borrows", nargs="+", metavar="FUNCTION",
+                        help="select callback-returning Result models for a RefCell helper and its callers")
     parser.add_argument("--effect-root", action="append", default=[],
                         help="lift an extracted Lean root over an explicit effect monad")
     parser.add_argument("--effect-external", action="append", default=[],
@@ -493,10 +495,11 @@ def main():
             parser.error("--annotate-lean-bool-binding requires a function under Code and a local name")
     if args.specialize_lean_mut_borrows and not DECLARATION.fullmatch(args.specialize_lean_mut_borrows):
         parser.error("--specialize-lean-mut-borrows requires a qualified function under Code")
-    if args.specialize_lean_refcell_borrows and not all(
-        DECLARATION.fullmatch(name) for name in args.specialize_lean_refcell_borrows
+    if args.specialize_lean_refcell_borrows and (
+        len(args.specialize_lean_refcell_borrows) < 2
+        or not all(DECLARATION.fullmatch(name) for name in args.specialize_lean_refcell_borrows)
     ):
-        parser.error("--specialize-lean-refcell-borrows requires qualified functions under Code")
+        parser.error("--specialize-lean-refcell-borrows requires a helper and at least one caller identifier")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
     if args.effect_external and not args.effect_root:
