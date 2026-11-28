@@ -4,7 +4,7 @@ import SorobanLean.Host.BudgetFuel
 namespace NativeWasmiFuel.Bridge
 
 open Aeneas.Std
-open Code.store (Fuel)
+open Code.store (Fuel Store FuelError)
 open SorobanLean.Host.Budget
 
 private def toWord (x : U64) : UInt64 := ⟨x.bv⟩
@@ -74,5 +74,46 @@ theorem refill_clean_counter (counter : Fuel) (schedule : Schedule) (meter : Met
     omega
   rw [add_fuel_matches, ite_eq_left fits, totalWord, remainingWord]
   simp [fromWord_toWord]
+
+/-- Metering follows the engine configuration stored alongside the counters. -/
+def meteringEnabled {T : Type} (state : Store T) : Bool :=
+  state.inner.engine.inner.config.consume_fuel
+
+private theorem check_metering {T : Type} (state : Store T) :
+    Store.check_fuel_metering_enabled state =
+      .ok (if meteringEnabled state then .Ok () else .Err .FuelMeteringDisabled) := by
+  have gate : Store.is_fuel_metering_enabled state = .ok (meteringEnabled state) := by
+    rw [Store.is_fuel_metering_enabled, Store.engine, Code.store.StoreInner.impl.engine,
+      bind_ok, Code.engine.Engine.config, alloc.sync.Arc.Insts.CoreOpsDerefDeref.deref,
+      bind_ok, Code.engine.EngineInner.impl.config, bind_ok,
+      Code.engine.config.Config.get_consume_fuel]
+    rfl
+  rw [Store.check_fuel_metering_enabled, gate, bind_ok]
+  cases meteringEnabled state <;> simp [FuelError.fuel_metering_disabled, bind_ok]
+
+def withFuel {T : Type} (state : Store T) (counter : Fuel) : Store T :=
+  { state with inner := { state.inner with fuel := counter } }
+
+theorem store_reset_fuel_matches {T : Type} (state : Store T) :
+    Store.reset_fuel state =
+      .ok (if meteringEnabled state then
+          (.Ok (), withFuel state { remaining := 0#u64, total := 0#u64 })
+        else (.Err .FuelMeteringDisabled, state)) := by
+  by_cases enabled : meteringEnabled state <;>
+    simp [Store.reset_fuel, check_metering, enabled, bind_ok, reset_fuel_matches, withFuel,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+
+theorem store_add_fuel_matches {T : Type} (state : Store T) (delta : U64) :
+    Store.add_fuel state delta =
+      if meteringEnabled state then
+        (do
+          let counter ← Fuel.add_fuel state.inner.fuel delta
+          Result.ok (.Ok (), withFuel state counter))
+      else .ok (.Err .FuelMeteringDisabled, state) := by
+  by_cases enabled : meteringEnabled state <;>
+    simp [Store.add_fuel, check_metering, enabled, bind_ok, withFuel,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
 
 end NativeWasmiFuel.Bridge

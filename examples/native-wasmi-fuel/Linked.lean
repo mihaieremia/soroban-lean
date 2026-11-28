@@ -6,8 +6,8 @@ namespace NativeWasmiFuel.Linked
 
 open Aeneas.Std
 open NativeBudget.Code.budget (BudgetImpl)
-open NativeWasmiFuel.Code.store (Fuel)
-open NativeWasmiFuel.Bridge (budgetCounters)
+open NativeWasmiFuel.Code.store (Fuel Store FuelError)
+open NativeWasmiFuel.Bridge (budgetCounters meteringEnabled withFuel)
 open SorobanLean.Host.Budget
 
 /-- The production budget supplies the same fuel as the Lean model, and its
@@ -38,6 +38,39 @@ theorem refill_from_pinned_budget (budget : BudgetImpl) (counter : Fuel)
     (fun updated => Result.ok (core.result.Result.Ok updated)) = _
   rw [refill, bind_ok]
 
+/-- A clean, metered Wasmi store accepts the amount computed from the
+production budget and preserves the rest of the store. -/
+theorem refill_store_from_pinned_budget {T : Type} (budget : BudgetImpl) (state : Store T)
+    (schedule : Schedule) (meter : Meter)
+    (limit : meter.normal.cpu.limit = ⟨budget.cpu_insns.limit.bv⟩)
+    (usage : meter.normal.cpu.consumed = ⟨budget.cpu_insns.net_count.bv⟩)
+    (rate : (schedule.cpu CostType.wasmInsnExec).constant =
+      ⟨(NativeBudget.Bridge.wasmInsnCost budget.cpu_insns).const_term.bv⟩)
+    (enabled : meteringEnabled state)
+    (clean : budgetCounters state.inner.fuel = {}) :
+    (do
+      let result ← BudgetImpl.get_wasmi_fuel_remaining budget
+      match result with
+      | .Ok delta =>
+        let updated ← Store.add_fuel state delta
+        Result.ok (core.result.Result.Ok updated)
+      | .Err error => Result.ok (core.result.Result.Err error)) =
+      Result.ok (.Ok (.Ok (), withFuel state {
+        remaining := ⟨(availableWasmiFuel schedule meter).toBitVec⟩,
+        total := ⟨(availableWasmiFuel schedule meter).toBitVec⟩ })) := by
+  rw [NativeBudget.Bridge.available_wasmi_fuel_matches_host budget schedule meter limit usage rate,
+    bind_ok]
+  let amount : U64 := ⟨(availableWasmiFuel schedule meter).toBitVec⟩
+  have refill : Fuel.add_fuel state.inner.fuel amount = .ok {
+      remaining := amount, total := amount } :=
+    NativeWasmiFuel.Bridge.refill_clean_counter state.inner.fuel schedule meter clean
+  change Aeneas.Std.bind (Store.add_fuel state amount)
+    (fun updated => Result.ok (core.result.Result.Ok updated)) = _
+  rw [NativeWasmiFuel.Bridge.store_add_fuel_matches, ite_eq_left enabled,
+    refill, bind_ok, bind_ok]
+
 end NativeWasmiFuel.Linked
 
 #audit_soroban_theorem NativeWasmiFuel.Linked.refill_from_pinned_budget
+
+#audit_soroban_theorem NativeWasmiFuel.Linked.refill_store_from_pinned_budget

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract the pinned Soroban Wasmi fuel counters and link the production budget proof."""
+"""Verify the pinned Wasmi fuel store and its link to the Soroban budget."""
 
 import argparse
 import json
@@ -21,21 +21,59 @@ ENTRY = "src/lib.rs"
 SOURCE_HASHES = {
     STORE_SOURCE: "b9016f901590b02d276b99e6c8de3f49ccc5c35b8b151e8c761bac3d673a8051",
     ENTRY: "7b2612ddc5d4ef46152eae3d3f3bef89361d0c6a36bfe81cec53dd4d1134d749",
+    "src/engine/mod.rs": "22156714c5fba9a7e41f0991e0ab5b832c930c31e05c8e5b325fbcd1bdf828fe",
+    "src/engine/config.rs": "eb16cecefa228044764d5c7a2506194d5ee9db02f3a1688aa1ea282f9ed6e9fd",
 }
-EXTERNAL = "core::option::{core::option::Option<T>}::unwrap_or_else"
+EXTERNAL_FUNCTIONS = {
+    "core::option::{core::option::Option<T>}::unwrap_or_else",
+    "alloc::sync::{impl core::ops::deref::Deref<T> for alloc::sync::Arc<T>}::deref",
+}
+OPAQUE_TYPES = [
+    "crate::func::TrampolineEntity",
+    "crate::store::ResourceLimiterQuery",
+    "crate::externref::ExternObjectEntity",
+    "crate::module::init_expr::ExprOp",
+]
+EXTERNAL_TYPES = {
+    *("soroban_wasmi::" + typ.removeprefix("crate::") for typ in OPAQUE_TYPES),
+    "core::num::niche_types::NonZeroU32Inner",
+    "core::num::nonzero::NonZero",
+    "alloc::collections::btree::map::BTreeMap",
+    "alloc::sync::Arc",
+    "spin::mutex::Mutex",
+    "spin::rwlock::RwLock",
+    "wasmi_arena::dedup::DedupArena",
+    "wasmi_arena::guarded::GuardedEntity",
+    "wasmi_arena::Arena",
+    "wasmi_core::units::Pages",
+    "wasmi_core::untyped::UntypedValue",
+}
 METHODS = {
-    f"NativeWasmiFuel.Code.store.Fuel.{name}": f"NativeWasmiFuel.Bridge.{name}_matches"
-    for name in ("fuel_consumed", "add_fuel", "reset_fuel")
+    **{
+        f"NativeWasmiFuel.Code.store.Fuel.{name}": f"NativeWasmiFuel.Bridge.{name}_matches"
+        for name in ("fuel_consumed", "add_fuel", "reset_fuel")
+    },
+    **{
+        f"NativeWasmiFuel.Code.store.Store.{name}": f"NativeWasmiFuel.Bridge.store_{name}_matches"
+        for name in ("add_fuel", "reset_fuel")
+    },
 }
 THEOREMS = [*METHODS.values(), "NativeWasmiFuel.Bridge.refill_clean_counter"]
-LINKED_THEOREM = "NativeWasmiFuel.Linked.refill_from_pinned_budget"
+LINKED_THEOREMS = [
+    "NativeWasmiFuel.Linked.refill_from_pinned_budget",
+    "NativeWasmiFuel.Linked.refill_store_from_pinned_budget",
+]
 WRAPPERS = """
 pub mod native_fuel_proof {
-    use crate::store::Fuel;
+    use crate::{errors::FuelError, store::Fuel, Store};
 
     pub fn reset_counter(counter: &mut Fuel) { counter.reset_fuel(); }
     pub fn consumed_counter(counter: &Fuel) -> u64 { counter.fuel_consumed() }
     pub fn add_counter(counter: &mut Fuel, delta: u64) { counter.add_fuel(delta); }
+    pub fn reset_store(state: &mut Store<()>) -> Result<(), FuelError> { state.reset_fuel() }
+    pub fn add_store(state: &mut Store<()>, delta: u64) -> Result<(), FuelError> {
+        state.add_fuel(delta)
+    }
 }
 """
 
@@ -51,12 +89,12 @@ def verify_archive(args, inventory):
         raise ValueError("pinned host lockfile does not match the expected Wasmi dependency")
     if digest(args.crate.read_bytes()) != ARCHIVE_SHA256:
         raise ValueError("crate archive does not match the host lockfile")
-    return digest(lock)
+    return lock
 
 
 def check(args):
     inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
-    lock_hash = verify_archive(args, inventory)
+    lock = verify_archive(args, inventory)
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"choose an empty output directory: {output}")
@@ -68,6 +106,7 @@ def check(args):
     for path, expected in SOURCE_HASHES.items():
         if digest((source / path).read_bytes()) != expected:
             raise ValueError(f"unexpected Wasmi source hash: {path}")
+    (source / "Cargo.lock").write_bytes(lock)
     # Charon roots call the original Rust methods through a concrete receiver.
     with (source / ENTRY).open("a") as entry:
         entry.write(WRAPPERS)
@@ -92,8 +131,10 @@ def check(args):
         "--external-models", str(EXAMPLE), "--cargo-arg=--lib", "--check",
         *tools,
     ]
-    for root in ("reset_counter", "consumed_counter", "add_counter"):
+    for root in ("reset_counter", "consumed_counter", "add_counter", "reset_store", "add_store"):
         command.extend(("--root", f"crate::native_fuel_proof::{root}"))
+    for boundary in OPAQUE_TYPES:
+        command.extend(("--opaque", boundary))
     for theorem in THEOREMS:
         command.extend(("--theorem", theorem))
     subprocess.run(command, check=True)
@@ -104,16 +145,28 @@ def check(args):
         item["lean_name"] for item in translation["functions"]
         if item["is_local"] and not item["is_opaque"] and item["source"]["file"] == STORE_SOURCE
     }
-    external = {item["rust_name"] for item in translation["functions"] if item["is_opaque"]}
+    external_functions = {
+        item["rust_name"] for item in translation["functions"] if item["is_opaque"]
+    }
+    external_types = {
+        item["rust_name"] for item in translation["types"]
+        if item["lean_file"] == "NativeWasmiFuel/Code/TypesExternal_Template.lean"
+    }
     if translation["crate"] != "soroban_wasmi" or not METHODS.keys() <= native_methods:
-        raise ValueError("the production Wasmi counter methods were not translated")
-    if evidence["translated_local_sources_sha256"].get(STORE_SOURCE) != SOURCE_HASHES[STORE_SOURCE]:
-        raise ValueError("the Wasmi extraction did not use the pinned source")
+        raise ValueError("the production Wasmi fuel methods were not translated")
+    for source_path, expected in SOURCE_HASHES.items():
+        if source_path == ENTRY:
+            expected = digest((source / ENTRY).read_bytes())
+        if evidence["translated_local_sources_sha256"].get(source_path) != expected:
+            raise ValueError(f"the Wasmi extraction did not use the pinned source: {source_path}")
     if set(evidence["checked_theorems"]) != set(THEOREMS):
         raise ValueError("the Wasmi extraction did not audit all counter theorems")
-    if external != {EXTERNAL} or evidence["opaque_items"] or set(evidence["external_models_sha256"]) != {
-        "NativeWasmiFuel/Code/FunsExternal.lean"
-    }:
+    if (external_functions != EXTERNAL_FUNCTIONS or external_types != EXTERNAL_TYPES
+        or evidence["opaque_items"] != OPAQUE_TYPES
+        or set(evidence["external_models_sha256"]) != {
+            "NativeWasmiFuel/Code/FunsExternal.lean", "NativeWasmiFuel/Code/TypesExternal.lean",
+        }
+    ):
         raise ValueError("unexpected Wasmi extraction dependencies")
 
     linked = EXAMPLE / "Linked.lean"
@@ -124,17 +177,19 @@ def check(args):
         cwd=extraction, env={**os.environ, "LEAN_PATH": lean_path}, check=True,
     )
     report = {
-        "scope": "pinned-host-budget-and-wasmi-fuel-counters",
+        "scope": "pinned-host-budget-and-wasmi-fuel-store",
         "protocol": inventory["protocol"],
         "host_revision": inventory["host_revision"],
-        "host_lock_sha256": lock_hash,
+        "host_lock_sha256": digest(lock),
+        "wasmi_extraction_lock_sha256": evidence["cargo_lock_sha256"],
         "wasmi_version": inventory["wasmi"],
         "wasmi_archive_sha256": ARCHIVE_SHA256,
         "upstream_wasmi_sources_sha256": SOURCE_HASHES,
         "translated_methods": list(METHODS),
-        "external_functions": sorted(external),
+        "external_functions": sorted(external_functions),
+        "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
-        "checked_theorems": [*THEOREMS, LINKED_THEOREM],
+        "checked_theorems": [*THEOREMS, *LINKED_THEOREMS],
         "linked_proof_sha256": digest(linked.read_bytes()),
         "budget_report": "budget/native-budget.json",
         "extraction_report": "proof/extraction.json",
