@@ -158,6 +158,11 @@ def readBytes (table : Table) (wire : Word) : Except Trap ByteArray := do
   let .bytes bytes ← lookup table wire | throw unexpectedType
   return bytes
 
+/-- Marshalling a typed BytesObject argument checks the translated handle before
+entering the Rust host method. -/
+def readBytesArgument (table : Table) (wire : Word) : Except Trap ByteArray :=
+  (readBytes table (canonicalObjectWord wire)).mapError fun _ => invalidValue
+
 def readString (table : Table) (wire : Word) : Except Trap ByteArray := do
   if Value.rawTag wire != 73 then throw unexpectedType
   let .string bytes ← lookup table wire | throw unexpectedType

@@ -1,7 +1,9 @@
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestContext
+import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestEvents
+import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestPrng
 import SorobanLean.Host.GuestStrKey
@@ -105,6 +107,8 @@ inductive ImportGroup where
   | events
   | strkey
   | prng
+  | hash
+  | contractId
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
@@ -113,6 +117,8 @@ def route (imported : Import) : Option ImportGroup :=
   else if GuestXdr.supports imported then some .xdr
   else if GuestStrKey.supports imported then some .strkey
   else if GuestPrng.supports imported then some .prng
+  else if GuestHash.supports imported then some .hash
+  else if GuestContractId.supports imported then some .contractId
   else if GuestInt256.supports imported then some .integer
   else if GuestMap.supports imported then some .map
   else if GuestSymbol.supports imported then some .symbol
@@ -140,6 +146,8 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .events => GuestEvents.linkImport wasm imported
     | some .strkey => GuestStrKey.linkImport wasm imported
     | some .prng => GuestPrng.linkImport wasm imported
+    | some .hash => GuestHash.linkImport wasm imported
+    | some .contractId => GuestContractId.linkImport wasm imported
     | none => throw .unsupportedImport
 
 mutual
@@ -211,6 +219,12 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
         objects := reply.state.objects
         prngBase := reply.state.base
         prngFrame := reply.state.frame } }
+  | some .hash =>
+    let reply := GuestHash.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .contractId =>
+    let reply := GuestContractId.invoke ctx.ledgerInfo imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
 def prepare (ctx : Context) (store : Store) (request : Request)

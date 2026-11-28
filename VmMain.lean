@@ -281,10 +281,17 @@ private def testStorageContext (contractId : α) : Storage.Context α κ :=
 
 private def storageContext : GuestStorage.Ctx := testStorageContext ()
 
-private def typedLedgerContext : GuestLedger.Context := {
-  storage := testStorageContext 0
-  source := sourceAccount
-}
+private def typedLedgerContext : GuestLedger.Context :=
+  let ledgerInfo : LedgerContext.Info := {
+    protocolVersion := BitVec.ofNat 32 SorobanMeta.supportedLedgerProtocol.toNat
+    sequence := 0
+    timestamp := 0
+    networkId := Vector.replicate 32 0
+    maxEntryTtl := 6_312_000
+  }
+  -- The native oracle registers every fixture from the source account with zero salt.
+  let contractId := ContractId.derive ledgerInfo.networkId (.fromAddress (.account sourceAccount) 0)
+  { storage := testStorageContext contractId, source := sourceAccount, ledgerInfo := some ledgerInfo }
 
 private def parsePrngSeed (input : String) : Except String ChaCha20.Seed := do
   let bytes ← parseHex input
@@ -322,12 +329,8 @@ private def eventResultJson : Except Trap GuestLedger.Invocation → Json
     Json.mkObj [("result", typedResultJson (.error trap)), ("events", .arr #[])]
 
 private def runEvents (core : SorobanLean.Wasm.Module) (requests : List GuestLedger.Request) : Json :=
-  -- Address derived from the fixture deployer's all-zero network ID and salt
-  -- and its Ed25519 key of 32 bytes of 0x01.
-  let contractId : Auth.ContractId :=
-    0x857d895eae307c8825b5b132db6d497c101b952a623f77ddaac19058f26255f6
-  let ctx := { typedLedgerContext with storage := testStorageContext contractId }
-  let (results, _) := GuestLedger.runOnLedgerWithEvents core ctx ⟨fun _ => none, fun _ => none⟩ requests
+  let (results, _) := GuestLedger.runOnLedgerWithEvents core typedLedgerContext
+    ⟨fun _ => none, fun _ => none⟩ requests
   .arr (results.map eventResultJson).toArray
 
 private def executeLedgerStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedger.Context)

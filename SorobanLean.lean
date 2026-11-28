@@ -3,13 +3,16 @@ import SorobanLean.Host.Auth
 import SorobanLean.Host.Budget
 import SorobanLean.Host.Bytes
 import SorobanLean.Host.BytesMemory
+import SorobanLean.Host.ContractId
 import SorobanLean.Host.ContractTtl
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestBytes
 import SorobanLean.Host.GuestContext
+import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestError
 import SorobanLean.Host.GuestEvents
+import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.GuestMap
@@ -23,6 +26,7 @@ import SorobanLean.Host.GuestValueMemory
 import SorobanLean.Host.GuestVector
 import SorobanLean.Host.GuestXdr
 import SorobanLean.Host.Int256Codec
+import SorobanLean.Host.Keccak256
 import SorobanLean.Host.LedgerContext
 import SorobanLean.Host.MapModel
 import SorobanLean.Host.Math
@@ -32,6 +36,7 @@ import SorobanLean.Host.ScValDecode
 import SorobanLean.Host.ScValEncode
 import SorobanLean.Host.ScValRoundtrip
 import SorobanLean.Host.ScalarCodec
+import SorobanLean.Host.Sha256
 import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.Storage
 import SorobanLean.Host.StrKey
@@ -41,6 +46,7 @@ import SorobanLean.Host.Value
 import SorobanLean.Host.ValueOrder
 import SorobanLean.Host.VectorModel
 import SorobanLean.SDK.Bytes
+import SorobanLean.SDK.Crypto
 import SorobanLean.SDK.Int256
 import SorobanLean.SDK.Ledger
 import SorobanLean.SDK.Map

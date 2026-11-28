@@ -291,6 +291,31 @@ The SDK contract receives `Market` and `Position` structs and returns a `Quote` 
 
 The Lean proof uses the host U256 model to verify the exact formula for valid inputs, the gross and fee bounds, and conservation. Use `soroban-vm --inspect <wasm>` to list the host imports and guest exports of another compiled contract.
 
+## Compare SHA-256 and Keccak-256
+
+```sh
+(cd examples/hash-abi && stellar contract build --locked)
+python3 scripts/test_hash_abi.py \
+	--wasm examples/hash-abi/target/wasm32v1-none/release/hash_abi.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+lake build +SorobanLean.Host.Sha256Vectors +SorobanLean.Host.Keccak256Vectors
+```
+
+The fixture compares the SDK hash wrappers, padding boundaries, multiblock messages, and both orders of hash composition. The SDK model returns a 32-byte value. The host uses legacy Keccak padding with suffix `0x01`. SHA-256 also supplies the hash implementation used in the PRNG model.
+
+## Compare contract and asset IDs
+
+```sh
+(cd examples/contract-ids && stellar contract build --locked)
+python3 scripts/test_contract_ids.py \
+	--wasm examples/contract-ids/target/wasm32v1-none/release/contract_ids.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+`SorobanLean.Host.ContractId` encodes the network-specific XDR preimages for account and contract deployers and for all three Stellar asset variants. The proof library checks canonical asset encoding and decoding and that the derived ID preserves all 32 SHA-256 digest bytes. The fixture supplies four networks through `--ledger-context` and compares IDs and malformed asset inputs with the pinned host. Deployment, ledger writes, and production resource charges are separate from address derivation.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.
