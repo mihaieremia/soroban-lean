@@ -23,6 +23,7 @@ const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
+                    or: soroban-host-oracle --prng <seed-hex> <wasm> <export> [<type>:<value>...]\n\
                     or: soroban-host-oracle --ledger <wasm> <export>@<grants>@<args> ...\n\
                     or: soroban-host-oracle --ledger-context <sequence> <timestamp> <max-entry-ttl> <network-id-hex> <contract-id-hex> <wasm> <export>...\n\
                     or: soroban-host-oracle --contract-ttl <wasm> <@ttl|export@args> ...\n\
@@ -841,6 +842,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         return run_auth(&host, args);
     }
     if first == "--int256" {
+        return run_int256(&host, args);
+    }
+    if first == "--prng" {
+        let seed = args.next().ok_or(USAGE)?;
+        host.set_base_prng_seed(parse_hash(seed.to_str().ok_or("seed must be UTF-8")?)?)?;
         return run_int256(&host, args);
     }
     if first == "--contract-ttl" {

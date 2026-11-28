@@ -274,6 +274,24 @@ private def typedLedgerContext : GuestLedger.Context := {
   source := sourceAccount
 }
 
+private def parsePrngSeed (input : String) : Except String ChaCha20.Seed := do
+  let bytes ← parseHex input
+  if length : bytes.data.size = 32 then return ⟨bytes.data, length⟩
+  else throw input
+
+private def runTypedExport (ctx : GuestLedger.Context) (path name : String)
+    (values : List String) : IO UInt32 := do
+  let args ← match values.mapM parseTypedArg with
+    | .ok inputs => pure inputs
+    | .error input => printJson (errorJson "invalidInt256Argument" input); return 2
+  let bytes ← IO.FS.readBinFile path
+  match Contract.load bytes with
+  | .error error => printJson (loadError error); return 2
+  | .ok loaded =>
+    let result := GuestLedger.runExport loaded.core ctx 10000 (fun _ => none) ⟨name, args, []⟩
+    printJson (typedResultJson (result.map Prod.fst))
+    return 0
+
 private def parseEventRequest (spec : String) : Except String GuestLedger.Request := do
   let .invoke name args ← parseRequest spec | throw spec
   return ⟨name, args.toList.map RuntimeVal.u64, []⟩
@@ -462,17 +480,17 @@ def main : List String → IO UInt32
   | "--ledger" :: _ => do
     IO.eprintln "usage: soroban-vm --ledger <wasm> <export>@<grants>@<args> ..."
     return 2
-  | "--int256" :: path :: name :: values => do
-    let args ← match values.mapM parseTypedArg with
-      | .ok inputs => pure inputs
-      | .error input => printJson (errorJson "invalidInt256Argument" input); return 2
-    let bytes ← IO.FS.readBinFile path
-    match Contract.load bytes with
-    | .error error => printJson (loadError error); return 2
-    | .ok loaded =>
-      let result := GuestLedger.runExport loaded.core typedLedgerContext 10000 (fun _ => none) ⟨name, args, []⟩
-      printJson (typedResultJson (result.map Prod.fst))
-      return 0
+  | "--prng" :: seed :: path :: name :: values => do
+    let seed ← match parsePrngSeed seed with
+      | .ok seed => pure seed
+      | .error input => printJson (errorJson "invalidPrngSeed" input); return 2
+    let ctx := { typedLedgerContext with initialPrng := some (Protocol30Prng.setupBase seed).base }
+    runTypedExport ctx path name values
+  | "--prng" :: _ => do
+    IO.eprintln "usage: soroban-vm --prng <seed-hex> <wasm> <export> [<type>:<value>...]"
+    return 2
+  | "--int256" :: path :: name :: values =>
+    runTypedExport typedLedgerContext path name values
   | "--int256" :: _ => do
     IO.eprintln "usage: soroban-vm --int256 <wasm> <export> [<type>:<value>...]"
     return 2

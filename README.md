@@ -246,6 +246,20 @@ python3 scripts/test_strkey_address.py \
 
 `SorobanLean.Host.StrKey` proves round-trip and canonical decoding for `G` account and `C` contract addresses. The fixture compares byte and string inputs, canonical formatting, and rejected checksums, lengths, and versions. Muxed addresses use separate host imports and object types.
 
+## Compare Protocol 30 PRNG behavior
+
+```sh
+(cd examples/prng && stellar contract build --locked)
+python3 scripts/test_prng.py \
+	--wasm examples/prng/target/wasm32v1-none/release/prng.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The fixture exercises all four PRNG imports. The model uses the pinned ChaCha20 stream, HMAC-SHA256 reseeding, lazy frame derivation, inclusive integer sampling, and Fisher–Yates shuffle. The proofs cover stream position, byte length, range bounds, and preservation of the shuffled values. [Rust reference vectors](tools/prng-reference/README.md)
+
+Use `--prng <64-hex-digit base seed> <wasm> <export> [<type>:<value>...]` for an invocation with a deterministic transaction seed. Each invocation starts with the supplied base stream. The executable model bounds sample retries and byte allocations. Production CPU and memory charges and nested-frame execution remain open.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.

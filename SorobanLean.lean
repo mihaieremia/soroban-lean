@@ -14,6 +14,7 @@ import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestObjects
+import SorobanLean.Host.GuestPrng
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.GuestStrKey
 import SorobanLean.Host.GuestSymbol

@@ -74,6 +74,15 @@ def mapError : MapModel.Error Trap → Trap
 def reference (index : Nat) (tag : Value.Tag) : Word :=
   Value.packFields (BitVec.ofNat 32 (2 * index)) 0 tag
 
+/-- The native VM translates object handles before checking integrity and clears
+the reserved bits when constructing the translated word. -/
+def canonicalObjectWord (wire : Word) : Word :=
+  Value.packFields (Value.major wire) 0 (Value.rawTag wire)
+
+@[simp] theorem canonicalObjectWord_reference (index : Nat) (tag : Value.Tag) :
+    canonicalObjectWord (reference index tag) = reference index tag := by
+  simp [canonicalObjectWord, reference]
+
 @[simp] theorem rawTag_reference (index : Nat) (tag : Value.Tag) :
     Value.rawTag (reference index tag) = tag := by
   simp [reference]

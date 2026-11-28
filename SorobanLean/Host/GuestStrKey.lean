@@ -29,18 +29,9 @@ def addressObject : StrKey.Address → Object
 @[simp] theorem addressObject_tag (address : StrKey.Address) : (addressObject address).tag = 77 := by
   cases address <;> rfl
 
-/-- Relative-to-absolute conversion uses the handle and tag and discards the guest's
-    reserved bits before the host checks the translated object's integrity. -/
-private def objectWire (wire : Word) : Word :=
-  Value.packFields (Value.major wire) 0 (Value.rawTag wire)
-
-@[simp] private theorem objectWire_reference (index : Nat) (tag : Value.Tag) :
-    objectWire (GuestObjects.reference index tag) = GuestObjects.reference index tag := by
-  simp [objectWire, GuestObjects.reference]
-
 private def readInput (table : Table) (wire : Word) : Except Trap ByteArray := do
   if (Value.rawTag wire).isObject then
-    match ← GuestObjects.lookup table (objectWire wire) with
+    match ← GuestObjects.lookup table (GuestObjects.canonicalObjectWord wire) with
     | .bytes bytes | .string bytes => return bytes
     | _ => throw GuestObjects.unexpectedType
   else
@@ -49,7 +40,7 @@ private def readInput (table : Table) (wire : Word) : Except Trap ByteArray := d
 
 private def readAddress (table : Table) (wire : Word) : Except Trap StrKey.Address := do
   unless Value.rawTag wire == 77 do throw GuestObjects.invalidValue
-  match ← GuestObjects.lookup table (objectWire wire) with
+  match ← GuestObjects.lookup table (GuestObjects.canonicalObjectWord wire) with
   | .scalar (.address key) => return .account key
   | .contractAddress hash => return .contract hash
   | _ => throw GuestObjects.invalidValue

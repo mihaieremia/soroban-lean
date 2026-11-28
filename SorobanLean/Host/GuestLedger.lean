@@ -3,6 +3,7 @@ import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestEvents
 import SorobanLean.Host.GuestMap
+import SorobanLean.Host.GuestPrng
 import SorobanLean.Host.GuestStrKey
 import SorobanLean.Host.GuestSymbol
 import SorobanLean.Host.GuestXdr
@@ -66,6 +67,8 @@ structure Context where
   }
   /-- Ledger metadata for getters. Supply storage time and TTL bounds from the same ledger. -/
   ledgerInfo : Option LedgerContext.Info := none
+  /-- Base stream supplied by the embedder for each top-level invocation. -/
+  initialPrng : Option ChaCha20.Rng := none
 
 def Context.contractId (ctx : Context) : Auth.ContractId := ctx.storage.currentContract
 
@@ -75,6 +78,8 @@ structure State where
   objects : GuestObjects.Table
   contractTtl : ContractTtl.State
   events : GuestEvents.Buffer
+  prngBase : Option ChaCha20.Rng
+  prngFrame : Option ChaCha20.Rng
 
 structure Invocation where
   value : RuntimeVal
@@ -98,6 +103,7 @@ inductive ImportGroup where
   | xdr
   | events
   | strkey
+  | prng
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
@@ -105,6 +111,7 @@ def route (imported : Import) : Option ImportGroup :=
   else if GuestContractTtl.supports imported then some .contractTtl
   else if GuestXdr.supports imported then some .xdr
   else if GuestStrKey.supports imported then some .strkey
+  else if GuestPrng.supports imported then some .prng
   else if GuestInt256.supports imported then some .integer
   else if GuestMap.supports imported then some .map
   else if GuestSymbol.supports imported then some .symbol
@@ -131,6 +138,7 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .xdr => GuestXdr.linkImport wasm imported
     | some .events => GuestEvents.linkImport wasm imported
     | some .strkey => GuestStrKey.linkImport wasm imported
+    | some .prng => GuestPrng.linkImport wasm imported
     | none => throw .unsupportedImport
 
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
@@ -173,6 +181,13 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
   | some .strkey =>
     let reply := GuestStrKey.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .prng =>
+    let reply := GuestPrng.invoke imported args memory ⟨state.objects, state.prngBase, state.prngFrame⟩
+    { result := reply.result, memory := reply.memory,
+      state := { state with
+        objects := reply.state.objects
+        prngBase := reply.state.base
+        prngFrame := reply.state.frame } }
   | none => { result := .error .unsupportedImport, memory, state }
 
 def prepare (ctx : Context) (store : Store) (request : Request)
@@ -186,7 +201,7 @@ def prepare (ctx : Context) (store : Store) (request : Request)
     argv := argv.push (.i64 wire)
   let auth := SourceAccountAuth.State.start ctx.source
     ⟨ctx.contractId, request.functionName, request.args⟩ request.grants
-  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[]⟩)
+  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none⟩)
 
 def finishInvocation (result : Option Wasm.Value) (state : State) :
     Except Trap (Invocation × LedgerState) := do
