@@ -1,7 +1,9 @@
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractTtl
+import SorobanLean.Host.GuestEvents
 import SorobanLean.Host.GuestMap
+import SorobanLean.Host.GuestStrKey
 import SorobanLean.Host.GuestSymbol
 import SorobanLean.Host.GuestXdr
 import SorobanLean.Host.Transaction
@@ -72,6 +74,11 @@ structure State where
   auth : SourceAccountAuth.State
   objects : GuestObjects.Table
   contractTtl : ContractTtl.State
+  events : GuestEvents.Buffer
+
+structure Invocation where
+  value : RuntimeVal
+  events : GuestEvents.Buffer
 
 structure Request where
   functionName : String
@@ -89,18 +96,22 @@ inductive ImportGroup where
   | contractTtl
   | failure
   | xdr
+  | events
+  | strkey
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
   if (GuestStorage.arity imported).isSome then some .storage
   else if GuestContractTtl.supports imported then some .contractTtl
   else if GuestXdr.supports imported then some .xdr
+  else if GuestStrKey.supports imported then some .strkey
   else if GuestInt256.supports imported then some .integer
   else if GuestMap.supports imported then some .map
   else if GuestSymbol.supports imported then some .symbol
   else if GuestVector.supports imported then some .vector
   else if GuestAuth.supports imported then some .authorization
   else if GuestError.supports imported then some .failure
+  else if GuestEvents.supports imported then some .events
   else if GuestContext.supports imported then some .context
   else none
 
@@ -118,6 +129,8 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .contractTtl => GuestContractTtl.linkImport wasm imported
     | some .failure => GuestError.linkImport wasm imported
     | some .xdr => GuestXdr.linkImport wasm imported
+    | some .events => GuestEvents.linkImport wasm imported
+    | some .strkey => GuestStrKey.linkImport wasm imported
     | none => throw .unsupportedImport
 
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
@@ -154,6 +167,12 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
   | some .xdr =>
     let reply := GuestXdr.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .events =>
+    let reply := GuestEvents.invoke ctx.contractId state.objects imported args memory state.events
+    { result := reply.result, memory := reply.memory, state := { state with events := reply.state } }
+  | some .strkey =>
+    let reply := GuestStrKey.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
 def prepare (ctx : Context) (store : Store) (request : Request)
@@ -167,18 +186,27 @@ def prepare (ctx : Context) (store : Store) (request : Request)
     argv := argv.push (.i64 wire)
   let auth := SourceAccountAuth.State.start ctx.source
     ⟨ctx.contractId, request.functionName, request.args⟩ request.grants
-  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl⟩)
+  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[]⟩)
 
-def runExportOnLedger (wasm : Module) (ctx : Context) (fuel : Nat) (ledger : LedgerState)
-    (request : Request) : Except Trap (RuntimeVal × LedgerState) := do
+def finishInvocation (result : Option Wasm.Value) (state : State) :
+    Except Trap (Invocation × LedgerState) := do
+  let some (.i64 wire) := result | throw .typeMismatch
+  let value ← GuestInt256.decode state.objects wire
+  let value ← GuestError.checkReturn value
+  return (⟨value, state.events⟩, ⟨commitStorageFrame state.store, state.contractTtl⟩)
+
+def runExportWithEvents (wasm : Module) (ctx : Context) (fuel : Nat) (ledger : LedgerState)
+    (request : Request) : Except Trap (Invocation × LedgerState) := do
   link wasm
   let (argv, initial) ← prepare ctx ledger.store request ledger.contractTtl
   let (result, next) ← VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
     initial request.functionName argv fuel
-  let some (.i64 wire) := result | throw .typeMismatch
-  let value ← GuestInt256.decode next.objects wire
-  let value ← GuestError.checkReturn value
-  return (value, ⟨commitStorageFrame next.store, next.contractTtl⟩)
+  finishInvocation result next
+
+def runExportOnLedger (wasm : Module) (ctx : Context) (fuel : Nat) (ledger : LedgerState)
+    (request : Request) : Except Trap (RuntimeVal × LedgerState) :=
+  (runExportWithEvents wasm ctx fuel ledger request).map fun (invocation, next) =>
+    (invocation.value, next)
 
 def runExport (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store) (request : Request) :
     Except Trap (RuntimeVal × Store) :=
@@ -193,6 +221,74 @@ def runOnLedger (wasm : Module) (ctx : Context) (ledger : LedgerState)
     (requests : List Request) (fuel : Nat := 10000) :
     List (Except Trap RuntimeVal) × LedgerState :=
   Transaction.run (runExportOnLedger wasm ctx fuel) ledger requests
+
+def runOnLedgerWithEvents (wasm : Module) (ctx : Context) (ledger : LedgerState)
+    (requests : List Request) (fuel : Nat := 10000) :
+    List (Except Trap Invocation) × LedgerState :=
+  Transaction.run (runExportWithEvents wasm ctx fuel) ledger requests
+
+theorem finish_commits_events_and_storage (result : Option Wasm.Value) (state : State)
+    (invocation : Invocation) (next : LedgerState)
+    (finished : finishInvocation result state = .ok (invocation, next)) :
+    invocation.events = state.events ∧ next.store = commitStorageFrame state.store ∧
+      next.contractTtl = state.contractTtl := by
+  unfold finishInvocation at finished
+  split at finished
+  · rename_i wire
+    cases decoded : GuestInt256.decode state.objects wire with
+    | error error => simp [decoded, Bind.bind, Except.bind] at finished
+    | ok value =>
+      cases checked : GuestError.checkReturn value with
+      | error error => simp [decoded, checked, Bind.bind, Except.bind] at finished
+      | ok returned =>
+        simp [decoded, checked, Bind.bind, Except.bind] at finished
+        obtain ⟨rfl, rfl⟩ := finished
+        exact ⟨rfl, rfl, rfl⟩
+  · simp at finished
+
+theorem finish_returned_error_discards_events (state : State) (wire : Word)
+    (error : ScError) (trap : Trap)
+    (decoded : GuestInt256.decode state.objects wire = .ok (.error error))
+    (rejected : GuestError.checkReturn (.error error) = .error trap) :
+    finishInvocation (some (.i64 wire)) state = .error trap := by
+  simp [finishInvocation, decoded, rejected, Bind.bind, Except.bind]
+
+theorem run_with_events_failed_head (wasm : Module) (ctx : Context) (fuel : Nat)
+    (ledger : LedgerState) (request : Request) (rest : List Request) (trap : Trap)
+    (failed : runExportWithEvents wasm ctx fuel ledger request = .error trap) :
+    runOnLedgerWithEvents wasm ctx ledger (request :: rest) fuel =
+      (.error trap :: (runOnLedgerWithEvents wasm ctx ledger rest fuel).1,
+        (runOnLedgerWithEvents wasm ctx ledger rest fuel).2) :=
+  Transaction.run_failed_head (runExportWithEvents wasm ctx fuel) ledger request rest trap failed
+
+theorem run_with_events_vm_trap (wasm : Module) (ctx : Context) (fuel : Nat)
+    (ledger : LedgerState) (request : Request) (rest : List Request)
+    (args : Array Wasm.Value) (initial : State) (trap : Trap)
+    (linked : link wasm = .ok ())
+    (prepared : prepare ctx ledger.store request ledger.contractTtl = .ok (args, initial))
+    (failed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
+      initial request.functionName args fuel = .error trap) :
+    runOnLedgerWithEvents wasm ctx ledger (request :: rest) fuel =
+      (.error trap :: (runOnLedgerWithEvents wasm ctx ledger rest fuel).1,
+        (runOnLedgerWithEvents wasm ctx ledger rest fuel).2) := by
+  apply run_with_events_failed_head
+  simp [runExportWithEvents, linked, prepared, failed, Bind.bind, Except.bind]
+
+theorem run_with_events_rejected_return (wasm : Module) (ctx : Context) (fuel : Nat)
+    (ledger : LedgerState) (request : Request) (rest : List Request)
+    (args : Array Wasm.Value) (initial frame : State) (wire : Word) (error : ScError) (trap : Trap)
+    (linked : link wasm = .ok ())
+    (prepared : prepare ctx ledger.store request ledger.contractTtl = .ok (args, initial))
+    (executed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
+      initial request.functionName args fuel = .ok (some (.i64 wire), frame))
+    (decoded : GuestInt256.decode frame.objects wire = .ok (.error error))
+    (rejected : GuestError.checkReturn (.error error) = .error trap) :
+    runOnLedgerWithEvents wasm ctx ledger (request :: rest) fuel =
+      (.error trap :: (runOnLedgerWithEvents wasm ctx ledger rest fuel).1,
+        (runOnLedgerWithEvents wasm ctx ledger rest fuel).2) := by
+  apply run_with_events_failed_head
+  simp [runExportWithEvents, linked, prepared, executed, Bind.bind, Except.bind,
+    finish_returned_error_discards_events frame wire error trap decoded rejected]
 
 theorem equal_decoded_keys_select_same_slot (ctx : Context) (durability : Storage.Durability)
     (initial later : GuestObjects.Table) (leftWire rightWire : Word) (key : RuntimeVal)
@@ -263,7 +359,8 @@ theorem runExport_vm_error (wasm : Module) (ctx : Context) (fuel : Nat) (store :
     (failed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
       initial request.functionName args fuel = .error trap) :
     runExport wasm ctx fuel store request = .error trap := by
-  simp [runExport, runExportOnLedger, linked, prepared, failed, Bind.bind, Except.bind, Except.map]
+  simp [runExport, runExportOnLedger, runExportWithEvents, linked, prepared, failed,
+    Bind.bind, Except.bind, Except.map]
 
 theorem run_failed_head (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store)
     (request : Request) (rest : List Request) (trap : Trap)

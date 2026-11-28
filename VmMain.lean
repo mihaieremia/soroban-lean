@@ -274,6 +274,32 @@ private def typedLedgerContext : GuestLedger.Context := {
   source := sourceAccount
 }
 
+private def parseEventRequest (spec : String) : Except String GuestLedger.Request := do
+  let .invoke name args ← parseRequest spec | throw spec
+  return ⟨name, args.toList.map RuntimeVal.u64, []⟩
+
+private def eventJson (event : GuestEvents.ContractEvent) : Json :=
+  Json.mkObj [("type", toJson "contract"),
+    ("contract_id", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes event.contractId))),
+    ("topics", .arr (typedVectorItems event.topics).toArray),
+    ("data", typedItem (typedValueFields event.data))]
+
+private def eventResultJson : Except Trap GuestLedger.Invocation → Json
+  | .ok invocation =>
+    Json.mkObj [("result", typedResultJson (.ok invocation.value)),
+      ("events", .arr (invocation.events.map eventJson))]
+  | .error trap =>
+    Json.mkObj [("result", typedResultJson (.error trap)), ("events", .arr #[])]
+
+private def runEvents (core : SorobanLean.Wasm.Module) (requests : List GuestLedger.Request) : Json :=
+  -- Address derived from the fixture deployer's all-zero network ID and salt
+  -- and its Ed25519 key of 32 bytes of 0x01.
+  let contractId : Auth.ContractId :=
+    0x857d895eae307c8825b5b132db6d497c101b952a623f77ddaac19058f26255f6
+  let ctx := { typedLedgerContext with storage := testStorageContext contractId }
+  let (results, _) := GuestLedger.runOnLedgerWithEvents core ctx ⟨fun _ => none, fun _ => none⟩ requests
+  .arr (results.map eventResultJson).toArray
+
 private def executeLedgerStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedger.Context)
     (store : GuestLedger.Store) : LedgerStep → Except Trap (RuntimeVal × GuestLedger.Store)
   | .invoke request => GuestLedger.runExport core ctx 10000 store request
@@ -385,6 +411,17 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded => printJson (inspect loaded); return 0
+  | "--events" :: path :: first :: rest => do
+    let requests ← match (first :: rest).mapM parseEventRequest with
+      | .ok requests => pure requests
+      | .error input => printJson (errorJson "invalidEventRequest" input); return 2
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded => printJson (runEvents loaded.core requests); return 0
+  | "--events" :: _ => do
+    IO.eprintln "usage: soroban-vm --events <wasm> <export>:<u64>,... ..."
+    return 2
   | "--ledger-context" :: sequence :: timestamp :: maxTtl :: network :: contract :: path :: first :: rest => do
     let (info, contractId) ← match parseContext sequence timestamp maxTtl network contract with
       | .ok context => pure context

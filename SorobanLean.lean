@@ -9,11 +9,13 @@ import SorobanLean.Host.GuestBytes
 import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestError
+import SorobanLean.Host.GuestEvents
 import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestObjects
 import SorobanLean.Host.GuestStorage
+import SorobanLean.Host.GuestStrKey
 import SorobanLean.Host.GuestSymbol
 import SorobanLean.Host.GuestU64
 import SorobanLean.Host.GuestValueMemory
@@ -30,6 +32,7 @@ import SorobanLean.Host.ScValRoundtrip
 import SorobanLean.Host.ScalarCodec
 import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.Storage
+import SorobanLean.Host.StrKey
 import SorobanLean.Host.SymbolCodec
 import SorobanLean.Host.Transaction
 import SorobanLean.Host.Value

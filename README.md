@@ -220,6 +220,32 @@ The fixture compares ScVal serialization and deserialization, three string impor
 
 Use `i32:<signed decimal>` or `error:<kind>/<code>` for typed arguments. Error kind and code are decimal, with kind zero identifying contract errors.
 
+## Compare contract events and diagnostics
+
+```sh
+(cd examples/contract-events && stellar contract build --locked)
+python3 scripts/test_events.py \
+	--wasm examples/contract-events/target/wasm32v1-none/release/contract_events.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+`GuestLedger.runOnLedgerWithEvents` returns each successful invocation's public events in submission order, with the emitting contract ID and decoded topics and data. Failed calls leave the ledger available to later requests and contribute no public events. The native fixture enables diagnostics and checks the same public event projection. Shadow-budget accounting and the contents of diagnostic events are outside this model.
+
+Both runners accept `--events <wasm> <export>:<u64>,... ...`. Use a trailing colon for an export that takes no arguments.
+
+## Compare account and contract StrKeys
+
+```sh
+(cd examples/strkey-address && stellar contract build --locked)
+python3 scripts/test_strkey_address.py \
+	--wasm examples/strkey-address/target/wasm32v1-none/release/strkey_address.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+`SorobanLean.Host.StrKey` proves round-trip and canonical decoding for `G` account and `C` contract addresses. The fixture compares byte and string inputs, canonical formatting, and rejected checksums, lengths, and versions. Muxed addresses use separate host imports and object types.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.

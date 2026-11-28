@@ -1,10 +1,10 @@
 use serde_json::{json, Value as JsonValue};
 use soroban_env_host::xdr::{
-    AccountId, ContractDataDurability, ContractId, Duration, Hash, HostFunction, Int128Parts,
-    Int256Parts, InvokeContractArgs, PublicKey, ScAddress, ScError, ScErrorCode, ScMap, ScMapEntry,
-    ScString, ScSymbol, ScVal, ScVec, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
-    SorobanAuthorizedInvocation, SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts,
-    Uint256, VecM,
+    AccountId, ContractDataDurability, ContractEventBody, ContractEventType, ContractId, Duration,
+    Hash, HostFunction, Int128Parts, Int256Parts, InvokeContractArgs, PublicKey, ScAddress,
+    ScError, ScErrorCode, ScMap, ScMapEntry, ScString, ScSymbol, ScVal, ScVec,
+    SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+    SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts, Uint256, VecM,
 };
 use soroban_env_host::{
     AddressObject, Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION,
@@ -19,6 +19,7 @@ use std::{
 };
 
 const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
+                    or: soroban-host-oracle --events <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
@@ -627,6 +628,71 @@ fn invoke_typed(host: &Host, invocation: InvokeContractArgs) -> Result<String, B
     }
 }
 
+fn run_events(
+    host: &Host,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    let wasm_path = args.next().ok_or(USAGE)?;
+    if args.len() == 0 {
+        return Err(USAGE.into());
+    }
+    let steps = args
+        .map(|arg| parse_step(&arg))
+        .collect::<Result<Vec<_>, _>>()?;
+    host.enable_debug()?;
+    let address = register(host, &wasm_path)?;
+    let mut first_event = host.get_events()?.0.len();
+    let mut results = Vec::with_capacity(steps.len());
+    for step in steps {
+        let Step::Call { name, args } = step else {
+            return Err("event steps must be contract calls".into());
+        };
+        let invocation = InvokeContractArgs {
+            contract_address: address.clone(),
+            function_name: name,
+            args,
+        };
+        let result: JsonValue = serde_json::from_str(&invoke_typed(host, invocation)?)?;
+        let recorded = host.get_events()?.0;
+        let mut events = Vec::new();
+        if result["status"] == "ok" {
+            for record in &recorded[first_event..] {
+                if record.failed_call {
+                    continue;
+                }
+                let kind = match record.event.type_ {
+                    ContractEventType::Contract => "contract",
+                    ContractEventType::System => "system",
+                    ContractEventType::Diagnostic => continue,
+                };
+                let contract_id = record
+                    .event
+                    .contract_id
+                    .as_ref()
+                    .map(|ContractId(Hash(id))| encode_hex(id));
+                let ContractEventBody::V0(body) = &record.event.body;
+                let topics = body
+                    .topics
+                    .iter()
+                    .cloned()
+                    .map(typed_value)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let data = typed_value(body.data.clone())?;
+                events.push(json!({
+                    "type": kind,
+                    "contract_id": contract_id,
+                    "topics": topics,
+                    "data": data,
+                }));
+            }
+        }
+        first_event = recorded.len();
+        results.push(json!({ "result": result, "events": events }));
+    }
+    println!("{}", JsonValue::Array(results));
+    Ok(())
+}
+
 fn run_ledger(
     host: &Host,
     mut args: impl ExactSizeIterator<Item = OsString>,
@@ -785,6 +851,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if first == "--ledger" {
         return run_ledger(&host, args);
+    }
+    if first == "--events" {
+        return run_events(&host, args);
     }
     if first == "--sequence" {
         let wasm_path = args.next().ok_or(USAGE)?;
