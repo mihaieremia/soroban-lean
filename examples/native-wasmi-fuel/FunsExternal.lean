@@ -18,3 +18,20 @@ def core.option.Option.unwrap_or_else
 def alloc.sync.Arc.Insts.CoreOpsDerefDeref.deref
     {T : Type _} (_ : Type _) (value : alloc.sync.Arc T) : Result T :=
   .ok value
+
+@[rust_fun "core::result::{core::result::Result<@T, @E>}::ok"]
+def core.result.Result.ok {T E : Type _} : core.result.Result T E → Result (Option T)
+  | .Ok value => .ok (some value)
+  | .Err _ => .ok none
+
+@[rust_fun "core::option::{core::ops::try_trait::Try<core::option::Option<@T>>}::branch"]
+def core.option.Option.Insts.CoreOpsTry_traitTry.branch {T : Type _} :
+    Option T → Result (core.ops.control_flow.ControlFlow (Option Never) T)
+  | some value => .ok (.Continue value)
+  | none => .ok (.Break none)
+
+@[rust_fun "core::option::{core::ops::try_trait::FromResidual<core::option::Option<@T>, core::option::Option<!>>}::from_residual"]
+def core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
+    (T : Type _) : Option Never → Result (Option T)
+  | some impossible => impossible.casesOn
+  | none => .ok none

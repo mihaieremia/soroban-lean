@@ -116,4 +116,14 @@ theorem store_add_fuel_matches {T : Type} (state : Store T) (delta : U64) :
       core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
 
+/-- Wasmi exposes the consumed counter only with fuel metering enabled. -/
+theorem store_fuel_consumed_matches {T : Type} (state : Store T) :
+    Store.fuel_consumed state =
+      .ok (if meteringEnabled state then some (fromWord (budgetCounters state.inner.fuel).consumed)
+        else none) := by
+  by_cases enabled : meteringEnabled state <;>
+    simp [Store.fuel_consumed, check_metering, enabled, bind_ok, fuel_consumed_matches,
+      core.result.Result.ok, core.option.Option.Insts.CoreOpsTry_traitTry.branch,
+      core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
+
 end NativeWasmiFuel.Bridge

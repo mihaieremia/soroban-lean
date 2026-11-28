@@ -25,6 +25,9 @@ SOURCE_HASHES = {
     "src/engine/config.rs": "eb16cecefa228044764d5c7a2506194d5ee9db02f3a1688aa1ea282f9ed6e9fd",
 }
 EXTERNAL_FUNCTIONS = {
+    "core::result::{core::result::Result<T, E>}::ok",
+    "core::option::{impl core::ops::try_trait::Try for core::option::Option<T>}::branch",
+    "core::option::{impl core::ops::try_trait::FromResidual<core::option::Option<!>> for core::option::Option<T>}::from_residual",
     "core::option::{core::option::Option<T>}::unwrap_or_else",
     "alloc::sync::{impl core::ops::deref::Deref<T> for alloc::sync::Arc<T>}::deref",
 }
@@ -55,7 +58,7 @@ METHODS = {
     },
     **{
         f"NativeWasmiFuel.Code.store.Store.{name}": f"NativeWasmiFuel.Bridge.store_{name}_matches"
-        for name in ("add_fuel", "reset_fuel")
+        for name in ("add_fuel", "reset_fuel", "fuel_consumed")
     },
 }
 THEOREMS = [*METHODS.values(), "NativeWasmiFuel.Bridge.refill_clean_counter"]
@@ -70,6 +73,7 @@ pub mod native_fuel_proof {
     pub fn reset_counter(counter: &mut Fuel) { counter.reset_fuel(); }
     pub fn consumed_counter(counter: &Fuel) -> u64 { counter.fuel_consumed() }
     pub fn add_counter(counter: &mut Fuel, delta: u64) { counter.add_fuel(delta); }
+    pub fn consumed_store(state: &Store<()>) -> Option<u64> { state.fuel_consumed() }
     pub fn reset_store(state: &mut Store<()>) -> Result<(), FuelError> { state.reset_fuel() }
     pub fn add_store(state: &mut Store<()>, delta: u64) -> Result<(), FuelError> {
         state.add_fuel(delta)
@@ -131,7 +135,7 @@ def check(args):
         "--external-models", str(EXAMPLE), "--cargo-arg=--lib", "--check",
         *tools,
     ]
-    for root in ("reset_counter", "consumed_counter", "add_counter", "reset_store", "add_store"):
+    for root in ("reset_counter", "consumed_counter", "add_counter", "reset_store", "add_store", "consumed_store"):
         command.extend(("--root", f"crate::native_fuel_proof::{root}"))
     for boundary in OPAQUE_TYPES:
         command.extend(("--opaque", boundary))
