@@ -63,4 +63,22 @@ theorem loadRegistry_hashes {bytes : List ByteArray} {protocol : UInt32}
   rw [← loadRegistry_bytes loaded, List.map_map]
   exact List.map_congr_left fun artifact _ => artifact.hash_matches
 
+theorem loadRegistry_exact (registry : LinkedLedger.Registry protocol) :
+    loadRegistry (registry.map LinkedLedger.Artifact.bytes) protocol = .ok registry := by
+  induction registry with
+  | nil => rfl
+  | cons first rest loadedRest =>
+    rcases first with ⟨bytes, loaded, hash, hashMatches⟩
+    subst hash
+    simp only [List.map_cons, loadRegistry, Contract.load_eq loaded, loadedRest,
+      Bind.bind, Except.bind, Pure.pure, Except.pure, LinkedLedger.Artifact.ofLoaded]
+
+/-- Use independently checked decoding, validation and hash witnesses for a linked proof. -/
+theorem satisfies_of_registry {bytes : List ByteArray} {protocol : UInt32}
+    {property : LinkedLedger.Registry protocol → Prop} (registry : LinkedLedger.Registry protocol)
+    (exactBytes : registry.map LinkedLedger.Artifact.bytes = bytes) (holds : property registry) :
+    Satisfies bytes protocol property := by
+  rw [← exactBytes]
+  exact ⟨registry, loadRegistry_exact registry, holds⟩
+
 end SorobanLean.Host.LinkedArtifact

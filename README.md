@@ -410,6 +410,31 @@ The command embeds the exact Wasm bytes in the Lean package and builds the reque
 
 The report records the Wasm and proof hashes and lists theorems after Lean has checked them. For a combined source and Wasm build, pass `--wasm-proof` and `--wasm-theorem` to `scripts/extract.py` with `--wasm` and `--check`. The artifact theorem describes execution in the Lean VM model. Production correspondence to Stellar Core remains a separate proof obligation.
 
+### Check a linked vault and token
+
+```sh
+wat2wasm --enable-annotations examples/wasm-token-vault/vault.wat -o vault.wasm
+wat2wasm --enable-annotations examples/wasm-token-vault/token.wat -o token.wasm
+python3 scripts/prove_wasm.py \
+  --wasm vault.wasm --linked-wasm Token=token.wasm \
+  --output .soroban-lean/token-vault --name TokenVault \
+  --proof examples/wasm-token-vault/WasmProof.lean \
+  --theorem TokenVault.deposit_and_withdraw
+```
+
+The proof runs a concrete sequence from an initialized ledger. It checks the owner's balance, the vault's balance, and the owner's shares after an authorized deposit, a deposit missing its child authorization, an abort after a successful transfer, and a withdrawal authorized by the vault as the token's direct invoker. The fixture accepts an explicit token address and has a setup-only balance setter. The checked example fixes the token address, starting balances, and amounts.
+
+The proof package contains both Wasm binaries and their Lean byte definitions. The audit requires the theorem to name both definitions in CLI order, and the report records each SHA-256 hash and the checked theorem. The example pins the exact bytes produced with WABT 1.0.41. It has Lean model scope.
+
+```sh
+lake build soroban-vm
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+python3 scripts/test_token_vault.py --vault vault.wasm --token token.wasm \
+  --oracle tools/host-oracle/target/debug/soroban-host-oracle --lean .lake/build/bin/soroban-vm
+```
+
+The 75-step differential fixture replays the theorem's transactions against the pinned Protocol 30 host. It also checks unrelated balances, insufficient funds, mismatched grant arguments, and overflow rejection.
+
 ### Check a stateful source proof
 
 ```sh

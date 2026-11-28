@@ -10,7 +10,7 @@ from test_linked_contracts import check_sequence, failure, success, val
 from test_vm import ROOT, run_json
 
 
-def cases():
+def cases(replay_proof=False):
     source = "address:source"
     other = "address:other"
     vault = "self"
@@ -47,6 +47,21 @@ def cases():
             ("shares", [other], 0),
         ):
             yield step(name, args, success(val("u32", str(expected))))
+
+    if replay_proof:
+        # Reach the theorem's initialized state through the fixture's public calls.
+        yield step("seed", [token, source, u32(110)], void)
+        yield authorized_step("deposit", u32(10), void, child_amount=u32(10))
+        yield from balances(100, 10, 10, other_balance=0)
+        yield authorized_step("deposit", u32(25), void, child_amount=u32(25))
+        yield from balances(75, 35, 35, other_balance=0)
+        yield authorized_step("deposit", u32(5), unauthorized)
+        yield from balances(75, 35, 35, other_balance=0)
+        yield authorized_step("abort", u32(5), failure("Contract", 43), child_amount=u32(5))
+        yield from balances(75, 35, 35, other_balance=0)
+        yield authorized_step("withdraw", u32(7), void)
+        yield from balances(82, 28, 28, other_balance=0)
+        return
 
     yield from balances(0, 0, 0, other_balance=0)
     yield step("seed", [token, source, u32(100)], void)
@@ -86,20 +101,22 @@ def main():
 
     inventory = json.loads((ROOT / "coverage" / "protocol-30.json").read_text())
     pinned = {key: inventory[key] for key in ("protocol", "host_revision")}
-    vectors = list(cases())
+    sequences = [list(cases()), list(cases(replay_proof=True))]
     try:
         version = run_json(args.oracle, "--version")
         if version != pinned:
             raise ValueError(f"oracle provenance differs from the pinned host: {version!r}")
-        for runner in (args.oracle, args.lean):
-            check_sequence(runner, args.vault, args.token, vectors)
+        for vectors in sequences:
+            for runner in (args.oracle, args.lean):
+                check_sequence(runner, args.vault, args.token, vectors)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         if isinstance(error, subprocess.CalledProcessError):
             detail = error.stderr or error.stdout
         else:
             detail = str(error)
         parser.exit(1, f"{detail or type(error).__name__}\n")
-    print(f"Lean and the pinned host matched {len(vectors)} linked token-vault invocation results")
+    count = sum(map(len, sequences))
+    print(f"Lean and the pinned host matched {count} linked token-vault invocation results")
 
 
 if __name__ == "__main__":

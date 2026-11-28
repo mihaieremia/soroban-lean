@@ -30,6 +30,30 @@ def load (bytes : ByteArray) (ledgerProtocol : UInt32 := SorobanMeta.supportedLe
       | .error error => .error (.metadata error)
       | .ok interfaceVersion => .ok { core, interfaceVersion, decoded, validated, compatible }
 
+theorem load_eq {bytes : ByteArray} {protocol : UInt32} (loaded : Loaded bytes protocol) :
+    load bytes protocol = .ok loaded := by
+  rcases loaded with ⟨core, version, decoded, validated, compatible⟩
+  unfold load
+  split
+  · rename_i error actual
+    rw [decoded] at actual
+    cases actual
+  · rename_i parsed actual
+    have equal := Except.ok.inj (actual.symm.trans decoded)
+    subst parsed
+    split
+    · rename_i error actual
+      rw [validated] at actual
+      cases actual
+    · split
+      · rename_i error actual
+        rw [compatible] at actual
+        cases actual
+      · rename_i found actual
+        have equal := Except.ok.inj (actual.symm.trans compatible)
+        subst found
+        rfl
+
 theorem Loaded.protocol_compatible {bytes : ByteArray} {ledgerProtocol : UInt32}
     (loaded : Loaded bytes ledgerProtocol) :
     ledgerProtocol ≤ SorobanMeta.supportedLedgerProtocol ∧
