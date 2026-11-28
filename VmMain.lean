@@ -33,6 +33,11 @@ private def resultJson : Except Trap (BitVec 64) → Json
   | .error (.hostError kind code) => hostErrorJson kind code
   | .error error => errorJson "execution" (reprStr error)
 
+private def parseU32 (arg : String) : Except String (BitVec 32) := do
+  let some value := arg.toNat? | throw arg
+  if value ≥ 2^32 then throw arg
+  return BitVec.ofNat 32 value
+
 private def parseU64 (arg : String) : Except String (BitVec 64) := do
   let some value := arg.toNat? | throw arg
   if value ≥ 2^64 then throw arg
@@ -58,21 +63,23 @@ private def hexBytes (bytes : ByteArray) : String :=
   let digit := fun n : Nat => Char.ofNat (if n < 10 then 48 + n else 87 + n)
   String.ofList (bytes.data.toList.flatMap fun byte => [digit (byte.toNat / 16), digit (byte.toNat % 16)])
 
+private def parseHash (arg : String) : Except String (BitVec 256) := do
+  let bytes ← parseHex arg
+  let .ok bits := Int256Codec.u256_val_from_be_bytes bytes | throw arg
+  return bits
+
 private def parseTypedArg (arg : String) : Except String RuntimeVal := do
   let [kind, input] := arg.splitOn ":" | throw arg
   match kind with
   | "u32" =>
-    let some value := input.toNat? | throw arg
-    if value ≥ 2^32 then throw arg
-    return .u32 (BitVec.ofNat 32 value)
+    return .u32 (← (parseU32 input).mapError fun _ => arg)
   | "u64" => return .u64 (← parseU64 input)
   | "i64" =>
     let some value := input.toInt? | throw arg
     if value < -(2^63 : Int) || value ≥ 2^63 then throw arg
     return .i64 (BitVec.ofInt 64 value)
   | "u256" | "i256" =>
-    let bytes ← parseHex input
-    let .ok bits := Int256Codec.u256_val_from_be_bytes bytes | throw arg
+    let bits ← (parseHash input).mapError fun _ => arg
     return .int256 (if kind = "u256" then .unsigned else .signed) bits
   | "bytes" => return .bytes (← parseHex input)
   | "string" => return .string (← parseHex input)
@@ -92,6 +99,7 @@ private def typedResultJson : Except Trap RuntimeVal → Json
       | .bytes bytes => ("bytes", hexBytes bytes)
       | .string bytes => ("string", hexBytes bytes)
       | .address account => ("address", hexBytes (Int256Codec.u256_val_to_be_bytes account))
+      | .contractAddress id => ("contract-address", hexBytes (Int256Codec.u256_val_to_be_bytes id))
     Json.mkObj [("status", toJson "ok"), ("type", toJson kind), ("value", toJson text)]
 
 private def sourceAccount : SourceAccountAuth.Account :=
@@ -156,6 +164,50 @@ private def storageContext : GuestStorage.Ctx :=
   { currentContract := (), footprint := fun _ => some .readWrite,
     temporaryMinLiveUntil := 15, persistentMinLiveUntil := 4095 }
 
+private def ledgerContextUsage :=
+  "usage: soroban-vm --ledger-context <sequence> <timestamp> <max-entry-ttl> " ++
+    "<network-id-hex> <contract-id-hex> <wasm> <export>..."
+
+private def parseContext (sequence timestamp maxTtl network contract : String) :
+    Except String (LedgerContext.Info × Auth.ContractId) := do
+  let sequence ← parseU32 sequence
+  let timestamp ← parseU64 timestamp
+  let maxEntryTtl ← parseU32 maxTtl
+  let bytes ← parseHex network
+  if length : bytes.data.size = 32 then
+    let info : LedgerContext.Info := {
+      protocolVersion := BitVec.ofNat 32 SorobanMeta.supportedLedgerProtocol.toNat
+      sequence := sequence
+      timestamp := timestamp
+      networkId := ⟨bytes.data, length⟩
+      maxEntryTtl := maxEntryTtl
+    }
+    return (info, ← parseHash contract)
+  else throw network
+
+private def runLedgerContext (core : SorobanLean.Wasm.Module) (info : LedgerContext.Info)
+    (contractId : Auth.ContractId) (exports : List String) : Except String Json := do
+  let deadline := LedgerContext.checkedLiveUntilLedger info.sequence info.maxEntryTtl
+  if deadline.isNone && core.imports.any (fun imported =>
+      GuestLedger.route imported == some .storage) then
+    throw "storage imports need a representable maximum live-until ledger"
+  let sequence := UInt32.ofNat info.sequence.toNat
+  let maxLiveUntil := UInt32.ofNat (deadline.getD info.sequence).toNat
+  let storage := { storageContext with
+    temporaryMinLiveUntil := sequence
+    persistentMinLiveUntil := sequence
+  }
+  let ctx : GuestLedger.Context := {
+    storage := storage
+    time := ⟨sequence, maxLiveUntil⟩
+    source := sourceAccount
+    contractId := contractId
+    ledgerInfo := some info
+  }
+  let requests := exports.map fun name => (⟨name, [], []⟩ : GuestLedger.Request)
+  let (results, _) := GuestLedger.run core ctx (fun _ => none) requests
+  return .arr (results.map typedResultJson).toArray
+
 private def execute (core : SorobanLean.Wasm.Module) (store : GuestStorage.Store) :
     Request → Except Trap (BitVec 64 × GuestStorage.Store)
   | .invoke name args => GuestStorage.runExport core storageContext store name args
@@ -183,6 +235,20 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded => printJson (inspect loaded); return 0
+  | "--ledger-context" :: sequence :: timestamp :: maxTtl :: network :: contract :: path :: first :: rest => do
+    let (info, contractId) ← match parseContext sequence timestamp maxTtl network contract with
+      | .ok context => pure context
+      | .error input => printJson (errorJson "invalidLedgerContext" input); return 2
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded =>
+      match runLedgerContext loaded.core info contractId (first :: rest) with
+      | .error input => printJson (errorJson "invalidLedgerContext" input); return 2
+      | .ok output => printJson output; return 0
+  | "--ledger-context" :: _ => do
+    IO.eprintln ledgerContextUsage
+    return 2
   | "--ledger" :: path :: first :: rest => do
     let ctx : GuestLedger.Context :=
       { storage := storageContext, source := sourceAccount, contractId := 0 }
@@ -259,4 +325,5 @@ def main : List String → IO UInt32
     IO.eprintln "       soroban-vm --auth <wasm> <export> <source|other> <grant-or-> [<u64>...]"
     IO.eprintln "       soroban-vm --int256 <wasm> <export> [<type>:<value>...]"
     IO.eprintln "       soroban-vm --ledger <wasm> <export>@<grants>@<args> ..."
+    IO.eprintln ledgerContextUsage
     return 2

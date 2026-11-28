@@ -1,0 +1,82 @@
+import SorobanLean.Host.GuestInt256
+import SorobanLean.Host.LedgerContext
+
+namespace SorobanLean.Host.GuestContext
+
+open SorobanLean.Wasm
+
+inductive Operation where
+  | ledgerVersion | ledgerSequence | ledgerTimestamp | ledgerNetworkId
+  | currentContractAddress | maxLiveUntilLedger
+  deriving DecidableEq
+
+def operation (imported : Import) : Option Operation :=
+  match imported.moduleName, imported.fieldName with
+  | "x", "2" => some .ledgerVersion
+  | "x", "3" => some .ledgerSequence
+  | "x", "4" => some .ledgerTimestamp
+  | "x", "6" => some .ledgerNetworkId
+  | "x", "7" => some .currentContractAddress
+  | "x", "8" => some .maxLiveUntilLedger
+  | _, _ => none
+
+def supports (imported : Import) : Bool := (operation imported).isSome
+
+def linkImport (wasm : Module) (imported : Import) : Except Trap Unit := do
+  unless supports imported do throw .unsupportedImport
+  let some signature := wasm.types[imported.typeIndex]? | throw .badIndex
+  unless signature.params.isEmpty && signature.result == some .i64 do throw .typeMismatch
+
+def read (info : Option LedgerContext.Info) (contractId : Option (BitVec 256)) :
+    Operation → Except LedgerContext.Error RuntimeVal
+  | .ledgerVersion => (LedgerContext.getLedgerVersion info).map .u32
+  | .ledgerSequence => (LedgerContext.getLedgerSequence info).map .u32
+  | .ledgerTimestamp => (LedgerContext.getLedgerTimestamp info).map .u64
+  | .ledgerNetworkId => (LedgerContext.getLedgerNetworkId info).map .bytes
+  | .currentContractAddress =>
+    (LedgerContext.getCurrentContractAddress contractId).map fun addr =>
+      .contractAddress addr.contractId
+  | .maxLiveUntilLedger => (LedgerContext.getMaxLiveUntilLedger info).map .u32
+
+def errorTrap : LedgerContext.Error → Trap
+  | .internalError => .hostError 2 7
+
+private def execute (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
+    (imported : Import) (args : Array Wasm.Value) (table : GuestObjects.Table) :
+    Except Trap (GuestObjects.Word × GuestObjects.Table) := do
+  let some op := operation imported | throw .unsupportedImport
+  unless args.isEmpty do throw .typeMismatch
+  let value ← (read info contractId op).mapError errorTrap
+  GuestInt256.encode table value
+
+def invoke (info : Option LedgerContext.Info) (contractId : Option (BitVec 256)) :
+    VM.Host GuestObjects.Table := fun imported args memory table =>
+  match execute info contractId imported args table with
+  | .ok (wire, next) => { result := .ok (some (.i64 wire)), memory, state := next }
+  | .error trap => { result := .error trap, memory, state := table }
+
+theorem invoke_success (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
+    (imported : Import) (op : Operation) (memory : Option MemoryState)
+    (table next : GuestObjects.Table) (value : RuntimeVal) (wire : GuestObjects.Word)
+    (selected : operation imported = some op) (resolved : read info contractId op = .ok value)
+    (encoded : GuestInt256.encode table value = .ok (wire, next)) :
+    invoke info contractId imported #[] memory table =
+      { result := .ok (some (.i64 wire)), memory, state := next } := by
+  simp [invoke, execute, selected, resolved, encoded, Bind.bind, Except.bind, Except.mapError]
+
+theorem invoke_read_error (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
+    (imported : Import) (op : Operation) (memory : Option MemoryState)
+    (table : GuestObjects.Table) (error : LedgerContext.Error)
+    (selected : operation imported = some op) (failed : read info contractId op = .error error) :
+    invoke info contractId imported #[] memory table =
+      { result := .error (errorTrap error), memory, state := table } := by
+  simp [invoke, execute, selected, failed, Bind.bind, Except.bind, Except.mapError]
+
+theorem invoke_preserves_memory (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
+    (imported : Import) (args : Array Wasm.Value) (memory : Option MemoryState)
+    (table : GuestObjects.Table) :
+    (invoke info contractId imported args memory table).memory = memory := by
+  unfold invoke
+  split <;> rfl
+
+end SorobanLean.Host.GuestContext

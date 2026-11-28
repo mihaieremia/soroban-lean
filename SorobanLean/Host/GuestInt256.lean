@@ -67,6 +67,7 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
   | .bytes bytes => GuestObjects.alloc table (.bytes bytes)
   | .string bytes => GuestObjects.alloc table (.string bytes)
   | .address account => GuestObjects.encode table (.address account)
+  | .contractAddress contractId => GuestObjects.alloc table (.contractAddress contractId)
 
 def readStorageKey (table : Table) (wire : Word) : Except Trap Word := do
   let .u64 key ← GuestObjects.decode table wire | throw unexpectedType
@@ -88,7 +89,7 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 65 => (readI64Object table wire).map .i64
   | 72 => (readBytes table wire).map .bytes
   | 73 => (GuestObjects.readString table wire).map .string
-  | 77 => (GuestObjects.readAccount table wire).map .address
+  | 77 => GuestObjects.readAddress table wire
   | _ => .error unexpectedType
 
 theorem read_uint_small (body : Value.Body) (width : Nat) (fits : 56 ≤ width) :

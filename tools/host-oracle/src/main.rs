@@ -1,8 +1,8 @@
 use soroban_env_host::xdr::{
-    AccountId, ContractDataDurability, HostFunction, Int256Parts, InvokeContractArgs, PublicKey,
-    ScAddress, ScError, ScString, ScSymbol, ScVal, SorobanAuthorizationEntry,
-    SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, UInt256Parts,
-    Uint256, VecM,
+    AccountId, ContractDataDurability, ContractId, Hash, HostFunction, Int256Parts,
+    InvokeContractArgs, PublicKey, ScAddress, ScError, ScString, ScSymbol, ScVal,
+    SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+    SorobanCredentials, UInt256Parts, Uint256, VecM,
 };
 use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
 use std::{
@@ -19,6 +19,7 @@ const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
                     or: soroban-host-oracle --ledger <wasm> <export>@<grants>@<args> ...\n\
+                    or: soroban-host-oracle --ledger-context <sequence> <timestamp> <max-entry-ttl> <network-id-hex> <contract-id-hex> <wasm> <export>...\n\
                     or: soroban-host-oracle --storage-context\n\
                     or: soroban-host-oracle --version";
 
@@ -164,6 +165,9 @@ fn report_typed_result(value: ScVal) -> Result<String, Box<dyn Error>> {
             "i256",
             format_args!("{hi_hi:016x}{hi_lo:016x}{lo_hi:016x}{lo_lo:016x}"),
         ),
+        ScVal::Address(ScAddress::Contract(ContractId(Hash(id)))) => {
+            report_typed_ok("contract-address", encode_hex(&id))
+        }
         ScVal::Bytes(bytes) => report_typed_ok("bytes", encode_hex(bytes.as_ref())),
         ScVal::String(string) => report_typed_ok("string", encode_hex(string.as_slice())),
         _ => return Err(format!("unsupported typed result {value:?}").into()),
@@ -489,6 +493,64 @@ fn run_ledger(
     Ok(())
 }
 
+fn parse_hash(value: &str) -> Result<[u8; 32], Box<dyn Error>> {
+    decode_hex(value)?
+        .try_into()
+        .map_err(|_| "expected exactly 32 hex-encoded bytes".into())
+}
+
+fn run_ledger_context(
+    host: &Host,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    let mut next = || {
+        args.next()
+            .and_then(|arg| arg.into_string().ok())
+            .ok_or(USAGE)
+    };
+    let sequence_number = next()?.parse()?;
+    let timestamp = next()?.parse()?;
+    let max_entry_ttl = next()?.parse()?;
+    let network_id = parse_hash(&next()?)?;
+    let expected_contract_id = parse_hash(&next()?)?;
+    let wasm_path = args.next().ok_or(USAGE)?;
+    if args.len() == 0 {
+        return Err(USAGE.into());
+    }
+
+    let mut ledger = host.with_ledger_info(|info| Ok(info.clone()))?;
+    ledger.sequence_number = sequence_number;
+    ledger.timestamp = timestamp;
+    ledger.network_id = network_id;
+
+    // Make the fixture live at the test sequence even at u32::MAX. Install the
+    // requested TTL after registration so its overflow can be tested in Wasm.
+    ledger.min_temp_entry_ttl = 1;
+    ledger.min_persistent_entry_ttl = 1;
+    ledger.max_entry_ttl = 1;
+    host.set_ledger_info(ledger.clone())?;
+    let contract_address = register(host, &wasm_path)?;
+    if contract_address != ScAddress::Contract(ContractId(Hash(expected_contract_id))) {
+        return Err("registered contract ID differs from the supplied contract ID".into());
+    }
+
+    ledger.max_entry_ttl = max_entry_ttl;
+    host.set_ledger_info(ledger)?;
+    let mut results = Vec::with_capacity(args.len());
+    for export in args {
+        results.push(invoke_typed(
+            host,
+            InvokeContractArgs {
+                contract_address: contract_address.clone(),
+                function_name: function_name(export.to_str().ok_or("export name must be UTF-8")?)?,
+                args: VecM::default(),
+            },
+        )?);
+    }
+    println!("[{}]", results.join(","));
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let first = args.next().ok_or(USAGE)?;
@@ -508,6 +570,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if first == "--int256" {
         return run_int256(&host, args);
+    }
+    if first == "--ledger-context" {
+        return run_ledger_context(&host, args);
     }
     if first == "--ledger" {
         return run_ledger(&host, args);

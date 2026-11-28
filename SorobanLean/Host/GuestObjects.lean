@@ -25,6 +25,7 @@ inductive Object where
   | int256 (sign : IntSign) (bits : BitVec 256)
   | bytes (value : ByteArray)
   | string (value : ByteArray)
+  | contractAddress (contractId : Account)
   deriving DecidableEq, Repr
 
 abbrev Table := Array Object
@@ -38,6 +39,7 @@ def Object.tag : Object → Value.Tag
   | .int256 .signed _ => 71
   | .bytes _ => 72
   | .string _ => 73
+  | .contractAddress _ => 77
 
 def invalidValue : Trap := .hostError 8 2
 
@@ -83,6 +85,12 @@ def readAccount (table : Table) (wire : Word) : Except Trap Account := do
   let .scalar (.address account) ← lookup table wire | throw invalidValue
   return account
 
+def readAddress (table : Table) (wire : Word) : Except Trap RuntimeVal := do
+  match ← lookup table wire with
+  | .scalar (.address account) => return .address account
+  | .contractAddress contractId => return .contractAddress contractId
+  | _ => throw invalidValue
+
 def readVector (table : Table) (wire : Word) : Except Trap (List RuntimeVal) := do
   let .vector values ← lookup table wire | throw invalidValue
   return values
@@ -118,6 +126,22 @@ theorem alloc_lookup (table : Table) (object : Object) (capacity : table.size < 
     lookup (table.push object) (reference table.size object.tag) = .ok object := by
   rw [lookup_reference _ _ _ capacity]
   simp
+
+theorem contract_address_is_not_account (table : Table) (id : Account)
+    (capacity : table.size < 2^31) :
+    readAccount (table.push (.contractAddress id)) (reference table.size 77) =
+      .error invalidValue := by
+  have found := alloc_lookup table (.contractAddress id) capacity
+  simp [readAccount, Object.tag] at found ⊢
+  simp [found, Bind.bind, Except.bind]
+  rfl
+
+theorem read_contract_address (table : Table) (id : Account) (capacity : table.size < 2^31) :
+    readAddress (table.push (.contractAddress id)) (reference table.size 77) =
+      .ok (.contractAddress id) := by
+  have found := alloc_lookup table (.contractAddress id) capacity
+  simp [readAddress, Object.tag] at found ⊢
+  simp [found, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
 theorem wrong_reference_tag (table : Table) (index : Nat) (object : Object) (tag : Value.Tag)
     (capacity : index < 2^31) (found : table[index]? = some object) (mismatch : tag ≠ object.tag) :

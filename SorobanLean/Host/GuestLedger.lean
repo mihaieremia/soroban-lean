@@ -1,4 +1,5 @@
 import SorobanLean.Host.GuestAuth
+import SorobanLean.Host.GuestContext
 import SorobanLean.Host.Transaction
 
 namespace SorobanLean.Host.GuestLedger
@@ -13,6 +14,8 @@ structure Context where
   time : Storage.LedgerTime := GuestStorage.defaultTime
   source : SourceAccountAuth.Account
   contractId : Auth.ContractId
+  /-- Ledger metadata for getters. Supply storage time and TTL bounds from the same ledger. -/
+  ledgerInfo : Option LedgerContext.Info := none
 
 structure State where
   store : Store
@@ -28,12 +31,14 @@ inductive ImportGroup where
   | storage
   | integer
   | authorization
+  | context
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
   if (GuestStorage.arity imported).isSome then some .storage
   else if GuestInt256.supports imported then some .integer
   else if GuestAuth.supports imported then some .authorization
+  else if GuestContext.supports imported then some .context
   else none
 
 def link (wasm : Module) : Except Trap Unit := do
@@ -43,6 +48,7 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .storage => GuestStorage.linkImport wasm imported
     | some .integer => GuestInt256.link single
     | some .authorization => GuestAuth.link single
+    | some .context => GuestContext.linkImport wasm imported
     | none => throw .unsupportedImport
 
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
@@ -59,6 +65,9 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     let reply := GuestAuth.invoke imported args memory ⟨state.auth, state.objects⟩
     { result := reply.result, memory := reply.memory,
       state := { state with auth := reply.state.auth, objects := reply.state.objects } }
+  | some .context =>
+    let reply := GuestContext.invoke ctx.ledgerInfo (some ctx.contractId) imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
 def prepare (ctx : Context) (store : Store) (request : Request) :
@@ -100,6 +109,12 @@ theorem integer_preserves_store_and_auth (ctx : Context) (imported : Import) (ar
 theorem authorization_preserves_store (ctx : Context) (imported : Import) (args : Array Wasm.Value)
     (memory : Option MemoryState) (state : State) (routed : route imported = some .authorization) :
     (invoke ctx imported args memory state).state.store = state.store := by
+  simp [invoke, routed]
+
+theorem context_preserves_store_and_auth (ctx : Context) (imported : Import) (args : Array Wasm.Value)
+    (memory : Option MemoryState) (state : State) (routed : route imported = some .context) :
+    let next := (invoke ctx imported args memory state).state
+    next.store = state.store ∧ next.auth = state.auth := by
   simp [invoke, routed]
 
 theorem runExport_vm_error (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store)

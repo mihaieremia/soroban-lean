@@ -11,7 +11,7 @@ lake build
 python3 scripts/coverage.py --check
 ```
 
-Import `SorobanLean` for the full library or import individual modules. `SorobanLean.SDK.Math`, `SorobanLean.SDK.Int256`, and `SorobanLean.SDK.Storage` reuse the host arithmetic, codec, and storage models. `SorobanLean.Host.Auth` models invocation matching for one selected authorization tracker. `SorobanLean.Wasm.Integer` and `SorobanLean.Wasm.Memory` provide theorems on decoded operands.
+Import `SorobanLean` for the full library or import individual modules. `SorobanLean.SDK` modules reuse the host models for arithmetic, byte buffers, ledger metadata, and storage. `SorobanLean.Host.Auth` models invocation matching for one selected authorization tracker. `SorobanLean.Wasm.Integer` and `SorobanLean.Wasm.Memory` provide theorems on decoded operands.
 
 ## Track coverage
 
@@ -99,6 +99,22 @@ python3 scripts/test_bytes.py \
 ```
 
 The SDK fixture covers 17 host imports for byte-buffer access and updates, memory transfers, and byte/string conversion. The Lean models cover bounds and error precedence, zero-filled growth, and the data copied into or out of linear memory. Both runners use hexadecimal for typed `string` values so the comparison preserves their original bytes.
+
+`SorobanLean.SDK.Bytes` provides proofs for decoded `Bytes` and `BytesN` operations. The checked wrappers distinguish an ordinary `None` return from a failed SDK call. `BytesN` carries its expected length in the type.
+
+## Compare ledger context getters
+
+```sh
+(cd examples/ledger-context && stellar contract build --locked)
+python3 scripts/test_ledger_context.py \
+	--wasm examples/ledger-context/target/wasm32v1-none/release/ledger_context.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The fixture reads the ledger protocol, sequence, timestamp, network ID, current contract address, and maximum live-until ledger. It also checks the SDK's `Storage::max_ttl()` result. The test supplies eight ledger contexts, including timestamps that require object encoding and a live-until calculation that overflows `u32`. The model distinguishes contract and account addresses even though they share a guest ABI tag.
+
+`SorobanLean.SDK.Ledger` models how the SDK reads these values. For `Storage::max_ttl()`, it proves the relationship between the SDK's relative TTL and the host's absolute live-until ledger.
 
 ## Compare authorized ledger transactions
 

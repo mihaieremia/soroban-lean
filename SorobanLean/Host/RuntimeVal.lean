@@ -21,6 +21,7 @@ inductive RuntimeVal where
   | bytes (value : ByteArray)
   | string (value : ByteArray)
   | address (account : BitVec 256)
+  | contractAddress (contractId : BitVec 256)
   deriving DecidableEq, Repr
 
 end SorobanLean.Host

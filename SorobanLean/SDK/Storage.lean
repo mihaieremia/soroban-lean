@@ -1,4 +1,5 @@
 import SorobanLean.Host.Storage
+import SorobanLean.SDK.Ledger
 
 namespace SorobanLean.SDK.Storage
 
