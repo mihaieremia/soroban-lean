@@ -19,13 +19,16 @@ NAME = "NativeStorageHas"
 EXAMPLE = ROOT / "examples/native-storage-has"
 HOST = "soroban-env-host/src/host.rs"
 STORAGE = "soroban-env-host/src/storage.rs"
+CONVERSION = "soroban-env-host/src/host/conversion.rs"
 SOURCES = {
     HOST: "29dab11703256fe8fa58cf1f76556540325a8ca55beec6f75b75539d0d74f44e",
     STORAGE: "03831101eefc0fa9957ec690152f932aec42b3f9b7282e4a60da813dd756e3aa",
     "soroban-env-host/src/e2e_invoke.rs": "3ae8d07e58e898ec8144c5127bc3435427d45591fd72c04ca6fe747f66ea0de4",
     "soroban-env-host/src/host/frame.rs": "55fce1dfc160bdff39bb5ea7d9d57b8a7eb0edcc21d94b253544d7f0645e9221",
     "soroban-env-host/src/host/data_helper.rs": "24f431604013d735654eec72c0fec8e41ff4dd9b3e353dbc0a641450062fa64b",
-    "soroban-env-host/src/host/conversion.rs": "bccb03358f834c0558e7b077de23643c2a5cb2bbf13b427612c63c34a59a93f4",
+    CONVERSION: "bccb03358f834c0558e7b077de23643c2a5cb2bbf13b427612c63c34a59a93f4",
+    "soroban-env-host/src/host/metered_clone.rs": "e987eab2736380414d73d6d353743c42410751fac027630a9172fd6e812c1469",
+    "soroban-env-host/src/budget.rs": "2ce3d7ba5c0c1ad1593a4e76c2ab1b7d88d5aede0501e875dd99902f8346fe80",
     "soroban-env-host/src/host/metered_map.rs": "f81c4b76b8487f4f6d849751cd26353bf8778ecf0916266cf2e5fb09fd2e5b5c",
     "soroban-env-host/src/host/error.rs": "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
     "soroban-env-common/src/storage_type.rs": "056d61661c117c628f61dbc1307aa76a72254c69be680d9508f9e5598a977bc0",
@@ -36,13 +39,16 @@ OPAQUE = (
     "crate::host", "crate::budget", "crate::storage::_::decorate_storage_error",
     "stellar_xdr::generated::sc_val::ScVal",
 )
-METHODS = {
+LOOKUP_METHODS = {
     "storage.Footprint.enforce_access": "Footprint",
     "storage.Storage.check_supported_ledger_key_type": "Storage",
     "storage.Storage.prepare_read_only_access": "Storage",
     "storage.Storage.try_get_host_ledger_entry": "Storage",
     "storage.Storage.has": "Storage",
 }
+KEY_METHODS = (
+    "storage_key_for_address", "storage_key_from_scval", "storage_key_from_val",
+)
 XDR_ENUMS = {
     "sc_error_type": ("ScErrorType", "91693bd388dcb8647f7c15b2005f4b002e918b2401869c44f3ca7dc4a7c03588"),
     "sc_error_code": ("ScErrorCode", "18c4a7e43d080464a9c2f87726af3a466a1e43f92fc3bf9a1a2027bc76ed4e0e"),
@@ -50,6 +56,8 @@ XDR_ENUMS = {
 THEOREMS = tuple(f"{NAME}.Bridge.{theorem}" for theorem in (
     "enforce_access_matches", "supported_key_matches", "prepare_read_matches", "lookup_matches",
     "has_matches", "denied_before_map", "initialized_slot", "missing_slot_is_internal_error",
+    "storage_key_for_address_matches", "storage_key_from_scval_matches",
+    "storage_key_from_val_matches", "durable_key_then_has_matches",
 ))
 
 
@@ -75,11 +83,18 @@ def archive(host, revision, source):
 def verify_translation(translation, pretty_llbc):
     functions = {item["lean_name"]: item for item in translation["functions"]}
     bodies = {}
-    for method, owner in METHODS.items():
+    methods = {
+        method: (STORAGE, f"storage::{{{owner}}}::{method.rsplit('.', 1)[1]}")
+        for method, owner in LOOKUP_METHODS.items()
+    } | {
+        f"host.conversion.Host.{method}": (CONVERSION, f"host::conversion::{{Host}}::{method}")
+        for method in KEY_METHODS
+    }
+    for method, (source, rust_path) in methods.items():
         item = functions.get(f"{NAME}.Code.{method}")
-        if not item or not item["is_local"] or item["is_opaque"] or item["source"]["file"] != STORAGE:
+        if not item or not item["is_local"] or item["is_opaque"] or item["source"]["file"] != source:
             raise ValueError(f"native storage method was not translated: {method}")
-        raw_name = f"soroban_env_host::storage::{{{owner}}}::{method.rsplit('.', 1)[1]}"
+        raw_name = f"soroban_env_host::{rust_path}"
         marker = f"// Full name: {raw_name}\n"
         body, close, _ = pretty_llbc.partition(marker)[2].partition("\n}\n")
         if not close or pretty_llbc.count(marker) != 1:
@@ -147,9 +162,12 @@ def check(args):
 
     llbc = output / "storage.llbc"
     command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--sysroot", "default",
-               "--dest-file", llbc, "--start-from", "crate::storage::_::has"]
+               "--dest-file", llbc, "--start-from", "crate::storage::_::has",
+               "--start-from", "crate::host::Host::storage_key_from_val"]
     for item in OPAQUE:
         command.extend(("--opaque", item))
+    for method in KEY_METHODS:
+        command.extend(("--include", f"crate::host::conversion::_::{method}"))
     command.extend(("--", "-p", "soroban-env-host", "--lib", "--locked"))
     with (output / "charon.log").open("w") as log:
         subprocess.run(command, cwd=source, check=True, env={**os.environ, "GIT_REVISION": revision},
@@ -187,7 +205,7 @@ def check(args):
     subprocess.run(["lake", "build"], cwd=proof, check=True)
 
     report = {
-        "scope": "extracted-enforcing-storage-presence-result-and-storage-writeback",
+        "scope": "extracted-storage-key-construction-enforcing-presence-result-and-storage-writeback",
         "protocol": inventory["protocol"],
         "host_revision": revision,
         "upstream_sources_sha256": SOURCES,
@@ -203,10 +221,12 @@ def check(args):
         "checked_theorems": THEOREMS,
         "assumptions": [
             "metered map results and budget effects are supplied for the selected key",
+            "storage ScVal conversion, current contract ID, and key allocation charge supply their results",
             "live Rc referents, with reference-count effects abstracted",
             "diagnostic callback and non-payload HostError fields are abstracted",
         ],
-        "host_boundary": "Durable l/0 uses the proved shared path after key conversion and storage borrow. "
+        "host_boundary": "Durable l/0 uses the proved key-construction helpers and shared enforcing lookup. "
+        "StorageType dispatch, storage borrow, and final Val packing remain separate. "
         "Instance l/0 uses lazy current-frame storage and is outside this proof.",
         "expiry_boundary": "The enforcing lookup reads prepared slots without decoding or checking TTL. "
         "Backend XDR admission and recording-mode snapshot hydration remain separate.",

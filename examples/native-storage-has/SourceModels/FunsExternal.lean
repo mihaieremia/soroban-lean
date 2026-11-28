@@ -67,7 +67,28 @@ def host.metered_map.MeteredOrdMap.get {K : Type _} {V : Type} {Ctx Q : Type _}
     (result : host.metered_map.MeteredOrdMap K V Ctx) (_ : Q) (_ : Ctx) :
     Result (core.result.Result (Option V) host.error.HostError) := result
 
-def host.Host.budget_ref (_ : host.Host) : Result budget.Budget := .ok ()
+def host.Host.budget_ref (env : host.Host) : Result budget.Budget := .ok env.budget
+
+def Shared0Host.Insts.Soroban_env_hostBudgetAsBudget.as_budget
+    (env : host.Host) : Result budget.Budget := .ok env.budget
+
+def alloc.rc.Rc.Insts.Soroban_env_hostHostMetered_cloneMeteredAlloc.metered_new
+    {T B : Type _} (_ : host.declared_size.DeclaredSizeForMetering T)
+    (meter : budget.AsBudget B) (value : T) (context : B) : HostCall (alloc.rc.Rc T) := do
+  let b ← meter.as_budget context
+  let charged ← b.keyAllocation
+  match charged with
+  | .Ok () => .ok (.Ok value)
+  | .Err error => .ok (.Err error)
+
+def stellar_xdr.generated.ledger_key.LedgerKey.Insts.Soroban_env_hostHostDeclared_sizeDeclaredSizeForMetering.DECLARED_SIZE :
+    Result U64 := .fail .undef
+
+def host.frame.Host.get_current_contract_id_internal (env : host.Host) :
+    HostCall stellar_xdr.generated.contract_id.ContractId := env.currentContractId
+
+def host.conversion.Host.from_host_val_for_storage (env : host.Host) (value : U64) :
+    HostCall stellar_xdr.generated.sc_val.ScVal := env.toStorageScVal value
 
 def storage.Host.decorate_storage_error (env : host.Host) (error : host.error.HostError)
     (_ : stellar_xdr.generated.ledger_key.LedgerKey) (key : Option U64) :

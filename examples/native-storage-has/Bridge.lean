@@ -62,8 +62,9 @@ private theorem storageErrorEncoding (code : Code.stellar_xdr.generated.sc_error
     soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode.from]
   rfl
 
-theorem enforce_access_matches (footprint : Footprint) (key : LedgerKey) (requested : AccessType) :
-    Code.storage.Footprint.enforce_access footprint key requested () =
+theorem enforce_access_matches (footprint : Footprint) (key : LedgerKey) (requested : AccessType)
+    (meter : Code.budget.Budget) :
+    Code.storage.Footprint.enforce_access footprint key requested meter =
       Aeneas.Std.bind footprint (fun declared => .ok (permit declared requested, footprint)) := by
   unfold Code.storage.Footprint.enforce_access
   change Aeneas.Std.bind footprint _ = _
@@ -189,5 +190,83 @@ theorem missing_slot_is_internal_error (storage : Storage) (key : LedgerKey) (ho
   cases permission <;>
     simp [has_matches, has, lookup, valid, declared, missing, permit, access, checkSlot,
       SorobanLean.Host.Storage.Access.permits, bind_ok, Aeneas.Std.bind_assoc]
+
+open Code.stellar_xdr.generated.contract_data_durability (ContractDataDurability)
+open Code.stellar_xdr.generated.sc_address (ScAddress)
+
+def bindHost {A B : Type} (operation : HostCall A) (next : A → HostCall B) : HostCall B := do
+  let result ← operation
+  match result with
+  | .Ok value => next value
+  | .Err error => .ok (.Err error)
+
+def contractDataKey (contract : ScAddress) (key : ByteArray) (durability : ContractDataDurability) :
+    LedgerKey := .ContractData ⟨contract, key, durability⟩
+
+def allocateKey (env : Host) (key : LedgerKey) : HostCall LedgerKey :=
+  bindHost env.budget.keyAllocation fun _ => .ok (.Ok key)
+
+def storageKey (env : Host) (value : U64) (durability : ContractDataDurability) : HostCall LedgerKey :=
+  bindHost (env.toStorageScVal value) fun key =>
+    bindHost env.currentContractId fun contract =>
+      allocateKey env (contractDataKey (.Contract contract) key durability)
+
+theorem storage_key_for_address_matches (env : Host) (contract : ScAddress) (key : ByteArray)
+    (durability : ContractDataDurability) :
+    Code.host.conversion.Host.storage_key_for_address env contract key durability =
+      allocateKey env (contractDataKey contract key durability) := by
+  simp [Code.host.conversion.Host.storage_key_for_address, allocateKey, contractDataKey, bindHost,
+    Code.alloc.rc.Rc.Insts.Soroban_env_hostHostMetered_cloneMeteredAlloc.metered_new,
+    Code.Shared0Host.Insts.Soroban_env_hostBudgetAsBudget.as_budget, bind_ok]
+  apply congrArg (Aeneas.Std.bind env.budget.keyAllocation)
+  funext result
+  cases result with
+  | Ok success => cases success; rfl
+  | Err _ => rfl
+
+theorem storage_key_from_scval_matches (env : Host) (key : ByteArray)
+    (durability : ContractDataDurability) :
+    Code.host.conversion.Host.storage_key_from_scval env key durability =
+      bindHost env.currentContractId (fun contract =>
+        allocateKey env (contractDataKey (.Contract contract) key durability)) := by
+  simp only [Code.host.conversion.Host.storage_key_from_scval, bindHost,
+    Code.host.frame.Host.get_current_contract_id_internal]
+  apply congrArg (Aeneas.Std.bind env.currentContractId)
+  funext result
+  cases result <;>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      storage_key_for_address_matches, bind_ok]
+
+theorem storage_key_from_val_matches (env : Host) (value : U64)
+    (durability : ContractDataDurability) :
+    Code.host.conversion.Host.storage_key_from_val env value durability =
+      storageKey env value durability := by
+  simp only [Code.host.conversion.Host.storage_key_from_val, storageKey, bindHost,
+    Code.host.conversion.Host.from_host_val_for_storage]
+  apply congrArg (Aeneas.Std.bind (env.toStorageScVal value))
+  funext result
+  cases result <;>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      storage_key_from_scval_matches, bind_ok, bindHost]
+
+theorem durable_key_then_has_matches (env : Host) (storage : Storage) (value : U64)
+    (durability : ContractDataDurability) :
+    bindHost (Code.host.conversion.Host.storage_key_from_val env value durability) (fun key =>
+      Aeneas.Std.bind (Code.storage.Storage.has storage key env (some value))
+        (fun result => .ok result.1)) =
+    bindHost (storageKey env value durability) (fun key => has storage key env (some value)) := by
+  rw [storage_key_from_val_matches]
+  unfold bindHost
+  apply congrArg (Aeneas.Std.bind (storageKey env value durability))
+  funext result
+  cases result with
+  | Err _ => rfl
+  | Ok key =>
+    change Aeneas.Std.bind (Code.storage.Storage.has storage key env (some value))
+      (fun result => .ok result.1) = has storage key env (some value)
+    rw [has_matches, Aeneas.Std.bind_assoc]
+    simp [bind_ok, Aeneas.Std.bind_pure]
 
 end NativeStorageHas.Bridge
