@@ -456,6 +456,43 @@ private def runLinked (caller : LinkedLedger.Artifact SorobanMeta.supportedLedge
     addFixtureContract ctx state id hash) ledger.contractTtl
   runLinkedRequests (caller :: dependencies) ctx { ledger with contractTtl := state } lookup specs
 
+private def parseLifecycleStep (ctx : GuestLedger.Context) (spec : String) :
+    Except String LinkedLedger.HostFunction := do
+  let [operation, raw] := spec.splitOn "@" | throw spec
+  let parseArg := fun arg =>
+    if arg == "self" then .ok (.contractAddress ctx.contractId) else parseLedgerValue arg
+  match operation with
+  | "upload" => return .uploadContractWasm (← parseHex raw)
+  | "create" | "create-v2" =>
+    let salt :: hash :: auth :: inputs := raw.splitOn "," | throw spec
+    if operation == "create" && !inputs.isEmpty then
+      throw "create has no constructor argument field"
+    let preimage := ContractId.Preimage.fromAddress (.account ctx.source) (← parseHash salt)
+    let executable := ContractTtl.Executable.wasm (← parseHash hash)
+    let request : ContractCreation.Request := ⟨preimage, executable, ← inputs.mapM parseArg⟩
+    let grants ← match auth with
+      | "auth" => pure [.node (CreationAuth.frame request (.account ctx.source)) []]
+      | "noauth" => pure []
+      | _ => throw "expected auth or noauth for create"
+    if operation == "create" then return .createContract preimage executable grants
+    return .createContractV2 request grants
+  | "invoke" =>
+    let target :: name :: inputs := raw.splitOn "," | throw spec
+    let address ← match ← parseArg target with
+      | .contractAddress id => pure (StrKey.Address.contract id)
+      | .address id => pure (StrKey.Address.account id)
+      | _ => throw "invoke target must be an address"
+    if name.isEmpty then throw spec
+    return .invokeContract address ⟨name, ← inputs.mapM parseArg, []⟩
+  | _ => throw spec
+
+private def runLifecycle (driver : LinkedLedger.Artifact SorobanMeta.supportedLedgerProtocol)
+    (specs : List String) : Except String Json := do
+  let ctx := typedLedgerContext
+  let steps ← specs.mapM (parseLifecycleStep ctx)
+  let (results, _) := LinkedLedger.runHostFunctions [driver] ctx (fixtureLedger ctx driver.hash) steps
+  return .arr (results.map eventResultJson).toArray
+
 private def runLinkedSac (caller : LinkedLedger.Artifact SorobanMeta.supportedLedgerProtocol)
     (assetMode : String) (specs : List String) : Except String Json := do
   let issuer : BitVec 256 := 0x0303030303030303030303030303030303030303030303030303030303030303
@@ -620,6 +657,17 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded => printJson (inspect loaded); return 0
+  | "--lifecycle" :: driverPath :: first :: rest => do
+    let bytes ← IO.FS.readBinFile driverPath
+    let driver ← match Contract.load bytes with
+      | .error error => printJson (loadError error); return 2
+      | .ok loaded => pure (LinkedLedger.Artifact.ofLoaded loaded)
+    match runLifecycle driver (first :: rest) with
+    | .error input => printJson (errorJson "invalidLifecycleRequest" input); return 2
+    | .ok output => printJson output; return 0
+  | "--lifecycle" :: _ => do
+    IO.eprintln "usage: soroban-vm --lifecycle <driver.wasm> <operation>@<args> ..."
+    return 2
   | "--linked" :: callerPath :: calleePath :: first :: rest => do
     let (paths, seed, steps) ← match linkedOptions (first :: rest) with
       | .error error => printJson (errorJson "invalidLinkedRequest" error); return 2

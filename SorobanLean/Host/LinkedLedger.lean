@@ -1,14 +1,15 @@
 import SorobanLean.Host.GuestCall
+import SorobanLean.Host.CreationAuth
 import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.StellarAsset
+import SorobanLean.Host.WasmUpload
 import SorobanLean.Wasm.Contract
 
 namespace SorobanLean.Host.LinkedLedger
 
 open SorobanLean.Wasm
 
-def codeHash (bytes : ByteArray) : ContractTtl.Hash :=
-  BitVec.ofNat 256 (Int256Codec.bigEndianNat (Sha256.digest bytes))
+abbrev codeHash := WasmUpload.codeHash
 
 /-- The registry only accepts modules with a checked decoding of their exact bytes. -/
 structure Artifact (protocol : UInt32) where
@@ -23,9 +24,16 @@ def Artifact.ofLoaded {bytes : ByteArray} (loaded : Contract.Loaded bytes protoc
 
 abbrev Registry (protocol : UInt32) := List (Artifact protocol)
 
+private def uploadImport (imported : Import) : Bool :=
+  imported.moduleName == "l" && imported.fieldName == "5"
+
 def link (wasm : Wasm.Module) : Except Trap Unit := do
   for imported in wasm.imports do
     if GuestCall.supports imported then GuestCall.linkImport wasm imported
+    else if ContractCreation.supports imported then ContractCreation.linkImport wasm imported
+    else if uploadImport imported then
+      let some signature := wasm.types[imported.typeIndex]? | throw .badIndex
+      unless signature.params == #[.i64] && signature.result == some .i64 do throw .typeMismatch
     else GuestLedger.link { wasm with imports := #[imported] }
 
 inductive Executable (α : Type) where
@@ -38,10 +46,20 @@ def resolve (registry : Registry protocol) (ctx : GuestLedger.Context)
   let executable ← (ContractTtl.loadInstance ctx.ttlContext references ctx.contractId)
     |>.mapError GuestContractTtl.errorTrap
   let wasm := fun hash => do
-    let .wasmCode ← (Storage.getContractData ctx.ttlContext references .persistent (.code hash))
-      |>.mapError GuestStorage.errorTrap | throw (.hostError 3 7)
-    let some artifact := registry.find? (·.hash == hash) | throw .unsupportedImport
-    return Executable.wasm artifact
+    let payload ← (Storage.getContractData ctx.ttlContext references .persistent (.code hash))
+      |>.mapError GuestStorage.errorTrap
+    match payload with
+    | .wasmCode =>
+      let some artifact := registry.find? (·.hash == hash) | throw .unsupportedImport
+      return Executable.wasm artifact
+    | .wasmBytes bytes =>
+      let loaded ← (Contract.load bytes protocol).mapError fun
+        | .metadata cause => .hostError cause.scError.1 cause.scError.2
+        | _ => .hostError 1 6
+      let artifact := Artifact.ofLoaded loaded
+      unless artifact.hash = hash do throw (.hostError 3 7)
+      return Executable.wasm artifact
+    | _ => throw (.hostError 3 7)
   match executable with
   | .stellarAsset => return .stellarAsset
   | .wasm hash => wasm hash
@@ -87,27 +105,87 @@ private def checkExport (wasm : Wasm.Module) (name : String) (arity : Nat) : Exc
   unless signature.params.all (· == .i64) && signature.result == some .i64 do
     throw (.hostError 1 8)
 
+abbrev Nested := GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State
+
+def upload (protocol : UInt32) (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (bytes : ByteArray) : Except Trap (RuntimeVal × GuestLedger.State) := do
+  let (hash, contractTtl) ← WasmUpload.upload link protocol ctx.ttlContext state.contractTtl bytes
+  return (.bytes (Int256Codec.u256_val_to_be_bytes hash), { state with contractTtl })
+
+def stageCreation (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (request : ContractCreation.Request) : Except Trap (Auth.ContractId × GuestLedger.State) := do
+  let auth ← CreationAuth.authorize state.auth request
+  let some ledger := ctx.ledgerInfo | throw (.hostError 2 7)
+  let refs := GuestExecutableStorage.effectiveReferences state.store state.contractTtl
+  let (id, contractTtl) ← ContractCreation.stage ledger.networkId ctx.ttlContext refs request
+  return (id, { state with auth, contractTtl })
+
+def constructorTrap (trap : Trap) : Trap :=
+  if (GuestCall.recoveryCode trap).isSome then GuestCall.invalidAction else trap
+
+def deploy (ctx : GuestLedger.Context) (runNested : Nested) (state : GuestLedger.State)
+    (request : ContractCreation.Request) : Except Trap RuntimeVal × GuestLedger.State :=
+  match stageCreation ctx state request with
+  | .error trap => (.error trap, state)
+  | .ok (id, staged) =>
+    let (entry, isConstructor) : GuestCall.Request × Bool := match request.preimage with
+      | .fromAsset asset => (⟨id, "init_asset", [.bytes (ContractId.encodeAsset asset)]⟩, false)
+      | .fromAddress .. => (⟨id, "__constructor", request.constructorArgs⟩, true)
+    let (result, next) := runNested entry staged
+    let restored := { state with prngBase := next.prngBase }
+    match result with
+    | .error trap => (.error (if isConstructor then constructorTrap trap else trap), restored)
+    | .ok value =>
+      if isConstructor && value != .void then (.error (.hostError 8 8), restored)
+      else (.ok (.contractAddress id), { next with auth := CreationAuth.finish next.auth request })
+
+private def invokeLifecycle (protocol : UInt32) (ctx : GuestLedger.Context) (runNested : Nested) :
+    VM.Host GuestLedger.State := fun imported args memory state =>
+  let (result, next) := if uploadImport imported then
+    let uploaded : Except Trap (RuntimeVal × GuestLedger.State) := do
+      let [.i64 bytes] := args.toList | throw .typeMismatch
+      upload protocol ctx state (← GuestObjects.readBytesArgument state.objects bytes)
+    match uploaded with
+    | .error trap => (.error trap, state)
+    | .ok (value, next) => (.ok value, next)
+  else match ContractCreation.decode state.objects imported args with
+    | .ok request => deploy ctx runNested state request
+    | .error trap => (.error trap, state)
+  match result with
+  | .error trap => ⟨.error trap, memory, next⟩
+  | .ok value =>
+    match GuestInt256.encode state.objects value with
+    | .error trap => ⟨.error trap, memory, state⟩
+    | .ok (wire, objects) => ⟨.ok (some (.i64 wire)), memory, { next with objects }⟩
+
+private abbrev Instantiated := Wasm.Module × VM.Instance × UInt32
+
 private def ready (registry : Registry protocol) (ctx : GuestLedger.Context)
-    (initial : GuestLedger.State) : Except Trap (Executable (Wasm.Module × VM.Instance)) := do
+    (initial : GuestLedger.State) : Except Trap (Executable Instantiated) := do
   match ← resolve registry ctx initial with
   | .stellarAsset => return .stellarAsset
   | .wasm artifact =>
     let wasm := artifact.loaded.core
     link wasm
     let inst ← (VM.instantiate wasm).mapError vmTrap
-    return .wasm (wasm, inst)
+    return .wasm (wasm, inst, artifact.loaded.interfaceVersion.protocol)
 
-private def runWasmFrame (wasm : Wasm.Module) (inst : VM.Instance) (ctx : GuestLedger.Context)
+private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Instance)
+    (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (argv : Array Wasm.Value) (initial : GuestLedger.State)
-    (runChild : GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State) :
+    (runChild : Nested) :
     Except Trap RuntimeVal × GuestLedger.State :=
-  match checkExport wasm name argv.size with
+  if name = "__constructor" && argv.isEmpty && !(wasm.exports.any (·.name == name)) then
+    (.ok .void, initial)
+  else match checkExport wasm name argv.size with
   | .error trap => (.error trap, initial)
   | .ok () =>
     let host : VM.Host GuestLedger.State := fun imported args memory state =>
       if GuestCall.supports imported then
         GuestCall.invokeKeepingState (·.objects) (fun next objects => { next with objects })
           runChild imported args memory state
+      else if ContractCreation.supports imported || uploadImport imported then
+        invokeLifecycle protocol ctx runChild imported args memory state
       else GuestLedger.invoke ctx imported args memory state
     let (result, next) := VM.runExportOnInstance wasm inst (GuestBytes.withVisibleMemory wasm host)
       initial name argv fuel
@@ -115,13 +193,13 @@ private def runWasmFrame (wasm : Wasm.Module) (inst : VM.Instance) (ctx : GuestL
       (GuestLedger.finishInvocation returned next).map fun (invocation, _) => invocation.value
     (value, next)
 
-private def runFrame (executable : Executable (Wasm.Module × VM.Instance)) (ctx : GuestLedger.Context)
+private def runFrame (protocol : UInt32) (executable : Executable Instantiated) (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (args : List RuntimeVal) (argv : Array Wasm.Value)
     (initial : GuestLedger.State)
-    (runChild : GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State) :
+    (runChild : Nested) :
     Except Trap RuntimeVal × GuestLedger.State :=
   match executable with
-  | .wasm (wasm, inst) => runWasmFrame wasm inst ctx fuel name argv initial runChild
+  | .wasm (wasm, inst, _) => runWasmFrame protocol wasm inst ctx fuel name argv initial runChild
   | .stellarAsset =>
     match StellarAsset.invoke ctx initial name args with
     | .ok (value, next) => (.ok value, next)
@@ -135,43 +213,161 @@ def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel : 
     Nat → GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State
   | 0, _, parent => (.error .outOfFuel, parent)
   | depth + 1, request, parent =>
-    if parent.auth.frames.any (·.contract == request.contractId) then
+    if parent.auth.frames.any (fun frame => frame.isContractCall && frame.contract == request.contractId) then
       (.error GuestCall.invalidAction, parent)
     else
       let childContext := { ctx with storage := { ctx.storage with currentContract := request.contractId } }
-      let prepared : Except Trap (Executable (Wasm.Module × VM.Instance) × Array Wasm.Value ×
-          GuestObjects.Table) := do
+      let prepared : Except Trap (Executable Instantiated × Array Wasm.Value × GuestObjects.Table) := do
         let executable ← ready registry childContext parent
         let (argv, objects) ← GuestLedger.encodeArgs request.args
         return (executable, argv, objects)
       match prepared with
       | .error trap => (.error trap, parent)
       | .ok (executable, argv, objects) =>
-        let (value, child) := runFrame executable childContext fuel request.functionName request.args argv
-          (enterChild parent request objects) (runChild registry childContext fuel depth)
-        match value with
-        | .error trap => (.error trap, rollbackChild parent child)
-        | .ok result => (.ok result, leaveChild parent child request.contractId)
+        let legacy := match executable with
+          | .wasm (_, _, contractProtocol) =>
+            request.functionName == "__constructor" && contractProtocol < 22
+          | .stellarAsset => false
+        if legacy then
+          if request.args.isEmpty then (.ok .void, parent) else (.error GuestCall.invalidAction, parent)
+        else
+          let (value, child) := runFrame protocol executable childContext fuel request.functionName request.args argv
+            (enterChild parent request objects) (runChild registry childContext fuel depth)
+          match value with
+          | .error trap => (.error trap, rollbackChild parent child)
+          | .ok result => (.ok result, leaveChild parent child request.contractId)
+
+private def commit (value : RuntimeVal) (state : GuestLedger.State) :
+    GuestLedger.Invocation × GuestLedger.LedgerState :=
+  (⟨value, state.events⟩, ⟨GuestLedger.commitStorageFrame state.store, state.contractTtl, state.classic⟩)
 
 def runExport (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel maxChildDepth : Nat)
     (ledger : GuestLedger.LedgerState) (request : GuestLedger.Request) :
     Except Trap (GuestLedger.Invocation × GuestLedger.LedgerState) := do
+  let _ ← SymbolCodec.validateObject request.functionName.toUTF8
   if request.functionName.startsWith "__" then throw GuestCall.invalidAction
   let (argv, initial) ← GuestLedger.prepare ctx ledger.store request ledger.contractTtl ledger.classic
   let executable ← ready registry ctx initial
-  let (result, next) := runFrame executable ctx fuel request.functionName request.args argv initial
+  let (result, next) := runFrame protocol executable ctx fuel request.functionName request.args argv initial
     (runChild registry ctx fuel maxChildDepth)
   let value ← result
-  return (⟨value, next.events⟩, ⟨GuestLedger.commitStorageFrame next.store, next.contractTtl, next.classic⟩)
+  return commit value next
 
 def run (registry : Registry protocol) (ctx : GuestLedger.Context) (ledger : GuestLedger.LedgerState)
     (requests : List GuestLedger.Request) (fuel : Nat := 10000) (maxChildDepth : Nat := 32) :
     List (Except Trap GuestLedger.Invocation) × GuestLedger.LedgerState :=
   Transaction.run (runExport registry ctx fuel maxChildDepth) ledger requests
 
+/-- Decoded operations accepted by the host entry point. Each operation starts a
+    fresh runtime with its own authorization trackers and base PRNG. -/
+inductive HostFunction where
+  | invokeContract (address : StrKey.Address) (request : GuestLedger.Request)
+  | createContract (preimage : ContractId.Preimage) (executable : ContractTtl.Executable)
+      (grants : List (Auth.Tree RuntimeVal))
+  | createContractV2 (request : ContractCreation.Request) (grants : List (Auth.Tree RuntimeVal))
+  | uploadContractWasm (bytes : ByteArray)
+
+private def startHostFunction (ctx : GuestLedger.Context) (ledger : GuestLedger.LedgerState)
+    (grants : List (Auth.Tree RuntimeVal)) : GuestLedger.State :=
+  { store := GuestLedger.startStorageFrame ledger.store
+    auth := SourceAccountAuth.State.ofGrants ctx.source grants
+    objects := #[]
+    contractTtl := ledger.contractTtl
+    events := #[]
+    prngBase := ctx.initialPrng
+    prngFrame := none
+    classic := ledger.classic }
+
+private def runCreation (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel maxChildDepth : Nat) (ledger : GuestLedger.LedgerState)
+    (request : ContractCreation.Request) (grants : List (Auth.Tree RuntimeVal)) :
+    Except Trap (GuestLedger.Invocation × GuestLedger.LedgerState) := do
+  let (result, next) := deploy ctx (runChild registry ctx fuel maxChildDepth)
+    (startHostFunction ctx ledger grants) request
+  return commit (← result) next
+
+def runHostFunction (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel maxChildDepth : Nat) (ledger : GuestLedger.LedgerState) :
+    HostFunction → Except Trap (GuestLedger.Invocation × GuestLedger.LedgerState)
+  | .invokeContract (.account _) _ => .error (.hostError 8 8)
+  | .invokeContract (.contract id) request =>
+    runExport registry { ctx with storage := { ctx.storage with currentContract := id } }
+      fuel maxChildDepth ledger request
+  | .createContract preimage executable grants =>
+    runCreation registry ctx fuel maxChildDepth ledger ⟨preimage, executable, []⟩ grants
+  | .createContractV2 request grants => runCreation registry ctx fuel maxChildDepth ledger request grants
+  | .uploadContractWasm bytes => do
+    let (value, next) ← upload protocol ctx (startHostFunction ctx ledger []) bytes
+    return commit value next
+
+def runHostFunctions (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (ledger : GuestLedger.LedgerState) (operations : List HostFunction)
+    (fuel : Nat := 10000) (maxChildDepth : Nat := 32) :
+    List (Except Trap GuestLedger.Invocation) × GuestLedger.LedgerState :=
+  Transaction.run (runHostFunction registry ctx fuel maxChildDepth) ledger operations
+
+theorem invoke_contract_dispatch (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (ledger : GuestLedger.LedgerState) (id : Auth.ContractId)
+    (request : GuestLedger.Request) :
+    runHostFunction registry ctx fuel depth ledger (.invokeContract (.contract id) request) =
+      runExport registry { ctx with storage := { ctx.storage with currentContract := id } }
+        fuel depth ledger request := rfl
+
+theorem invoke_account_rejected (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (ledger : GuestLedger.LedgerState) (id : Auth.ContractId)
+    (request : GuestLedger.Request) :
+    runHostFunction registry ctx fuel depth ledger (.invokeContract (.account id) request) =
+      .error (.hostError 8 8) := rfl
+
+theorem legacy_create_has_no_constructor_args (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (ledger : GuestLedger.LedgerState) (preimage : ContractId.Preimage)
+    (executable : ContractTtl.Executable) (grants : List (Auth.Tree RuntimeVal)) :
+    runHostFunction registry ctx fuel depth ledger (.createContract preimage executable grants) =
+      runHostFunction registry ctx fuel depth ledger
+        (.createContractV2 ⟨preimage, executable, []⟩ grants) := rfl
+
+theorem successful_constructor_commits (ctx : GuestLedger.Context) (runNested : Nested)
+    (state staged next : GuestLedger.State) (request : ContractCreation.Request)
+    (id : Auth.ContractId) (deployer : StrKey.Address) (salt : BitVec 256)
+    (preimage : request.preimage = .fromAddress deployer salt)
+    (prepared : stageCreation ctx state request = .ok (id, staged))
+    (succeeded : runNested ⟨id, "__constructor", request.constructorArgs⟩ staged = (.ok .void, next)) :
+    deploy ctx runNested state request =
+      (.ok (.contractAddress id), { next with auth := CreationAuth.finish next.auth request }) := by
+  simp [deploy, prepared, preimage, succeeded]
+
+theorem successful_upload_host_function (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (ledger : GuestLedger.LedgerState) (bytes : ByteArray)
+    (hash : ContractTtl.Hash) (ttl : ContractTtl.State)
+    (uploaded : WasmUpload.upload link protocol ctx.ttlContext ledger.contractTtl bytes =
+      .ok (hash, ttl)) :
+    runHostFunction registry ctx fuel depth ledger (.uploadContractWasm bytes) =
+      .ok (⟨.bytes (Int256Codec.u256_val_to_be_bytes hash), #[]⟩, { ledger with contractTtl := ttl }) := by
+  simp [runHostFunction, upload, startHostFunction, uploaded, commit,
+    GuestLedger.commit_untouched_storage, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+theorem failed_constructor_restores_state (ctx : GuestLedger.Context) (runNested : Nested)
+    (state staged : GuestLedger.State) (request : ContractCreation.Request)
+    (id : Auth.ContractId) (deployer : StrKey.Address) (salt : BitVec 256) (failure : Trap)
+    (next : GuestLedger.State)
+    (preimage : request.preimage = .fromAddress deployer salt)
+    (prepared : stageCreation ctx state request = .ok (id, staged))
+    (failed : runNested ⟨id, "__constructor", request.constructorArgs⟩ staged = (.error failure, next)) :
+    deploy ctx runNested state request =
+      (.error (constructorTrap failure), { state with prngBase := next.prngBase }) := by
+  simp [deploy, prepared, preimage, failed]
+
+theorem failed_host_function_preserves_ledger (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (ledger : GuestLedger.LedgerState) (operation : HostFunction) (failure : Trap)
+    (failed : runHostFunction registry ctx fuel depth ledger operation = .error failure) :
+    Transaction.step (runHostFunction registry ctx fuel depth) ledger operation =
+      (.error failure, ledger) :=
+  Transaction.step_error _ _ _ _ failed
+
 theorem reentry_rejected (registry : Registry protocol) (ctx : GuestLedger.Context)
     (fuel depth : Nat) (request : GuestCall.Request) (parent : GuestLedger.State)
-    (active : parent.auth.frames.any (·.contract == request.contractId) = true) :
+    (active : parent.auth.frames.any
+      (fun frame => frame.isContractCall && frame.contract == request.contractId) = true) :
     runChild registry ctx fuel (depth + 1) request parent = (.error GuestCall.invalidAction, parent) := by
   simp [runChild, active]
 

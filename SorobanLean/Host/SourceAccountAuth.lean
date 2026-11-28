@@ -59,7 +59,7 @@ def authorizeContract (state : State) (who : Auth.ContractId) (args : Auth.Args 
   | [] => .error .internalError
   | [_] => .error .invalidAction
   | current :: invoker :: _ =>
-    if invoker.contract = who then .ok state
+    if invoker.isContractCall && invoker.contract == who then .ok state
     else match InvokerAuth.consumeFirst current.contract who args state.invokerTrackers with
       | some trackers => .ok { state with invokerTrackers := trackers }
       | none => .error .invalidAction

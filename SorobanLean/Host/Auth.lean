@@ -21,6 +21,13 @@ structure Invocation (Value : Type u) where
   args : List Value
   deriving DecidableEq, Repr
 
+/-- Authorization trackers also match the creation host frame. Its internal
+    discriminator contains a NUL, which cannot be a Soroban function symbol. -/
+def creationFrameMarker : String := String.singleton (Char.ofNat 0)
+
+def Invocation.isContractCall (invocation : Invocation Value) : Bool :=
+  invocation.function != creationFrameMarker
+
 inductive Args (Value : Type u) where
   | current
   | explicit (values : List Value)

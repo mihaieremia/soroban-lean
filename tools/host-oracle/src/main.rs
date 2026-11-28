@@ -1,11 +1,12 @@
 use serde_json::{json, Value as JsonValue};
 use soroban_env_host::xdr::{
-    AccountId, ContractDataDurability, ContractEventBody, ContractEventType, ContractId, Duration,
-    Hash, HostFunction, Int128Parts, Int256Parts, InvokeContractArgs, MuxedContract,
-    MuxedEd25519Account, PublicKey, ScAddress, ScError, ScErrorCode, ScMap, ScMapEntry, ScString,
-    ScSymbol, ScVal, ScVec, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
-    SorobanAuthorizedInvocation, SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts,
-    Uint256, VecM,
+    AccountId, ContractDataDurability, ContractEventBody, ContractEventType, ContractExecutable,
+    ContractId, ContractIdPreimage, ContractIdPreimageFromAddress, CreateContractArgs,
+    CreateContractArgsV2, Duration, Hash, HostFunction, Int128Parts, Int256Parts,
+    InvokeContractArgs, MuxedContract, MuxedEd25519Account, PublicKey, ScAddress, ScError,
+    ScErrorCode, ScMap, ScMapEntry, ScString, ScSymbol, ScVal, ScVec, SorobanAuthorizationEntry,
+    SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, TimePoint,
+    UInt128Parts, UInt256Parts, Uint256, VecM,
 };
 use soroban_env_host::{
     AddressObject, Env, EnvBase, Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION,
@@ -23,6 +24,7 @@ const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --events <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --linked <caller-wasm> <callee-wasm> [--dependency <wasm>] ... [--seed <hex>] <export>@[<grants>@]<args> ...\n\
                     or: soroban-host-oracle --linked-sac <caller-wasm> <native|credit|credit-admin|credit-trust> <export>@[<grants>@]<args> ...\n\
+                    or: soroban-host-oracle --lifecycle <driver-wasm> <operation>@<args> ...\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
@@ -672,7 +674,11 @@ fn run_int256(host: &Host, mut args: impl Iterator<Item = OsString>) -> Result<(
 }
 
 fn invoke_typed(host: &Host, invocation: InvokeContractArgs) -> Result<String, Box<dyn Error>> {
-    match host.invoke_function(HostFunction::InvokeContract(invocation)) {
+    invoke_host_function(host, HostFunction::InvokeContract(invocation))
+}
+
+fn invoke_host_function(host: &Host, invocation: HostFunction) -> Result<String, Box<dyn Error>> {
+    match host.invoke_function(invocation) {
         Ok(value) => {
             let mut value = typed_value(value)?;
             value["status"] = JsonValue::from("ok");
@@ -1073,24 +1079,40 @@ fn print_event_results(
     steps: impl ExactSizeIterator<Item = (Step, Option<Vec<SorobanAuthorizationEntry>>)>,
     seed: Option<[u8; 32]>,
 ) -> Result<(), Box<dyn Error>> {
-    let mut first_event = host.get_events()?.0.len();
-    let mut results = Vec::with_capacity(steps.len());
-    for (step, grants) in steps {
+    let functions = steps.map(|(step, grants)| {
         let Step::Call { name, args } = step else {
             return Err("event steps must be contract calls".into());
         };
+        Ok((
+            HostFunction::InvokeContract(InvokeContractArgs {
+                contract_address: address.clone(),
+                function_name: name,
+                args,
+            }),
+            grants,
+        ))
+    });
+    print_host_function_results(host, functions, seed)
+}
+
+type AuthorizedHostFunction = (HostFunction, Option<Vec<SorobanAuthorizationEntry>>);
+
+fn print_host_function_results(
+    host: &Host,
+    steps: impl ExactSizeIterator<Item = Result<AuthorizedHostFunction, Box<dyn Error>>>,
+    seed: Option<[u8; 32]>,
+) -> Result<(), Box<dyn Error>> {
+    let mut first_event = host.get_events()?.0.len();
+    let mut results = Vec::with_capacity(steps.len());
+    for step in steps {
+        let (invocation, grants) = step?;
         if let Some(grants) = grants {
             host.set_authorization_entries(grants)?;
         }
         if let Some(seed) = seed {
             host.set_base_prng_seed(seed)?;
         }
-        let invocation = InvokeContractArgs {
-            contract_address: address.clone(),
-            function_name: name,
-            args,
-        };
-        let result: JsonValue = serde_json::from_str(&invoke_typed(host, invocation)?)?;
+        let result: JsonValue = serde_json::from_str(&invoke_host_function(host, invocation)?)?;
         let recorded = host.get_events()?.0;
         let mut events = Vec::new();
         if result["status"] == "ok" {
@@ -1129,6 +1151,115 @@ fn print_event_results(
     }
     println!("{}", JsonValue::Array(results));
     Ok(())
+}
+
+fn parse_lifecycle_step(
+    step: &OsStr,
+    driver: &ScAddress,
+    source: &AccountId,
+) -> Result<AuthorizedHostFunction, Box<dyn Error>> {
+    let (operation, args) = step
+        .to_str()
+        .ok_or("lifecycle steps must be UTF-8")?
+        .split_once('@')
+        .ok_or("expected <operation>@<args>")?;
+    let addresses = [("self".into(), driver.clone())];
+    let mut grants = Vec::new();
+    let function = match operation {
+        "upload" => HostFunction::UploadContractWasm(decode_hex(args)?.try_into()?),
+        "create" | "create-v2" => {
+            let fields = args.split(',').collect::<Vec<_>>();
+            let [salt, hash, auth, constructor_args @ ..] = fields.as_slice() else {
+                return Err("expected <salt>,<hash>,<auth|noauth>[,<constructor args>]".into());
+            };
+            let authorize = match *auth {
+                "auth" => true,
+                "noauth" => false,
+                _ => return Err("expected auth or noauth for create".into()),
+            };
+            let contract_id_preimage = ContractIdPreimage::Address(ContractIdPreimageFromAddress {
+                address: ScAddress::Account(source.clone()),
+                salt: Uint256(parse_hash(salt)?),
+            });
+            let executable = ContractExecutable::Wasm(Hash(parse_hash(hash)?));
+            let (function, authorized) = if operation == "create" {
+                if !constructor_args.is_empty() {
+                    return Err("CreateContract has no constructor argument field".into());
+                }
+                let args = CreateContractArgs {
+                    contract_id_preimage,
+                    executable,
+                };
+                (
+                    HostFunction::CreateContract(args.clone()),
+                    SorobanAuthorizedFunction::CreateContractHostFn(args),
+                )
+            } else {
+                let constructor_args = constructor_args
+                    .iter()
+                    .map(|value| parse_linked_arg(value, &addresses))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let args = CreateContractArgsV2 {
+                    contract_id_preimage,
+                    executable,
+                    constructor_args: constructor_args.try_into()?,
+                };
+                (
+                    HostFunction::CreateContractV2(args.clone()),
+                    SorobanAuthorizedFunction::CreateContractV2HostFn(args),
+                )
+            };
+            if authorize {
+                grants.push(SorobanAuthorizationEntry {
+                    credentials: SorobanCredentials::SourceAccount,
+                    root_invocation: SorobanAuthorizedInvocation {
+                        function: authorized,
+                        sub_invocations: VecM::default(),
+                    },
+                });
+            }
+            function
+        }
+        "invoke" => {
+            let fields = args.split(',').collect::<Vec<_>>();
+            let [target, name, values @ ..] = fields.as_slice() else {
+                return Err("expected <target>,<export>[,<args>]".into());
+            };
+            let ScVal::Address(contract_address) = parse_linked_arg(target, &addresses)? else {
+                return Err("invoke target must be an address".into());
+            };
+            let args = values
+                .iter()
+                .map(|value| parse_linked_arg(value, &addresses))
+                .collect::<Result<Vec<_>, _>>()?;
+            HostFunction::InvokeContract(InvokeContractArgs {
+                contract_address,
+                function_name: function_name(name)?,
+                args: args.try_into()?,
+            })
+        }
+        _ => return Err("unknown lifecycle operation".into()),
+    };
+    Ok((function, Some(grants)))
+}
+
+fn run_lifecycle(
+    host: &Host,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    let driver = args.next().ok_or(USAGE)?;
+    if args.len() == 0 {
+        return Err(USAGE.into());
+    }
+    host.enable_debug()?;
+    let driver = register(host, &driver)?;
+    let source = fixture_account(1);
+    host.set_source_account(source.clone())?;
+    print_host_function_results(
+        host,
+        args.map(|step| parse_lifecycle_step(&step, &driver, &source)),
+        None,
+    )
 }
 
 fn run_ledger(
@@ -1438,6 +1569,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if first == "--linked-sac" {
         return run_linked_sac(&host, args);
+    }
+    if first == "--lifecycle" {
+        return run_lifecycle(&host, args);
     }
     if first == "--events" {
         return run_events(&host, args);

@@ -354,7 +354,27 @@ python3 scripts/test_linked_contracts.py \
 
 The runner can register additional linked contracts with repeatable `--dependency <wasm>` options before the invocation steps. These contracts use the aliases `dep2`, `dep3`, and so on. Supply `--seed <hex>` to initialize the base PRNG separately for each top-level invocation.
 
-The invoker-auth adapter decodes `Contract` grant entries from `authorize_as_curr_contract` and matches descendant invocations against their exact arguments or their projected arguments. Entering and leaving a child expires grants scoped to that child, including when its failure is caught. Rollback restores the caller's storage, events, and frame PRNG while retaining advances to the shared base PRNG. Contract-creation grant entries, delegated account signers, custom account authentication, and production resource accounting remain open.
+The invoker-auth adapter decodes `Contract` grant entries from `authorize_as_curr_contract` and matches descendant invocations against their exact arguments or their projected arguments. Entering and leaving a child expires grants scoped to that child, including when its failure is caught. Rollback restores the caller's storage, events, and frame PRNG while retaining advances to the shared base PRNG. Delegated contract-creation grant entries, delegated account signers, custom account authentication, and production resource accounting remain open.
+
+## Compare upload and deployment
+
+```sh
+lake build soroban-vm
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+fixture_dir=$(mktemp -d)
+for name in driver plain initialized nonvoid legacy; do
+  wat2wasm --enable-annotations "examples/lifecycle/$name.wat" -o "$fixture_dir/$name.wasm"
+done
+python3 scripts/test_lifecycle.py \
+  --driver "$fixture_dir/driver.wasm" --plain "$fixture_dir/plain.wasm" \
+  --initialized "$fixture_dir/initialized.wasm" --nonvoid "$fixture_dir/nonvoid.wasm" \
+  --legacy "$fixture_dir/legacy.wasm" \
+  --oracle tools/host-oracle/target/debug/soroban-host-oracle --lean .lake/build/bin/soroban-vm
+```
+
+`LinkedLedger.runHostFunction` accepts decoded upload, create, create-v2, and invoke operations. A successful upload stores the Wasm bytes under their SHA-256 hash. Creation derives the address, stages the instance, then runs the constructor or native asset initializer before committing. The fixture compares successful deployment, constructor arguments, source-account and direct invoker authorization, executable references, legacy constructor handling, and rollback of storage and events. It retries a deployment with the same salt after a failed invocation.
+
+Upload validates imports through the modeled linker. The byte-and-TTL projection omits the stored code cost extension and production charges. Creation authorization uses modeled source-account grants and the immediate contract invoker. Guest decoding of delegated contract-creation grants and production correspondence remain open.
 
 ## Check scalar fields, executable upgrades, and nested frame behavior
 

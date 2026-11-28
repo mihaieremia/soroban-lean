@@ -4,8 +4,10 @@ import SorobanLean.Host.Auth
 import SorobanLean.Host.Budget
 import SorobanLean.Host.Bytes
 import SorobanLean.Host.BytesMemory
+import SorobanLean.Host.ContractCreation
 import SorobanLean.Host.ContractId
 import SorobanLean.Host.ContractTtl
+import SorobanLean.Host.CreationAuth
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestBytes
 import SorobanLean.Host.GuestContext
@@ -59,6 +61,7 @@ import SorobanLean.Host.Transaction
 import SorobanLean.Host.Value
 import SorobanLean.Host.ValueOrder
 import SorobanLean.Host.VectorModel
+import SorobanLean.Host.WasmUpload
 import SorobanLean.SDK.Bytes
 import SorobanLean.SDK.Crypto
 import SorobanLean.SDK.Int256

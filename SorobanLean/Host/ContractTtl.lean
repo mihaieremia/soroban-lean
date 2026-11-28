@@ -34,6 +34,7 @@ inductive Key where
 inductive Payload where
   | instance (executable : Executable)
   | wasmCode
+  | wasmBytes (bytes : ByteArray)
   | reference (bytes : ByteArray)
   | other
   deriving DecidableEq
@@ -186,7 +187,7 @@ theorem load_instance_invalid (ctx : Context) (state : State) (contractId : Hash
     Except.bind]
   cases h : entry.value with
   | «instance» executable => exact False.elim (invalid executable h)
-  | wasmCode | reference | other => rfl
+  | wasmCode | wasmBytes | reference | other => rfl
 
 theorem resolve_reference_found (ctx : Context) (state : State) (reference : RefKey)
     (hash : Hash) (deadline : Option UInt32)

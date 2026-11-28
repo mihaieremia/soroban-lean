@@ -186,22 +186,24 @@ theorem require_auth_direct_invoker_wire (state : State) (memory : Option Memory
     (rawAddress : Word) (current invoker : Auth.Invocation RuntimeVal)
     (ancestors : List (Auth.Invocation RuntimeVal))
     (frames : state.auth.frames = current :: invoker :: ancestors)
+    (contractFrame : invoker.isContractCall = true)
     (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress invoker.contract)) :
     invoke ⟨"a", "0", 0⟩ #[.i64 rawAddress] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state } := by
   simp [invoke, operation, execute, decoded, authorizeAddress, SourceAccountAuth.authorizeContract,
-    frames, wrap, Bind.bind, Except.bind, Except.map, Except.mapError]
+    frames, contractFrame, wrap, Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem require_auth_for_args_direct_invoker_wire (state : State) (memory : Option MemoryState)
     (rawAddress rawVector : Word) (current invoker : Auth.Invocation RuntimeVal)
     (ancestors : List (Auth.Invocation RuntimeVal)) (values : List RuntimeVal)
     (frames : state.auth.frames = current :: invoker :: ancestors)
+    (contractFrame : invoker.isContractCall = true)
     (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress invoker.contract))
     (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok values) :
     invoke ⟨"a", "_", 0⟩ #[.i64 rawAddress, .i64 rawVector] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state } := by
   simp [invoke, operation, execute, decoded, vectorDecoded, authorizeAddress, frames, wrap,
-    SourceAccountAuth.authorizeContract, Bind.bind, Except.bind, Except.map, Except.mapError]
+    SourceAccountAuth.authorizeContract, contractFrame, Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem require_auth_for_args_invalid_vector (state : State) (memory : Option MemoryState)
     (rawAddress rawVector : Word) (address : RuntimeVal) (trap : Trap)
