@@ -45,4 +45,19 @@ def host.Host.try_borrow_ledger (self : host.Host) :
     Result (core.result.Result (core.cell.Ref (Option ledger_info.LedgerInfo)) host.error.HostError) :=
   .ok (if self.borrowBlocked then .Err ledgerError else .Ok (self.ledger.map LedgerSnapshot.toNative))
 
+/-- Native host object handles use odd indices before guest-relative marshalling. -/
+def absoluteU64Reference (index : Nat) : U64 :=
+  ⟨BitVec.ofNat 32 (2 * index + 1) ++ (0 : BitVec 24) ++ (64 : BitVec 8)⟩
+
+def host.Host.allocateU64 (self : host.Host) (value : U64) :
+    core.result.Result U64 host.error.HostError :=
+  match self.allocateU64Index value with
+  | .ok index => .Ok (absoluteU64Reference index)
+  | .error error => .Err ⟨error, none⟩
+
+def host.Host.Insts.Soroban_env_hostHostTimestamp_extractionObjectAllocation.obj_from_u64
+    (self : host.Host) (value : U64) :
+    Result (core.result.Result soroban_env_common.num.U64Object host.error.HostError) :=
+  .ok (self.allocateU64 value)
+
 end NativeLedgerContext.Code

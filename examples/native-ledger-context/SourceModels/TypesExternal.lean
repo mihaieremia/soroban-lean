@@ -26,5 +26,7 @@ structure LedgerSnapshot where
 structure host.Host where
   ledger : Option LedgerSnapshot
   borrowBlocked : Bool
+  /-- Allocation and its host errors are supplied at the RefCell and metering boundary. -/
+  allocateU64Index : U64 → Except U64 Nat
 
 end NativeLedgerContext.Code

@@ -97,6 +97,15 @@ theorem ledger_sequence_wire (info : Option LedgerContext.Info) (contractId : Op
         memory, state := table } := by
   cases info <;> rfl
 
+theorem ledger_timestamp_wire (info : Option LedgerContext.Info)
+    (contractId : Option (BitVec 256)) (memory : Option MemoryState) (table : GuestObjects.Table) :
+    invoke info contractId ⟨"x", "4", 0⟩ #[] memory table =
+      match (LedgerContext.getLedgerTimestamp info |>.mapError errorTrap).bind
+          (fun bits => GuestObjects.encode table (.u64 bits)) with
+      | .ok (wire, next) => { result := .ok (some (.i64 wire)), memory, state := next }
+      | .error trap => { result := .error trap, memory, state := table } := by
+  cases info <;> rfl
+
 theorem max_live_until_ledger_wire (info : Option LedgerContext.Info)
     (contractId : Option (BitVec 256)) (memory : Option MemoryState) (table : GuestObjects.Table) :
     invoke info contractId ⟨"x", "8", 0⟩ #[] memory table =

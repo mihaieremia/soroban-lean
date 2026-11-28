@@ -41,6 +41,65 @@ theorem encode_internal_error :
     Code.soroban_env_common.val.TAG_BITS, shift_left_tag, shift_left_minor, bind_ok, lift]
   rfl
 
+private theorem shift_right_tag (word : U64) :
+    word >>> 8#usize = .ok (⟨(show BitVec 64 from word.bv) >>> 8⟩ : U64) := rfl
+
+theorem small_u64_threshold (word : U64) :
+    Code.soroban_env_common.num.is_small_u64 word =
+      .ok (decide (word.bv.toNat < GuestU64.smallMaxExclusive)) := by
+  simp only [Code.soroban_env_common.num.is_small_u64, Code.soroban_env_common.val.TAG_BITS,
+    shift_left_tag, shift_right_tag, bind_ok]
+  apply congrArg Result.ok
+  apply Bool.eq_iff_iff.mpr
+  simp only [decide_eq_true_eq]
+  let bits : BitVec 64 := word.bv
+  let recovered : BitVec 64 := bits <<< (8 : Nat) >>> (8 : Nat)
+  change word = (⟨recovered⟩ : U64) ↔ bits < (0x100000000000000 : BitVec 64)
+  have equal : word = (⟨recovered⟩ : U64) ↔ bits = recovered := by
+    constructor
+    · intro same
+      exact congrArg UScalar.bv same
+    · intro same
+      apply UScalar.eq_of_val_eq
+      exact congrArg BitVec.toNat same
+  rw [equal]
+  have recoveredNat : recovered.toNat = bits.toNat % 2^56 := by
+    simp only [recovered, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow,
+      BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+    change ((bits.toNat * 256) % ((2^56) * 256)) / 256 = _
+    rw [Nat.mul_mod_mul_right]
+    omega
+  change bits = recovered ↔ bits.toNat < 2^56
+  rw [← BitVec.toNat_inj, recoveredNat]
+  constructor
+  · intro unchanged
+    have bound := Nat.mod_lt bits.toNat (show 0 < 2^56 by decide)
+    omega
+  · intro fits
+    exact (Nat.mod_eq_of_lt fits).symm
+
+theorem encode_inline_u64 (word : U64) :
+    Code.soroban_env_common.val.Val.from_body_and_tag word .U64Small =
+      .ok ⟨GuestU64.encodeInline word.bv⟩ := by
+  simp only [Code.soroban_env_common.val.Val.from_body_and_tag, Code.soroban_env_common.val.TAG_BITS,
+    shift_left_tag, bind_ok, lift]
+  change Result.ok (⟨(show BitVec 64 from word.bv) <<< (8 : Nat) ||| (6 : BitVec 64)⟩ : U64) = _
+  apply congrArg (fun bits => Result.ok (⟨bits⟩ : U64))
+  apply BitVec.eq_of_toNat_eq
+  simp only [GuestU64.encodeInline, SorobanLean.Host.Value.pack_nat, BitVec.toNat_setWidth,
+    BitVec.toNat_or, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  change ((word.bv.toNat * 256) % ((2^56) * 256)) ||| 6 = (word.bv.toNat % 2^56) * 256 + 6
+  rw [Nat.mul_mod_mul_right, Nat.mul_comm (word.bv.toNat % 2^56)]
+  exact (Nat.two_pow_add_eq_or_of_lt (show 6 < 2^8 by decide) _).symm
+
+private theorem try_from_u64_small (word : U64) :
+    Code.soroban_env_common.num.U64Small.Insts.CoreConvertTryFromU64ConversionError.try_from word = .ok
+      (if word.bv.toNat < GuestU64.smallMaxExclusive then .Ok ⟨GuestU64.encodeInline word.bv⟩
+       else .Err ()) := by
+  simp [Code.soroban_env_common.num.U64Small.Insts.CoreConvertTryFromU64ConversionError.try_from,
+    small_u64_threshold, encode_inline_u64, bind_ok]
+  split <;> rfl
+
 theorem max_live_until_checked (ledger : ledger_info.LedgerInfo) :
     ledger_info.LedgerInfo.max_live_until_ledger_checked ledger = .ok
       ((LedgerContext.checkedLiveUntilLedger ledger.sequence_number.bv ledger.max_entry_ttl.bv).map
@@ -88,7 +147,7 @@ theorem with_ledger_info_spec {F T : Type}
       match observedLedger host with
       | some ledger => callback.call_once f ledger.toNative
       | none => .ok (.Err ledgerError) := by
-  obtain ⟨ledger, blocked⟩ := host
+  obtain ⟨ledger, blocked, allocation⟩ := host
   cases blocked <;> cases ledger <;> simp
     [Code.host.Host.with_ledger_info, Code.host.Host.try_borrow_ledger, observedLedger,
       core.result.Result.Insts.CoreOpsTry.branch, core.cell.Ref.Insts.CoreOpsDerefDeref.deref,
@@ -162,6 +221,99 @@ private def guestReply (memory : Option MemoryState) (table : GuestObjects.Table
   | .Err err => {
       result := .error (.hostError (UInt32.ofNat (SorobanLean.Host.Value.minor err.error.bv).toNat)
         (UInt32.ofNat (SorobanLean.Host.Value.major err.error.bv).toNat)), memory, state := table }
+
+def TimestampFieldAgrees (self : Code.host.Host) (info : Option LedgerContext.Info) : Prop :=
+  (observedLedger self).map (fun ledger => ledger.timestamp.bv) = info.map (·.timestamp)
+
+private def nativeTimestampResult (self : Code.host.Host) :
+    Except LedgerContext.Error (BitVec 64) → core.result.Result U64 Code.host.error.HostError
+  | .error _ => .Err ledgerError
+  | .ok bits => if bits.toNat < GuestU64.smallMaxExclusive then
+      .Ok ⟨GuestU64.encodeInline bits⟩
+    else self.allocateU64 ⟨bits⟩
+
+/-- Wide values call the supplied allocator with the full timestamp. This also
+    accounts for the encoded error when allocation fails. -/
+theorem ledger_timestamp_matches (self : Code.host.Host) (info : Option LedgerContext.Info)
+    (aligned : TimestampFieldAgrees self info) :
+    native_ledger_timestamp_entry self = .ok (nativeTimestampResult self (LedgerContext.getLedgerTimestamp info)) := by
+  unfold TimestampFieldAgrees at aligned
+  unfold native_ledger_timestamp_entry Code.host.timestamp_extraction.Host.native_get_ledger_timestamp
+  rw [with_ledger_info_spec]
+  cases read : observedLedger self <;> cases info <;> simp_all [LedgerContext.getLedgerTimestamp, nativeTimestampResult]
+  rename_i snapshot context
+  have timestamp : snapshot.timestamp = (⟨context.timestamp⟩ : U64) := by
+    apply UScalar.eq_of_val_eq
+    exact congrArg BitVec.toNat aligned
+  simp only [LedgerSnapshot.toNative, timestamp, try_from_u64_small,
+    Code.host.timestamp_extraction.Host.native_get_ledger_timestamp.closure.Insts.CoreOpsFunctionFnOnceTupleShared1LedgerInfoResultU64ValHostError.call_once,
+    Code.soroban_env_common.num.U64Val.Insts.Soroban_env_hostHostTimestamp_extractionTimestampTryFromVal.try_from_val,
+    bind_ok]
+  by_cases small : context.timestamp.toNat < GuestU64.smallMaxExclusive <;>
+    cases allocation : self.allocateU64Index ⟨context.timestamp⟩ <;>
+    simp [small, allocation,
+      Code.host.Host.Insts.Soroban_env_hostHostTimestamp_extractionObjectAllocation.obj_from_u64,
+      Code.soroban_env_common.num.U64Val.Insts.CoreConvertFromU64Small.from,
+      Code.soroban_env_common.num.U64Val.Insts.CoreConvertFromU64Object.from,
+      Code.host.Host.allocateU64, Code.host.error.HostError.Insts.CoreConvertFrom.from,
+      Code.host.error.HostError.Insts.CoreConvertIntoError.into,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.IntoFrom.into, bind_ok]
+
+theorem timestamp_unavailable_guest_import (self : Code.host.Host)
+    (aligned : TimestampFieldAgrees self none) (contractId : Option (BitVec 256))
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    native_ledger_timestamp_entry self = .ok (.Err ledgerError) ∧
+      GuestContext.invoke none contractId ⟨"x", "4", 0⟩ #[] memory table =
+        guestReply memory table (.Err ledgerError) := by
+  exact ⟨ledger_timestamp_matches self none aligned, rfl⟩
+
+theorem timestamp_inline_guest_import (self : Code.host.Host) (info : LedgerContext.Info)
+    (aligned : TimestampFieldAgrees self (some info))
+    (small : info.timestamp.toNat < GuestU64.smallMaxExclusive) (contractId : Option (BitVec 256))
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    native_ledger_timestamp_entry self = .ok (.Ok ⟨GuestU64.encodeInline info.timestamp⟩) ∧
+      GuestContext.invoke (some info) contractId ⟨"x", "4", 0⟩ #[] memory table =
+        guestReply memory table (.Ok ⟨GuestU64.encodeInline info.timestamp⟩) := by
+  constructor
+  · simp [ledger_timestamp_matches self (some info) aligned, LedgerContext.getLedgerTimestamp,
+      nativeTimestampResult, small]
+  · simp [GuestContext.ledger_timestamp_wire, LedgerContext.getLedgerTimestamp, Except.mapError,
+      Except.bind, GuestObjects.encode, small, guestReply]
+
+private theorem absolute_u64_index (index : Nat) (fits : index < 2^31) :
+    (SorobanLean.Host.Value.major (absoluteU64Reference index).bv).toNat = 2 * index + 1 := by
+  change (SorobanLean.Host.Value.major
+    (SorobanLean.Host.Value.packFields (BitVec.ofNat 32 (2 * index + 1)) 0 64)).toNat = _
+  rw [SorobanLean.Host.Value.major_packFields, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+
+/-- Under a successful native allocation and guest-relative table capacity,
+    the returned native absolute handle corresponds to a new guest handle
+    whose object contains the full timestamp. -/
+theorem timestamp_wide_guest_import (self : Code.host.Host) (info : LedgerContext.Info)
+    (aligned : TimestampFieldAgrees self (some info))
+    (wide : GuestU64.smallMaxExclusive ≤ info.timestamp.toNat) (absoluteIndex : Nat)
+    (allocated : self.allocateU64Index ⟨info.timestamp⟩ = .ok absoluteIndex)
+    (absoluteCapacity : absoluteIndex < 2^31)
+    (contractId : Option (BitVec 256)) (memory : Option MemoryState) (table : GuestObjects.Table)
+    (capacity : table.size < 2^31) :
+    let object := GuestObjects.Object.scalar (.u64 info.timestamp)
+    let relative := GuestObjects.reference table.size object.tag
+    native_ledger_timestamp_entry self = .ok (.Ok (absoluteU64Reference absoluteIndex)) ∧
+      (SorobanLean.Host.Value.major (absoluteU64Reference absoluteIndex).bv).toNat = 2 * absoluteIndex + 1 ∧
+      GuestContext.invoke (some info) contractId ⟨"x", "4", 0⟩ #[] memory table =
+        { result := .ok (some (.i64 relative)), memory, state := table.push object } ∧
+      GuestObjects.lookup (table.push object) relative = .ok object := by
+  dsimp only
+  have notSmall := Nat.not_lt.mpr wide
+  refine ⟨?_, absolute_u64_index absoluteIndex absoluteCapacity, ?_,
+    GuestObjects.alloc_lookup table _ capacity⟩
+  · simp [ledger_timestamp_matches self (some info) aligned, LedgerContext.getLedgerTimestamp,
+      nativeTimestampResult, notSmall, Code.host.Host.allocateU64, allocated]
+  · simp only [Nat.reducePow] at capacity
+    simp [GuestContext.ledger_timestamp_wire, LedgerContext.getLedgerTimestamp, Except.mapError,
+      Except.bind, GuestObjects.encode, notSmall, GuestObjects.alloc, capacity]
 
 theorem version_guest_import (host : Code.host.Host) (info : Option LedgerContext.Info)
     (aligned : FieldsAgree host info) (contractId : Option (BitVec 256))
