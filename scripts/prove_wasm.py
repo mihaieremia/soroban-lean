@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and audit a Lean proof for exact Soroban Wasm bytes."""
+"""Build and audit a Lean proof for exact Soroban Wasm artifacts."""
 
 import argparse
 import json
@@ -13,13 +13,21 @@ from wasm_lean import DECLARATION, MODULE_NAME, install_wasm_proof
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def linked_wasm_argument(value: str) -> tuple[str, Path]:
+    module, separator, path = value.partition("=")
+    if not separator or not MODULE_NAME.fullmatch(module) or not path:
+        raise argparse.ArgumentTypeError("expected MODULE=PATH, such as Token=token.wasm")
+    return module, Path(path)
+
+
 def prove(args):
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"choose an empty output directory: {output}")
     wasm = args.wasm.read_bytes()
     report, imports, audits = install_wasm_proof(
-        wasm, output, args.name, args.proof, args.theorem
+        wasm, output, args.name, args.proof, args.theorem,
+        linked_wasm=[(module, path.read_bytes()) for module, path in args.linked_wasm],
     )
     (output / "lakefile.toml").write_text(
         f'name = "wasm_artifact_proof"\ndefaultTargets = ["{args.name}"]\n\n'
@@ -42,6 +50,10 @@ def prove(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wasm", type=Path, required=True)
+    parser.add_argument(
+        "--linked-wasm", type=linked_wasm_argument, action="append", default=[],
+        metavar="MODULE=PATH", help="additional Wasm artifact, repeatable in proof order",
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--proof", type=Path, required=True)

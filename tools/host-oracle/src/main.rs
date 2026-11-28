@@ -21,7 +21,7 @@ use std::{
 
 const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --events <wasm> <export>:<u64>,... ...\n\
-                    or: soroban-host-oracle --linked <caller-wasm> <callee-wasm> <export>@<args> ...\n\
+                    or: soroban-host-oracle --linked <caller-wasm> <callee-wasm> <export>@[<grants>@]<args> ...\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
@@ -694,7 +694,62 @@ fn run_events(
         .collect::<Result<Vec<_>, _>>()?;
     host.enable_debug()?;
     let address = register(host, &wasm_path)?;
-    print_event_results(host, address, steps)
+    print_event_results(host, address, steps.into_iter().map(|step| (step, None)))
+}
+
+fn parse_linked_arg(
+    arg: &str,
+    caller: &ScAddress,
+    callee: &ScAddress,
+) -> Result<ScVal, Box<dyn Error>> {
+    match arg {
+        "self" => Ok(ScVal::Address(caller.clone())),
+        "callee" => Ok(ScVal::Address(callee.clone())),
+        _ => parse_ledger_arg(arg),
+    }
+}
+
+fn parse_linked_grant(
+    grant: &JsonValue,
+    caller: &ScAddress,
+    callee: &ScAddress,
+    depth: usize,
+) -> Result<SorobanAuthorizedInvocation, Box<dyn Error>> {
+    if depth == 0 {
+        return Err("grant tree exceeds 64 frames".into());
+    }
+    let address = match grant["target"].as_str() {
+        Some("self") => caller,
+        Some("callee") => callee,
+        _ => return Err("grant target must be self or callee".into()),
+    };
+    let name = grant["function"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .ok_or("grant function must be a nonempty string")?;
+    let args = grant["args"]
+        .as_array()
+        .ok_or("grant args must be an array")?
+        .iter()
+        .map(|value| {
+            let arg = value.as_str().ok_or("grant arguments must be strings")?;
+            parse_linked_arg(arg, caller, callee)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let children = grant["children"]
+        .as_array()
+        .ok_or("grant children must be an array")?
+        .iter()
+        .map(|child| parse_linked_grant(child, caller, callee, depth - 1))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SorobanAuthorizedInvocation {
+        function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+            contract_address: address.clone(),
+            function_name: function_name(name)?,
+            args: args.try_into()?,
+        }),
+        sub_invocations: children.try_into()?,
+    })
 }
 
 fn run_linked(
@@ -709,40 +764,57 @@ fn run_linked(
     host.enable_debug()?;
     let caller = register(host, &caller_wasm)?;
     let callee = register_with_salt(host, &callee_wasm, [1; 32])?;
+    host.set_source_account(fixture_account(1))?;
     let steps = args
         .map(|step| {
-            let (export, args) = step
-                .to_str()
-                .and_then(|step| step.split_once('@'))
-                .ok_or("expected a linked step in the form <export>@<args>")?;
-            if args.is_empty() {
-                return contract_call(export, Vec::new());
-            }
-            let values = args
-                .split(',')
-                .map(|arg| match arg {
-                    "self" => Ok(ScVal::Address(caller.clone())),
-                    "callee" => Ok(ScVal::Address(callee.clone())),
-                    _ => parse_ledger_arg(arg),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            contract_call(export, values)
+            let step = step.to_str().ok_or("linked steps must be UTF-8")?;
+            let mut fields = step.split('@');
+            let export = fields.next().ok_or("missing export")?;
+            let field = fields.next().ok_or("expected <export>@[<grants>@]<args>")?;
+            let (grants, args) = match (fields.next(), fields.next()) {
+                (None, None) => (Vec::new(), field),
+                (Some(args), None) => {
+                    let grants: Vec<JsonValue> = serde_json::from_str(field)?;
+                    let entries = grants
+                        .iter()
+                        .map(|grant| {
+                            Ok(SorobanAuthorizationEntry {
+                                credentials: SorobanCredentials::SourceAccount,
+                                root_invocation: parse_linked_grant(grant, &caller, &callee, 64)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+                    (entries, args)
+                }
+                _ => return Err("expected <export>@[<grants>@]<args>".into()),
+            };
+            let values = if args.is_empty() {
+                Vec::new()
+            } else {
+                args.split(',')
+                    .map(|arg| parse_linked_arg(arg, &caller, &callee))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            Ok((contract_call(export, values)?, Some(grants)))
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    print_event_results(host, caller, steps)
+    print_event_results(host, caller, steps.into_iter())
 }
 
 fn print_event_results(
     host: &Host,
     address: ScAddress,
-    steps: Vec<Step>,
+    steps: impl ExactSizeIterator<Item = (Step, Option<Vec<SorobanAuthorizationEntry>>)>,
 ) -> Result<(), Box<dyn Error>> {
     let mut first_event = host.get_events()?.0.len();
     let mut results = Vec::with_capacity(steps.len());
-    for step in steps {
+    for (step, grants) in steps {
         let Step::Call { name, args } = step else {
             return Err("event steps must be contract calls".into());
         };
+        if let Some(grants) = grants {
+            host.set_authorization_entries(grants)?;
+        }
         let invocation = InvokeContractArgs {
             contract_address: address.clone(),
             function_name: name,

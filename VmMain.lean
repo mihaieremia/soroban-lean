@@ -386,6 +386,23 @@ private def runEvents (core : SorobanLean.Wasm.Module) (hash : ContractTtl.Hash)
     (fixtureLedger typedLedgerContext hash) requests
   .arr (results.map eventResultJson).toArray
 
+private def parseLinkedGrant (caller callee : Auth.ContractId)
+    (parseArgument : String → Except String RuntimeVal) :
+    Nat → Json → Except String (Auth.Tree RuntimeVal)
+  | 0, _ => .error "grant tree exceeds 64 frames"
+  | depth + 1, grant => do
+    let target ← grant.getObjValAs? String "target"
+    let id ← match target with
+      | "self" => pure caller
+      | "callee" => pure callee
+      | _ => throw "grant target must be self or callee"
+    let name ← grant.getObjValAs? String "function"
+    if name.isEmpty then throw "grant function must be nonempty"
+    let args ← grant.getObjValAs? (List String) "args"
+    let values ← args.mapM parseArgument
+    let children ← grant.getObjValAs? (List Json) "children"
+    return .node ⟨id, name, values⟩ (← children.mapM (parseLinkedGrant caller callee parseArgument depth))
+
 private def runLinked (caller callee : LinkedLedger.Artifact SorobanMeta.supportedLedgerProtocol)
     (specs : List String) : Except String Json := do
   let ctx := typedLedgerContext
@@ -397,10 +414,17 @@ private def runLinked (caller callee : LinkedLedger.Artifact SorobanMeta.support
     | "callee" => .ok (.contractAddress calleeId)
     | input => parseLedgerValue input
   let requests ← specs.mapM fun spec => do
-    let [name, rawArgs] := spec.splitOn "@" | throw spec
+    let (name, grants, rawArgs) ← match spec.splitOn "@" with
+      | [name, rawArgs] => pure (name, [], rawArgs)
+      | [name, rawGrants, rawArgs] => do
+        let json ← Json.parse rawGrants
+        let .arr grants := json | throw "grants must be a JSON array"
+        let roots ← grants.toList.mapM (parseLinkedGrant ctx.contractId calleeId parseArgument 64)
+        pure (name, roots, rawArgs)
+      | _ => throw spec
     if name.isEmpty then throw spec
     let args ← (if rawArgs.isEmpty then [] else rawArgs.splitOn ",").mapM parseArgument
-    return (⟨name, args, []⟩ : GuestLedger.Request)
+    return (⟨name, args, grants⟩ : GuestLedger.Request)
   let ledger := fixtureLedger ctx caller.hash
   let state := addFixtureContract ctx ledger.contractTtl calleeId callee.hash
   let (results, _) := LinkedLedger.run [caller, callee] ctx { ledger with contractTtl := state } requests
@@ -529,7 +553,7 @@ def main : List String → IO UInt32
     | .error input => printJson (errorJson "invalidLinkedRequest" input); return 2
     | .ok output => printJson output; return 0
   | "--linked" :: _ => do
-    IO.eprintln "usage: soroban-vm --linked <caller.wasm> <callee.wasm> <export>@<args> ..."
+    IO.eprintln "usage: soroban-vm --linked <caller.wasm> <callee.wasm> <export>@[<grants>@]<args> ..."
     return 2
   | "--events" :: path :: first :: rest => do
     let requests ← match (first :: rest).mapM parseEventRequest with
