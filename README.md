@@ -588,7 +588,7 @@ python3 scripts/test_native_fuel_settlement.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-The checker extracts Soroban's `return_fuel_to_host` and links it to the extracted Wasmi store methods. Lean proves that settlement reads consumed fuel, charges `WasmInsnExec` with that count and no input, and resets fuel after a successful charge. Read and charge errors preserve the projected Wasmi store. The linked theorem uses the Lean `bulkCharge` result for the charge interface. Native budget mutation and numeric host error encoding require their own correspondence proofs.
+The checker extracts Soroban's `return_fuel_to_host` and links it to the extracted Wasmi store methods. Lean proves that settlement reads consumed fuel, charges `WasmInsnExec` with that count and no input, and resets fuel after a successful charge. Read and charge errors preserve the projected Wasmi store. The linked theorem follows the extracted `BudgetImpl::charge` and retains its CPU, memory, and tracker updates, including writes made before a returned budget error. It starts after successful mutable access to the host budget. The Wasmi error adapter and the projected host error code are explicit in the proof.
 
 ## Prove the pinned Rust value ABI
 

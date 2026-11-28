@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract the pinned host settlement method and link the native Wasmi reader and reset."""
+"""Link pinned Soroban fuel settlement, native Wasmi counters, and budget charge."""
 
 import argparse
 import json
@@ -42,6 +42,9 @@ LINKED_THEOREMS = [
     "NativeFuelSettlement.Linked.disabled_metering_keeps_store",
     "NativeFuelSettlement.Linked.settlement_matches_store_effects",
     "NativeFuelSettlement.Linked.settlement_matches_meter_model",
+    "NativeFuelSettlement.Linked.settleWithNativeBudget_refines",
+    "NativeFuelSettlement.Linked.settleWithNativeBudget_disabled",
+    "NativeFuelSettlement.Linked.settleWithNativeBudget_enabled",
 ]
 WRAPPER = b"""
 
@@ -89,6 +92,53 @@ def qualify_host_namespace(extraction):
         "namespace_references_qualified": count,
         "original_sha256": digest(original),
         "compiled_sha256": digest(qualified),
+    }
+
+
+def scope_discriminant_instances(extraction):
+    """Give Aeneas's zero-based discriminants names unique to this translation."""
+    namespace = "NativeFuelSettlement.Code"
+    types = extraction / "NativeFuelSettlement/Code/Types.lean"
+    original = types.read_bytes()
+    names = [
+        "contract_cost_type.ContractCostType",
+        "sc_error_code.ScErrorCode",
+        "sc_error_type.ScErrorType",
+    ]
+    pattern = (
+        rb"(?m)^@\[discriminant i32, "
+        rb"(?=rust_type\n[^\n]+\ninductive stellar_xdr\.generated\.([\w.]+) where$)"
+    )
+    converted, count = re.subn(pattern, b"@[", original)
+    if count != len(names) or re.findall(pattern, original) != [name.encode() for name in names]:
+        raise ValueError("expected the three generated i32 discriminants")
+
+    audit = extraction / "original-discriminants.lean"
+    checks = [f"import {namespace}.Types", "open Aeneas.Std"]
+    instances = ["", "namespace NativeFuelSettlement.Discriminants", "open Aeneas.Std"]
+    for name in names:
+        enum = f"{namespace}.stellar_xdr.generated.{name}"
+        checks.extend((
+            f"example (value : {enum}) :",
+            "    read_discriminant value = (⟨BitVec.ofNat 32 value.ctorIdx⟩ : I32) := by",
+            "  cases value <;> rfl",
+        ))
+        instances.extend((
+            f"instance {name.split('.')[-1]}Ordinal : Discriminant {enum} I32 where",
+            "  read_discriminant value := ⟨BitVec.ofNat 32 value.ctorIdx⟩",
+        ))
+    audit.write_text("\n".join([*checks, ""]))
+    subprocess.run(["lake", "build", f"{namespace}.Types"], cwd=extraction, check=True)
+    subprocess.run(["lake", "env", "lean", str(audit)], cwd=extraction, check=True)
+    instances.extend(("end NativeFuelSettlement.Discriminants", ""))
+    compiled = converted + "\n".join(instances).encode()
+    types.with_name("Types.original.lean.txt").write_bytes(original)
+    types.write_bytes(compiled)
+    return {
+        "enums": names,
+        "original_sha256": digest(original),
+        "compiled_sha256": digest(compiled),
+        "ordinal_audit_sha256": digest(audit.read_bytes()),
     }
 
 
@@ -146,6 +196,7 @@ def check(args):
     ):
         raise ValueError("the settlement translation dependencies differ from the proof boundary")
     qualification = qualify_host_namespace(extraction)
+    discriminants = scope_discriminant_instances(extraction)
     with (extraction / "NativeFuelSettlement.lean").open("a") as audit:
         for theorem in THEOREMS:
             audit.write(f"#audit_soroban_theorem {theorem}\n")
@@ -158,15 +209,18 @@ def check(args):
         "--output", str(wasmi), *tools,
     ], check=True)
     linked = EXAMPLE / "Linked.lean"
-    wasmi_library = wasmi / "proof/.lake/build/lib/lean"
-    lean_path = os.pathsep.join(filter(None, (str(wasmi_library), os.environ.get("LEAN_PATH"))))
+    libraries = [str(path / "proof/.lake/build/lib/lean") for path in (wasmi, wasmi / "budget")]
+    lean_path = os.pathsep.join(filter(None, (*libraries, os.environ.get("LEAN_PATH"))))
     subprocess.run(
         ["lake", "env", "lean", str(linked)],
         cwd=extraction, env={**os.environ, "LEAN_PATH": lean_path}, check=True,
     )
 
+    wasmi_report = "wasmi/native-wasmi-fuel.json"
+    budget_report = "wasmi/budget/native-budget.json"
     report = {
-        "scope": "pinned-host-fuel-settlement-with-modeled-budget-charge",
+        "scope": "pinned-host-fuel-settlement-with-native-budget-impl",
+        "budget_boundary": "starts after successful mutable host budget access",
         "protocol": inventory["protocol"],
         "host_revision": revision,
         "upstream_source": SOURCE,
@@ -177,9 +231,15 @@ def check(args):
         "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
         "generated_lean_qualification": qualification,
+        "generated_discriminant_instances": discriminants,
         "checked_theorems": [*THEOREMS, *LINKED_THEOREMS],
         "linked_proof_sha256": digest(linked.read_bytes()),
-        "wasmi_report": "wasmi/native-wasmi-fuel.json",
+        "wasmi_report": wasmi_report,
+        "budget_report": budget_report,
+        "supporting_reports_sha256": {
+            report: digest((output / report).read_bytes())
+            for report in (wasmi_report, budget_report)
+        },
         "extraction_report": "proof/extraction.json",
     }
     path = output / "native-fuel-settlement.json"
