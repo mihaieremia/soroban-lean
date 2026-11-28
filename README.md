@@ -304,6 +304,21 @@ lake build +SorobanLean.Host.Sha256Vectors +SorobanLean.Host.Keccak256Vectors
 
 The fixture compares the SDK hash wrappers, padding boundaries, multiblock messages, and both orders of hash composition. The SDK model returns a 32-byte value. The host uses legacy Keccak padding with suffix `0x01`. SHA-256 also supplies the hash implementation used in the PRNG model.
 
+## Compare signature operations and Poseidon permutations
+
+```sh
+lake build soroban-vm
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+oracle=tools/host-oracle/target/debug/soroban-host-oracle
+lean_runner=.lake/build/bin/soroban-vm
+wat2wasm --enable-annotations examples/signature-abi/contract.wat -o /tmp/signature-abi.wasm
+wat2wasm --enable-annotations examples/poseidon-abi/contract.wat -o /tmp/poseidon-abi.wasm
+python3 scripts/test_signature_abi.py --wasm /tmp/signature-abi.wasm --oracle "$oracle" --lean "$lean_runner"
+python3 scripts/test_poseidon_abi.py --wasm /tmp/poseidon-abi.wasm --oracle "$oracle" --lean "$lean_runner"
+```
+
+The signature models cover strict Ed25519 verification, low-S secp256r1 verification, and secp256k1 public-key recovery. The fixtures exercise known signatures, SHA-512 padding boundaries, malformed inputs, and both recovery IDs that use the second candidate x-coordinate. SDK models give fixed-width signatures and public keys their decoded types. The Poseidon fixtures compare both BN254 and BLS12-381 permutations over full and partial rounds, including all supported Poseidon2 widths. Proofs cover modeled results, traps, and guest state effects. Production resource charges and correspondence to Stellar's Rust cryptography dependencies remain open.
+
 ## Compare contract and asset IDs
 
 ```sh
@@ -355,6 +370,8 @@ python3 scripts/test_linked_contracts.py \
 The runner can register additional linked contracts with repeatable `--dependency <wasm>` options before the invocation steps. These contracts use the aliases `dep2`, `dep3`, and so on. Supply `--seed <hex>` to initialize the base PRNG separately for each top-level invocation.
 
 The invoker-auth adapter decodes `Contract` grant entries from `authorize_as_curr_contract` and matches descendant invocations against their exact arguments or their projected arguments. Entering and leaving a child expires grants scoped to that child, including when its failure is caught. Rollback restores the caller's storage, events, and frame PRNG while retaining advances to the shared base PRNG. Delegated contract-creation grant entries, delegated account signers, custom account authentication, and production resource accounting remain open.
+
+`DelegatedAccountAuth` and `GuestDelegatedAccountAuth` model decoded delegated signer trees, the guest ABI, and rollback from a savepoint that included the active tracker. The guest model takes a callback for classic or custom signer checks. Linked execution of signed credentials and custom account callbacks remains open.
 
 ## Compare upload and deployment
 

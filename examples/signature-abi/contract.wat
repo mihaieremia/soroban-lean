@@ -1,0 +1,15 @@
+(module
+  (@custom "contractenvmetav0" "\00\00\00\00\00\00\00\1e\00\00\00\00")
+  (import "c" "0" (func $ed25519 (param i64 i64 i64) (result i64)))
+  (import "c" "2" (func $secp256k1 (param i64 i64 i64) (result i64)))
+  (import "c" "3" (func $secp256r1 (param i64 i64 i64) (result i64)))
+  (import "t" "_" (func $dummy0 (result i64)))
+
+  (func (export "ed25519") (param i64 i64 i64) (result i64)
+    (call $ed25519 (local.get 0) (local.get 1) (local.get 2)))
+  (func (export "secp256k1") (param i64 i64 i64) (result i64)
+    (call $secp256k1 (local.get 0) (local.get 1) (local.get 2)))
+  (func (export "secp256r1") (param i64 i64 i64) (result i64)
+    (call $secp256r1 (local.get 0) (local.get 1) (local.get 2)))
+  (func (export "dummy") (result i64) (call $dummy0))
+)

@@ -8,11 +8,17 @@ import SorobanLean.Host.ContractCreation
 import SorobanLean.Host.ContractId
 import SorobanLean.Host.ContractTtl
 import SorobanLean.Host.CreationAuth
+import SorobanLean.Host.DelegatedAccountAuth
+import SorobanLean.Host.Ecdsa
+import SorobanLean.Host.Ed25519
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestBytes
 import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
+import SorobanLean.Host.GuestDelegatedAccountAuth
+import SorobanLean.Host.GuestEcdsa
+import SorobanLean.Host.GuestEd25519
 import SorobanLean.Host.GuestError
 import SorobanLean.Host.GuestEvents
 import SorobanLean.Host.GuestExecutable
@@ -25,6 +31,7 @@ import SorobanLean.Host.LinkedLedger
 import SorobanLean.Host.LinkedArtifact
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestObjects
+import SorobanLean.Host.GuestPoseidon
 import SorobanLean.Host.GuestPrng
 import SorobanLean.Host.GuestScalarField
 import SorobanLean.Host.GuestStorage
@@ -41,6 +48,7 @@ import SorobanLean.Host.LedgerContext
 import SorobanLean.Host.MapModel
 import SorobanLean.Host.Math
 import SorobanLean.Host.MuxedStrKey
+import SorobanLean.Host.Poseidon
 import SorobanLean.Host.RuntimeVal
 import SorobanLean.Host.SacAllowance
 import SorobanLean.Host.SacClassic
@@ -52,6 +60,7 @@ import SorobanLean.Host.ScValRoundtrip
 import SorobanLean.Host.ScalarCodec
 import SorobanLean.Host.ScalarField
 import SorobanLean.Host.Sha256
+import SorobanLean.Host.Sha512
 import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.StellarAsset
 import SorobanLean.Host.Storage

@@ -2,12 +2,15 @@ import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
+import SorobanLean.Host.GuestEcdsa
+import SorobanLean.Host.GuestEd25519
 import SorobanLean.Host.GuestEvents
 import SorobanLean.Host.GuestExecutable
 import SorobanLean.Host.GuestExecutableStorage
 import SorobanLean.Host.GuestExecutableUpdate
 import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestMap
+import SorobanLean.Host.GuestPoseidon
 import SorobanLean.Host.GuestPrng
 import SorobanLean.Host.GuestScalarField
 import SorobanLean.Host.GuestStrKey
@@ -117,6 +120,9 @@ inductive ImportGroup where
   | strkey
   | prng
   | hash
+  | ecdsa
+  | poseidon
+  | ed25519
   | contractId
   | executable
   | executableUpdate
@@ -130,6 +136,9 @@ def route (imported : Import) : Option ImportGroup :=
   else if GuestStrKey.supports imported then some .strkey
   else if GuestPrng.supports imported then some .prng
   else if GuestHash.supports imported then some .hash
+  else if GuestEcdsa.supports imported then some .ecdsa
+  else if GuestPoseidon.supports imported then some .poseidon
+  else if GuestEd25519.supports imported then some .ed25519
   else if GuestContractId.supports imported then some .contractId
   else if GuestExecutable.supports imported then some .executable
   else if GuestExecutableUpdate.supports imported then some .executableUpdate
@@ -162,6 +171,9 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .strkey => GuestStrKey.linkImport wasm imported
     | some .prng => GuestPrng.linkImport wasm imported
     | some .hash => GuestHash.linkImport wasm imported
+    | some .ecdsa => GuestEcdsa.linkImport wasm imported
+    | some .poseidon => GuestPoseidon.linkImport wasm imported
+    | some .ed25519 => GuestEd25519.linkImport wasm imported
     | some .contractId => GuestContractId.linkImport wasm imported
     | some .executable => GuestExecutable.linkImport wasm imported
     | some .executableUpdate => GuestExecutableUpdate.linkImport wasm imported
@@ -252,6 +264,15 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
   | some .hash =>
     let reply := GuestHash.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .ecdsa =>
+    let reply := GuestEcdsa.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .poseidon =>
+    let reply := GuestPoseidon.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .ed25519 =>
+    let reply := GuestEd25519.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state }
   | some .contractId =>
     let reply := GuestContractId.invoke ctx.ledgerInfo imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }

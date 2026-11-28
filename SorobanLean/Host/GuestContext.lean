@@ -7,7 +7,7 @@ open SorobanLean.Wasm
 
 inductive Operation where
   | ledgerVersion | ledgerSequence | ledgerTimestamp | ledgerNetworkId
-  | currentContractAddress | maxLiveUntilLedger
+  | currentContractAddress | maxLiveUntilLedger | dummy
   deriving DecidableEq
 
 def operation (imported : Import) : Option Operation :=
@@ -18,6 +18,7 @@ def operation (imported : Import) : Option Operation :=
   | "x", "6" => some .ledgerNetworkId
   | "x", "7" => some .currentContractAddress
   | "x", "8" => some .maxLiveUntilLedger
+  | "t", "_" => some .dummy
   | _, _ => none
 
 def supports (imported : Import) : Bool := (operation imported).isSome
@@ -37,6 +38,7 @@ def read (info : Option LedgerContext.Info) (contractId : Option (BitVec 256)) :
     (LedgerContext.getCurrentContractAddress contractId).map fun addr =>
       .contractAddress addr.contractId
   | .maxLiveUntilLedger => (LedgerContext.getMaxLiveUntilLedger info).map .u32
+  | .dummy => .ok .void
 
 def errorTrap : LedgerContext.Error → Trap
   | .internalError => .hostError 2 7
@@ -78,5 +80,10 @@ theorem invoke_preserves_memory (info : Option LedgerContext.Info) (contractId :
     (invoke info contractId imported args memory table).memory = memory := by
   unfold invoke
   split <;> rfl
+
+theorem dummy_wire (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    invoke info contractId ⟨"t", "_", 0⟩ #[] memory table =
+      { result := .ok (some (.i64 Value.fromVoid)), memory, state := table } := rfl
 
 end SorobanLean.Host.GuestContext
