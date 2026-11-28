@@ -56,17 +56,17 @@ def Opcode.wasm : Opcode → Integer.BinOp
 abbrev bits32 (word : BitVec 64) : BitVec 32 := word.truncate 32
 abbrev word32 (bits : BitVec 32) : BitVec 64 := bits.zeroExtend 64
 
-private def encodeArithmetic (extract : α → BitVec 32) :
+private def encodeArithmetic (extract : α → BitVec 64) :
     Aeneas.Std.Result α → Option (Except Code.trap.TrapCode (BitVec 64)) :=
   fun result => match result.match with
-  | .ok value => some (.ok (word32 (extract value)))
+  | .ok value => some (.ok (extract value))
   | _ => none
 
-private def encodeFallible (extract : α → BitVec 32) :
+private def encodeFallible (extract : α → BitVec 64) :
     Aeneas.Std.Result (core.result.Result α Code.trap.TrapCode) →
       Option (Except Code.trap.TrapCode (BitVec 64)) :=
   fun result => match result.match with
-  | .ok (.Ok value) => some (.ok (word32 (extract value)))
+  | .ok (.Ok value) => some (.ok (extract value))
   | .ok (.Err trap) => some (.error trap)
   | _ => none
 
@@ -77,13 +77,28 @@ def i32Kernel (op : Opcode) (lhs rhs : BitVec 64) :
   let lu : U32 := ⟨bits32 lhs⟩
   let ru : U32 := ⟨bits32 rhs⟩
   match op with
-  | .add => encodeArithmetic (·.bv) (Code.I32.Insts.Wasmi_coreValueArithmeticOpsI32.add l r)
-  | .sub => encodeArithmetic (·.bv) (Code.I32.Insts.Wasmi_coreValueArithmeticOpsI32.sub l r)
-  | .mul => encodeArithmetic (·.bv) (Code.I32.Insts.Wasmi_coreValueArithmeticOpsI32.mul l r)
-  | .divS => encodeFallible (·.bv) (Code.I32.Insts.Wasmi_coreValueIntegerI32.div l r)
-  | .divU => encodeFallible (·.bv) (Code.U32.Insts.Wasmi_coreValueIntegerU32.div lu ru)
-  | .remS => encodeFallible (·.bv) (Code.I32.Insts.Wasmi_coreValueIntegerI32.rem l r)
-  | .remU => encodeFallible (·.bv) (Code.U32.Insts.Wasmi_coreValueIntegerU32.rem lu ru)
+  | .add => encodeArithmetic (fun value => word32 value.bv) (Code.I32.Insts.Wasmi_coreValueArithmeticOpsI32.add l r)
+  | .sub => encodeArithmetic (fun value => word32 value.bv) (Code.I32.Insts.Wasmi_coreValueArithmeticOpsI32.sub l r)
+  | .mul => encodeArithmetic (fun value => word32 value.bv) (Code.I32.Insts.Wasmi_coreValueArithmeticOpsI32.mul l r)
+  | .divS => encodeFallible (fun value => word32 value.bv) (Code.I32.Insts.Wasmi_coreValueIntegerI32.div l r)
+  | .divU => encodeFallible (fun value => word32 value.bv) (Code.U32.Insts.Wasmi_coreValueIntegerU32.div lu ru)
+  | .remS => encodeFallible (fun value => word32 value.bv) (Code.I32.Insts.Wasmi_coreValueIntegerI32.rem l r)
+  | .remU => encodeFallible (fun value => word32 value.bv) (Code.U32.Insts.Wasmi_coreValueIntegerU32.rem lu ru)
+
+def i64Kernel (op : Opcode) (lhs rhs : BitVec 64) :
+    Option (Except Code.trap.TrapCode (BitVec 64)) :=
+  let l : I64 := ⟨lhs⟩
+  let r : I64 := ⟨rhs⟩
+  let lu : U64 := ⟨lhs⟩
+  let ru : U64 := ⟨rhs⟩
+  match op with
+  | .add => encodeArithmetic (·.bv) (Code.I64.Insts.Wasmi_coreValueArithmeticOpsI64.add l r)
+  | .sub => encodeArithmetic (·.bv) (Code.I64.Insts.Wasmi_coreValueArithmeticOpsI64.sub l r)
+  | .mul => encodeArithmetic (·.bv) (Code.I64.Insts.Wasmi_coreValueArithmeticOpsI64.mul l r)
+  | .divS => encodeFallible (·.bv) (Code.I64.Insts.Wasmi_coreValueIntegerI64.div l r)
+  | .divU => encodeFallible (·.bv) (Code.U64.Insts.Wasmi_coreValueIntegerU64.div lu ru)
+  | .remS => encodeFallible (·.bv) (Code.I64.Insts.Wasmi_coreValueIntegerI64.rem l r)
+  | .remU => encodeFallible (·.bv) (Code.U64.Insts.Wasmi_coreValueIntegerU64.rem lu ru)
 
 def nativeTrap : Integer.Trap → Code.trap.TrapCode
   | .integerDivisionByZero => .IntegerDivisionByZero
@@ -114,14 +129,75 @@ theorem i32Kernel_eq (op : Opcode) (lhs rhs : BitVec 64) :
             | ok _ => rfl
             | error t => cases t <;> rfl
 
+theorem i64Kernel_eq (op : Opcode) (lhs rhs : BitVec 64) :
+    i64Kernel op lhs rhs =
+      some ((Integer.evalBin op.wasm lhs rhs).map id
+        |>.mapError nativeTrap) := by
+  cases op with
+  | add => rfl
+  | sub => rfl
+  | mul => rfl
+  | divS => simp only [i64Kernel, Opcode.wasm]; rw [Bridge.i64_divS]
+            cases Integer.evalBin .divS lhs rhs with
+            | ok _ => rfl
+            | error t => cases t <;> rfl
+  | divU => simp only [i64Kernel, Opcode.wasm]; rw [Bridge.i64_divU]
+            cases Integer.evalBin .divU lhs rhs with
+            | ok _ => rfl
+            | error t => cases t <;> rfl
+  | remS => simp only [i64Kernel, Opcode.wasm]; rw [Bridge.i64_remS]
+            cases Integer.evalBin .remS lhs rhs with
+            | ok _ => rfl
+            | error t => cases t <;> rfl
+  | remU => simp only [i64Kernel, Opcode.wasm]; rw [Bridge.i64_remU]
+            cases Integer.evalBin .remU lhs rhs with
+            | ok _ => rfl
+            | error t => cases t <;> rfl
+
+def decodeWord : (width : ValType) → BitVec 64 → BitVec (Operands.bits width)
+  | .i32 => bits32
+  | .i64 => id
+
+def decodeValue (width : ValType) (word : BitVec 64) : Value :=
+  Operands.pack width (decodeWord width word)
+
+def encodeWord : (width : ValType) → BitVec (Operands.bits width) → BitVec 64
+  | .i32 => word32
+  | .i64 => id
+
+@[simp] theorem decode_encode (width : ValType) (bits : BitVec (Operands.bits width)) :
+    decodeWord width (encodeWord width bits) = bits := by
+  cases width <;> simp [decodeWord, encodeWord, bits32, word32]
+
+/-- The sign extension applies to the i64 visitor's signed 32-bit immediate.
+The shared Const32 visitor instead reads native-endian bytes as a u32. -/
+def immediate : (width : ValType) → BitVec 32 → BitVec (Operands.bits width)
+  | .i32 => id
+  | .i64 => fun bits => bits.signExtend 64
+
+def kernel : ValType → Opcode → BitVec 64 → BitVec 64 →
+    Option (Except Code.trap.TrapCode (BitVec 64))
+  | .i32 => i32Kernel
+  | .i64 => i64Kernel
+
+theorem kernel_eq (width : ValType) (op : Opcode) (lhs rhs : BitVec 64) :
+    kernel width op lhs rhs =
+      some ((Integer.evalBin op.wasm (decodeWord width lhs) (decodeWord width rhs)).map (encodeWord width)
+        |>.mapError nativeTrap) := by
+  cases width
+  · exact i32Kernel_eq op lhs rhs
+  · exact i64Kernel_eq op lhs rhs
+
+/-- The fragment uses a single operand width throughout. The width selects the
+    actual Wasmi visitor for immediate and binary instructions. -/
 inductive Instr where
-  | const32 (value : BitVec 32)
+  | immediate32 (value : BitVec 32)
   | binary (op : Opcode)
   | ret
 
-def Instr.lower : Instr → List SorobanLean.Wasm.Instr
-  | .const32 value => [.const (.i32 value)]
-  | .binary op => [.numeric (.bin .i32 op.wasm)]
+def Instr.lower (width : ValType) : Instr → List SorobanLean.Wasm.Instr
+  | .immediate32 value => [.const (Operands.pack width (immediate width value))]
+  | .binary op => [.numeric (.bin width op.wasm)]
   | .ret => []
 
 structure State where
@@ -134,14 +210,14 @@ inductive Transition where
   | ret (word : BitVec 64)
   | trap (code : Code.trap.TrapCode) (state : State)
 
-def step (s : State) : Option Transition :=
+def step (width : ValType) (s : State) : Option Transition :=
   match s.code with
   | [] => none
-  | .const32 value :: rest =>
-    (s.stack.push (word32 value)).map fun stack =>
+  | .immediate32 value :: rest =>
+    (s.stack.push (encodeWord width (immediate width value))).map fun stack =>
       .next ⟨rest, s.ip + 1, stack⟩
   | .binary op :: rest => do
-    let result ← evalTop2 s.stack (i32Kernel op)
+    let result ← evalTop2 s.stack (kernel width op)
     match result with
     | .ok stack => some (.next ⟨rest, s.ip + 1, stack⟩)
     | .trap trap stack => some (.trap trap { s with stack })
@@ -151,53 +227,54 @@ def step (s : State) : Option Transition :=
     | _ => none
   | .ret :: _ :: _ => none
 
-def Advances (before after : State) : Prop := step before = some (.next after)
+def Advances (width : ValType) (before after : State) : Prop := step width before = some (.next after)
 
-inductive Observation where
-  | result (bits : BitVec 32)
+inductive Observation (width : ValType) where
+  | result (bits : BitVec (Operands.bits width))
   | trap (code : Code.trap.TrapCode)
 
-def Finishes (before : State) (outcome : Observation) : Prop :=
+def Finishes (width : ValType) (before : State) (outcome : Observation width) : Prop :=
   match outcome with
-  | .result bits => ∃ word, bits = bits32 word ∧ step before = some (.ret word)
-  | .trap code => ∃ final, step before = some (.trap code final)
+  | .result bits => ∃ word, bits = decodeWord width word ∧ step width before = some (.ret word)
+  | .trap code => ∃ final, step width before = some (.trap code final)
 
-def Related (native : State) (model : VM.State σ) : Prop :=
-  model.frame.code = native.code.flatMap Instr.lower ∧
-  model.frame.stack = native.stack.live.map (fun word => .i32 (bits32 word)) ∧
-  model.frame.result = some .i32 ∧ model.frame.labels = [] ∧ model.callers = []
+def Related (width : ValType) (native : State) (model : VM.State σ) : Prop :=
+  model.frame.code = native.code.flatMap (Instr.lower width) ∧
+  model.frame.stack = native.stack.live.map (decodeValue width) ∧
+  model.frame.result = some width ∧ model.frame.labels = [] ∧ model.callers = []
 
-def Observes : Observation → VM.Result → VM.State σ → Prop
-  | .result bits, result, _ => result = .ok (some (.i32 bits))
+def Observes {width : ValType} : Observation width → VM.Result → VM.State σ → Prop
+  | .result bits, result, _ => result = .ok (some (Operands.pack width bits))
   | .trap code, result, _ => ∃ trap, code = nativeTrap trap ∧ result = .error (.integer trap)
 
 private theorem constantAdvance (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
-    (model : VM.State σ) (bits : BitVec 32) (rest : List SorobanLean.Wasm.Instr)
-    (code : model.frame.code = .const (.i32 bits) :: rest) :
+    (model : VM.State σ) (value : Value) (rest : List SorobanLean.Wasm.Instr)
+    (code : model.frame.code = .const value :: rest) :
     VM.step m host limits model = .next { model with frame := { model.frame with
-      code := rest, stack := .i32 bits :: model.frame.stack } } := by
+      code := rest, stack := value :: model.frame.stack } } := by
   have changeCode : { model with frame := { model.frame with code := model.frame.code } } = model := by
     cases model with | mk frame _ _ _ => cases frame; rfl
-  simpa [← code, changeCode] using VM.constant_step m host limits model (.i32 bits) rest
+  simpa [← code, changeCode] using VM.constant_step m host limits model value rest
 
 private theorem binaryTransition (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
-    (model : VM.State σ) (op : Opcode) (lhs rhs : BitVec 32)
+    (model : VM.State σ) (width : ValType) (op : Opcode) (lhs rhs : BitVec (Operands.bits width))
     (tail : List Value) (rest : List SorobanLean.Wasm.Instr)
-    (code : model.frame.code = .numeric (.bin .i32 op.wasm) :: rest)
-    (stack : model.frame.stack = .i32 rhs :: .i32 lhs :: tail) :
+    (code : model.frame.code = .numeric (.bin width op.wasm) :: rest)
+    (stack : model.frame.stack = Operands.pack width rhs :: Operands.pack width lhs :: tail) :
     VM.step m host limits model =
       match Integer.evalBin op.wasm lhs rhs with
-      | .ok value => .next { model with frame := { model.frame with code := rest, stack := .i32 value :: tail } }
+      | .ok value => .next { model with frame := { model.frame with
+          code := rest, stack := Operands.pack width value :: tail } }
       | .error trap => .done (.error (.integer trap)) model := by
   have update : { model with frame := { model.frame with
       stack := model.frame.stack, code := model.frame.code } } = model := by
     cases model with | mk frame _ _ _ => cases frame; rfl
-  have transition := VM.i32_binary_step m host limits model op.wasm lhs rhs tail rest
+  have transition := VM.integer_binary_step m host limits model width op.wasm lhs rhs tail rest
   cases evaluated : Integer.evalBin op.wasm lhs rhs <;>
     simpa [← code, ← stack, update, evaluated] using transition
 
-theorem forwardSimulation (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig) :
-    ForwardSimulation Advances Finishes (VM.step m host limits) Related Observes where
+theorem forwardSimulation (width : ValType) (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig) :
+    ForwardSimulation (Advances width) (Finishes width) (VM.step m host limits) (Related width) Observes where
   advance_matches := by
     rintro ⟨code, ip, ⟨live, spare⟩⟩ after model transition
       ⟨modelCode, modelStack, modelResult, labels, callers⟩
@@ -205,17 +282,20 @@ theorem forwardSimulation (m : Module) (host : VM.Host σ) (limits : VM.LimitsCo
     | nil => simp [Advances, step] at transition
     | cons op rest =>
       cases op with
-      | const32 bits =>
+      | immediate32 bits =>
         cases spare with
         | nil => simp [Advances, step, Stack.push] at transition
         | cons slot spare =>
           simp [Advances, step, Stack.push] at transition
           subst after
           let next := { model with frame := { model.frame with
-            code := rest.flatMap Instr.lower, stack := .i32 bits :: model.frame.stack } }
-          refine ⟨next, .next (constantAdvance m host limits model bits _ modelCode) .refl, ?_⟩
+            code := rest.flatMap (Instr.lower width)
+            stack := Operands.pack width (immediate width bits) :: model.frame.stack } }
+          have advanced := constantAdvance m host limits model
+            (Operands.pack width (immediate width bits)) _ modelCode
+          refine ⟨next, .next advanced .refl, ?_⟩
           refine ⟨rfl, ?_, modelResult, labels, callers⟩
-          simp [next, modelStack]
+          simp [next, modelStack, decodeValue]
       | binary op =>
         cases live with
         | nil => simp [Advances, step, evalTop2, Stack.pop] at transition
@@ -223,20 +303,22 @@ theorem forwardSimulation (m : Module) (host : VM.Host σ) (limits : VM.LimitsCo
           cases live with
           | nil => simp [Advances, step, evalTop2, Stack.pop] at transition
           | cons lhs tail =>
-            have modeled := binaryTransition m host limits model op (bits32 lhs) (bits32 rhs)
-              (tail.map fun word => .i32 (bits32 word)) _ modelCode modelStack
-            cases result : Integer.evalBin op.wasm (bits32 lhs) (bits32 rhs) with
+            have modeled := binaryTransition m host limits model width op
+              (decodeWord width lhs) (decodeWord width rhs) (tail.map (decodeValue width))
+              _ modelCode modelStack
+            cases result : Integer.evalBin op.wasm (decodeWord width lhs) (decodeWord width rhs) with
             | error trap =>
-              simp [Advances, step, evalTop2, Stack.pop, i32Kernel_eq, result, Except.map, Except.mapError] at transition
+              simp [Advances, step, evalTop2, Stack.pop, kernel_eq, result, Except.map, Except.mapError] at transition
             | ok bits =>
-              simp [Advances, step, evalTop2, Stack.pop, i32Kernel_eq, result, Except.map, Except.mapError] at transition
+              simp [Advances, step, evalTop2, Stack.pop, kernel_eq, result, Except.map, Except.mapError] at transition
               subst after
               let next := { model with frame := { model.frame with
-                code := rest.flatMap Instr.lower, stack := .i32 bits :: tail.map (fun word => .i32 (bits32 word)) } }
+                code := rest.flatMap (Instr.lower width)
+                stack := Operands.pack width bits :: tail.map (decodeValue width) } }
               refine ⟨next, .next ?_ .refl, rfl, ?_, modelResult, labels, callers⟩
               · rw [result] at modeled
                 exact modeled
-              · simp [next]
+              · simp [next, decodeValue]
       | ret =>
         cases rest with
         | cons => simp [Advances, step] at transition
@@ -254,7 +336,7 @@ theorem forwardSimulation (m : Module) (host : VM.Host σ) (limits : VM.LimitsCo
       | nil => simp [step] at transition
       | cons op rest =>
         cases op with
-        | const32 bits =>
+        | immediate32 bits =>
           cases spare <;> simp [step, Stack.push] at transition
         | binary op =>
           cases live with
@@ -262,8 +344,8 @@ theorem forwardSimulation (m : Module) (host : VM.Host σ) (limits : VM.LimitsCo
           | cons rhs live => cases live with
             | nil => simp [step, evalTop2, Stack.pop] at transition
             | cons lhs tail =>
-              cases result : Integer.evalBin op.wasm (bits32 lhs) (bits32 rhs) <;>
-                simp [step, evalTop2, Stack.pop, i32Kernel_eq, result, Except.map, Except.mapError] at transition
+              cases result : Integer.evalBin op.wasm (decodeWord width lhs) (decodeWord width rhs) <;>
+                simp [step, evalTop2, Stack.pop, kernel_eq, result, Except.map, Except.mapError] at transition
         | ret =>
           cases rest with
           | cons => simp [step] at transition
@@ -279,17 +361,17 @@ theorem forwardSimulation (m : Module) (host : VM.Host σ) (limits : VM.LimitsCo
                 have update : { model with frame := { model.frame with code := [] } } = model := by
                   change model.frame.code = [] at modelCode
                   rw [← modelCode]
-                refine ⟨1, .ok (some (.i32 (bits32 actual))), model, .done ?_, rfl⟩
+                refine ⟨1, .ok (some (decodeValue width actual)), model, .done ?_, rfl⟩
                 have ended := VM.end_function_step m host limits model labels
                 rw [← update]
-                simpa [modelStack, modelResult, callers, Value.type] using ended
+                simpa [modelStack, modelResult, callers, decodeValue, Operands.pack_type] using ended
     | trap codeValue =>
       obtain ⟨after, transition⟩ := transition
       cases code with
       | nil => simp [step] at transition
       | cons op rest =>
         cases op with
-        | const32 bits =>
+        | immediate32 bits =>
           cases spare <;> simp [step, Stack.push] at transition
         | binary op =>
           cases live with
@@ -297,13 +379,14 @@ theorem forwardSimulation (m : Module) (host : VM.Host σ) (limits : VM.LimitsCo
           | cons rhs live => cases live with
             | nil => simp [step, evalTop2, Stack.pop] at transition
             | cons lhs tail =>
-              cases result : Integer.evalBin op.wasm (bits32 lhs) (bits32 rhs) with
-              | ok bits => simp [step, evalTop2, Stack.pop, i32Kernel_eq, result, Except.map, Except.mapError] at transition
+              cases result : Integer.evalBin op.wasm (decodeWord width lhs) (decodeWord width rhs) with
+              | ok bits => simp [step, evalTop2, Stack.pop, kernel_eq, result, Except.map, Except.mapError] at transition
               | error trap =>
-                simp [step, evalTop2, Stack.pop, i32Kernel_eq, result, Except.map, Except.mapError] at transition
+                simp [step, evalTop2, Stack.pop, kernel_eq, result, Except.map, Except.mapError] at transition
                 refine ⟨1, .error (.integer trap), model, .done ?_, trap, transition.1.symm, rfl⟩
-                simpa [result] using binaryTransition m host limits model op (bits32 lhs) (bits32 rhs)
-                  (tail.map fun word => .i32 (bits32 word)) _ modelCode modelStack
+                simpa [result] using binaryTransition m host limits model width op
+                  (decodeWord width lhs) (decodeWord width rhs) (tail.map (decodeValue width))
+                  _ modelCode modelStack
         | ret =>
           cases rest with
           | cons => simp [step] at transition
@@ -313,65 +396,115 @@ theorem forwardSimulation (m : Module) (host : VM.Host σ) (limits : VM.LimitsCo
             | cons word tail => cases tail <;> simp [step] at transition
 
 /-- Transfer a finite Wasm execution's observation to a related native
-bytecode execution. This compares the i32 return bits or integer trap. -/
-theorem matches_completed_run (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
-    (initial : Related native model) (execution : NativeTerminates Advances Finishes native outcome)
+bytecode execution. This compares the integer return bits or integer trap. -/
+theorem matches_completed_run {width : ValType} {outcome : Observation width}
+    (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
+    (initial : Related width native model)
+    (execution : NativeTerminates (Advances width) (Finishes width) native outcome)
     (completed : VM.run m host limits fuel model = (result, final))
     (notLimit : result ≠ .error .outOfFuel) :
     Observes outcome result final :=
-  (forwardSimulation m host limits).matches_completed_run initial execution completed notLimit
+  (forwardSimulation width m host limits).matches_completed_run initial execution completed notLimit
 
 private def sample (op : Opcode) (lhs rhs : BitVec 32) : State :=
-  ⟨[.const32 lhs, .const32 rhs, .binary op, .ret], 0, ⟨[], [0, 0]⟩⟩
+  ⟨[.immediate32 lhs, .immediate32 rhs, .binary op, .ret], 0, ⟨[], [0, 0]⟩⟩
 
-private def sampleModel (op : Opcode) (lhs rhs : BitVec 32) : VM.State Unit :=
-  ⟨{ result := some .i32, code := [ .const (.i32 lhs), .const (.i32 rhs),
-    .numeric (.bin .i32 op.wasm)] }, [], {}, ()⟩
+private def sampleModel (width : ValType) (op : Opcode) (lhs rhs : BitVec 32) : VM.State Unit :=
+  ⟨{ result := some width, code := (sample op lhs rhs).code.flatMap (Instr.lower width) }, [], {}, ()⟩
 
 private def noHost : VM.Host Unit :=
   fun _ _ memory _ => ⟨.error (.hostError 0 0), memory, ()⟩
 
 /-- Subtraction exposes any reversal of the two native operand slots. -/
 theorem subtraction_preserves_operand_order
-    (execution : NativeTerminates Advances Finishes (sample .sub 11 4) outcome) :
-    Observes outcome (.ok (some (.i32 7))) (sampleModel .sub 11 4) := by
+    (execution : NativeTerminates (Advances .i32) (Finishes .i32) (sample .sub 11 4) outcome) :
+    Observes outcome (.ok (some (.i32 7))) (sampleModel .i32 .sub 11 4) := by
   let final : VM.State Unit :=
-    { sampleModel .sub 11 4 with frame :=
-      { (sampleModel .sub 11 4).frame with code := [], stack := [.i32 7] } }
-  have completed : VM.run {} noHost {} 4 (sampleModel .sub 11 4) = (.ok (some (.i32 7)), final) := rfl
-  have observed := matches_completed_run {} noHost {} (model := sampleModel .sub 11 4)
+    { sampleModel .i32 .sub 11 4 with frame :=
+      { (sampleModel .i32 .sub 11 4).frame with code := [], stack := [.i32 7] } }
+  have completed : VM.run {} noHost {} 4 (sampleModel .i32 .sub 11 4) = (.ok (some (.i32 7)), final) := rfl
+  have observed := matches_completed_run {} noHost {} (model := sampleModel .i32 .sub 11 4)
     (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) execution completed (by intro impossible; cases impossible)
   cases outcome <;> exact observed
 
 /-- The fallible visitor returns the same integer trap observed by Wasm. -/
 theorem division_by_zero_preserves_trap
-    (execution : NativeTerminates Advances Finishes (sample .divS 11 0) outcome) :
-    Observes outcome (.error (.integer .integerDivisionByZero)) (sampleModel .divS 11 0) := by
+    (execution : NativeTerminates (Advances .i32) (Finishes .i32) (sample .divS 11 0) outcome) :
+    Observes outcome (.error (.integer .integerDivisionByZero)) (sampleModel .i32 .divS 11 0) := by
   let final : VM.State Unit :=
-    { sampleModel .divS 11 0 with frame :=
-      { (sampleModel .divS 11 0).frame with
+    { sampleModel .i32 .divS 11 0 with frame :=
+      { (sampleModel .i32 .divS 11 0).frame with
         code := [.numeric (.bin .i32 .divS)]
         stack := [.i32 0, .i32 11] } }
-  have completed : VM.run {} noHost {} 3 (sampleModel .divS 11 0) =
+  have completed : VM.run {} noHost {} 3 (sampleModel .i32 .divS 11 0) =
       (.error (.integer .integerDivisionByZero), final) := rfl
-  have observed := matches_completed_run {} noHost {} (model := sampleModel .divS 11 0)
+  have observed := matches_completed_run {} noHost {} (model := sampleModel .i32 .divS 11 0)
     (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) execution completed (by intro impossible; cases impossible)
   cases outcome <;> exact observed
 
 /-- Both transferred observations occur in the source-level cursor model. -/
 theorem sample_runs :
-    NativeTerminates Advances Finishes (sample .sub 11 4) (.result 7) ∧
-    NativeTerminates Advances Finishes (sample .divS 11 0) (.trap .IntegerDivisionByZero) := by
+    NativeTerminates (Advances .i32) (Finishes .i32) (sample .sub 11 4) (.result 7) ∧
+    NativeTerminates (Advances .i32) (Finishes .i32) (sample .divS 11 0) (.trap .IntegerDivisionByZero) := by
   constructor
-  · refine .next (middle := ⟨[.const32 4, .binary .sub, .ret], 1, ⟨[11], [0]⟩⟩) (by rfl) ?_
+  · refine .next (middle := ⟨[.immediate32 4, .binary .sub, .ret], 1, ⟨[11], [0]⟩⟩) (by rfl) ?_
     refine .next (middle := ⟨[.binary .sub, .ret], 2, ⟨[4, 11], []⟩⟩) (by rfl) ?_
     refine .next (middle := ⟨[.ret], 3, ⟨[7], [4]⟩⟩) ?_ (.done ⟨7, rfl, rfl⟩)
-    simp [Advances, step, evalTop2, Stack.pop, i32Kernel_eq, Opcode.wasm,
+    simp [Advances, step, evalTop2, Stack.pop, kernel, i32Kernel_eq, Opcode.wasm,
       Integer.evalBin, Except.map, Except.mapError]
-  · refine .next (middle := ⟨[.const32 0, .binary .divS, .ret], 1, ⟨[11], [0]⟩⟩) (by rfl) ?_
+  · refine .next (middle := ⟨[.immediate32 0, .binary .divS, .ret], 1, ⟨[11], [0]⟩⟩) (by rfl) ?_
     refine .next (middle := ⟨[.binary .divS, .ret], 2, ⟨[0, 11], []⟩⟩) (by rfl) ?_
     refine .done ⟨⟨[.binary .divS, .ret], 2, ⟨[11], [0]⟩⟩, ?_⟩
-    simp [step, evalTop2, Stack.pop, i32Kernel_eq, Opcode.wasm,
+    simp [step, evalTop2, Stack.pop, kernel, i32Kernel_eq, Opcode.wasm,
       Integer.evalBin, Except.map, Except.mapError, nativeTrap]
+
+private def overflowingDivision : State :=
+  ⟨[.binary .divS, .ret], 0, ⟨[0xffffffffffffffff, 0x8000000000000000], []⟩⟩
+
+private def overflowingDivisionModel : VM.State Unit :=
+  ⟨{ result := some .i64, code := [.numeric (.bin .i64 .divS)],
+      stack := [.i64 0xffffffffffffffff, .i64 0x8000000000000000] }, [], {}, ()⟩
+
+/-- A negative immediate and a result wider than i32 exercise full-width
+operand transport and native return. -/
+theorem i64_subtraction_observation
+    (execution : NativeTerminates (Advances .i64) (Finishes .i64)
+      (sample .sub 0x80000000 0x7fffffff) outcome) :
+    Observes outcome (.ok (some (.i64 0xffffffff00000001)))
+      (sampleModel .i64 .sub 0x80000000 0x7fffffff) := by
+  let model := sampleModel .i64 .sub 0x80000000 0x7fffffff
+  let final := { model with frame := { model.frame with code := [], stack := [.i64 0xffffffff00000001] } }
+  have completed : VM.run {} noHost {} 4 model =
+      (.ok (some (.i64 0xffffffff00000001)), final) := rfl
+  have observed := matches_completed_run {} noHost {} (model := model)
+    (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) execution completed (by intro impossible; cases impossible)
+  cases outcome <;> exact observed
+
+/-- Signed division overflow terminates at the fallible visitor and preserves
+the Wasm integer-overflow observation. -/
+theorem i64_division_overflow_observation
+    (execution : NativeTerminates (Advances .i64) (Finishes .i64) overflowingDivision outcome) :
+    Observes outcome (.error (.integer .integerOverflow)) overflowingDivisionModel := by
+  have completed : VM.run {} noHost {} 1 overflowingDivisionModel =
+      (.error (.integer .integerOverflow), overflowingDivisionModel) := rfl
+  exact matches_completed_run {} noHost {} (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
+    execution completed (by intro impossible; cases impossible)
+
+theorem i64_samples :
+    NativeTerminates (Advances .i64) (Finishes .i64) (sample .sub 0x80000000 0x7fffffff)
+      (.result 0xffffffff00000001) ∧
+    NativeTerminates (Advances .i64) (Finishes .i64) overflowingDivision
+      (.trap .IntegerOverflow) := by
+  constructor
+  · refine .next (middle := ⟨[.immediate32 0x7fffffff, .binary .sub, .ret],
+      1, ⟨[0xffffffff80000000], [0]⟩⟩) (by rfl) ?_
+    refine .next (middle := ⟨[.binary .sub, .ret], 2,
+      ⟨[0x7fffffff, 0xffffffff80000000], []⟩⟩) (by rfl) ?_
+    refine .next (middle := ⟨[.ret], 3, ⟨[0xffffffff00000001], [0x7fffffff]⟩⟩)
+      (by rfl) (.done ⟨0xffffffff00000001, rfl, rfl⟩)
+  · refine .done ⟨⟨[.binary .divS, .ret], 0,
+      ⟨[0x8000000000000000], [0xffffffffffffffff]⟩⟩, ?_⟩
+    simp only [overflowingDivision, step, evalTop2, Stack.pop, kernel, i64Kernel_eq]
+    rfl
 
 end NativeWasmi.Dispatch

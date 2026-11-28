@@ -611,21 +611,22 @@ theorem runExport_defined (m : Module) (host : Host σ) (initial : σ) (name : S
     argumentTypes, initialized, call, taken, indexed,
     Nat.not_lt.mpr defined, frame, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
-theorem i32_binary_step (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
-    (state : VM.State σ) (op : Integer.BinOp) (lhs rhs : BitVec 32)
+theorem integer_binary_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (width : ValType) (op : Integer.BinOp)
+    (lhs rhs : BitVec (Operands.bits width))
     (tail : List Value) (rest : List SorobanLean.Wasm.Instr) :
     let before := { state with frame := { state.frame with
-      stack := .i32 rhs :: .i32 lhs :: tail, code := .numeric (.bin .i32 op) :: rest } }
+      stack := Operands.pack width rhs :: Operands.pack width lhs :: tail, code := .numeric (.bin width op) :: rest } }
     VM.step m host limits before =
       match Integer.evalBin op lhs rhs with
       | .ok value => .next { state with frame := { state.frame with
-          code := rest, stack := .i32 value :: tail } }
+          code := rest, stack := Operands.pack width value :: tail } }
       | .error trap => .done (.error (.integer trap)) before := by
-  have evaluated : Operands.evalNumeric (.bin .i32 op) (.i32 rhs :: .i32 lhs :: tail) =
+  have evaluated : Operands.evalNumeric (.bin width op) (Operands.pack width rhs :: Operands.pack width lhs :: tail) =
       (Integer.evalBin op lhs rhs |>.mapError Trap.integer
-        |>.map (fun value => .i32 value :: tail)) := by
+        |>.map (fun value => Operands.pack width value :: tail)) := by
     cases result : Integer.evalBin op lhs rhs <;>
-      simp [Operands.evalNumeric, Operands.pop, Operands.unpack, Operands.pack, result, Bind.bind, Except.bind,
+      simp [Operands.evalNumeric, result, Bind.bind, Except.bind,
         Pure.pure, Except.pure, Except.mapError, Except.map]
 
   cases result : Integer.evalBin op lhs rhs <;>

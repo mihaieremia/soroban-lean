@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit the source basis and Lean correspondence for the i32 dispatch fragment."""
+"""Audit the source basis and Lean correspondence for the integer dispatch fragment."""
 
 import argparse
 import json
@@ -28,11 +28,16 @@ CODE = "src/engine/code_map.rs"
 CORE = "src/untyped.rs"
 THEOREMS = [
     "i32Kernel_eq",
+    "i64Kernel_eq",
+    "kernel_eq",
     "forwardSimulation",
     "matches_completed_run",
     "subtraction_preserves_operand_order",
     "division_by_zero_preserves_trap",
     "sample_runs",
+    "i64_subtraction_observation",
+    "i64_division_overflow_observation",
+    "i64_samples",
 ]
 
 
@@ -78,10 +83,18 @@ def audit_sources(args, inventory):
     at(EXECUTOR,
        "match *self.ip.get() { Instr::LocalGet",
        "Instr::Const32(bytes) => self.visit_const_32(bytes),",
+       "Instr::I64Const32(value) => self.visit_i64_const_32(value),",
        """
        fn visit_const_32(&mut self, bytes: [u8; 4]) {
            let bytes = u32::from_ne_bytes(bytes);
            self.sp.push(UntypedValue::from(bytes));
+           self.next_instr()
+       }
+       """,
+       """
+       fn visit_i64_const_32(&mut self, value: i32) {
+           let sign_extended = i64::from(value);
+           self.sp.push(UntypedValue::from(sign_extended));
            self.next_instr()
        }
        """,
@@ -164,27 +177,30 @@ def audit_sources(args, inventory):
        "fn from(value: $prim) -> Self { Self { bits: value as $base as _ } }",
        "fn from(value: $prim) -> Self { Self { bits: value as _ } }",
        "i32 as u32,",
+       "i64 as u64,",
        "op(T::from(self), T::from(rhs)).into()",
        "op(T::from(self), T::from(rhs)).map(Into::into)")
     operations = [
-        ("Add", "add", "i32", "ArithmeticOps"), ("Sub", "sub", "i32", "ArithmeticOps"),
-        ("Mul", "mul", "i32", "ArithmeticOps"), ("DivS", "div_s", "i32", "Integer"),
-        ("DivU", "div_u", "u32", "Integer"), ("RemS", "rem_s", "i32", "Integer"),
-        ("RemU", "rem_u", "u32", "Integer"),
+        ("Add", "add", "i", "ArithmeticOps"), ("Sub", "sub", "i", "ArithmeticOps"),
+        ("Mul", "mul", "i", "ArithmeticOps"), ("DivS", "div_s", "i", "Integer"),
+        ("DivU", "div_u", "u", "Integer"), ("RemS", "rem_s", "i", "Integer"),
+        ("RemU", "rem_u", "u", "Integer"),
     ]
-    for variant, operation, scalar, trait in operations:
-        fallible = trait == "Integer"
-        propagation = "?" if fallible else ""
-        result = "Result<Self, TrapCode>" if fallible else "Self"
-        method = "try_execute_binary" if fallible else "execute_binary"
-        at(EXECUTOR,
-           f"Instr::I32{variant} => self.visit_i32_{operation}(){propagation},",
-           f"fn visit_i32_{operation}(i32_{operation});")
-        at(CORE, f"""
-           fn i32_{operation}(self, rhs: Self) -> {result} {{
-               self.{method}(rhs, <{scalar} as {trait}<{scalar}>>::{operation[:3]})
-           }}
-        """)
+    for width in (32, 64):
+        for variant, operation, signedness, trait in operations:
+            scalar = f"{signedness}{width}"
+            fallible = trait == "Integer"
+            propagation = "?" if fallible else ""
+            result = "Result<Self, TrapCode>" if fallible else "Self"
+            method = "try_execute_binary" if fallible else "execute_binary"
+            at(EXECUTOR,
+               f"Instr::I{width}{variant} => self.visit_i{width}_{operation}(){propagation},",
+               f"fn visit_i{width}_{operation}(i{width}_{operation});")
+            at(CORE, f"""
+               fn i{width}_{operation}(self, rhs: Self) -> {result} {{
+                   self.{method}(rhs, <{scalar} as {trait}<{scalar}>>::{operation[:3]})
+               }}
+            """)
     return {path: sha256 for path, (_, sha256) in files.items()}, spans
 
 
@@ -208,7 +224,7 @@ def check(args):
         package.write("\n")
     subprocess.run(["lake", "build"], cwd=proof, check=True)
     report = {
-        "scope": "pinned-wasmi-i32-dispatch-cursor-model",
+        "scope": "pinned-wasmi-integer-dispatch-cursor-model",
         "host_revision": inventory["host_revision"],
         "host_lock_sha256": digest(lock),
         "engine_archive_sha256": ENGINE_SHA256,
@@ -221,7 +237,9 @@ def check(args):
         "source_model_boundary": (
             "Audited source-level cursor and dispatch abstraction. The Lean proof starts at "
             "paired lowered bytecode and decoded Wasm states, with valid stack and instruction "
-            "pointer backing. Return is the root, zero-drop, one-result case. The source-to-model "
+            "pointer backing. Each fragment uses one integer width. i64 constants use Wasmi’s "
+            "signed 32-bit immediate encoding. Return is the root, zero-drop, one-result case. "
+            "The source-to-model "
             "translation is reviewed by inspection. Compilation, raw pointer safety, native fuel, "
             "and host effects are outside the fragment."
         ),
