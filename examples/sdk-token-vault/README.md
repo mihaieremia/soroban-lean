@@ -13,3 +13,18 @@ After the audit passes, the output contains the exact source snapshot under `sou
 The theorem checks two exact SDK-built binaries against the protocol 30 Lean linked execution model. The initialized donor and vault token balances are 100 and 10, and the donor's receipt starts at 7. An authorized deposit of 25 produces balances of 75 and 35 and updates the receipt to 32. A root grant without the matching token-transfer child fails authorization. With both grants, an explicit vault error after the transfer and receipt write also fails. Lean proves equality of the entire ledger before and after each failed invocation.
 
 The second theorem covers every deposit amount from 0 through 100 with matching root and child grants. For amount `a`, the donor balance is `100 - a`, the vault balance is `10 + a`, and the receipt is `7 + a`. Lean checks all 101 amounts for the specified starting ledger.
+
+## Build and prove another SDK contract
+
+Use `scripts/prove_sdk_wasm.py` with your Cargo workspace and Lean proof. The command captures `Cargo.toml` and `Cargo.lock` from the workspace root. Repeat `--source` for the Rust files, directories, and build inputs the workspace needs.
+
+```sh
+python3 scripts/prove_sdk_wasm.py \
+  --workspace examples/checked-credit --source src --rust-toolchain 1.95.0 \
+  --artifact checked_credit.wasm --name CreditProof \
+  --proof examples/checked-credit/WasmProof.lean \
+  --theorem CreditProof.WasmProof.credit_cases \
+  --output .soroban-lean/sdk-single-credit
+```
+
+Use the Wasm filenames that Stellar CLI emits. The primary Wasm file is available in Lean as `CreditProof.Artifact.bytes` in this example. For a linked proof, repeat `--linked-artifact MODULE=FILENAME` in the order used by the theorem. Each linked Wasm file is available under the supplied Lean module name. The proof file can live outside the Cargo workspace.
