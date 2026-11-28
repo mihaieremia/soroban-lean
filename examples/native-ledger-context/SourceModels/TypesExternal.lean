@@ -4,6 +4,8 @@ public import Aeneas
 
 open Aeneas Aeneas.Std
 
+namespace NativeLedgerContext.Code
+
 /-- A shared reference retains the value read by the getter. -/
 @[rust_type "core::cell::Ref"]
 abbrev core.cell.Ref (T : Type) := T
@@ -14,8 +16,6 @@ abbrev core.io.error.Error := Unit
 
 @[rust_type "core::str::error::Utf8Error"]
 abbrev core.str.error.Utf8Error := Unit
-
-namespace NativeLedgerContext.Code
 
 def host.error.DebugInfo := Unit
 

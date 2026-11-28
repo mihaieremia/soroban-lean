@@ -282,7 +282,7 @@ def check(args):
         "--name", "NativeLedgerContext", "--cargo-arg=-p",
         "--cargo-arg=soroban-env-host", "--cargo-arg=--lib", "--cargo-arg=--locked",
         "--bridge", str(example / "Bridge.lean"), "--external-models", str(example / "SourceModels"),
-        "--check",
+        "--scope-lean-discriminants", "--check",
     ]
     roots = tuple(f"crate::{root}" for _, root, _, _ in GETTERS)
     for flag, names in (("--root", roots), ("--opaque", OPAQUE), ("--include-rust", INCLUDED),
@@ -337,6 +337,7 @@ def check(args):
         "external_functions": sorted(external_functions),
         "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
+        "lean_discriminants": evidence["lean_discriminants"],
         "unmodeled_dispatch": ["tracing", "fuel settlement", "dispatch budget charge"],
         "timestamp_guest_success_boundary": (
             "Wide values assume successful native allocation and capacity for both absolute "

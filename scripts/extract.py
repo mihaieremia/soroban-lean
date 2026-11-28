@@ -194,6 +194,42 @@ def qualify_generated_bool(path):
     return {"raw_functions_sha256": raw_sha256, "qualified_bool_tokens": substitutions}
 
 
+def scope_generated_discriminants(path, namespace):
+    """Replay the original Aeneas attributes with package-specific instance names."""
+    original = path.read_text()
+    pattern = re.compile(
+        r"(?m)^@\[discriminant (?P<scalar>(?:u|i)(?:8|16|32|64|128|size))"
+        r"(?: \[(?P<values>[0-9, ]+)\])?(?P<separator>,[ \t\n]+|\][ \t]*\n)"
+        r"(?=(?:rust_type\s+\"[^\"\n]+\"\]\n)?inductive (?P<enum>[a-zA-Z_][\w.]*))"
+    )
+    matches = list(pattern.finditer(original))
+    if not matches or len(matches) != original.count("@[discriminant "):
+        raise ValueError("unrecognized generated discriminant attribute")
+    enums = [match["enum"] for match in matches]
+    if len(set(enums)) != len(enums):
+        raise ValueError("duplicate generated enum name for discriminant scoping")
+    replay = []
+    for match in matches:
+        instance_scope = f"{namespace}.Discriminants.{match['enum']}"
+        original_values = match["values"]
+        values = f"(some [{original_values}])" if original_values is not None else "none"
+        replay.extend((
+            f"namespace {instance_scope}",
+            "#eval Aeneas.Discriminant.generateReadDiscriminant "
+            f"``{namespace}.{match['enum']} .{match['scalar'].capitalize()} {values}",
+            f"end {instance_scope}", "",
+        ))
+    raw_sha256 = digest(path)
+    scoped = pattern.sub(lambda match: "@[" if match["separator"].startswith(",") else "", original)
+    if re.search(r"(?m)^module$", scoped):
+        header = "public import Aeneas\n"
+        if scoped.count(header) != 1:
+            raise ValueError("unexpected generated types module imports")
+        scoped = scoped.replace(header, header + "public meta import Aeneas.Data.Discriminant\n")
+    path.write_text(scoped + "\n" + "\n".join(replay))
+    return {"raw_types_sha256": raw_sha256, "scoped_types_sha256": digest(path), "enums": enums}
+
+
 def qualify_generated_references(path, code_namespace, names):
     text = path.read_text()
     raw_sha256 = digest(path)
@@ -319,6 +355,9 @@ def extract(args):
     functions_path = code / "Funs.lean"
     if not functions_path.is_file():
         raise ValueError("Aeneas did not generate the expected Code/Funs.lean")
+    discriminants = None
+    if args.scope_lean_discriminants:
+        discriminants = scope_generated_discriminants(code / "Types.lean", f"{args.name}.Code")
     bool_qualification = qualify_generated_bool(functions_path) if args.qualify_lean_bool else None
     reference_qualification = None
     if args.qualify_lean_reference:
@@ -433,6 +472,8 @@ def extract(args):
         report["included_rust_items"] = args.include_rust
     if bool_qualification is not None:
         report["lean_bool_qualification"] = bool_qualification
+    if discriminants is not None:
+        report["lean_discriminants"] = discriminants
     if reference_qualification is not None:
         report["lean_reference_qualification"] = reference_qualification
     if bool_binding is not None:
@@ -475,6 +516,8 @@ def main():
     parser.add_argument("--external-models", type=Path)
     parser.add_argument("--qualify-lean-bool", action="store_true",
                         help="qualify Bool types on generated def lines")
+    parser.add_argument("--scope-lean-discriminants", action="store_true",
+                        help="scope Aeneas's generated enum instances for composition with other crates")
     parser.add_argument("--qualify-lean-reference", action="append", default=[],
                         help="qualify a generated function name immediately after a monadic binding")
     parser.add_argument("--annotate-lean-bool-binding", nargs=2, metavar=("FUNCTION", "BINDING"),

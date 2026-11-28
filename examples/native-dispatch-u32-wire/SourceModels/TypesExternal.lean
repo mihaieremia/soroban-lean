@@ -2,6 +2,8 @@ module
 public import Aeneas
 @[expose] public section
 
+namespace NativeDispatchU32.Code
+
 /- These opaque types occur in the unused Env methods and in Wasmi variants
    outside the canonical U32 success branch. -/
 
@@ -17,5 +19,7 @@ abbrev soroban_wasmi.func.funcref.FuncRef := Unit
 abbrev soroban_wasmi.externref.ExternRef := Unit
 abbrev wasmi_core.trap.Trap := Unit
 
-abbrev NativeDispatchU32.Code.host.Host := Unit
-abbrev NativeDispatchU32.Code.host.error.HostError := Unit
+abbrev host.Host := Unit
+abbrev host.error.HostError := Unit
+
+end NativeDispatchU32.Code

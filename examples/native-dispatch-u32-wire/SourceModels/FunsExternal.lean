@@ -3,11 +3,13 @@ public import Aeneas
 public import NativeDispatchU32.Code.Types
 @[expose] public section
 
-open Aeneas Aeneas.Std NativeDispatchU32.Code
+open Aeneas Aeneas.Std
+
+namespace NativeDispatchU32.Code
 
 /-- Restrict the validity model to the U32 branch of Val::is_good. The linked
     proof checks this branch against the separately translated Val implementation. -/
-def soroban_env_common.val.Val.is_good (value : soroban_env_common.val.Val) : Result Bool :=
+def soroban_env_common.val.Val.is_good (value : soroban_env_common.val.Val) : Result _root_.Bool :=
   if value.bv.extractLsb' 0 8 = 4 then .ok (decide (value.bv.extractLsb' 8 24 = 0))
   else .fail .panic
 
@@ -41,3 +43,5 @@ def vm.dispatch.proof_dispatch_trap_from_host_error
 
 def soroban_env_common.env.proof_dispatch_invalid_value :
     Result soroban_env_common.error.Error := .fail .panic
+
+end NativeDispatchU32.Code

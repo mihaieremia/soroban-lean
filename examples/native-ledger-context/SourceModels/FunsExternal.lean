@@ -4,6 +4,8 @@ public import NativeLedgerContext.Code.Types
 @[expose] public section
 
 open Aeneas Aeneas.Std
+
+namespace NativeLedgerContext.Code
 open NativeLedgerContext.Code
 
 @[rust_fun "core::cell::{core::ops::deref::Deref<core::cell::Ref<'0, @T>, @T>}::deref"]
@@ -22,8 +24,6 @@ def core.option.Option.ok_or_else {T E F : Type _} (callback : core.ops.function
   | none => do
     let error ← callback.call_once f ()
     .ok (.Err error)
-
-namespace NativeLedgerContext.Code
 
 def packError (kind code : I32) : soroban_env_common.error.Error :=
   ⟨code.bv ++ kind.bv.setWidth 24 ++ (3 : BitVec 8)⟩

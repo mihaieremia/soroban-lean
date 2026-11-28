@@ -186,7 +186,7 @@ def check(args):
         roots=roots, methods=methods, theorems=theorems, sources=SOURCES,
         models=EXAMPLE / "SourceModels", opaque_items=(OBJECT_CONVERSION_FILTER,),
         options=(
-            "--qualify-lean-bool", "--qualify-lean-reference", "val.Val.get_major",
+            "--scope-lean-discriminants", "--qualify-lean-bool", "--qualify-lean-reference", "val.Val.get_major",
             "--qualify-lean-reference", "val.Val.is_good",
             "--include-rust", "stellar_xdr::generated::sc_error_type",
             "--include-rust", "stellar_xdr::generated::sc_error_code",
@@ -213,6 +213,7 @@ def check(args):
         "extraction_entry": ENTRY,
         "extraction_entry_sha256": digest(native / ENTRY),
         "checked_theorems": theorems,
+        "lean_discriminants": evidence["lean_discriminants"],
         "lean_bool_qualification": evidence["lean_bool_qualification"],
         "lean_reference_qualification": evidence["lean_reference_qualification"],
         "external_models_sha256": evidence["external_models_sha256"],
