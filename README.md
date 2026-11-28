@@ -171,6 +171,21 @@ Extraction builds Rust inputs. Run it on a checkout you trust or inside an isola
 
 The extraction report records source and tool inputs and distinguishes generation from a successful Lean build. Use `--wasm` to record a release artifact's hash. Add `--wasm-inspector` to validate those same bytes and record their protocol version, function exports, and host import proof scopes. A source-model theorem has source-model scope until an execution correspondence proof connects it to that artifact.
 
+## Prove the pinned Rust ledger deadline
+
+Use the Rust toolchain specified by the Charon and Aeneas release. Point `--host` at an `rs-soroban-env` checkout that contains the Protocol 30 commit recorded in the inventory.
+
+```sh
+python3 scripts/test_native_ledger_ttl.py \
+	--host /path/to/rs-soroban-env \
+	--output .soroban-lean/native-ledger-ttl \
+	--charon /path/to/release/charon \
+	--aeneas /path/to/release/aeneas \
+	--aeneas-library /path/to/release/backends/lean
+```
+
+The script archives the pinned source, checks the hash of `ledger_info.rs`, and adds a forwarding entry point in the temporary copy so Charon can reach the inherent method. Lean proves that the extracted `LedgerInfo::max_live_until_ledger_checked` and `LedgerContext.checkedLiveUntilLedger` return the same result for every `u32` sequence and TTL. The report records the native method proof and its source provenance. Guest ABI, metering, and deployed execution still require separate correspondence proofs.
+
 ### Check a proof of compiled Wasm
 
 ```sh
