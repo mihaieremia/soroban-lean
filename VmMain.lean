@@ -1,6 +1,7 @@
 import Lean
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestInt256
+import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.Transaction
 import SorobanLean.Wasm.Contract
@@ -57,7 +58,7 @@ private def hexBytes (bytes : ByteArray) : String :=
   let digit := fun n : Nat => Char.ofNat (if n < 10 then 48 + n else 87 + n)
   String.ofList (bytes.data.toList.flatMap fun byte => [digit (byte.toNat / 16), digit (byte.toNat % 16)])
 
-private def parseInt256Arg (arg : String) : Except String GuestInt256.Val := do
+private def parseTypedArg (arg : String) : Except String RuntimeVal := do
   let [kind, input] := arg.splitOn ":" | throw arg
   match kind with
   | "u32" =>
@@ -76,17 +77,19 @@ private def parseInt256Arg (arg : String) : Except String GuestInt256.Val := do
   | "bytes" => return .bytes (← parseHex input)
   | _ => throw arg
 
-private def int256ResultJson : Except Trap GuestInt256.Val → Json
+private def typedResultJson : Except Trap RuntimeVal → Json
   | .error error => resultJson (.error error)
   | .ok value =>
     let (kind, text) := match value with
       | .void => ("void", "")
+      | .bool value => ("bool", toString value)
       | .u32 bits => ("u32", toString bits.toNat)
       | .u64 bits => ("u64", toString bits.toNat)
       | .i64 bits => ("i64", toString bits.toInt)
       | .int256 .unsigned bits => ("u256", hexBytes (Int256Codec.u256_val_to_be_bytes bits))
       | .int256 .signed bits => ("i256", hexBytes (Int256Codec.i256_val_to_be_bytes bits))
       | .bytes bytes => ("bytes", hexBytes bytes)
+      | .address account => ("address", hexBytes (Int256Codec.u256_val_to_be_bytes account))
     Json.mkObj [("status", toJson "ok"), ("type", toJson kind), ("value", toJson text)]
 
 private def sourceAccount : SourceAccountAuth.Account :=
@@ -103,6 +106,26 @@ private def parseAccount : String → Except String SourceAccountAuth.Account
 private def parseAuthValue (value : String) : Except String SourceAccountAuth.Value :=
   if value = "source" || value = "other" then (parseAccount value).map .address
   else (parseU64 value).map .u64
+
+private def parseLedgerValues (spec : String) : Except String (List RuntimeVal) :=
+  if spec.isEmpty then .ok []
+  else (spec.splitOn ",").mapM fun arg =>
+    match arg.splitOn ":" with
+    | ["address", name] => (parseAccount name).map .address
+    | _ => parseTypedArg arg
+
+private def parseLedgerRequest (contractId : Auth.ContractId) (spec : String) :
+    Except String GuestLedger.Request := do
+  let [name, grants, rawArgs] := spec.splitOn "@" | throw spec
+  if name.isEmpty then throw spec
+  let args ← parseLedgerValues rawArgs
+  let grants ← if grants = "-" then pure [] else
+    (grants.splitOn "|").mapM fun entry => do
+      let [function, rawValues] := entry.splitOn "=" | throw entry
+      if function.isEmpty then throw entry
+      let values ← parseLedgerValues rawValues
+      return .node ⟨contractId, function, values⟩ []
+  return ⟨name, args, grants⟩
 
 private def parseGrant (contractId : Auth.ContractId) (spec : String) :
     Except String (List (Auth.Tree SourceAccountAuth.Value)) := do
@@ -158,15 +181,31 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded => printJson (inspect loaded); return 0
+  | "--ledger" :: path :: first :: rest => do
+    let ctx : GuestLedger.Context :=
+      { storage := storageContext, source := sourceAccount, contractId := 0 }
+    let requests ← match (first :: rest).mapM (parseLedgerRequest ctx.contractId) with
+      | .ok inputs => pure inputs
+      | .error input => printJson (errorJson "invalidLedgerRequest" input); return 2
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded =>
+      let (results, _) := GuestLedger.run loaded.core ctx (fun _ => none) requests
+      printJson (.arr (results.map typedResultJson).toArray)
+      return 0
+  | "--ledger" :: _ => do
+    IO.eprintln "usage: soroban-vm --ledger <wasm> <export>@<grants>@<args> ..."
+    return 2
   | "--int256" :: path :: name :: values => do
-    let args ← match values.mapM parseInt256Arg with
+    let args ← match values.mapM parseTypedArg with
       | .ok inputs => pure inputs
       | .error input => printJson (errorJson "invalidInt256Argument" input); return 2
     let bytes ← IO.FS.readBinFile path
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded =>
-      printJson (int256ResultJson (GuestInt256.runExport loaded.core name args))
+      printJson (typedResultJson (GuestInt256.runExport loaded.core name args))
       return 0
   | "--int256" :: _ => do
     IO.eprintln "usage: soroban-vm --int256 <wasm> <export> [<type>:<value>...]"
@@ -217,4 +256,5 @@ def main : List String → IO UInt32
     IO.eprintln "       soroban-vm --inspect <wasm>"
     IO.eprintln "       soroban-vm --auth <wasm> <export> <source|other> <grant-or-> [<u64>...]"
     IO.eprintln "       soroban-vm --int256 <wasm> <export> [<type>:<value>...]"
+    IO.eprintln "       soroban-vm --ledger <wasm> <export>@<grants>@<args> ..."
     return 2

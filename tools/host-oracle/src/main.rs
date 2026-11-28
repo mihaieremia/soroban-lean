@@ -17,12 +17,18 @@ const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
+                    or: soroban-host-oracle --ledger <wasm> <export>@<grants>@<args> ...\n\
                     or: soroban-host-oracle --storage-context\n\
                     or: soroban-host-oracle --version";
 
 enum Step {
     Call { name: ScSymbol, args: VecM<ScVal> },
     InspectTtl { durability: StorageType, key: u64 },
+}
+
+struct LedgerStep {
+    invocation: InvokeContractArgs,
+    grants: Vec<SorobanAuthorizationEntry>,
 }
 
 fn report_ok(value: u64) -> String {
@@ -250,17 +256,82 @@ fn authorization_entry(
             })
             .collect::<Result<_, Box<dyn Error>>>()?
     };
-    Ok(SorobanAuthorizationEntry {
+    Ok(source_account_entry(
+        address,
+        function_name(name)?,
+        args.try_into()?,
+    ))
+}
+
+fn source_account_entry(
+    address: &ScAddress,
+    function_name: ScSymbol,
+    args: VecM<ScVal>,
+) -> SorobanAuthorizationEntry {
+    SorobanAuthorizationEntry {
         credentials: SorobanCredentials::SourceAccount,
         root_invocation: SorobanAuthorizedInvocation {
             function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
                 contract_address: address.clone(),
-                function_name: function_name(name)?,
-                args: args.try_into()?,
+                function_name,
+                args,
             }),
             sub_invocations: VecM::default(),
         },
-    })
+    }
+}
+
+fn parse_ledger_args(args: &str) -> Result<VecM<ScVal>, Box<dyn Error>> {
+    if args.is_empty() {
+        return Ok(VecM::default());
+    }
+    let values = args
+        .split(',')
+        .map(|arg| match arg.strip_prefix("address:") {
+            Some(account) => account_arg(account),
+            None => parse_typed_arg(OsStr::new(arg)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(values.try_into()?)
+}
+
+fn parse_ledger_step(address: &ScAddress, step: &OsStr) -> Result<LedgerStep, Box<dyn Error>> {
+    let step = step.to_str().ok_or("ledger steps must be UTF-8")?;
+    let mut fields = step.split('@');
+    let (Some(name), Some(grants), Some(args), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err("expected <export>@<grants>@<args>".into());
+    };
+    if name.is_empty() {
+        return Err("ledger steps require an export name".into());
+    }
+    let invocation = InvokeContractArgs {
+        contract_address: address.clone(),
+        function_name: function_name(name)?,
+        args: parse_ledger_args(args)?,
+    };
+    let grants = if grants == "-" {
+        Vec::new()
+    } else {
+        grants
+            .split('|')
+            .map(|grant| {
+                let (name, args) = grant
+                    .split_once('=')
+                    .ok_or("ledger grants require <function>=<args>")?;
+                if name.is_empty() {
+                    return Err("ledger grants require a function name".into());
+                }
+                Ok(source_account_entry(
+                    address,
+                    function_name(name)?,
+                    parse_ledger_args(args)?,
+                ))
+            })
+            .collect::<Result<_, Box<dyn Error>>>()?
+    };
+    Ok(LedgerStep { invocation, grants })
 }
 
 fn register(host: &Host, wasm_path: &OsStr) -> Result<ScAddress, Box<dyn Error>> {
@@ -374,16 +445,44 @@ fn run_int256(host: &Host, mut args: impl Iterator<Item = OsString>) -> Result<(
         .collect::<Result<Vec<_>, _>>()?;
     let function_name = function_name(export)?;
     let contract_address = register(host, &wasm_path)?;
-    let invocation = HostFunction::InvokeContract(InvokeContractArgs {
-        contract_address,
-        function_name,
-        args: args.try_into()?,
-    });
-    let report = match host.invoke_function(invocation) {
-        Ok(value) => report_typed_result(value)?,
-        Err(error) => report_error(error.error.try_into()?),
-    };
+    let report = invoke_typed(
+        host,
+        InvokeContractArgs {
+            contract_address,
+            function_name,
+            args: args.try_into()?,
+        },
+    )?;
     println!("{report}");
+    Ok(())
+}
+
+fn invoke_typed(host: &Host, invocation: InvokeContractArgs) -> Result<String, Box<dyn Error>> {
+    match host.invoke_function(HostFunction::InvokeContract(invocation)) {
+        Ok(value) => report_typed_result(value),
+        Err(error) => Ok(report_error(error.error.try_into()?)),
+    }
+}
+
+fn run_ledger(
+    host: &Host,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    let wasm_path = args.next().ok_or(USAGE)?;
+    if args.len() == 0 {
+        return Err(USAGE.into());
+    }
+    let address = register(host, &wasm_path)?;
+    let steps = args
+        .map(|step| parse_ledger_step(&address, &step))
+        .collect::<Result<Vec<_>, _>>()?;
+    host.set_source_account(fixture_account(1))?;
+    let mut results = Vec::with_capacity(steps.len());
+    for step in steps {
+        host.set_authorization_entries(step.grants)?;
+        results.push(invoke_typed(host, step.invocation)?);
+    }
+    println!("[{}]", results.join(","));
     Ok(())
 }
 
@@ -406,6 +505,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if first == "--int256" {
         return run_int256(&host, args);
+    }
+    if first == "--ledger" {
+        return run_ledger(&host, args);
     }
     if first == "--sequence" {
         let wasm_path = args.next().ok_or(USAGE)?;

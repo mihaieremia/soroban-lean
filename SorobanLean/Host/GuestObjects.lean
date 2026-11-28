@@ -1,4 +1,5 @@
 import SorobanLean.Host.GuestU64
+import SorobanLean.Host.RuntimeVal
 
 namespace SorobanLean.Host.GuestObjects
 
@@ -12,17 +13,14 @@ inductive Scalar where
   | address (account : Account)
   deriving DecidableEq, Repr
 
-inductive IntSign where
-  | unsigned
-  | signed
-  deriving DecidableEq, Repr
+abbrev IntSign := SorobanLean.Host.IntSign
 
 local instance : Repr ByteArray where
   reprPrec bytes prec := reprPrec bytes.data prec
 
 inductive Object where
   | scalar (value : Scalar)
-  | vector (values : List Scalar)
+  | vector (values : List RuntimeVal)
   | i64 (bits : Word)
   | int256 (sign : IntSign) (bits : BitVec 256)
   | bytes (value : ByteArray)
@@ -81,7 +79,7 @@ def readAccount (table : Table) (wire : Word) : Except Trap Account := do
   let .scalar (.address account) ← lookup table wire | throw invalidValue
   return account
 
-def readVector (table : Table) (wire : Word) : Except Trap (List Scalar) := do
+def readVector (table : Table) (wire : Word) : Except Trap (List RuntimeVal) := do
   let .vector values ← lookup table wire | throw invalidValue
   return values
 

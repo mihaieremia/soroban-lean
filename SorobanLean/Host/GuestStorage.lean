@@ -7,12 +7,12 @@ namespace SorobanLean.Host.GuestStorage
 open SorobanLean.Wasm
 
 /-!
-The single-contract U64 storage projection of the Protocol 30 guest ABI.
-Each invocation starts with a fresh relative table. The persistent Lean store
-contains the decoded U64 values. The caller supplies the footprint and
-already-resolved ledger TTLs. This projection uses canonical U64 encodings.
-Instance-frame flushing, recording or restoration of ledger entries, budget
-charging, and other Val kinds are outside the model.
+The single-contract storage projection of the Protocol 30 guest ABI uses U64 keys
+and stores decoded values. A caller supplies the value codec, object table,
+footprint, and already-resolved ledger TTLs. The standalone U64 runner uses
+canonical U64 encodings and starts each invocation with a fresh relative table.
+The model leaves instance-frame flushing, ledger recording and restoration,
+and budget charging to the surrounding host.
 -/
 
 abbrev Word := BitVec 64
@@ -21,6 +21,10 @@ abbrev Ctx := Storage.Context Unit Word
 
 def defaultTime : Storage.LedgerTime :=
   { sequence := 0, maxLiveUntil := 6311999 }
+
+structure WireState (objectsType valueType : Type) where
+  store : Storage.State Unit Word valueType
+  objects : objectsType
 
 structure State where
   store : Store
@@ -88,50 +92,65 @@ private def checkGate (wasm : Module) : Op → Except Trap Unit
     if version.protocol < 26 then throw (.hostError 1 6)
   | _ => .ok ()
 
+def arity (imported : Import) : Option Nat := (operation imported).map Op.arity
+
+private def linkOperation (wasm : Module) (imported : Import) (op : Op) : Except Trap Unit := do
+  checkGate wasm op
+  let some sig := wasm.types[imported.typeIndex]? | throw .badIndex
+  if sig.params != Array.replicate op.arity .i64 || sig.result != some .i64 then
+    throw .typeMismatch
+
+def linkImport (wasm : Module) (imported : Import) : Except Trap Unit := do
+  let some op := operation imported | throw .unsupportedImport
+  linkOperation wasm imported op
+
 def link (wasm : Module) : Except Trap Unit := do
   for imported in wasm.imports do
     match operation imported with
     | none => GuestU64.link { wasm with imports := #[imported] }
-    | some op =>
-      checkGate wasm op
-      let some sig := wasm.types[imported.typeIndex]? | throw .badIndex
-      if sig.params != Array.replicate op.arity .i64 || sig.result != some .i64 then
-        throw .typeMismatch
+    | some op => linkOperation wasm imported op
 
-private def update (state : State) (result : Except Storage.Error Store) :
-    Except Trap (Word × State) :=
+variable {objectsType valueType : Type}
+
+private def update (state : WireState objectsType valueType)
+    (result : Except Storage.Error (Storage.State Unit Word valueType)) :
+    Except Trap (Word × WireState objectsType valueType) :=
   (result.mapError errorTrap).map fun store => (Value.fromVoid, { state with store })
 
-private def execute (ctx : Ctx) (time : Storage.LedgerTime) (state : State) :
-    Op → List Wasm.Value → Except Trap (Word × State)
+private def execute (ctx : Ctx) (time : Storage.LedgerTime)
+    (decodeKey : objectsType → Word → Except Trap Word)
+    (decodeValue : objectsType → Word → Except Trap valueType)
+    (encodeValue : objectsType → valueType → Except Trap (Word × objectsType))
+    (state : WireState objectsType valueType) :
+    Op → List Wasm.Value → Except Trap (Word × WireState objectsType valueType)
   | .put, [.i64 rawKey, .i64 rawValue, .i64 rawDurability] => do
-    let key ← GuestU64.decode state.objects rawKey
-    let value ← GuestU64.decode state.objects rawValue
+    let key ← decodeKey state.objects rawKey
+    let value ← decodeValue state.objects rawValue
     let durability ← decodeDurability rawDurability
     update state (Storage.putContractData ctx state.store durability key value)
   | .has, [.i64 rawKey, .i64 rawDurability] => do
-    let key ← GuestU64.decode state.objects rawKey
+    let key ← decodeKey state.objects rawKey
     let durability ← decodeDurability rawDurability
     let present ← (Storage.hasContractData ctx state.store durability key).mapError errorTrap
     return (Value.fromBool present, state)
   | .get, [.i64 rawKey, .i64 rawDurability] => do
-    let key ← GuestU64.decode state.objects rawKey
+    let key ← decodeKey state.objects rawKey
     let durability ← decodeDurability rawDurability
     let value ← (Storage.getContractData ctx state.store durability key).mapError errorTrap
-    let (result, objects) ← GuestU64.encode state.objects value
+    let (result, objects) ← encodeValue state.objects value
     return (result, { state with objects })
   | .del, [.i64 rawKey, .i64 rawDurability] => do
-    let key ← GuestU64.decode state.objects rawKey
+    let key ← decodeKey state.objects rawKey
     let durability ← decodeDurability rawDurability
     update state (Storage.delContractData ctx state.store durability key)
   | .extend, [.i64 rawKey, .i64 rawDurability, .i64 rawThreshold, .i64 rawExtendTo] => do
-    let key ← GuestU64.decode state.objects rawKey
+    let key ← decodeKey state.objects rawKey
     let durability ← decodeDurability rawDurability
     let threshold ← decodeU32 rawThreshold
     let extendTo ← decodeU32 rawExtendTo
     update state (Storage.extendContractDataTtl ctx state.store time durability key threshold extendTo)
   | .extendV2, [.i64 rawKey, .i64 rawDurability, .i64 rawExtendTo, .i64 rawMin, .i64 rawMax] => do
-    let key ← GuestU64.decode state.objects rawKey
+    let key ← decodeKey state.objects rawKey
     let durability ← decodeDurability rawDurability
     let extendTo ← decodeU32 rawExtendTo
     let minExtension ← decodeU32 rawMin
@@ -140,6 +159,26 @@ private def execute (ctx : Ctx) (time : Storage.LedgerTime) (state : State) :
       (Storage.extendContractDataTtlV2 ctx state.store time durability key extendTo minExtension maxExtension)
   | _, _ => .error .typeMismatch
 
+private def invokeOperation (ctx : Ctx) (time : Storage.LedgerTime)
+    (decodeKey : objectsType → Word → Except Trap Word)
+    (decodeValue : objectsType → Word → Except Trap valueType)
+    (encodeValue : objectsType → valueType → Except Trap (Word × objectsType))
+    (op : Op) (args : Array Wasm.Value) (memory : Option MemoryState)
+    (state : WireState objectsType valueType) : VM.HostReply (WireState objectsType valueType) :=
+  match execute ctx time decodeKey decodeValue encodeValue state op args.toList with
+  | .error error => { result := .error error, memory, state }
+  | .ok (result, next) => { result := .ok (some (.i64 result)), memory, state := next }
+
+def invokeStorage (ctx : Ctx) (time : Storage.LedgerTime)
+    (decodeKey : objectsType → Word → Except Trap Word)
+    (decodeValue : objectsType → Word → Except Trap valueType)
+    (encodeValue : objectsType → valueType → Except Trap (Word × objectsType)) :
+    VM.Host (WireState objectsType valueType) :=
+  fun imported args memory state =>
+    match operation imported with
+    | none => { result := .error .unsupportedImport, memory, state }
+    | some op => invokeOperation ctx time decodeKey decodeValue encodeValue op args memory state
+
 def invoke (ctx : Ctx) (time : Storage.LedgerTime) : VM.Host State :=
   fun imported args memory state =>
     match operation imported with
@@ -147,9 +186,9 @@ def invoke (ctx : Ctx) (time : Storage.LedgerTime) : VM.Host State :=
       let reply := GuestU64.invoke imported args memory state.objects
       { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
     | some op =>
-      match execute ctx time state op args.toList with
-      | .error error => { result := .error error, memory, state }
-      | .ok (result, next) => { result := .ok (some (.i64 result)), memory, state := next }
+      let reply := invokeOperation ctx time GuestU64.decode GuestU64.decode GuestU64.encode
+        op args memory ⟨state.store, state.objects⟩
+      { result := reply.result, memory := reply.memory, state := ⟨reply.state.store, reply.state.objects⟩ }
 
 def runExport (wasm : Module) (ctx : Ctx) (store : Store) (name : String)
     (args : Array Word) (fuel : Nat := 10000) (time : Storage.LedgerTime := defaultTime) :
@@ -165,6 +204,62 @@ def runExport (wasm : Module) (ctx : Ctx) (store : Store) (name : String)
   let some (.i64 wire) := result | throw .typeMismatch
   return (← GuestU64.decode next.objects wire, next.store)
 
+theorem typed_put_wire_ok (ctx : Ctx) (time : Storage.LedgerTime)
+    (decodeKey : objectsType → Word → Except Trap Word)
+    (decodeValue : objectsType → Word → Except Trap valueType)
+    (encodeValue : objectsType → valueType → Except Trap (Word × objectsType))
+    (state : WireState objectsType valueType) (memory : Option MemoryState)
+    (durability : Storage.Durability) {rawKey rawValue key : Word} {value : valueType}
+    {next : Storage.State Unit Word valueType}
+    (keyDecoded : decodeKey state.objects rawKey = .ok key)
+    (valueDecoded : decodeValue state.objects rawValue = .ok value)
+    (put : Storage.putContractData ctx state.store durability key value = .ok next) :
+    invokeStorage ctx time decodeKey decodeValue encodeValue ⟨"l", "_", 0⟩
+      #[.i64 rawKey, .i64 rawValue, .i64 (encodeDurability durability)] memory state =
+      { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with store := next } } := by
+  simp [invokeStorage, operation, invokeOperation, execute, keyDecoded, valueDecoded, put,
+    update, Except.bind, Bind.bind, Except.map, Except.mapError] <;> rfl
+
+/-- A successful typed write commits the decoded value to its storage slot and preserves
+    the slot's prior TTL, or initializes it for a new entry. Other slots are unaffected. -/
+theorem typed_put_wire_effect (ctx : Ctx) (time : Storage.LedgerTime)
+    (decodeKey : objectsType → Word → Except Trap Word)
+    (decodeValue : objectsType → Word → Except Trap valueType)
+    (encodeValue : objectsType → valueType → Except Trap (Word × objectsType))
+    (state : WireState objectsType valueType) (memory : Option MemoryState)
+    (durability : Storage.Durability) {rawKey rawValue key : Word} {value : valueType}
+    {next : Storage.State Unit Word valueType}
+    (keyDecoded : decodeKey state.objects rawKey = .ok key)
+    (valueDecoded : decodeValue state.objects rawValue = .ok value)
+    (put : Storage.putContractData ctx state.store durability key value = .ok next) :
+    let reply := invokeStorage ctx time decodeKey decodeValue encodeValue ⟨"l", "_", 0⟩
+      #[.i64 rawKey, .i64 rawValue, .i64 (encodeDurability durability)] memory state
+    let slot := ctx.slot durability key
+    Storage.valueAt reply.state.store slot = some value ∧
+      Storage.ttlAt reply.state.store slot =
+        (state.store slot).elim (ctx.ttlForNewEntry durability) Storage.Entry.liveUntilLedger ∧
+      ∀ other, other ≠ slot → reply.state.store other = state.store other := by
+  dsimp
+  rw [typed_put_wire_ok ctx time decodeKey decodeValue encodeValue state memory durability
+    keyDecoded valueDecoded put]
+  exact Storage.put_contract_data_effect ctx state.store next durability key value put
+
+/-- Reads leave storage intact and encode the stored value in the active object table. -/
+theorem typed_get_wire_ok (ctx : Ctx) (time : Storage.LedgerTime)
+    (decodeKey : objectsType → Word → Except Trap Word)
+    (decodeValue : objectsType → Word → Except Trap valueType)
+    (encodeValue : objectsType → valueType → Except Trap (Word × objectsType))
+    (state : WireState objectsType valueType) (memory : Option MemoryState)
+    (durability : Storage.Durability) {rawKey key wire : Word} {value : valueType}
+    {objects : objectsType} (keyDecoded : decodeKey state.objects rawKey = .ok key)
+    (get : Storage.getContractData ctx state.store durability key = .ok value)
+    (encoded : encodeValue state.objects value = .ok (wire, objects)) :
+    invokeStorage ctx time decodeKey decodeValue encodeValue ⟨"l", "1", 0⟩
+      #[.i64 rawKey, .i64 (encodeDurability durability)] memory state =
+      { result := .ok (some (.i64 wire)), memory, state := { state with objects } } := by
+  simp [invokeStorage, operation, invokeOperation, execute, keyDecoded, get, encoded,
+    Except.bind, Bind.bind, Except.mapError, Pure.pure, Except.pure] <;> rfl
+
 theorem put_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
     (memory : Option MemoryState) (durability : Storage.Durability)
     {rawKey rawValue key value : Word} {next : Store}
@@ -173,7 +268,7 @@ theorem put_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
     (put : Storage.putContractData ctx state.store durability key value = .ok next) :
     invoke ctx time ⟨"l", "_", 0⟩ #[.i64 rawKey, .i64 rawValue, .i64 (encodeDurability durability)] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with store := next } } := by
-  simp [invoke, operation, execute, keyDecoded, valueDecoded, put,
+  simp [invoke, operation, invokeOperation, execute, keyDecoded, valueDecoded, put,
     update, Except.bind, Bind.bind, Except.map, Except.mapError] <;> rfl
 
 theorem has_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
@@ -183,8 +278,8 @@ theorem has_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
     (has : Storage.hasContractData ctx state.store durability key = .ok present) :
     invoke ctx time ⟨"l", "0", 0⟩ #[.i64 rawKey, .i64 (encodeDurability durability)] memory state =
       { result := .ok (some (.i64 (Value.fromBool present))), memory, state } := by
-  simp [invoke, operation, execute, keyDecoded, has,
-    Except.bind, Bind.bind, Except.mapError] <;> rfl
+  simp [invoke, operation, invokeOperation, execute, keyDecoded, has,
+    Except.bind, Bind.bind, Except.mapError, Pure.pure, Except.pure] <;> rfl
 
 theorem get_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
     (memory : Option MemoryState) (durability : Storage.Durability)
@@ -196,8 +291,8 @@ theorem get_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
       { result := .ok (some (.i64 wire)), memory, state := { state with objects } } ∧
       GuestU64.decode objects wire = .ok value := by
   refine ⟨?_, GuestU64.encoded_roundtrip encoded⟩
-  simp [invoke, operation, execute, keyDecoded, get, encoded,
-    Except.bind, Bind.bind, Except.mapError] <;> rfl
+  simp [invoke, operation, invokeOperation, execute, keyDecoded, get, encoded,
+    Except.bind, Bind.bind, Except.mapError, Pure.pure, Except.pure] <;> rfl
 
 theorem del_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
     (memory : Option MemoryState) (durability : Storage.Durability)
@@ -206,7 +301,7 @@ theorem del_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
     (del : Storage.delContractData ctx state.store durability key = .ok next) :
     invoke ctx time ⟨"l", "2", 0⟩ #[.i64 rawKey, .i64 (encodeDurability durability)] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with store := next } } := by
-  simp [invoke, operation, execute, keyDecoded, del,
+  simp [invoke, operation, invokeOperation, execute, keyDecoded, del,
     update, Except.bind, Bind.bind, Except.map, Except.mapError] <;> rfl
 
 theorem extend_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
@@ -218,7 +313,7 @@ theorem extend_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
       .i64 rawKey, .i64 (encodeDurability durability),
       .i64 (Value.fromU32 threshold.toBitVec), .i64 (Value.fromU32 extendTo.toBitVec)] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with store := next } } := by
-  simp [invoke, operation, execute, keyDecoded, extension,
+  simp [invoke, operation, invokeOperation, execute, keyDecoded, extension,
     update, Except.bind, Bind.bind, Except.map, Except.mapError] <;> rfl
 
 theorem extend_v2_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
@@ -231,7 +326,7 @@ theorem extend_v2_wire_ok (ctx : Ctx) (time : Storage.LedgerTime) (state : State
       .i64 rawKey, .i64 (encodeDurability durability), .i64 (Value.fromU32 extendTo.toBitVec),
       .i64 (Value.fromU32 minExtension.toBitVec), .i64 (Value.fromU32 maxExtension.toBitVec)] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with store := next } } := by
-  simp [invoke, operation, execute, keyDecoded, extension,
+  simp [invoke, operation, invokeOperation, execute, keyDecoded, extension,
     update, Except.bind, Bind.bind, Except.map, Except.mapError] <;> rfl
 
 theorem put_wire_effect (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
@@ -259,7 +354,7 @@ theorem put_wire_error (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
     (put : Storage.putContractData ctx state.store durability key value = .error error) :
     invoke ctx time ⟨"l", "_", 0⟩ #[.i64 rawKey, .i64 rawValue, .i64 (encodeDurability durability)] memory state =
       { result := .error (errorTrap error), memory, state } := by
-  simp [invoke, operation, execute, keyDecoded, valueDecoded, put,
+  simp [invoke, operation, invokeOperation, execute, keyDecoded, valueDecoded, put,
     update, Except.bind, Bind.bind, Except.map, Except.mapError] <;> rfl
 
 theorem get_wire_error (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
@@ -269,6 +364,6 @@ theorem get_wire_error (ctx : Ctx) (time : Storage.LedgerTime) (state : State)
     (get : Storage.getContractData ctx state.store durability key = .error error) :
     invoke ctx time ⟨"l", "1", 0⟩ #[.i64 rawKey, .i64 (encodeDurability durability)] memory state =
       { result := .error (errorTrap error), memory, state } := by
-  simp [invoke, operation, execute, keyDecoded, get, Except.bind, Bind.bind, Except.mapError] <;> rfl
+  simp [invoke, operation, invokeOperation, execute, keyDecoded, get, Except.bind, Bind.bind, Except.mapError] <;> rfl
 
 end SorobanLean.Host.GuestStorage

@@ -1,4 +1,5 @@
 import SorobanLean.Host.GuestObjects
+import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.SourceAccountAuth
 
@@ -40,6 +41,8 @@ private def Op.arity : Op → Nat
   | .readU64 | .makeU64 | .require => 1
   | .requireFor | .vecFromMemory => 2
 
+def supports (imported : Import) : Bool := (operation imported).isSome
+
 def link (wasm : Module) : Except Trap Unit := do
   for imported in wasm.imports do
     let some op := operation imported | throw .unsupportedImport
@@ -57,11 +60,11 @@ private def newObject (state : State) (object : GuestObjects.Object) : Except Tr
     (wire, { state with objects })
 
 def readVectorMemory (table : GuestObjects.Table) (memory : MemoryState) (position count : UInt32) :
-    Except Trap (List GuestObjects.Scalar) := do
+    Except Trap (List RuntimeVal) := do
   if position.toNat + count.toNat * 8 > memory.bytes.size then throw (.memory .outOfBounds)
   (List.range count.toNat).mapM fun i =>
     let start := position.toNat + 8 * i
-    GuestObjects.decode table (BitVec.ofNat 64 (Memory.assembleLE (Memory.readBytes memory.bytes start 8)))
+    GuestInt256.decode table (BitVec.ofNat 64 (Memory.assembleLE (Memory.readBytes memory.bytes start 8)))
 
 theorem read_vector_memory_out_of_bounds (table : GuestObjects.Table) (memory : MemoryState)
     (position count : UInt32) (outside : position.toNat + count.toNat * 8 > memory.bytes.size) :
@@ -78,7 +81,7 @@ private def execute (state : State) (memory : Option MemoryState) :
   | .requireFor, [.i64 who, .i64 vector] => do
     let account ← GuestObjects.readAccount state.objects who
     let values ← GuestObjects.readVector state.objects vector
-    authorize state account (.explicit (values.map toAuthValue))
+    authorize state account (.explicit values)
   | .vecFromMemory, [.i64 rawPosition, .i64 rawCount] => do
     let position ← GuestStorage.decodeU32 rawPosition
     let count ← GuestStorage.decodeU32 rawCount
@@ -130,22 +133,22 @@ theorem require_auth_wire (state : State) (memory : Option MemoryState) (rawAcco
       Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem require_auth_for_args_wire (state : State) (memory : Option MemoryState)
-    (rawAccount rawVector : Word) (account : GuestObjects.Account) (values : List GuestObjects.Scalar)
+    (rawAccount rawVector : Word) (account : GuestObjects.Account) (values : List RuntimeVal)
     (accountDecoded : GuestObjects.readAccount state.objects rawAccount = .ok account)
     (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok values) :
     invoke ⟨"a", "_", 0⟩ #[.i64 rawAccount, .i64 rawVector] memory state =
-      match SourceAccountAuth.authorize state.auth account (.explicit (values.map toAuthValue)) with
+      match SourceAccountAuth.authorize state.auth account (.explicit values) with
       | .error error => { result := .error (authTrap error), memory, state }
       | .ok next => {
           result := .ok (some (.i64 Value.fromVoid))
           memory
           state := { state with auth := next } } := by
-  cases auth : SourceAccountAuth.authorize state.auth account (.explicit (values.map toAuthValue)) <;>
+  cases auth : SourceAccountAuth.authorize state.auth account (.explicit values) <;>
     simp [invoke, operation, execute, accountDecoded, vectorDecoded, authorize, auth, wrap,
       Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem vec_from_memory_wire (state : State) (memory : MemoryState)
-    (position count : UInt32) (values : List GuestObjects.Scalar)
+    (position count : UInt32) (values : List RuntimeVal)
     (read : readVectorMemory state.objects memory position count = .ok values)
     (capacity : state.objects.size < 2^31) :
     invoke ⟨"v", "g", 0⟩ #[.i64 (Value.fromU32 position.toBitVec),

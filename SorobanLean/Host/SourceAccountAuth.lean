@@ -1,4 +1,5 @@
 import SorobanLean.Host.Auth
+import SorobanLean.Host.RuntimeVal
 
 namespace SorobanLean.Host.SourceAccountAuth
 
@@ -12,10 +13,7 @@ forms, invoker-contract authorization, metering, and rollback are separate.
 
 abbrev Account := BitVec 256
 
-inductive Value where
-  | address (account : Account)
-  | u64 (value : BitVec 64)
-  deriving DecidableEq, Repr
+abbrev Value := RuntimeVal
 
 inductive Error where
   | internalError

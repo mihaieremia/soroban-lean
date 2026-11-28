@@ -54,3 +54,17 @@ tools/host-oracle/target/debug/soroban-host-oracle --int256 \
 Pass decimal strings for `u32`, `u64`, and `i64`. Pass 64 hex digits for `u256` and `i256`, using big-endian two's-complement bits for signed values. Pass an even number of hex digits for `bytes`. The output reports lowercase hex, decimal strings, or an empty string for a `void` result such as a checked operation returning `None`. This example prints `{"status":"ok","type":"i64","value":"-2"}`. Invocation errors use the same XDR classes and codes as the other modes.
 
 Use `scripts/test_int256.py` to compare the pinned host and Lean on the compiled fixture. The script verifies that the fixture imports every eligible U256 and I256 host function in the protocol inventory, plus `bytes_get` and `bytes_len`. Its expected results cover representation boundaries, big-endian conversion, limb extraction, arithmetic, and checked operations.
+
+## Combine authorization, arithmetic, and persistent storage
+
+Use `--ledger` to register one contract and invoke a sequence of typed calls through the enforcing host. Each invocation takes `export@grants@args`. Grant and call arguments accept the same types as `--int256` plus `address:source` and `address:other`. Use `-` for an empty grant list, or join multiple `function=arg1,arg2` grants with `|`. The transaction source is the same synthetic `source` account as in `--auth`. Each invocation installs its own grants.
+
+```sh
+amount=0000000000000000000000000000000000000000000000010000000000000000
+args="address:source,u64:17,u256:$amount"
+tools/host-oracle/target/debug/soroban-host-oracle --ledger \
+	examples/authorized-ledger/target/wasm32v1-none/release/authorized_ledger.wasm \
+	"credit@credit=$args@$args" 'read@-@u64:17'
+```
+
+The runner prints an array of typed results in invocation order. A failed invocation rolls back tentative contract writes, so subsequent reads can check that the previous balance was restored. Use `scripts/test_authorized_ledger.py` for the comparison with Lean.

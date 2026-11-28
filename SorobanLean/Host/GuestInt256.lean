@@ -8,14 +8,7 @@ open GuestObjects (IntSign Object Table)
 
 abbrev Word := BitVec 64
 
-inductive Val where
-  | void
-  | u32 (bits : BitVec 32)
-  | u64 (bits : Word)
-  | i64 (bits : Word)
-  | int256 (sign : IntSign) (bits : Math.Word)
-  | bytes (value : ByteArray)
-  deriving DecidableEq
+abbrev Val := RuntimeVal
 
 private def unexpectedType : Trap := .hostError 8 8
 
@@ -73,14 +66,24 @@ def readU32 (wire : Word) : Except Trap (BitVec 32) := do
 
 def encode (table : Table) : Val → Except Trap (Word × Table)
   | .void => .ok (Value.fromVoid, table)
+  | .bool value => .ok (Value.fromBool value, table)
   | .u32 bits => .ok (Value.fromU32 bits, table)
   | .u64 bits => GuestObjects.encode table (.u64 bits)
   | .i64 bits => encodeI64 table bits
   | .int256 sign bits => encodeInt256 table sign bits
   | .bytes bytes => GuestObjects.alloc table (.bytes bytes)
+  | .address account => GuestObjects.encode table (.address account)
+
+def readStorageKey (table : Table) (wire : Word) : Except Trap Word := do
+  let .u64 key ← GuestObjects.decode table wire | throw unexpectedType
+  return key
 
 def decode (table : Table) (wire : Word) : Except Trap Val :=
   match (Value.rawTag wire).toNat with
+  | 0 | 1 =>
+    let value := Value.rawTag wire = 1
+    if wire = Value.fromBool (decide value) then .ok (.bool (decide value))
+    else .error GuestObjects.invalidValue
   | 2 => if wire = Value.fromVoid then .ok .void else .error GuestObjects.invalidValue
   | 4 => (readU32 wire).map .u32
   | 6 => .ok (.u64 (extendSmall .unsigned 64 (Value.body wire)))
@@ -90,6 +93,7 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 64 => (readU64Object table wire).map .u64
   | 65 => (readI64Object table wire).map .i64
   | 72 => (readBytes table wire).map .bytes
+  | 77 => (GuestObjects.readAccount table wire).map .address
   | _ => .error unexpectedType
 
 theorem read_uint_small (body : Value.Body) (width : Nat) (fits : 56 ≤ width) :
@@ -255,6 +259,8 @@ private def Operation.arity : Operation → Nat
   | .fromParts _ => 4
   | .binary _ _ | .counted _ _ | .byteAt => 2
   | _ => 1
+
+def supports (imported : Import) : Bool := (operation imported).isSome
 
 def link (wasm : Module) : Except Trap Unit := do
   for imported in wasm.imports do

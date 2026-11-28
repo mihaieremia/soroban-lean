@@ -88,6 +88,24 @@ The SDK 29.0.1 fixture calls all 38 Protocol 30 U256 and I256 imports. The compa
 
 Both runners accept `--int256 <wasm> <export> [<type>:<value>...]`. Use decimal for `u32`, `u64`, and `i64`. Use exactly 64 hexadecimal digits for the big-endian bits of `u256` or `i256`, including two's complement for negative values. Use an even number of hexadecimal digits for `bytes`. A checked operation that returns `None` appears as a successful result of type `void`.
 
+## Compare authorized ledger transactions
+
+```sh
+(cd examples/authorized-ledger && stellar contract build --locked)
+python3 scripts/test_authorized_ledger.py \
+	--wasm examples/authorized-ledger/target/wasm32v1-none/release/authorized_ledger.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+`SorobanLean.Host.GuestLedger` runs the supported authorization, storage, and integer imports in one invocation. The adapters share a relative object table. The store holds decoded values and each new call encodes its own handles. A trap discards changes to the store, and the next call starts with a fresh object table and authorization frame.
+
+The fixture stores U256 balances at U64 persistent keys. It checks exact full-frame grants and grants that authorize just the amount. The sequences observe storage after successful credits, authorization failures after a write, and arithmetic traps after a write.
+
+Both runners accept `--ledger <wasm> '<function>@<grants>@<args>' ...`. Each argument list contains comma-separated typed values. Add `address:source` or `address:other` to the scalar types used by `--int256`. Use `-` for no grants or `function=typedArg,typedArg` for a grant. Join multiple grants in a step with `|`. Each result uses the typed JSON format from `--int256`.
+
+The model covers one contract with U64 storage keys and an authenticated transaction source. Production correspondence, metering, ledger restoration, other credential types, and nested contracts remain open.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.
