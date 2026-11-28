@@ -1,4 +1,5 @@
 import SorobanLean.Host.VectorModel
+import SorobanLean.Host.RuntimeVal
 
 namespace SorobanLean.SDK.Vector
 
@@ -27,6 +28,15 @@ private def unwrapConversion : Except ε α → Result α
   | .error _ => .error .conversionPanic
 
 abbrev new : List α := VectorModel.new
+
+/-- `Vec<T>::try_from_val` checks the outer vector before any element is read. -/
+def try_from_val : RuntimeVal → Except Unit (List RuntimeVal)
+  | .vector values => .ok values
+  | _ => .error ()
+
+theorem try_from_val_spec (value : RuntimeVal) (values : List RuntimeVal) :
+    try_from_val value = .ok values ↔ value = .vector values := by
+  cases value <;> simp [try_from_val]
 
 def len (values : List α) : Result UInt32 :=
   (liftHost (VectorModel.len values)).map UInt32.ofNat
@@ -248,6 +258,71 @@ theorem get_conversion_panics (decode : α → Except ε β) (values : List α) 
     (error : ε) (failed : decode value = .error error) :
     get decode values index = .error .conversionPanic := by
   simp [get, try_get_spec _ _ _ fits, found, failed, Except.map, unwrapConversion, Bind.bind, Except.bind]
+
+/-- `VecTryIter<T>` traverses a snapshot of the underlying vector object. -/
+structure TryIter (α : Type u) where
+  values : List α
+  start : Nat
+  stop : Nat
+  deriving DecidableEq, Repr
+
+def try_iter (values : List α) : Result (TryIter α) :=
+  (len values).map fun length => ⟨values, 0, length.toNat⟩
+
+def TryIter.len (iter : TryIter α) : Nat := iter.stop - iter.start
+
+def TryIter.next (decode : α → Except ε β) (iter : TryIter α) :
+    Result (Option (Except ε β) × TryIter α) := do
+  if iter.start < iter.stop then
+    let item ← try_get_unchecked decode iter.values (UInt32.ofNat iter.start)
+    return (some item, {iter with start := iter.start + 1})
+  else return (none, iter)
+
+def TryIter.next_back (decode : α → Except ε β) (iter : TryIter α) :
+    Result (Option (Except ε β) × TryIter α) := do
+  if iter.start < iter.stop then
+    let stop := iter.stop - 1
+    let item ← try_get_unchecked decode iter.values (UInt32.ofNat stop)
+    return (some item, {iter with stop})
+  else return (none, iter)
+
+theorem try_iter_spec (values : List α) (fits : values.length < 2^32) :
+    try_iter values = .ok ⟨values, 0, values.length⟩ := by
+  simp [try_iter, len_of_valid _ fits, UInt32.toNat_ofNat_of_lt' fits, Except.map]
+
+theorem next_exhausted (decode : α → Except ε β) (iter : TryIter α)
+    (exhausted : iter.stop ≤ iter.start) : iter.next decode = .ok (none, iter) := by
+  simp [TryIter.next, Nat.not_lt.mpr exhausted, Pure.pure, Except.pure]
+
+theorem next_back_exhausted (decode : α → Except ε β) (iter : TryIter α)
+    (exhausted : iter.stop ≤ iter.start) : iter.next_back decode = .ok (none, iter) := by
+  simp [TryIter.next_back, Nat.not_lt.mpr exhausted, Pure.pure, Except.pure]
+
+private theorem try_get_unchecked_at (decode : α → Except ε β) (values : List α) (index : Nat)
+    (available : index < values.length) (fits : index < 2^32) :
+    try_get_unchecked decode values (UInt32.ofNat index) = .ok (decode values[index]) := by
+  simp [try_get_unchecked, VectorModel.get_spec, UInt32.toNat_ofNat_of_lt' fits, available,
+    liftHost, Except.mapError, Except.map]
+
+/-- Every yielded item consumes one position, including a conversion error. -/
+theorem next_ordered (decode : α → Except ε β) (iter : TryIter α)
+    (beforeEnd : iter.start < iter.stop) (bounded : iter.stop ≤ iter.values.length)
+    (fits : iter.values.length < 2^32) :
+    iter.next decode = .ok
+      (some (decode (iter.values[iter.start]'(by omega))), {iter with start := iter.start + 1}) := by
+  simp [TryIter.next, beforeEnd,
+    try_get_unchecked_at decode iter.values iter.start (by omega) (by omega),
+    Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+theorem next_back_ordered (decode : α → Except ε β) (iter : TryIter α)
+    (beforeEnd : iter.start < iter.stop) (bounded : iter.stop ≤ iter.values.length)
+    (fits : iter.values.length < 2^32) :
+    let stop := iter.stop - 1
+    iter.next_back decode = .ok
+      (some (decode (iter.values[stop]'(by omega))), {iter with stop}) := by
+  simp [TryIter.next_back, beforeEnd,
+    try_get_unchecked_at decode iter.values (iter.stop - 1) (by omega) (by omega),
+    Bind.bind, Except.bind, Pure.pure, Except.pure]
 
 theorem remove_outside (values : List α) (index : UInt32) (fits : values.length < 2^32)
     (outside : values.length ≤ index.toNat) : remove values index = .ok (none, values) := by

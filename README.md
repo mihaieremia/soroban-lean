@@ -134,7 +134,7 @@ python3 scripts/test_vector_abi.py \
 
 The fixture calls all 19 vector imports and `obj_cmp`. It checks immutable updates, nested values, bounds, little-endian guest memory transfers, and the pinned binary search's choice among duplicates. Object values returned to the guest get fresh relative handles while keeping their original tag.
 
-`SorobanLean.SDK.Vector` provides checked and unchecked access proofs, including typed conversion and preservation of the input vector when a pop cannot convert an element.
+The decoded SDK model in `SorobanLean.SDK.Vector` checks the outer type when converting to `Vec<T>`. Its `try_iter` proofs show that both ends decode the selected element and advance even when conversion fails. The module also proves that a failed pop conversion preserves the input vector. Run the nested-vector examples with `lake env lean examples/vector-abi/SDKProof.lean` after `lake build`.
 
 Pass vectors to the typed command as `vec:["u32:7","bytes:00ff","vec:[]"]`. The result uses a JSON array of typed values. The model supports the value variants declared in `RuntimeVal`. Metering and additional XDR value variants remain open.
 
