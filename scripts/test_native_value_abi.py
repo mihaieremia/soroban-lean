@@ -30,7 +30,7 @@ METHODS = {
     "val.Val.get_minor": ("val.rs", "minor", "minor_matches"),
     "val.Val.get_body": ("val.rs", "body", "body_matches"),
     "val.Val.get_signed_body": ("val.rs", "signed_body", "signed_body_matches"),
-    "val.Val.is_good": ("val.rs", "good", "integrity_matches_nonerror"),
+    "val.Val.is_good": ("val.rs", "good", "integrity_matches"),
     "val.Val.get_tag_u8": ("val.rs", None, "raw_tag_matches"),
     "val.Val.is_object": ("val.rs", "is_object", "object_tag_matches"),
     "val.Val.is_true": ("val.rs", "is_true", "true_matches"),
@@ -160,6 +160,8 @@ def check(args):
     theorems.extend(("NativeValAbi.Bridge.i32_tag_matches", "NativeValAbi.Bridge.xdr_code_valid"))
     methods = {f"NativeValAbi.Code.{method}": f"{COMMON}/{file}"
                for method, (file, _, _) in METHODS.items()}
+    methods["NativeValAbi.Code.stellar_xdr.generated.sc_error.ScError."
+            "Insts.CoreConvertTryFromErrorError.try_from"] = f"{COMMON}/error.rs"
     evidence, translation = extract_methods(
         args, native, output / "proof", revision,
         name="NativeValAbi", crate="soroban_env_common", bridge=EXAMPLE / "Bridge.lean",

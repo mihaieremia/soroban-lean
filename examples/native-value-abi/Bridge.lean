@@ -369,6 +369,181 @@ theorem integrity_matches_nonerror (word : U64) (nonError : rawTag word.bv ≠ 3
         show ¬ (rawTag word.bv).toNat < 6 by omega,
         show ¬ (rawTag word.bv).toNat < 14 by omega, small14]
 
+open stellar_xdr.generated.sc_error_type.ScErrorType.Insts.CoreConvertTryFromI32Error
+  renaming try_from → readKind
+open stellar_xdr.generated.sc_error.ScError.Insts.CoreConvertTryFromErrorError
+  renaming try_from → readError
+open core.result.Result.Insts.CoreOpsTry renaming branch → branchResult
+open core.result.Result.Insts.CoreOpsTry_traitFromResidualResult
+  renaming from_residual → fromResidual
+
+private abbrev XdrCode := stellar_xdr.generated.sc_error_code.ScErrorCode
+private abbrev XdrError := stellar_xdr.generated.sc_error.ScError
+private abbrev DecodeError := stellar_xdr.generated.Error
+
+private theorem unsigned_cast_bits (value : U32) : (UScalar.hcast .I32 value).bv = value.bv := by
+  rw [UScalar.hcast_bv_eq]
+  change value.bv.setWidth 32 = value.bv
+  simp
+
+private theorem code_check (value : U32) (constructor : XdrCode → XdrError) :
+    (do
+      let output ← (do
+        let decoded ← readCode (UScalar.hcast .I32 value)
+        let flow ← branchResult decoded
+        match flow with
+        | .Continue code => .ok (core.result.Result.Ok (constructor code))
+        | .Break residual => fromResidual XdrError (core.convert.FromSame DecodeError) residual)
+      core.result.Result.is_ok output) = .ok (decide (value.bv.toNat < 10)) := by
+  have bounds : (0 ≤ (UScalar.hcast .I32 value).val ∧ (UScalar.hcast .I32 value).val < 10)
+      ↔ value.bv.toNat < 10 := by
+    change (0 ≤ (UScalar.hcast .I32 value).bv.toInt ∧ (UScalar.hcast .I32 value).bv.toInt < 10) ↔ _
+    rw [unsigned_cast_bits]
+    change (0 ≤ value.bv.toInt ∧ value.bv.toInt < 10) ↔ _
+    rw [BitVec.toInt_eq_toNat_cond]
+    have := value.bv.isLt
+    split <;> omega
+  have validity := xdr_code_valid (UScalar.hcast .I32 value)
+  change Aeneas.Std.bind (readCode (UScalar.hcast .I32 value))
+    core.result.Result.is_ok = _ at validity
+  simp only [bounds] at validity
+  obtain ⟨decoded, read⟩ : ∃ decoded, readCode (UScalar.hcast .I32 value) = .ok decoded := by
+    unfold readCode
+    split <;> exact ⟨_, rfl⟩
+  change Aeneas.Std.bind (Aeneas.Std.bind (readCode (UScalar.hcast .I32 value)) _) _ = _
+  rw [read, bind_ok] at validity
+  rw [read, bind_ok]
+  cases decoded with
+  | Ok code =>
+    change Aeneas.Std.bind (Aeneas.Std.bind
+      (branchResult (.Ok code : core.result.Result XdrCode DecodeError)) _) _ = _
+    rw [branchResult, bind_ok]
+    change Aeneas.Std.bind (.ok (core.result.Result.Ok (constructor code) :
+      core.result.Result XdrError DecodeError)) _ = _
+    rw [bind_ok]
+    exact validity
+  | Err error =>
+    change Aeneas.Std.bind (Aeneas.Std.bind
+      (branchResult (.Err error : core.result.Result XdrCode DecodeError)) _) _ = _
+    rw [branchResult, bind_ok]
+    change Aeneas.Std.bind (Aeneas.Std.bind (.ok error) _) _ = _
+    rw [bind_ok]
+    rw [bind_ok]
+    exact validity
+
+private theorem read_kind_invalid (value : I32) (invalid : ¬ (0 ≤ value.val ∧ value.val < 10)) :
+    readKind value = .ok (.Err stellar_xdr.generated.Error.Invalid) := by
+  unfold readKind
+  split <;> first
+  | rfl
+  | exfalso
+    apply invalid
+    simp [IScalar.val, BitVec.toInt] at *
+
+private theorem minor_cast_value (bits : BitVec 24) :
+    (UScalar.hcast .I32 (⟨bits.setWidth 32⟩ : U32)).val = (bits.toNat : Int) := by
+  change (UScalar.hcast .I32 (⟨bits.setWidth 32⟩ : U32)).bv.toInt = _
+  rw [unsigned_cast_bits]
+  change (bits.setWidth 32).toInt = _
+  rw [BitVec.toInt_eq_toNat_of_lt, BitVec.toNat_setWidth_of_le (by decide : 24 ≤ 32)]
+  rw [BitVec.toNat_setWidth_of_le (by decide : 24 ≤ 32)]
+  have := bits.isLt
+  omega
+
+private theorem read_error_check (word : U64) :
+    (do let decoded ← readError word; core.result.Result.is_ok decoded) =
+      .ok (decide ((minor word.bv).toNat < 10 ∧
+        (minor word.bv = 0 ∨ (major word.bv).toNat < 10))) := by
+  have minorResult : val.Val.get_minor word = .ok ⟨(minor word.bv).setWidth 32⟩ :=
+    by simpa only [abi_minor, val.Val.from_payload, bind_ok] using minor_matches word
+  have majorResult : val.Val.get_major word = .ok ⟨major word.bv⟩ :=
+    by simpa only [abi_major, val.Val.from_payload, bind_ok] using major_matches word
+  simp only [readError, error.Error.as_val, bind_ok, minorResult, majorResult, lift]
+  generalize minor word.bv = kind
+  have typeValue : (UScalar.hcast .I32 (⟨kind.setWidth 32⟩ : U32)).val = (kind.toNat : Int) :=
+    minor_cast_value kind
+  change Aeneas.Std.bind (Aeneas.Std.bind (readKind (UScalar.hcast .I32
+    (⟨kind.setWidth 32⟩ : U32))) _) _ =
+      Result.ok (decide (kind.toNat < 10 ∧ (kind = 0 ∨ (major word.bv).toNat < 10)))
+  by_cases valid : kind.toNat < 10
+  · have kindAt (n : Nat) (isN : kind.toNat = n) :
+        readKind (UScalar.hcast .I32 (⟨kind.setWidth 32⟩ : U32)) =
+          readKind (⟨BitVec.ofNat 32 n⟩ : I32) := by
+      congr 1
+      apply IScalar.eq_of_val_eq
+      change (UScalar.hcast .I32 (⟨kind.setWidth 32⟩ : U32)).bv.toInt = _
+      rw [unsigned_cast_bits]
+      have widthBits : kind.setWidth 32 = BitVec.ofNat 32 n := by
+        apply BitVec.eq_of_toNat_eq
+        rw [BitVec.toNat_setWidth_of_le (by decide : 24 ≤ 32), BitVec.toNat_ofNat, ← isN]
+        exact (Nat.mod_eq_of_lt (by have := kind.isLt; omega)).symm
+      change (kind.setWidth 32).toInt = (BitVec.ofNat 32 n).toInt
+      rw [widthBits]
+    have isZero : kind = 0 ↔ kind.toNat = 0 := by
+      constructor
+      · intro zero
+        rw [zero]
+        rfl
+      · intro zero
+        apply BitVec.eq_of_toNat_eq
+        exact zero
+    interval_cases code : kind.toNat
+    all_goals
+      rw [kindAt _ rfl]
+      simp only [readKind, bind_ok, isZero]
+      change Aeneas.Std.bind (Aeneas.Std.bind
+        (branchResult (.Ok _ :
+          core.result.Result stellar_xdr.generated.sc_error_type.ScErrorType DecodeError)) _) _ = _
+      rw [branchResult, bind_ok]
+    · change Aeneas.Std.bind (.ok (core.result.Result.Ok
+        (stellar_xdr.generated.sc_error.ScError.Contract (⟨major word.bv⟩ : U32)) :
+        core.result.Result XdrError DecodeError)) _ = _
+      rw [bind_ok]
+      rfl
+    all_goals exact code_check _ _
+  · have invalid : ¬ (0 ≤ (UScalar.hcast .I32 (⟨kind.setWidth 32⟩ : U32)).val ∧
+        (UScalar.hcast .I32 (⟨kind.setWidth 32⟩ : U32)).val < 10) := by
+      rw [typeValue]
+      omega
+    rw [read_kind_invalid _ invalid, bind_ok]
+    change Aeneas.Std.bind (Aeneas.Std.bind
+      (branchResult (.Err stellar_xdr.generated.Error.Invalid :
+        core.result.Result stellar_xdr.generated.sc_error_type.ScErrorType DecodeError)) _) _ = _
+    rw [branchResult, bind_ok]
+    change Aeneas.Std.bind (Aeneas.Std.bind (.ok stellar_xdr.generated.Error.Invalid) _) _ = _
+    rw [bind_ok]
+    change Aeneas.Std.bind (.ok (.Err stellar_xdr.generated.Error.Invalid :
+      core.result.Result XdrError DecodeError)) _ = _
+    simp only [bind_ok, core.result.Result.is_ok, valid, false_and, decide_false]
+
+private theorem model_error_validity (word : Word) (tagged : rawTag word = 3) :
+    SorobanLean.Host.ValueIntegrity.isGood word = decide ((minor word).toNat < 10 ∧
+      (minor word = 0 ∨ (major word).toNat < 10)) := by
+  have kindBound : (minor word).toNat < UInt32.size := by
+    have := (minor word).isLt
+    change (minor word).toNat < 2^32
+    omega
+  have kindValue := UInt32.toNat_ofNat_of_lt' kindBound
+  have kindZero : UInt32.ofNat (minor word).toNat = 0 ↔ minor word = 0 := by
+    rw [← UInt32.toNat_inj, kindValue, ← BitVec.toNat_inj]
+    rfl
+  rw [SorobanLean.Host.ValueIntegrity.error_validity word tagged]
+  simp only [SorobanLean.Host.GuestError.decode, tagged, true_and,
+    SorobanLean.Host.GuestError.IsValid, kindValue, kindZero, UInt32.toNat_ofBitVec]
+  split <;> simp_all [Except.isOk, Except.toBool]
+
+/-- The extracted Rust structural check agrees on all 64-bit Soroban ABI words. -/
+theorem integrity_matches (word : U64) :
+    abi_good word = .ok (ValueIntegrity.isGood word.bv) := by
+  by_cases tagged : rawTag word.bv = 3
+  · rw [model_error_validity _ tagged]
+    simp only [abi_good, val.Val.from_payload, bind_ok, val.Val.is_good, val.Val.get_tag,
+      raw_tag_matches, native_tag]
+    simp [tagged, TagCast.fromByte, TagCast.small, UScalar.val,
+      error.Error.Insts.Soroban_env_commonValValConvertConversionError.unchecked_from_val]
+    exact read_error_check word
+  · exact integrity_matches_nonerror word tagged
+
 end Integrity
 
 end NativeValAbi.Bridge
