@@ -24,6 +24,9 @@ OPAQUE_DEBUG_INFO = "crate::host::error::DebugInfo"
 EXTERNAL_FUNCTIONS = {
     "core::num::{u64}::saturating_mul",
     "core::option::{core::option::Option<T>}::ok_or_else",
+    "soroban_env_common::error::{impl core::convert::From<("
+    "stellar_xdr::generated::sc_error_type::ScErrorType, "
+    "stellar_xdr::generated::sc_error_code::ScErrorCode)> for soroban_env_common::error::Error}::from",
     "soroban_env_common::error::{soroban_env_common::error::Error}::from_type_and_code",
 }
 EXTERNAL_TYPES = {
@@ -35,8 +38,18 @@ EVALUATE_METHOD = (
     "NativeBudget.Code.budget.model.MeteredCostComponent.Insts."
     "Soroban_env_hostBudgetModelHostCostModel.evaluate"
 )
+LIMIT_METHOD = "budget.dimension.BudgetDimension.check_budget_limit"
 METHODS = {
     EVALUATE_METHOD: (("evaluate_matches_host",), MODEL_SOURCE),
+    "NativeBudget.Code.budget.dimension.BudgetDimension.get_cost_model": (
+        ("get_cost_model_spec",), DIMENSION_SOURCE
+    ),
+    "NativeBudget.Code.budget.dimension.BudgetDimension.charge": (
+        ("charge_normal_spec", "charge_shadow_spec"), DIMENSION_SOURCE
+    ),
+    f"NativeBudget.Code.{LIMIT_METHOD}": (
+        ("check_budget_limit_spec",), DIMENSION_SOURCE
+    ),
     "NativeBudget.Code.budget.BudgetImpl.get_wasmi_fuel_remaining": (
         ("get_wasmi_fuel_remaining_spec", "available_wasmi_fuel_matches_host"), ENTRY
     ),
@@ -72,6 +85,25 @@ pub(crate) fn native_budget_remaining(dimension: &BudgetDimension) -> u64 {
 #[allow(dead_code)]
 pub(crate) fn native_budget_refund(dimension: &mut BudgetDimension, amount: u64) {
     dimension.refund(amount);
+}
+
+#[allow(dead_code)]
+pub(crate) fn native_budget_charge(
+    dimension: &mut BudgetDimension,
+    ty: ContractCostType,
+    iterations: u64,
+    input: Option<u64>,
+    is_cpu: bool,
+    is_shadow: bool,
+) -> Result<u64, HostError> {
+    dimension.charge(ty, iterations, input, IsCpu(is_cpu), IsShadowMode(is_shadow))
+}
+
+#[allow(dead_code)]
+pub(crate) fn native_budget_check_limit(
+    dimension: &BudgetDimension, is_shadow: bool,
+) -> Result<(), HostError> {
+    dimension.check_budget_limit(IsShadowMode(is_shadow))
 }
 
 #[allow(dead_code)]
@@ -122,12 +154,15 @@ def check(args):
         "--root", "crate::budget::native_budget_scale",
         "--root", "crate::budget::native_budget_remaining",
         "--root", "crate::budget::native_budget_refund",
+        "--root", "crate::budget::native_budget_charge",
+        "--root", "crate::budget::native_budget_check_limit",
         "--root", "crate::budget::native_budget_fuel",
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib",
         "--cargo-arg=--locked",
         "--bridge", str(ROOT / "examples/native-budget/Bridge.lean"),
         "--opaque", OPAQUE_DEBUG_INFO,
         "--external-models", str(ROOT / "examples/native-budget/SourceModels"),
+        "--annotate-lean-bool-binding", LIMIT_METHOD, "over_limit",
         "--check",
     ]
     theorems = [
@@ -175,6 +210,17 @@ def check(args):
         "NativeBudget/Code/FunsExternal.lean", "NativeBudget/Code/TypesExternal.lean"
     }:
         raise ValueError("the extraction dependencies differ from the budget proof boundary")
+    annotation = evidence["lean_bool_binding_annotation"]
+    functions = (extraction / "NativeBudget/Code/Funs.lean").read_bytes()
+    annotated = "\n  let over_limit : _root_.Bool ←\n".encode()
+    original = "\n  let over_limit ←\n".encode()
+    if (
+        annotation["function"] != LIMIT_METHOD or annotation["binding"] != "over_limit"
+        or functions.count(annotated) != 1
+        or digest(functions) != annotation["annotated_functions_sha256"]
+        or digest(functions.replace(annotated, original)) != annotation["raw_functions_sha256"]
+    ):
+        raise ValueError("expected one Bool annotation in the generated budget limit check")
 
     report = {
         "scope": "pinned-rust-native-method-model",
@@ -188,6 +234,7 @@ def check(args):
         "external_functions": sorted(external_functions),
         "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
+        "lean_bool_binding_annotation": annotation,
         "extraction_report": "proof/extraction.json",
     }
     report_path = output / "native-budget.json"

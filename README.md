@@ -558,7 +558,7 @@ python3 scripts/test_native_budget.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-Lean checks the translated cost evaluator, fixed-point helpers, remaining budget, and refunds. It also checks that available Wasmi fuel agrees with `BudgetFuel.availableWasmiFuel` under the CPU limit, net usage, and fuel-rate projection. The report lists the pinned source hashes and explicit Lean models for external Rust items. Fuel refill and settlement require separate proofs.
+Lean checks the translated cost evaluator, fixed-point helpers, remaining budget, and refunds. The dimension charge proof covers all 95 Protocol 30 cost types in normal and shadow mode. The limit check proves that usage at or below the selected limit succeeds and usage above it returns `Budget/ExceededLimit`. The fuel query agrees with `BudgetFuel.availableWasmiFuel` under the CPU limit, net usage, and fuel-rate projection. The report records the pinned source hashes, the Lean models for external Rust definitions, and the single Boolean type annotation applied to the generated limit check.
 
 ## Prove the pinned Wasmi fuel refill
 

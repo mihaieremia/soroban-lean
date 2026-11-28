@@ -4,10 +4,10 @@ public import Aeneas
 
 open Aeneas Aeneas.Std
 
-/-- The fuel query succeeds at index zero. Keep the error type and code as
-separate discriminants at the translation boundary. -/
+/-- Retain the error type and code as separate discriminants at the translation
+boundary. -/
 @[rust_type "soroban_env_common::error::Error"]
-def soroban_env_common.error.Error := I32 × I32
+abbrev soroban_env_common.error.Error := I32 × I32
 
 /-- The fuel query reads the CPU budget and does not inspect the Wasmi costs
 configuration. -/

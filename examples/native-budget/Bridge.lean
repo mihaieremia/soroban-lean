@@ -5,7 +5,7 @@ namespace NativeBudget.Bridge
 
 open Aeneas Aeneas.Std
 open Code.budget.model
-open Code.budget.dimension (BudgetDimension)
+open Code.budget.dimension (BudgetDimension IsCpu)
 open SorobanLean.Host.Budget
 
 private def toWord (x : U64) : UInt64 := ⟨x.bv⟩
@@ -173,33 +173,110 @@ theorem refund_spec (dimension : BudgetDimension) (amount : U64) :
 open Code.budget (BudgetImpl)
 open Code.stellar_xdr.generated.contract_cost_type (ContractCostType)
 
-def wasmInsnCost (dimension : BudgetDimension) : MeteredCostComponent :=
-  dimension.cost_models.val[0]'(by rw [Array.property]; decide)
+private def costIndex (kind : ContractCostType) : Usize :=
+  IScalar.hcast .Usize (read_discriminant kind)
 
-private theorem wasmInsnCost_lookup (dimension : BudgetDimension) :
-    BudgetDimension.get_cost_model dimension .WasmInsnExec = .ok (.Ok (wasmInsnCost dimension)) := by
+private theorem costIndex_bound (kind : ContractCostType) : (costIndex kind).val < 95 := by
+  have range : 0 ≤ (read_discriminant kind : I32).val ∧
+      (read_discriminant kind : I32).val < 95 := by
+    cases kind <;> decide
+  rw [costIndex, IScalar.hcast_val_eq]
+  change ((read_discriminant kind : I32).val % (2 ^ System.Platform.numBits)).toNat < 95
+  have size : (95 : Int) ≤ 2 ^ System.Platform.numBits := by
+    rcases System.Platform.numBits_eq with bits | bits <;> rw [bits] <;> decide
+  rw [Int.emod_eq_of_lt range.1 (lt_of_lt_of_le range.2 size)]
+  omega
+
+def costModelAt (dimension : BudgetDimension) (kind : ContractCostType) :
+    MeteredCostComponent :=
+  dimension.cost_models.val[(costIndex kind).val]'(by
+    rw [Array.property]
+    exact costIndex_bound kind)
+
+/-- Every Protocol 30 XDR cost discriminant indexes the native model table. -/
+theorem get_cost_model_spec (dimension : BudgetDimension) (kind : ContractCostType) :
+    BudgetDimension.get_cost_model dimension kind = .ok (.Ok (costModelAt dimension kind)) := by
   unfold BudgetDimension.get_cost_model
-  have costIndex : IScalar.hcast .Usize (read_discriminant ContractCostType.WasmInsnExec) =
-      0#usize := by rfl
-  simp only [costIndex, lift, bind_ok, core.slice.Slice.get,
-    core.slice.index.Usize.get, Slice.getElem?_Usize_eq, Array.to_slice, Slice.from_val]
-  change core.option.Option.ok_or_else _ dimension.cost_models.val[0]? () = _
-  rw [List.getElem?_eq_getElem (i := 0) (l := dimension.cost_models.val)
-    (by rw [Array.property]; decide)]
+  simp only [lift, bind_ok, core.slice.Slice.get, core.slice.index.Usize.get,
+    Slice.getElem?_Usize_eq, Array.to_slice, Slice.from_val]
+  change core.option.Option.ok_or_else _ dimension.cost_models.val[(costIndex kind).val]? () = _
+  rw [List.getElem?_eq_getElem (i := (costIndex kind).val) (l := dimension.cost_models.val)
+    (by rw [Array.property]; exact costIndex_bound kind)]
   rfl
 
-private theorem max_one_matches (x : U64) :
-    core.cmp.impls.OrdU64.max x 1#u64 = fromWord (max (toWord x) 1) := by
+def wasmInsnCost (dimension : BudgetDimension) : MeteredCostComponent :=
+  costModelAt dimension .WasmInsnExec
+
+private theorem max_matches (x y : U64) :
+    core.cmp.impls.OrdU64.max x y = fromWord (max (toWord x) (toWord y)) := by
   rw [core.cmp.impls.OrdU64.max, UInt64.max_def]
-  have ordered : (1#u64 : U64) < x ↔ ¬ toWord x ≤ 1 := by
+  have ordered : y < x ↔ ¬ toWord x ≤ toWord y := by
     rw [UInt64.le_iff_toNat_le]
-    change 1 < x.val ↔ ¬ x.val ≤ 1
+    change y.val < x.val ↔ ¬ x.val ≤ y.val
     omega
-  by_cases ge : toWord x ≤ 1
-  · have notLt : ¬ (1#u64 : U64) < x := fun h => ordered.mp h ge
-    rw [ite_eq_right notLt, ite_eq_left ge]
-    rfl
-  · rw [ite_eq_left (ordered.mpr ge), ite_eq_right ge, fromWord_toWord]
+  by_cases le : toWord x ≤ toWord y
+  · have notLt : ¬ y < x := fun h => ordered.mp h le
+    rw [ite_eq_right notLt, ite_eq_left le, fromWord_toWord]
+  · rw [ite_eq_left (ordered.mpr le), ite_eq_right le, fromWord_toWord]
+
+def normalDimension (dimension : BudgetDimension) : Dimension :=
+  ⟨toWord dimension.limit, toWord dimension.net_count, toWord dimension.peak_count⟩
+
+def chargeAmount (dimension : BudgetDimension) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) : UInt64 :=
+  let cost := costModelAt dimension kind
+  evaluate ⟨toWord cost.const_term, toWord cost.lin_term⟩
+    (toWord iterations) (input.map toWord)
+
+/-- Normal charging applies the Lean budget transition and preserves the limits,
+shadow count, and cost table. -/
+theorem charge_normal_spec (dimension : BudgetDimension) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) (isCpu : IsCpu) :
+    let amount := chargeAmount dimension kind iterations input
+    let next := (normalDimension dimension).charge amount
+    BudgetDimension.charge dimension kind iterations input isCpu false =
+      .ok (.Ok (fromWord amount), {
+        dimension with net_count := fromWord next.consumed, peak_count := fromWord next.peak }) := by
+  simp only [BudgetDimension.charge, get_cost_model_spec, evaluate_matches_host, bind_ok,
+    core.result.Result.Insts.CoreOpsTry.branch, Bool.false_eq_true, ite_false, lift,
+    add_matches, max_matches, toWord_fromWord,
+    chargeAmount, normalDimension, Dimension.charge]
+
+/-- Shadow charging saturates the shadow counter and preserves the normal
+counters, limits, and cost table. -/
+theorem charge_shadow_spec (dimension : BudgetDimension) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) (isCpu : IsCpu) :
+    let amount := chargeAmount dimension kind iterations input
+    BudgetDimension.charge dimension kind iterations input isCpu true =
+      .ok (.Ok (fromWord amount), {
+        dimension with shadow_net_count := fromWord (satAdd (toWord dimension.shadow_net_count) amount) }) := by
+  simp only [BudgetDimension.charge, get_cost_model_spec, evaluate_matches_host, bind_ok,
+    core.result.Result.Insts.CoreOpsTry.branch, ite_true, lift, add_matches, toWord_fromWord,
+    chargeAmount]
+
+private theorem lt_matches (x y : U64) : x < y ↔ toWord x < toWord y := by
+  rw [UInt64.lt_iff_toNat_lt]
+  rfl
+
+private def exceededLimit : Code.host.error.HostError := {
+  error := (read_discriminant Code.stellar_xdr.generated.sc_error_type.ScErrorType.Budget,
+    read_discriminant Code.stellar_xdr.generated.sc_error_code.ScErrorCode.ExceededLimit)
+  info := none
+}
+
+/-- The separate limit check rejects usage strictly above the selected limit. -/
+theorem check_budget_limit_spec (dimension : BudgetDimension) (isShadow : Bool) :
+    let limit := if isShadow then dimension.shadow_limit else dimension.limit
+    let consumed := if isShadow then dimension.shadow_net_count else dimension.net_count
+    BudgetDimension.check_budget_limit dimension isShadow =
+      .ok (if toWord limit < toWord consumed then .Err exceededLimit else .Ok ()) := by
+  cases isShadow <;>
+    simp only [BudgetDimension.check_budget_limit, Bool.false_eq_true, ite_false, ite_true,
+      bind_ok, decide_eq_true_eq, lt_matches, core.convert.IntoFrom.into,
+      Code.host.error.HostError.Insts.CoreConvertFrom.from,
+      soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode.from,
+      soroban_env_common.error.Error.from_type_and_code, exceededLimit] <;>
+    split <;> rfl
 
 /-- The native CPU budget-to-fuel conversion uses the Wasm instruction rate
 and a denominator of at least one. -/
@@ -208,8 +285,8 @@ theorem get_wasmi_fuel_remaining_spec (budget : BudgetImpl) :
       .ok (.Ok (fromWord (UInt64.ofNat
         (budget.cpu_insns.limit.val - budget.cpu_insns.net_count.val) /
         max (toWord (wasmInsnCost budget.cpu_insns).const_term) 1))) := by
-  rw [BudgetImpl.get_wasmi_fuel_remaining, get_remaining_spec, bind_ok, wasmInsnCost_lookup, bind_ok]
-  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, max_one_matches, lift]
+  rw [BudgetImpl.get_wasmi_fuel_remaining, get_remaining_spec, bind_ok, get_cost_model_spec, bind_ok]
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, max_matches, lift]
   let remaining := fromWord (UInt64.ofNat
     (budget.cpu_insns.limit.val - budget.cpu_insns.net_count.val))
   let rate := fromWord (max (toWord (wasmInsnCost budget.cpu_insns).const_term) 1)

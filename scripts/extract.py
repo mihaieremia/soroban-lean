@@ -203,6 +203,25 @@ def qualify_generated_references(path, code_namespace, names):
     return {"raw_functions_sha256": raw_sha256, "qualified_references": counts}
 
 
+def annotate_generated_bool_binding(path, function, binding):
+    text = path.read_text()
+    raw_sha256 = digest(path)
+    before, declaration, rest = text.partition(f"\ndef {function}\n")
+    body, separator, after = rest.partition("\n\n")
+    annotated, count = re.subn(
+        rf"(?m)^  let {re.escape(binding)} ←$", f"  let {binding} : _root_.Bool ←", body,
+    )
+    if not declaration or count != 1:
+        raise ValueError(f"expected one untyped binding of {binding} in {function}")
+    path.write_text(before + declaration + annotated + separator + after)
+    return {
+        "raw_functions_sha256": raw_sha256,
+        "annotated_functions_sha256": digest(path),
+        "function": function,
+        "binding": binding,
+    }
+
+
 def extract(args):
     manifest = args.manifest.resolve()
     if not manifest.is_file() or manifest.name != "Cargo.toml":
@@ -247,6 +266,9 @@ def extract(args):
         reference_qualification = qualify_generated_references(
             functions_path, f"{args.name}.Code", args.qualify_lean_reference,
         )
+    bool_binding = None
+    if args.annotate_lean_bool_binding:
+        bool_binding = annotate_generated_bool_binding(functions_path, *args.annotate_lean_bool_binding)
     translation_path = output / "translation.json"
     translation = json.loads(translation_path.read_text())
     if not isinstance(translation, dict) or not isinstance(translation.get("functions"), list):
@@ -333,6 +355,8 @@ def extract(args):
         report["lean_bool_qualification"] = bool_qualification
     if reference_qualification is not None:
         report["lean_reference_qualification"] = reference_qualification
+    if bool_binding is not None:
+        report["lean_bool_binding_annotation"] = bool_binding
     report_path = output / "extraction.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     if args.check:
@@ -368,6 +392,8 @@ def main():
                         help="qualify Bool types on generated def lines")
     parser.add_argument("--qualify-lean-reference", action="append", default=[],
                         help="qualify a generated function name immediately after a monadic binding")
+    parser.add_argument("--annotate-lean-bool-binding", nargs=2, metavar=("FUNCTION", "BINDING"),
+                        help="annotate one generated monadic binding as Bool")
     parser.add_argument("--effect-root", action="append", default=[],
                         help="lift an extracted Lean root over an explicit effect monad")
     parser.add_argument("--effect-external", action="append", default=[],
@@ -398,6 +424,10 @@ def main():
         parser.error("--wasm-bridge-theorem requires fully qualified Lean identifiers")
     if not all(DECLARATION.fullmatch(name) for name in args.qualify_lean_reference):
         parser.error("--qualify-lean-reference requires a qualified Lean identifier under Code")
+    if args.annotate_lean_bool_binding:
+        function, binding = args.annotate_lean_bool_binding
+        if not DECLARATION.fullmatch(function) or not re.fullmatch(r"[a-zA-Z_]\w*", binding):
+            parser.error("--annotate-lean-bool-binding requires a function under Code and a local name")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
     if args.effect_external and not args.effect_root:

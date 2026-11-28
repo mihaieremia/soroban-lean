@@ -30,3 +30,12 @@ def soroban_env_common.error.Error.from_type_and_code
     (kind : sc_error_type.ScErrorType) (code : sc_error_code.ScErrorCode) :
     Result soroban_env_common.error.Error :=
   .ok (read_discriminant kind, read_discriminant code)
+
+/-- The tuple conversion forwards to the same error constructor as the lookup
+failure. -/
+@[rust_fun
+  "soroban_env_common::error::{core::convert::From<soroban_env_common::error::Error, (stellar_xdr::generated::sc_error_type::ScErrorType, stellar_xdr::generated::sc_error_code::ScErrorCode)>}::from"]
+def soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode.from
+    (error : sc_error_type.ScErrorType × sc_error_code.ScErrorCode) :
+    Result soroban_env_common.error.Error :=
+  soroban_env_common.error.Error.from_type_and_code error.1 error.2
