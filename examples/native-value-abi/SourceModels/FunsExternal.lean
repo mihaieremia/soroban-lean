@@ -35,3 +35,9 @@ noncomputable def core.intrinsics.transmute {Src : Type} (Dst : Type) (value : S
       cast (congrArg Result target.symm) (NativeValAbi.TagCast.fromByte (cast source value))
     else .fail .panic
   else .fail .panic
+
+/-- Model the macro-generated conversion through Object::is_val_type. -/
+def object.Object.Insts.CoreConvertTryFromValConversionError.try_from
+    (value : val.Val) : Result (core.result.Result object.Object val.ConversionError) :=
+  let tag := (value.bv.extractLsb' 0 8).toNat
+  .ok (if 63 < tag ∧ tag < 80 then .Ok value else .Err ⟨⟩)

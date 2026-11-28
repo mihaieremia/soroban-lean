@@ -16,11 +16,22 @@ EXAMPLE = ROOT / "examples/native-value-abi"
 COMMON = "soroban-env-common/src"
 ENTRY = f"{COMMON}/lib.rs"
 SOURCES = {
+    f"{COMMON}/env.rs": "d2b81cd30de3099dc714503c6d87904b38d76e5da23a70c33dc9a36e9ead3150",
     f"{COMMON}/num.rs": "9242b8a3eeb918cbc602ecbb6e185b3d8bc6cacf27bb50d35c7aad767de5ff0c",
     f"{COMMON}/error.rs": "efd9f516f411d55dd01a22e33f3418068d82c715290382e98a5cba4f58bdc46e",
+    f"{COMMON}/object.rs": "8241f6640f0fb0f0fa875fce49490d0fe8247c682a6eeee37391f2d93a4ec8a7",
     f"{COMMON}/symbol.rs": "8c11e956065de27f8d67d55eab1fdfacc515d31c57c3e8e30baa5d905d30d68d",
     f"{COMMON}/val.rs": "c236111a028b7dcde91dfc1e816ed22f5eabe94b95499d03fccf089a73b6ef8e",
 }
+OBJECT_MODEL_SOURCES = {
+    f"{COMMON}/wrapper_macros.rs": "0228b5e35382d4dbca4b760f3f6a57d0a7ecbb9ffa897f16d445c82ce6e63e93",
+}
+ENV_DEFAULT_ROOT = "crate::env::EnvBase::check_val_integrity"
+OBJECT_CONVERSION_FILTER = "crate::object::{impl core::convert::TryFrom<_> for _}::try_from"
+OBJECT_CONVERSION_RUST = (
+    "soroban_env_common::object::{impl core::convert::TryFrom<soroban_env_common::val::Val, "
+    "soroban_env_common::val::ConversionError> for soroban_env_common::object::Object}::try_from"
+)
 METHODS = {
     "num.Val.from_u32": ("num.rs", "u32", "encode_u32"),
     "num.Val.from_i32": ("num.rs", "i32", "encode_i32"),
@@ -31,6 +42,7 @@ METHODS = {
     "val.Val.get_body": ("val.rs", "body", "body_matches"),
     "val.Val.get_signed_body": ("val.rs", "signed_body", "signed_body_matches"),
     "val.Val.is_good": ("val.rs", "good", "integrity_matches"),
+    "env.EnvBase.check_val_integrity.default": ("env.rs", None, "default_integrity_matches"),
     "val.Val.get_tag_u8": ("val.rs", None, "raw_tag_matches"),
     "val.Val.is_object": ("val.rs", "is_object", "object_tag_matches"),
     "val.Val.is_true": ("val.rs", "is_true", "true_matches"),
@@ -63,7 +75,7 @@ def archive_host(checkout, revision, directory):
         )
         archive.seek(0)
         subprocess.run(["tar", "-xf", "-", "-C", str(directory)], stdin=archive, check=True)
-    for source, expected in (SOURCES | HANDLE_SOURCES).items():
+    for source, expected in (SOURCES | OBJECT_MODEL_SOURCES | HANDLE_SOURCES).items():
         if digest(directory / source) != expected:
             raise ValueError(f"unexpected file hash for {revision}:{source}")
 
@@ -72,7 +84,7 @@ def archive_host(checkout, revision, directory):
 
 
 def extract_methods(args, native, output, revision, *, name, crate, bridge, roots,
-                    methods, theorems, sources, options=(), models=None):
+                    methods, theorems, sources, options=(), models=None, opaque_items=()):
     command = [
         sys.executable, str(ROOT / "scripts/extract.py"),
         "--manifest", str(native / "Cargo.toml"),
@@ -82,8 +94,10 @@ def extract_methods(args, native, output, revision, *, name, crate, bridge, root
     ]
     if models is not None:
         command.extend(("--external-models", str(models)))
+    for item in opaque_items:
+        command.extend(("--opaque", item))
     for root in roots:
-        command.extend(("--root", f"crate::{root}"))
+        command.extend(("--root", root))
     for theorem in theorems:
         command.extend(("--theorem", theorem))
     for flag in ("charon", "aeneas", "aeneas_library"):
@@ -95,8 +109,8 @@ def extract_methods(args, native, output, revision, *, name, crate, bridge, root
     evidence = json.loads((output / "extraction.json").read_text())
     if evidence["checked_theorems"] != theorems:
         raise ValueError(f"extraction did not audit every requested theorem for {name}")
-    if evidence["opaque_items"]:
-        raise ValueError("extraction made an upstream Rust item opaque")
+    if evidence["opaque_items"] != list(opaque_items):
+        raise ValueError(f"unexpected explicit opaque Rust items for {name}")
     expected_models = {f"{name}/Code/{file.name}": digest(file) for file in models.glob("*.lean")} if models else {}
     if evidence["external_models_sha256"] != expected_models:
         raise ValueError(f"unexpected external models for {name}")
@@ -121,8 +135,11 @@ def extract_methods(args, native, output, revision, *, name, crate, bridge, root
 def check_xdr_translation(translation):
     functions = {item["lean_name"]: item for item in translation["functions"]}
     opaque = {item["rust_name"] for item in functions.values() if item["is_opaque"]}
-    if opaque != {"core::intrinsics::transmute"}:
-        raise ValueError("the guarded enum cast must be the only opaque Rust function")
+    if opaque != {"core::intrinsics::transmute", OBJECT_CONVERSION_RUST}:
+        raise ValueError("unexpected opaque Rust function in the value ABI extraction")
+    object_conversion = functions["object.Object.Insts.CoreConvertTryFromValConversionError.try_from"]
+    if object_conversion["source"]["file"] != f"{COMMON}/object.rs":
+        raise ValueError("the object conversion model is not linked to the pinned Rust wrapper")
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     checked = {}
     for module, (type_name, expected) in XDR_SOURCES.items():
@@ -154,21 +171,23 @@ def check(args):
 
     native = output / "source"
     archive_host(args.host, revision, native)
-    roots = [f"abi_{root}" for _, root, _ in METHODS.values() if root is not None]
-    roots.append("abi_has_i32_tag")
+    roots = [f"crate::abi_{root}" for _, root, _ in METHODS.values() if root is not None]
+    roots.extend(("crate::abi_has_i32_tag", ENV_DEFAULT_ROOT))
     theorems = [f"NativeValAbi.Bridge.{theorem}" for _, _, theorem in METHODS.values()]
     theorems.extend(("NativeValAbi.Bridge.i32_tag_matches", "NativeValAbi.Bridge.xdr_code_valid"))
     methods = {f"NativeValAbi.Code.{method}": f"{COMMON}/{file}"
                for method, (file, _, _) in METHODS.items()}
     methods["NativeValAbi.Code.stellar_xdr.generated.sc_error.ScError."
             "Insts.CoreConvertTryFromErrorError.try_from"] = f"{COMMON}/error.rs"
+    methods["NativeValAbi.Code.error.Error.from_type_and_code"] = f"{COMMON}/error.rs"
     evidence, translation = extract_methods(
         args, native, output / "proof", revision,
         name="NativeValAbi", crate="soroban_env_common", bridge=EXAMPLE / "Bridge.lean",
         roots=roots, methods=methods, theorems=theorems, sources=SOURCES,
-        models=EXAMPLE / "SourceModels",
+        models=EXAMPLE / "SourceModels", opaque_items=(OBJECT_CONVERSION_FILTER,),
         options=(
             "--qualify-lean-bool", "--qualify-lean-reference", "val.Val.get_major",
+            "--qualify-lean-reference", "val.Val.is_good",
             "--include-rust", "stellar_xdr::generated::sc_error_type",
             "--include-rust", "stellar_xdr::generated::sc_error_code",
         ),
@@ -182,7 +201,7 @@ def check(args):
         args, native, output / "object-handle", revision,
         name="NativeHandle", crate="soroban_env_host",
         bridge=ROOT / "examples/native-object-handle/Bridge.lean",
-        roots=[f"host_object::{method}" for method in HANDLE_METHODS],
+        roots=[f"crate::host_object::{method}" for method in HANDLE_METHODS],
         methods=handle_methods, theorems=handle_theorems, sources=HANDLE_SOURCES,
     )
 
@@ -198,6 +217,10 @@ def check(args):
         "lean_reference_qualification": evidence["lean_reference_qualification"],
         "external_models_sha256": evidence["external_models_sha256"],
         "translated_xdr_methods": check_xdr_translation(translation),
+        "object_conversion_model": {
+            "rust_function": OBJECT_CONVERSION_RUST,
+            "macro_source_sha256": OBJECT_MODEL_SOURCES,
+        },
         "translated_methods": methods,
         "extraction_report": "proof/extraction.json",
         "object_handle": {

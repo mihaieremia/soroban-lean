@@ -544,6 +544,45 @@ theorem integrity_matches (word : U64) :
     exact read_error_check word
   · exact integrity_matches_nonerror word tagged
 
+private theorem invalid_input_word :
+    error.Error.from_type_and_code .Value .InvalidInput =
+      .ok (⟨packFields 2 8 3⟩ : U64) := by
+  simp only [error.Error.from_type_and_code, error.Error.from_major_minor,
+    val.Val.from_major_minor_and_tag, val.Val.from_body_and_tag, val.MINOR_BITS, val.TAG_BITS,
+    shift_left_minor, shift_left_tag, bind_ok, lift]
+  rfl
+
+/-- The extracted EnvBase default validates structure before dispatching objects
+    and passes Value/InvalidInput unchanged into the environment's error conversion. -/
+theorem default_integrity_matches {Env EnvError : Type} (inst : env.EnvBase Env EnvError)
+    (self : Env) (word : U64) :
+    env.EnvBase.check_val_integrity.default inst self word =
+      if ValueIntegrity.isGood word.bv then
+        if (rawTag word.bv).isObject then
+          inst.check_obj_integrity self word
+        else .ok (.Ok ())
+      else Aeneas.Std.bind (inst.error_from_error_val self ⟨packFields 2 8 3⟩)
+        (fun err => Result.ok (core.result.Result.Err err)) := by
+  have structureValidity : val.Val.is_good word = .ok (ValueIntegrity.isGood word.bv) := by
+    simpa only [abi_good, val.Val.from_payload, bind_ok] using integrity_matches word
+  unfold env.EnvBase.check_val_integrity.default
+  change Aeneas.Std.bind (val.Val.is_good word) _ = _
+  rw [structureValidity, bind_ok]
+  cases ValueIntegrity.isGood word.bv with
+  | false =>
+    change Aeneas.Std.bind (error.Error.from_type_and_code .Value .InvalidInput) _ = _
+    rw [invalid_input_word, bind_ok]
+    rfl
+  | true =>
+    change Aeneas.Std.bind
+      (object.Object.Insts.CoreConvertTryFromValConversionError.try_from word) _ = _
+    rw [object.Object.Insts.CoreConvertTryFromValConversionError.try_from, bind_ok]
+    simp only [Tag.isObject, rawTag, ite_true]
+    let tag := (word.bv.extractLsb' 0 8).toNat
+    have tagDef : (word.bv.extractLsb' 0 8).toNat = tag := rfl
+    simp only [tagDef]
+    by_cases isObject : 63 < tag ∧ tag < 80 <;> simp [isObject]
+
 end Integrity
 
 end NativeValAbi.Bridge
