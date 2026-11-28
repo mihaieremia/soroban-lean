@@ -8,10 +8,6 @@ open Aeneas Aeneas.Std
 @[rust_type "core::cell::Ref"]
 abbrev core.cell.Ref (T : Type) := T
 
-/-- The guest-facing error projection retains the two XDR discriminants. -/
-@[rust_type "soroban_env_common::error::Error"]
-abbrev soroban_env_common.error.Error := I32 × I32
-
 namespace NativeLedgerContext.Code
 
 def host.error.DebugInfo := Unit

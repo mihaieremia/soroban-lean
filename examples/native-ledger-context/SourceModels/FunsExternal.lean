@@ -14,15 +14,27 @@ def core.cell.Ref.Insts.CoreOpsDerefDeref.deref {T : Type} (value : core.cell.Re
 def core.option.Option.as_ref {T : Type} (value : Option T) : Result (Option T) :=
   .ok value
 
+@[rust_fun "core::option::{core::option::Option<@T>}::ok_or_else"]
+def core.option.Option.ok_or_else {T E F : Type _} (callback : core.ops.function.FnOnce F Unit E)
+    (value : Option T) (f : F) : Result (core.result.Result T E) :=
+  match value with
+  | some item => .ok (.Ok item)
+  | none => do
+    let error ← callback.call_once f ()
+    .ok (.Err error)
+
 namespace NativeLedgerContext.Code
+
+def packError (kind code : I32) : soroban_env_common.error.Error :=
+  ⟨code.bv ++ kind.bv.setWidth 24 ++ (3 : BitVec 8)⟩
 
 def host.error.Host.err (_ : host.Host)
     (kind : stellar_xdr.generated.sc_error_type.ScErrorType)
     (code : stellar_xdr.generated.sc_error_code.ScErrorCode)
     (_ : Str) (_ : Slice soroban_env_common.val.Val) : Result host.error.HostError :=
-  .ok ⟨(read_discriminant kind, read_discriminant code), none⟩
+  .ok ⟨packError (read_discriminant kind) (read_discriminant code), none⟩
 
-def ledgerError : host.error.HostError := ⟨(2#i32, 7#i32), none⟩
+def ledgerError : host.error.HostError := ⟨packError 2#i32 7#i32, none⟩
 
 def LedgerSnapshot.toNative (snapshot : LedgerSnapshot) : ledger_info.LedgerInfo :=
   ⟨snapshot.protocolVersion, snapshot.sequence, snapshot.timestamp, snapshot.networkId,

@@ -97,6 +97,16 @@ theorem ledger_sequence_wire (info : Option LedgerContext.Info) (contractId : Op
         memory, state := table } := by
   cases info <;> rfl
 
+theorem max_live_until_ledger_wire (info : Option LedgerContext.Info)
+    (contractId : Option (BitVec 256)) (memory : Option MemoryState) (table : GuestObjects.Table) :
+    invoke info contractId ⟨"x", "8", 0⟩ #[] memory table =
+      { result := ((LedgerContext.getMaxLiveUntilLedger info).mapError errorTrap).map
+          (fun bits => some (.i64 (Value.fromU32 bits))),
+        memory, state := table } := by
+  cases response : LedgerContext.getMaxLiveUntilLedger info <;>
+    simp [invoke, execute, operation, read, response, Bind.bind, Except.bind, Except.mapError,
+      Except.map, GuestInt256.encode]
+
 theorem dummy_wire (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
     (memory : Option MemoryState) (table : GuestObjects.Table) :
     invoke info contractId ⟨"t", "_", 0⟩ #[] memory table =
