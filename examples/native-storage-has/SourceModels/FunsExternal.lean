@@ -1,0 +1,93 @@
+module
+public import Aeneas
+public import NativeStorageHas.Code.Types
+@[expose] public section
+
+open Aeneas.Std NativeStorageHas.Code
+
+def core.option.Option.Insts.CoreCloneClone.clone {T : Type _}
+    (inst : core.clone.Clone T) : Option T → Result (Option T)
+  | none => .ok none
+  | some value => do
+    let copied ← inst.clone value
+    .ok (some copied)
+
+def alloc.rc.Rc.Insts.CoreOpsDerefDeref.deref {T : Type _} (_ : Type _) (value : alloc.rc.Rc T) :
+    Result T := .ok value
+
+def alloc.rc.Rc.Insts.CoreCloneClone.clone {T A : Type _}
+    (_ : core.alloc.AllocatorClone A) (value : alloc.rc.Rc T) : Result (alloc.rc.Rc T) := .ok value
+
+def alloc.rc.Rc.Insts.CoreConvertAsRef.as_ref {T : Type _} (_ : Type _) (value : alloc.rc.Rc T) :
+    Result T := .ok value
+
+set_option linter.dupNamespace false in
+def soroban_env_common.compare.CompareCRcClause0_Error.Blanket.compare
+    {T C E : Type _} (inst : soroban_env_common.compare.Compare C T E)
+    (ctx : C) (left right : alloc.rc.Rc T) : Result (core.result.Result Ordering E) :=
+  inst.compare ctx left right
+
+def soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode.from
+    (error : stellar_xdr.generated.sc_error_type.ScErrorType ×
+      stellar_xdr.generated.sc_error_code.ScErrorCode) : Result soroban_env_common.error.Error :=
+  .ok ⟨UInt32.ofNat (read_discriminant error.1).val.toNat,
+       UInt32.ofNat (read_discriminant error.2).val.toNat⟩
+
+namespace NativeStorageHas.Code
+
+def budget.Budget.Insts.CoreCloneClone.clone (value : budget.Budget) : Result budget.Budget := .ok value
+
+def budget.Budget.Insts.Soroban_env_hostBudgetAsBudget.as_budget (value : budget.Budget) :
+    Result budget.Budget := .ok value
+
+def budget.Budget.Insts.Soroban_env_commonCompareCompareLedgerKeyHostError.compare
+    (_ : budget.Budget) (_ _ : stellar_xdr.generated.ledger_key.LedgerKey) :
+    Result (core.result.Result Ordering host.error.HostError) := .fail .undef
+
+def host.error.HostError.Insts.CoreConvertFrom.from {T : Type _}
+    (inst : core.convert.From soroban_env_common.error.Error T) (value : T) :
+    Result host.error.HostError := inst.«from» value
+
+/- These declarations belong to the metered map dictionaries. The lookup
+   projection reads the supplied result and evaluates none of them. -/
+def U32.Insts.Soroban_env_hostHostDeclared_sizeDeclaredSizeForMetering.DECLARED_SIZE :
+    Result U64 := .fail .undef
+
+def storage.AccessType.Insts.Soroban_env_hostHostDeclared_sizeDeclaredSizeForMetering.DECLARED_SIZE :
+    Result U64 := .fail .undef
+
+@[trait_default]
+def host.metered_clone.MeteredClone.IS_SHALLOW.default {Self : Type _}
+    (_ : host.metered_clone.MeteredClone Self) : Result Bool := .fail .undef
+
+def host.metered_map.MeteredOrdMap.get {K : Type _} {V : Type} {Ctx Q : Type _}
+    (_ : host.metered_clone.MeteredClone K) (_ : host.metered_clone.MeteredClone V)
+    (_ : budget.AsBudget Ctx) (_ : soroban_env_common.compare.Compare Ctx K host.error.HostError)
+    (_ : core.borrow.Borrow K Q) (_ : soroban_env_common.compare.Compare Ctx Q host.error.HostError)
+    (result : host.metered_map.MeteredOrdMap K V Ctx) (_ : Q) (_ : Ctx) :
+    Result (core.result.Result (Option V) host.error.HostError) := result
+
+def host.Host.budget_ref (_ : host.Host) : Result budget.Budget := .ok ()
+
+def storage.Host.decorate_storage_error (env : host.Host) (error : host.error.HostError)
+    (_ : stellar_xdr.generated.ledger_key.LedgerKey) (key : Option U64) :
+    Result host.error.HostError := env.decorate error key
+
+end NativeStorageHas.Code
+
+def alloc.rc.Rc.Insts.Soroban_env_hostHostDeclared_sizeDeclaredSizeForMetering.DECLARED_SIZE
+    (_ : Type _) : Result U64 := .fail .undef
+
+def Pair.Insts.Soroban_env_hostHostDeclared_sizeDeclaredSizeForMetering.DECLARED_SIZE
+    {K V : Type _} (_ : host.declared_size.DeclaredSizeForMetering K)
+    (_ : host.declared_size.DeclaredSizeForMetering V) : Result U64 := .fail .undef
+
+def core.option.Option.Insts.Soroban_env_hostHostDeclared_sizeDeclaredSizeForMetering.DECLARED_SIZE
+    {C : Type _} (_ : host.declared_size.DeclaredSizeForMetering C) : Result U64 := .fail .undef
+
+def Pair.Insts.Soroban_env_hostHostMetered_cloneMeteredClone.IS_SHALLOW
+    {K V : Type _} (_ : host.metered_clone.MeteredClone K) (_ : host.metered_clone.MeteredClone V) :
+    Result Bool := .fail .undef
+
+def core.option.Option.Insts.Soroban_env_hostHostMetered_cloneMeteredClone.IS_SHALLOW
+    {C : Type _} (_ : host.metered_clone.MeteredClone C) : Result Bool := .fail .undef

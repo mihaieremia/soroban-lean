@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Extract and verify the enforcing-mode ledger presence lookup."""
+
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+from extract import ROOT, build_package, executable, install_external_models
+from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
+
+
+NAME = "NativeStorageHas"
+EXAMPLE = ROOT / "examples/native-storage-has"
+HOST = "soroban-env-host/src/host.rs"
+STORAGE = "soroban-env-host/src/storage.rs"
+SOURCES = {
+    HOST: "29dab11703256fe8fa58cf1f76556540325a8ca55beec6f75b75539d0d74f44e",
+    STORAGE: "03831101eefc0fa9957ec690152f932aec42b3f9b7282e4a60da813dd756e3aa",
+    "soroban-env-host/src/e2e_invoke.rs": "3ae8d07e58e898ec8144c5127bc3435427d45591fd72c04ca6fe747f66ea0de4",
+    "soroban-env-host/src/host/frame.rs": "55fce1dfc160bdff39bb5ea7d9d57b8a7eb0edcc21d94b253544d7f0645e9221",
+    "soroban-env-host/src/host/data_helper.rs": "24f431604013d735654eec72c0fec8e41ff4dd9b3e353dbc0a641450062fa64b",
+    "soroban-env-host/src/host/conversion.rs": "bccb03358f834c0558e7b077de23643c2a5cb2bbf13b427612c63c34a59a93f4",
+    "soroban-env-host/src/host/metered_map.rs": "f81c4b76b8487f4f6d849751cd26353bf8778ecf0916266cf2e5fb09fd2e5b5c",
+    "soroban-env-host/src/host/error.rs": "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
+    "soroban-env-common/src/storage_type.rs": "056d61661c117c628f61dbc1307aa76a72254c69be680d9508f9e5598a977bc0",
+    "soroban-env-common/src/error.rs": "efd9f516f411d55dd01a22e33f3418068d82c715290382e98a5cba4f58bdc46e",
+    "soroban-env-common/env.json": "1d923c53304031a6d77a5f1a555f6aca75f91a123eb1f82e53f8dbf0d2efe534",
+}
+OPAQUE = (
+    "crate::host", "crate::budget", "crate::storage::_::decorate_storage_error",
+    "stellar_xdr::generated::sc_val::ScVal",
+)
+METHODS = {
+    "storage.Footprint.enforce_access": "Footprint",
+    "storage.Storage.check_supported_ledger_key_type": "Storage",
+    "storage.Storage.prepare_read_only_access": "Storage",
+    "storage.Storage.try_get_host_ledger_entry": "Storage",
+    "storage.Storage.has": "Storage",
+}
+XDR_ENUMS = {
+    "sc_error_type": ("ScErrorType", "91693bd388dcb8647f7c15b2005f4b002e918b2401869c44f3ca7dc4a7c03588"),
+    "sc_error_code": ("ScErrorCode", "18c4a7e43d080464a9c2f87726af3a466a1e43f92fc3bf9a1a2027bc76ed4e0e"),
+}
+THEOREMS = tuple(f"{NAME}.Bridge.{theorem}" for theorem in (
+    "enforce_access_matches", "supported_key_matches", "prepare_read_matches", "lookup_matches",
+    "has_matches", "denied_before_map", "initialized_slot", "missing_slot_is_internal_error",
+))
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def archive(host, revision, source):
+    source.mkdir(parents=True)
+    with tempfile.TemporaryFile() as stream:
+        subprocess.run(["git", "-C", host.resolve(), "archive", revision], stdout=stream, check=True)
+        stream.seek(0)
+        subprocess.run(["tar", "-xf", "-", "-C", source], stdin=stream, check=True)
+    for path, expected in SOURCES.items():
+        if digest((source / path).read_bytes()) != expected:
+            raise ValueError(f"unexpected pinned storage source: {path}")
+    body, = re.findall(rb"(?ms)^    fn has_contract_data\(.*?^    \}", (source / HOST).read_bytes())
+    if b"self.try_borrow_storage_mut()?.has(&key, self, Some(k))?" not in body or b"with_instance_storage" not in body:
+        raise ValueError("has_contract_data no longer dispatches to the pinned storage routes")
+    return digest(body)
+
+
+def verify_translation(translation, pretty_llbc):
+    functions = {item["lean_name"]: item for item in translation["functions"]}
+    bodies = {}
+    for method, owner in METHODS.items():
+        item = functions.get(f"{NAME}.Code.{method}")
+        if not item or not item["is_local"] or item["is_opaque"] or item["source"]["file"] != STORAGE:
+            raise ValueError(f"native storage method was not translated: {method}")
+        raw_name = f"soroban_env_host::storage::{{{owner}}}::{method.rsplit('.', 1)[1]}"
+        marker = f"// Full name: {raw_name}\n"
+        body, close, _ = pretty_llbc.partition(marker)[2].partition("\n}\n")
+        if not close or pretty_llbc.count(marker) != 1:
+            raise ValueError(f"native storage LLBC body is missing: {raw_name}")
+        bodies[raw_name] = digest((body + close).encode())
+
+    types = {item["lean_name"]: item for item in translation["types"]}
+    xdr_sources = {}
+    for module, (enum, expected) in XDR_ENUMS.items():
+        item = types.get(f"{NAME}.Code.stellar_xdr.generated.{module}.{enum}")
+        if not item or "External" in item["lean_file"]:
+            raise ValueError(f"native XDR enum was not translated: {enum}")
+        path = Path(item["source"]["file"])
+        suffix = f"stellar-xdr-30.0.0/src/generated/{module}.rs"
+        if not path.as_posix().endswith(f"/{suffix}"):
+            raise ValueError(f"unexpected XDR enum source: {enum}")
+        if path.is_relative_to("/cargo/registry/src"):
+            cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+            path = cargo_home / path.relative_to("/cargo")
+        if digest(path.read_bytes()) != expected:
+            raise ValueError(f"unexpected pinned XDR enum hash: {enum}")
+        xdr_sources[suffix] = expected
+    return bodies, xdr_sources
+
+
+def unshadow_bindings(path):
+    """Rename the generated binders that shadow Lean namespaces in these functions."""
+    source = path.read_text()
+    original = digest(source.encode())
+    for method, binder, fresh, count in (
+        ("storage.Footprint.enforce_access", "budget", "meter", 2),
+        ("storage.Storage.prepare_read_only_access", "host", "env", 2),
+        ("storage.Storage.try_get_host_ledger_entry", "host", "env", 3),
+        ("storage.Storage.has", "host", "env", 3),
+    ):
+        pattern = rf"\ndef {re.escape(method)}\n(.*?)(?=\n/--|\nend {NAME}\.Code)"
+        block = re.search(pattern, source, re.DOTALL)
+        if block is None:
+            raise ValueError(f"missing generated function for binder normalization: {method}")
+        body, replaced = re.subn(rf"(?<![.\w]){binder}(?![.\w])", fresh, block[1])
+        if replaced != count:
+            raise ValueError(f"generated binder references drifted: {method}")
+        source = source[:block.start(1)] + body + source[block.end(1):]
+    path.write_text(source)
+    return {"original_sha256": original, "compiled_sha256": digest(source.encode())}
+
+
+def check(args):
+    output = args.output.resolve()
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError(f"choose an empty output directory: {output}")
+    inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
+    target, = (item for item in inventory["targets"] if item["id"] == "host:has_contract_data")
+    if (target["import"], target["parameters"], target["result"]) != (["l", "0"], ["Val", "StorageType"], "Bool"):
+        raise ValueError("the protocol-30 l/0 ABI changed")
+    revision = inventory["host_revision"]
+    source = output / "source"
+    host_dispatch_digest = archive(args.host, revision, source)
+    charon = executable(args.charon, "charon")
+    aeneas = executable(args.aeneas, "aeneas")
+    if subprocess.check_output([charon, "version"], text=True).strip() != CHARON_VERSION:
+        raise ValueError(f"use Charon {CHARON_VERSION}")
+    if subprocess.check_output([charon, "toolchain-version"], text=True).strip() != RUST_TOOLCHAIN:
+        raise ValueError(f"use Rust {RUST_TOOLCHAIN}")
+
+    llbc = output / "storage.llbc"
+    command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--sysroot", "default",
+               "--dest-file", llbc, "--start-from", "crate::storage::_::has"]
+    for item in OPAQUE:
+        command.extend(("--opaque", item))
+    command.extend(("--", "-p", "soroban-env-host", "--lib", "--locked"))
+    with (output / "charon.log").open("w") as log:
+        subprocess.run(command, cwd=source, check=True, env={**os.environ, "GIT_REVISION": revision},
+                       stdout=log, stderr=subprocess.STDOUT)
+    if json.loads(llbc.read_bytes())["has_errors"]:
+        raise ValueError("Charon reported errors in the storage LLBC")
+    pretty = subprocess.check_output([charon, "pretty-print", "--include-safety",
+                                      "--hide-storage-statements", llbc], text=True)
+    (output / "storage.llbc.txt").write_text(pretty)
+
+    proof = output / "proof"
+    proof.mkdir()
+    code = proof / NAME / "Code"
+    with (output / "aeneas.log").open("w") as log:
+        subprocess.run([aeneas, "-backend", "lean", "-eval-drops", "-dest", proof,
+                        "-subdir", f"{NAME}/Code", "-namespace", f"{NAME}.Code", "-split-files",
+                        "-emit-json", "-abort-on-error", llbc], cwd=source, check=True,
+                       stdout=log, stderr=subprocess.STDOUT)
+    translation_file = proof / "translation.json"
+    translation = json.loads(translation_file.read_bytes())
+    bodies, xdr_sources = verify_translation(translation, pretty)
+    qualification = unshadow_bindings(code / "Funs.lean")
+    missing, models = install_external_models(code, EXAMPLE / "SourceModels")
+    if missing:
+        raise ValueError(f"unmodeled storage extraction interfaces: {missing}")
+    types_text = (code / "Types.lean").read_text()
+    if "| Recording : storage.FootprintMode" in types_text or "| Enforcing : storage.FootprintMode" not in types_text:
+        raise ValueError("storage extraction must use the enforcing-only host configuration")
+    bridge = proof / NAME / "Bridge.lean"
+    shutil.copyfile(EXAMPLE / "Bridge.lean", bridge)
+    build_package(argparse.Namespace(name=NAME, aeneas_library=args.aeneas_library), proof)
+    target = proof / f"{NAME}.lean"
+    target.write_text(f"import {NAME}.Bridge\nimport SorobanLean.ProofAudit\n\n" +
+                      "".join(f"#audit_soroban_theorem {name}\n" for name in THEOREMS))
+    subprocess.run(["lake", "build"], cwd=proof, check=True)
+
+    report = {
+        "scope": "extracted-enforcing-storage-presence-result-and-storage-writeback",
+        "protocol": inventory["protocol"],
+        "host_revision": revision,
+        "upstream_sources_sha256": SOURCES,
+        "host_dispatch_body_sha256": host_dispatch_digest,
+        "pinned_xdr_sources_sha256": xdr_sources,
+        "native_bodies_sha256": bodies,
+        "opaque_items": OPAQUE,
+        "external_models_sha256": models,
+        "generated_binder_normalization": qualification,
+        "llbc_sha256": digest(llbc.read_bytes()),
+        "translation_sha256": digest(translation_file.read_bytes()),
+        "bridge_sha256": digest(bridge.read_bytes()),
+        "checked_theorems": THEOREMS,
+        "assumptions": [
+            "metered map results and budget effects are supplied for the selected key",
+            "live Rc referents, with reference-count effects abstracted",
+            "diagnostic callback and non-payload HostError fields are abstracted",
+        ],
+        "host_boundary": "Durable l/0 uses the proved shared path after key conversion and storage borrow. "
+        "Instance l/0 uses lazy current-frame storage and is outside this proof.",
+        "expiry_boundary": "The enforcing lookup reads prepared slots without decoding or checking TTL. "
+        "Backend XDR admission and recording-mode snapshot hydration remain separate.",
+    }
+    evidence = output / "native-storage-has.json"
+    evidence.write_text(json.dumps(report, indent=2) + "\n")
+    print(evidence)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("host", "output", "charon", "aeneas", "aeneas-library"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    try:
+        check(parser.parse_args())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"native storage presence audit failed: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

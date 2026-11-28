@@ -1,0 +1,193 @@
+import NativeStorageHas.Code.Funs
+import SorobanLean.Host.Storage
+
+namespace NativeStorageHas.Bridge
+
+open Aeneas.Std NativeStorageHas.Code
+open Code.storage (AccessType Footprint Storage)
+open Code.host (Host)
+open Code.host.error (HostError)
+open Code.stellar_xdr.generated.ledger_key (LedgerKey)
+
+abbrev RustResult (T : Type) := core.result.Result T HostError
+abbrev Entry := Code.host.ledger_entry.LazyLedgerEntry × Option U32
+
+def footprintError : HostError := ⟨3, 5⟩
+def internalError : HostError := ⟨3, 7⟩
+
+private def access : AccessType → SorobanLean.Host.Storage.Access
+  | .ReadOnly => .readOnly
+  | .ReadWrite => .readWrite
+
+def permit (declared : RustResult (Option AccessType)) (requested : AccessType) : RustResult Unit :=
+  match declared with
+  | .Err error => .Err error
+  | .Ok existing =>
+    if (access requested).permits (existing.map access) then .Ok () else .Err footprintError
+
+def supported : LedgerKey → Bool
+  | .Account _ | .Trustline _ | .ContractData _ | .ContractCode _ => true
+  | _ => false
+
+def checkSlot (slot : RustResult (Option (Option Entry))) : RustResult (Option Entry) :=
+  match slot with
+  | .Err error => .Err error
+  | .Ok none => .Err internalError
+  | .Ok (some entry) => .Ok entry
+
+def lookup (storage : Storage) (key : LedgerKey) : Result (RustResult (Option Entry)) :=
+  if supported key then do
+    let declaration ← storage.footprint
+    match permit declaration .ReadOnly with
+    | .Err error => .ok (.Err error)
+    | .Ok () => do
+      let entry ← storage.map
+      .ok (checkSlot entry)
+  else .ok (.Err internalError)
+
+def has (storage : Storage) (key : LedgerKey) (host : Host) (original : Option U64) :
+    Result (RustResult Bool) := do
+  let observed ← lookup storage key
+  match observed with
+  | .Ok entry => .ok (.Ok entry.isSome)
+  | .Err error => do
+    let reported ← host.decorate error original
+    .ok (.Err reported)
+
+private theorem storageErrorEncoding (code : Code.stellar_xdr.generated.sc_error_code.ScErrorCode) :
+    Code.host.error.HostError.Insts.CoreConvertFrom.from
+      soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode
+      (.Storage, code) = .ok ⟨3, UInt32.ofNat (read_discriminant code).val.toNat⟩ := by
+  simp [Code.host.error.HostError.Insts.CoreConvertFrom.from,
+    soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode.from]
+  rfl
+
+theorem enforce_access_matches (footprint : Footprint) (key : LedgerKey) (requested : AccessType) :
+    Code.storage.Footprint.enforce_access footprint key requested () =
+      Aeneas.Std.bind footprint (fun declared => .ok (permit declared requested, footprint)) := by
+  unfold Code.storage.Footprint.enforce_access
+  change Aeneas.Std.bind footprint _ = _
+  apply congrArg (Aeneas.Std.bind footprint)
+  funext declaration
+  cases declaration with
+  | Err error =>
+    simp [permit, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.IntoFrom.into, bind_ok]
+  | Ok entry => cases entry with
+    | none => cases requested <;> simp [core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+        core.convert.IntoFrom.into, storageErrorEncoding, permit, access,
+        SorobanLean.Host.Storage.Access.permits, footprintError] <;> rfl
+    | some value =>
+      cases value <;> cases requested <;>
+        simp [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, core.convert.IntoFrom.into,
+          storageErrorEncoding, permit, access, SorobanLean.Host.Storage.Access.permits, footprintError]
+      rfl
+
+theorem supported_key_matches (key : LedgerKey) :
+    Code.storage.Storage.check_supported_ledger_key_type key =
+      .ok (if supported key then .Ok () else .Err internalError) := by
+  cases key <;> simp [Code.storage.Storage.check_supported_ledger_key_type,
+    supported, core.convert.IntoFrom.into, storageErrorEncoding, internalError, bind_ok] <;> rfl
+
+theorem prepare_read_matches (storage : Storage) (key : LedgerKey) (host : Host) :
+    Code.storage.Storage.prepare_read_only_access storage key host =
+      Aeneas.Std.bind storage.footprint (fun declared => .ok (permit declared .ReadOnly, storage)) := by
+  simp only [Code.storage.Storage.prepare_read_only_access, Code.host.Host.budget_ref, bind_ok,
+    enforce_access_matches, Aeneas.Std.bind_assoc]
+  apply congrArg (Aeneas.Std.bind storage.footprint)
+  funext declaration
+  cases permit declaration .ReadOnly with
+  | Ok result =>
+    cases result
+    simp [core.result.Result.Insts.CoreOpsTry.branch, bind_ok]
+  | Err error =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok]
+
+/-- The actual shared lookup retains its Storage writeback on all Rust results.
+    An absent slot and a slot containing no entry have different results. -/
+theorem lookup_matches (storage : Storage) (key : LedgerKey) (host : Host) :
+    Code.storage.Storage.try_get_host_ledger_entry storage key host =
+      Aeneas.Std.bind (lookup storage key) (fun result => .ok (result, storage)) := by
+  unfold Code.storage.Storage.try_get_host_ledger_entry lookup
+  simp only [alloc.rc.Rc.Insts.CoreOpsDerefDeref.deref, bind_ok, supported_key_matches]
+  by_cases valid : supported key
+  · simp only [ite_eq_left valid, core.result.Result.Insts.CoreOpsTry.branch, bind_ok,
+      prepare_read_matches, Aeneas.Std.bind_assoc]
+    apply congrArg (Aeneas.Std.bind storage.footprint)
+    funext declaration
+    cases permit declaration .ReadOnly with
+    | Err error =>
+      simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+        core.convert.IntoFrom.into, bind_ok]
+    | Ok success =>
+      cases success
+      simp only [bind_ok, Code.host.Host.budget_ref, Code.host.metered_map.MeteredOrdMap.get,
+        Aeneas.Std.bind_assoc]
+      simp [bind_ok]
+      apply congrArg (Aeneas.Std.bind storage.map)
+      funext entry
+      cases entry with
+      | Err error =>
+        simp [checkSlot, core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok]
+      | Ok slot => cases slot with
+        | none =>
+          simp [checkSlot, storageErrorEncoding, internalError, bind_ok]
+          rfl
+        | some value => cases value <;>
+            simp [checkSlot, core.option.Option.Insts.CoreCloneClone.clone, BuiltinClone, bind_ok]
+  · simp [ite_eq_right valid, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.convert.IntoFrom.into, bind_ok]
+
+theorem has_matches (storage : Storage) (key : LedgerKey) (host : Host) (original : Option U64) :
+    Code.storage.Storage.has storage key host original =
+      Aeneas.Std.bind (has storage key host original) (fun result => .ok (result, storage)) := by
+  unfold Code.storage.Storage.has has
+  simp only [lookup_matches, Aeneas.Std.bind_assoc]
+  apply congrArg (Aeneas.Std.bind (lookup storage key))
+  funext result
+  cases result with
+  | Ok value =>
+    simp [core.result.Result.map_err, core.result.Result.Insts.CoreOpsTry.branch,
+      core.option.Option.is_some, bind_ok]
+  | Err error =>
+    simp [core.result.Result.map_err,
+      Code.storage.Storage.has.closure.Insts.CoreOpsFunctionFnOnceTupleHostErrorHostError.call_once,
+      alloc.rc.Rc.Insts.CoreConvertAsRef.as_ref, Code.storage.Host.decorate_storage_error,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      bind_ok, Aeneas.Std.bind_assoc]
+    change Aeneas.Std.bind (Aeneas.Std.bind (host.decorate error original) _) _ = _
+    rw [Aeneas.Std.bind_assoc]
+    apply congrArg (Aeneas.Std.bind (host.decorate error original))
+    funext decorated
+    simp [bind_ok]
+
+theorem denied_before_map (storage : Storage) (key : LedgerKey) (host : Host) (original : Option U64)
+    (valid : supported key = true) (undeclared : storage.footprint = .ok (.Ok none)) :
+    Code.storage.Storage.has storage key host original =
+      Aeneas.Std.bind (host.decorate footprintError original) (fun error => .ok (.Err error, storage)) := by
+  simp [has_matches, has, lookup, valid, undeclared, permit, SorobanLean.Host.Storage.Access.permits,
+    bind_ok, Aeneas.Std.bind_assoc]
+
+theorem initialized_slot (storage : Storage) (key : LedgerKey) (host : Host) (original : Option U64)
+    (permission : AccessType) (entry : Option Entry)
+    (valid : supported key = true) (declared : storage.footprint = .ok (.Ok (some permission)))
+    (loaded : storage.map = .ok (.Ok (some entry))) :
+    Code.storage.Storage.has storage key host original = .ok (.Ok entry.isSome, storage) := by
+  cases permission <;>
+    simp [has_matches, has, lookup, valid, declared, loaded, permit, access, checkSlot,
+      SorobanLean.Host.Storage.Access.permits, bind_ok]
+
+theorem missing_slot_is_internal_error (storage : Storage) (key : LedgerKey) (host : Host)
+    (original : Option U64) (permission : AccessType) (valid : supported key = true)
+    (declared : storage.footprint = .ok (.Ok (some permission))) (missing : storage.map = .ok (.Ok none)) :
+    Code.storage.Storage.has storage key host original =
+      Aeneas.Std.bind (host.decorate internalError original) (fun error => .ok (.Err error, storage)) := by
+  cases permission <;>
+    simp [has_matches, has, lookup, valid, declared, missing, permit, access, checkSlot,
+      SorobanLean.Host.Storage.Access.permits, bind_ok, Aeneas.Std.bind_assoc]
+
+end NativeStorageHas.Bridge
