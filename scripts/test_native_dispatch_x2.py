@@ -69,7 +69,7 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def audit_composition(output, composition, wasm, compiled_prefix):
+def audit_composition(output, composition, wasm, compiled_prefix=None):
     # Use the ledger package's Lake environment for the pinned Lean and Aeneas
     # dependencies. Load each original extraction's objects under its own prefix.
     ledger = output / "ledger/ledger/proof"
@@ -80,6 +80,8 @@ def audit_composition(output, composition, wasm, compiled_prefix):
                 "fuel/wasmi/proof", "charge/refcell/native-budget/proof",
                 "dispatcher/proof", "fuel-error/proof")]
     if wasm is not None:
+        if compiled_prefix is None:
+            raise ValueError("the exact fixture needs a checked Wasmi block charge")
         imports.append(output / "linker/proof/.lake/build/lib/lean")
     module_dir = composition / "NativeDispatchX2"
     module_dir.mkdir(parents=True)

@@ -10,7 +10,8 @@ import subprocess
 
 from test_native_dispatch_rc import EXAMPLE as RC_EXAMPLE, REVIEWED as RC_BODIES, THEOREMS as RC_THEOREMS
 from test_native_dispatch_x2 import (
-    ARTIFACT_THEOREM, DEPENDENCIES, LINKER, ROOT, THEOREMS as X2_THEOREMS, audit_composition, digest,
+    ARTIFACT_THEOREM, BLOCK_ARTIFACT_THEOREM, DEPENDENCIES, LINKER, ROOT, THEOREMS as X2_THEOREMS,
+    audit_composition, digest,
 )
 
 
@@ -31,10 +32,12 @@ def verify_hash(path, expected):
 def check_x2(args, revision, output):
     report = args.x2 / "native-dispatch-x2.json"
     data = json.loads(report.read_bytes())
-    if data["host_revision"] != revision or not {*X2_THEOREMS, ARTIFACT_THEOREM} <= set(data["checked_theorems"]):
+    required = {*X2_THEOREMS, ARTIFACT_THEOREM, BLOCK_ARTIFACT_THEOREM}
+    if data["host_revision"] != revision or not required <= set(data["checked_theorems"]):
         raise ValueError("expected the pinned x/2 dispatcher and artifact challenge")
     reports = data["component_reports_sha256"]
     expected = {f"{name}/{component[1]}" for name, component in (DEPENDENCIES | {"linker": LINKER}).items()}
+    expected.add("fuel/wasmi/native-wasmi-fuel.json")
     if reports.keys() != expected:
         raise ValueError("the x/2 evidence is missing a component report")
     for file, expected_hash in reports.items():
@@ -47,7 +50,10 @@ def check_x2(args, revision, output):
         raise ValueError("expected the x/2 contract artifact")
     wasm = args.x2 / artifact["wasm_file"]
     verify_hash(wasm, artifact["sha256"])
-    compiled, compiled_artifact = audit_composition(args.x2, output, wasm.read_bytes())
+    compiled_prefix = data["ledger_version_prefix"]
+    if compiled_prefix["artifact_sha256"] != artifact["sha256"]:
+        raise ValueError("the checked Wasmi lowering belongs to another artifact")
+    compiled, compiled_artifact = audit_composition(args.x2, output, wasm.read_bytes(), compiled_prefix)
     if compiled != data["proof_sources_sha256"] or compiled_artifact["definition"] != BYTE_DEFINITION:
         raise ValueError("the current x/2 proof sources differ from the audited input")
     return report, wasm, compiled_artifact
