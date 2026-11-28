@@ -44,7 +44,8 @@ REVIEWED = {
 }
 THEOREMS = [
     f"NativeBudget.DispatchCharge.{name}"
-    for name in ("matches_native_outer_result", "contention_skips_charge", "matches_modeled_normal_charge")
+    for name in ("matches_native_outer_result", "contention_skips_charge",
+                 "matches_modeled_charge", "matches_modeled_normal_charge")
 ]
 
 

@@ -8,7 +8,7 @@ open Code.budget.model
 open Code.budget.dimension (BudgetDimension IsCpu)
 open SorobanLean.Host.Budget
 
-private def toWord (x : U64) : UInt64 := ⟨x.bv⟩
+def toWord (x : U64) : UInt64 := ⟨x.bv⟩
 
 private def fromWord (x : UInt64) : U64 := ⟨x.toBitVec⟩
 
@@ -466,6 +466,172 @@ theorem impl_charge_normal_projection (budget : BudgetImpl) (kind : ContractCost
     split <;> simp_all [-UInt64.not_lt, normal_chargedDimension]
   all_goals
     split <;> simp_all [-UInt64.not_lt]
+
+/-- The universal projection uses the Protocol 30 cost-table index. -/
+def costType (kind : ContractCostType) : CostType :=
+  ⟨(costIndex kind).val, costIndex_bound kind⟩
+
+private def toWord32 (x : U32) : UInt32 := ⟨x.bv⟩
+
+private def projectCostModel (dimension : BudgetDimension) (kind : CostType) : CostModel :=
+  let entry := dimension.cost_models.val[kind.val]'(by rw [Array.property]; exact kind.isLt)
+  ⟨toWord entry.const_term, toWord entry.lin_term⟩
+
+def schedule (budget : BudgetImpl) : Schedule :=
+  ⟨projectCostModel budget.cpu_insns, projectCostModel budget.mem_bytes⟩
+
+private def projectTracker (entry : Code.budget.CostTracker) : CostTracker :=
+  ⟨toWord entry.iterations, entry.inputs.map toWord, toWord entry.cpu, toWord entry.mem⟩
+
+def meter (budget : BudgetImpl) : Meter := {
+  normal := normalBudget budget
+  shadowCpu := ⟨toWord budget.cpu_insns.shadow_limit, toWord budget.cpu_insns.shadow_net_count⟩
+  shadowMemory := ⟨toWord budget.mem_bytes.shadow_limit, toWord budget.mem_bytes.shadow_net_count⟩
+  inShadowMode := budget.is_in_shadow_mode
+  meterCount := toWord32 budget.tracker.meter_count
+  tracker := fun kind =>
+    projectTracker (budget.tracker.cost_trackers.val[kind.val]'(by rw [Array.property]; exact kind.isLt))
+}
+
+@[simp] theorem costType_wasmInsnExec : costType .WasmInsnExec = CostType.wasmInsnExec := by
+  apply Fin.ext
+  change (costIndex .WasmInsnExec).val = 0
+  rw [costIndex, IScalar.hcast_val_eq]
+  change ((0 : Int) % (2 ^ System.Platform.numBits)).toNat = 0
+  simp
+
+@[simp] theorem costType_dispatchHostFunction : costType .DispatchHostFunction = CostType.dispatchHostFunction := by
+  apply Fin.ext
+  change (costIndex .DispatchHostFunction).val = 4
+  rw [costIndex, IScalar.hcast_val_eq]
+  change ((4 : Int) % (2 ^ System.Platform.numBits)).toNat = 4
+  rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
+
+private theorem evaluate_projectCostModel (dimension : BudgetDimension) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) :
+    evaluate (projectCostModel dimension (costType kind)) (toWord iterations) (input.map toWord) =
+      chargeAmount dimension kind iterations input := rfl
+
+private theorem meter_tracker (budget : BudgetImpl) (kind : ContractCostType) :
+    (meter budget).tracker (costType kind) = projectTracker (trackerAt budget kind) := rfl
+
+private theorem meter_putTracker (budget : BudgetImpl) (kind : ContractCostType) (count : U32)
+    (entry : Code.budget.CostTracker) :
+    meter (putTracker budget kind count (some entry)) = { meter budget with
+      meterCount := toWord32 count
+      tracker := fun other => if other = costType kind then projectTracker entry else (meter budget).tracker other } := by
+  simp only [putTracker, meter]
+  congr 1
+  funext other
+  simp only [trackerWriteback, Array.from_slice, Slice.set_opt_val_eq, Array.to_slice,
+    Slice.from_val, set_opt_some, List.length_set, Array.property, ↓reduceDIte, Array.from_val]
+  rw [List.getElem_set]
+  by_cases same : other = costType kind
+  · subst other
+    simp [costType]
+  · have distinct : (costIndex kind).val ≠ other.val := fun equal => same (Fin.ext equal.symm)
+    simp [same, distinct]
+
+private theorem meterCount_step (x : U32) :
+    toWord32 (core.num.U32.saturating_add x 1#u32) = nextMeterCount (toWord32 x) := by
+  have limit : x.val < 4294967296 := x.bv.isLt
+  unfold nextMeterCount
+  apply UInt32.toNat_inj.mp
+  have lhs : (toWord32 (core.num.U32.saturating_add x 1#u32)).toNat = min 4294967295 (x.val + 1) := by
+    unfold toWord32 core.num.U32.saturating_add UScalar.saturating_add
+    rw [UInt32.toNat_ofBitVec]
+    change (BitVec.ofNat 32 (min (UScalar.max .U32) (x.val + 1))).toNat = _
+    rw [UScalar.max, UScalarTy.numBits, BitVec.toNat_ofNat]
+    change (min 4294967295 (x.val + 1)) % 4294967296 = _
+    exact Nat.mod_eq_of_lt (by omega)
+  rw [lhs]
+  split
+  · rename_i maximum
+    have bits := congrArg UInt32.toNat maximum
+    change x.val = 4294967295 at bits
+    change _ = x.val
+    omega
+  · rename_i notMaximum
+    have bits : x.val ≠ 4294967295 := fun equal => notMaximum (UInt32.toNat_inj.mp equal)
+    rw [UInt32.toNat_add]
+    change _ = (x.val + 1) % 4294967296
+    rw [Nat.mod_eq_of_lt (by omega)]
+    omega
+
+def ofMeterResult : Except MeterError Unit → core.result.Result Unit Code.host.error.HostError
+  | .ok () => .Ok ()
+  | .error .internalError => .Err (budgetError .InternalError)
+  | .error .exceededLimit => .Err (budgetError .ExceededLimit)
+
+private theorem putTracker_schedule (budget : BudgetImpl) (kind : ContractCostType) (count : U32)
+    (tracked : Option Code.budget.CostTracker) :
+    schedule (putTracker budget kind count tracked) = schedule budget := by
+  cases tracked <;> rfl
+
+private theorem projectCostModel_chargedDimension (dimension : BudgetDimension) (shadow : Bool)
+    (amount : UInt64) : projectCostModel (chargedDimension dimension shadow amount) =
+      projectCostModel dimension := by
+  cases shadow <;> rfl
+
+private theorem chargeResources_schedule (budget : BudgetImpl) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) (count : U32) (tracked : Option Code.budget.CostTracker) :
+    schedule (chargeResources budget kind iterations input count tracked).2 = schedule budget := by
+  cases tracked <;> cases exceeded : overLimit
+    (chargedDimension budget.cpu_insns budget.is_in_shadow_mode
+      (chargeAmount budget.cpu_insns kind iterations input)) budget.is_in_shadow_mode <;>
+    simp [chargeResources, exceeded, putTracker, schedule, projectCostModel_chargedDimension]
+
+/-- Charging preserves the CPU and memory cost tables in every return branch. -/
+theorem impl_charge_preserves_schedule (budget : BudgetImpl) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) :
+    schedule (implCharge budget kind iterations input).2 = schedule budget := by
+  cases shadow : budget.is_in_shadow_mode
+  · cases tracked : (trackerAt budget kind).inputs <;> cases input <;>
+      simp [implCharge, shadow, tracked, putTracker_schedule, chargeResources_schedule]
+  · simp [implCharge, shadow, chargeResources_schedule]
+
+set_option maxHeartbeats 2000000 in
+private theorem implCharge_meter (budget : BudgetImpl) (kind : ContractCostType) (iterations : U64)
+    (input : Option U64) :
+    let expected := bulkCharge (schedule budget) (meter budget) (costType kind) (toWord iterations) (input.map toWord)
+    ((implCharge budget kind iterations input).1, meter (implCharge budget kind iterations input).2) =
+      (ofMeterResult expected.1, expected.2) := by
+  simp only [bulkCharge, schedule, evaluate_projectCostModel]
+  have mode : (meter budget).inShadowMode = budget.is_in_shadow_mode := rfl
+  rw [mode]
+  cases shadow : budget.is_in_shadow_mode
+  · simp only [shadow, Bool.false_eq_true, ite_false, chargeNormal, implCharge, meter_tracker]
+    cases tracked : (trackerAt budget kind).inputs <;> cases input <;>
+      simp only [tracked, projectTracker, Option.map_none, Option.map_some, chargeResources, shadow,
+        meter_putTracker, ofMeterResult, meterCount_step, record, limitResult, finish]
+    all_goals
+      try split
+    all_goals
+      try simp only [meter_putTracker]
+      simp_all (config := { contextual := true }) [projectTracker, normalBudget, meter,
+        chargedDimension, overLimit, normalDimension, Dimension.charge, nativeAdd, toWord_fromWord,
+        meterCount_step, -UInt64.not_lt]
+    all_goals split <;> simp_all [-UInt64.not_lt]
+  · simp only [shadow, ite_true, chargeShadow, implCharge, chargeResources,
+      Option.map_none, putTracker, limitResult, finish]
+    simp [meter, normalBudget, chargedDimension, shadow, overLimit, normalDimension, toWord_fromWord]
+    split
+    · simp_all [toWord_fromWord, ofMeterResult]
+    · simp_all [toWord_fromWord]
+      split <;> simp_all [ofMeterResult]
+
+/-- Results and the complete Lean meter agree for any Protocol 30 cost type,
+including retained writes on input mismatch and resource-limit failures. -/
+theorem impl_charge_meter_projection (budget : BudgetImpl) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) :
+    let expected := bulkCharge (schedule budget) (meter budget) (costType kind) (toWord iterations) (input.map toWord)
+    ∃ next, BudgetImpl.charge budget kind iterations input = .ok (ofMeterResult expected.1, next) ∧
+      meter next = expected.2 ∧ schedule next = schedule budget := by
+  dsimp only
+  rw [impl_charge_spec]
+  have transition := implCharge_meter budget kind iterations input
+  exact ⟨_, congrArg (fun result => Result.ok (result.1, (implCharge budget kind iterations input).2)) transition,
+    congrArg Prod.snd transition, impl_charge_preserves_schedule budget kind iterations input⟩
 
 private def borrowErrorCode : soroban_env_common.error.Error :=
   (read_discriminant ScErrorType.Context, read_discriminant ScErrorCode.InternalError)

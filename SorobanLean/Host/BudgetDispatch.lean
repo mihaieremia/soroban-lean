@@ -85,16 +85,16 @@ inductive MeterError where
   | exceededLimit
   deriving Repr, DecidableEq
 
-private def finish (state : Meter) (limit consumed : UInt64) : Except MeterError Unit × Meter :=
+def finish (state : Meter) (limit consumed : UInt64) : Except MeterError Unit × Meter :=
   (if limit < consumed then .error .exceededLimit else .ok (), state)
 
-private def record (state : Meter) (kind : CostType) (entry : CostTracker) : Meter :=
+def record (state : Meter) (kind : CostType) (entry : CostTracker) : Meter :=
   { state with tracker := fun other => if other = kind then entry else state.tracker other }
 
-private def nextMeterCount (count : UInt32) : UInt32 :=
+def nextMeterCount (count : UInt32) : UInt32 :=
   if count = 4294967295 then count else count + 1
 
-private def chargeShadow (state : Meter) (cpuAmount memoryAmount : UInt64) :
+def chargeShadow (state : Meter) (cpuAmount memoryAmount : UInt64) :
     Except MeterError Unit × Meter :=
   let cpu := satAdd state.shadowCpu.consumed cpuAmount
   let next := { state with shadowCpu := { state.shadowCpu with consumed := cpu } }
@@ -104,7 +104,7 @@ private def chargeShadow (state : Meter) (cpuAmount memoryAmount : UInt64) :
     finish { next with shadowMemory := { state.shadowMemory with consumed := memory } }
       state.shadowMemory.limit memory
 
-private def chargeNormal (state : Meter) (kind : CostType) (iterations : UInt64)
+def chargeNormal (state : Meter) (kind : CostType) (iterations : UInt64)
     (input : Option UInt64) (cpuAmount memoryAmount : UInt64) : Except MeterError Unit × Meter :=
   let tracker := state.tracker kind
   let started := { tracker with iterations := satAdd tracker.iterations iterations }

@@ -66,7 +66,7 @@ METHODS = {
         ("check_budget_limit_spec",), DIMENSION_SOURCE
     ),
     f"NativeBudget.Code.{IMPL_CHARGE_METHOD}": (
-        ("impl_charge_spec", "impl_charge_normal_projection"), ENTRY
+        ("impl_charge_spec", "impl_charge_normal_projection", "impl_charge_meter_projection"), ENTRY
     ),
     f"NativeBudget.Code.{BORROW_MUT_METHOD}": (("try_borrow_mut_or_err_spec",), HOST_ERROR_SOURCE),
     f"NativeBudget.Code.{BULK_CHARGE_METHOD}": (("bulk_charge_result_projection",), ENTRY),
