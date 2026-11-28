@@ -661,7 +661,7 @@ python3 scripts/test_native_wasmi_dispatch.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-The checker verifies the Wasmi archive and the source excerpts used by the lowering and dispatch models. Lean shows that lowering an admitted, decoded straight-line body establishes the state relation used in the dispatch proof. The fragment covers 15 binary operators each on i32 and i64, inline constants, and a single root result. The i64 literals must fit in a signed i32 immediate. The source audit covers the generic Wasmi cursor and dispatch routines. The Lean proof starts from their source-level models. Constant-pool lowering, raw pointer behavior, fuel charging, and Soroban host dispatch require separate proofs.
+The checker verifies the Wasmi archive and the source excerpts used by the lowering and dispatch models. Lean relates admitted straight-line bodies with an empty entry stack and one root result. The proof covers mixed-width integer operations and all i64 literals, including values that Wasmi allocates in the engine's constant pool. Pool indices remain valid after later allocations. The Rust map, vector, locks, and raw cursor enter as source-audited models. Wasm control flow, fuel charging, and Soroban host dispatch remain separate correspondence obligations.
 
 For comparisons, the checker audits the pinned Wasmi translator and visitor paths. Lean checks the stack update and i32 result for one comparison instruction, including when the operands are i64. This proof starts at the matched decoded instruction with the operands already on the stack.
 
