@@ -1,5 +1,6 @@
 import Lean
 import SorobanLean.Host.LinkedArtifact
+import SorobanLean.Production.Correspondence
 import SorobanLean.Wasm.Artifact
 
 open Lean Elab Command
@@ -19,6 +20,40 @@ private def auditTheorem (name : Syntax) : CommandElabM TheoremVal := do
 /-- Coverage entries must name checked theorems whose dependencies are allowed by the project. -/
 elab "#audit_soroban_theorem " name:ident : command => do
   let _ ← auditTheorem name
+
+private def productionBindingName (target : Syntax) (protocol : Nat) : CommandElabM Name := do
+  let [surface, operation] := target.isStrLit?.getD "" |>.splitOn ":"
+    | throwErrorAt target "expected an inventory target <surface>:<name>"
+  let category ← match surface with
+    | "entry" => pure "Entry"
+    | "host" => pure "Host"
+    | "sac" => pure "Sac"
+    | "wasm" => pure "Wasm"
+    | _ => throwErrorAt target "unknown production surface {surface}"
+  return `SorobanLean.Production |>.str s!"Protocol{protocol}" |>.str category |>.str operation
+
+/-- A registry entry proves the closed correspondence statement for a binding
+whose name is independently fixed by the protocol and inventory target. -/
+elab "#audit_soroban_production_theorem " name:ident " for " target:str " at "
+    protocol:num " host " host:str " wasmi " wasmi:str " wasmparser " wasmparser:str : command => do
+  let theoremInfo ← auditTheorem name
+  let bindingName ← productionBindingName target protocol.getNat
+  let type := theoremInfo.type
+  let rightStatement := match type.getAppArgs.toList with
+    | [_, _, binding] => type.getAppFn.isConstOf ``SorobanLean.Production.Corresponds &&
+        binding.isConstOf bindingName
+    | _ => false
+  unless rightStatement do
+    throwErrorAt name "{name.getId} must prove closed Production.Corresponds for {bindingName}"
+  let env ← getEnv
+  let some (.defnInfo binding) := env.find? bindingName
+    | throwErrorAt name "{bindingName} must be a reviewed production binding definition"
+  let pinned ← liftTermElabM do
+    let expected ← Term.elabType (← `(SorobanLean.Production.Binding
+      ⟨$(quote protocol.getNat), $host, $wasmi, $wasmparser⟩ $target))
+    Meta.isDefEq binding.type expected
+  unless pinned do
+    throwErrorAt name "{bindingName} must use the exact inventory target and release pin"
 
 private def auditArtifact (artifact : Syntax) : CommandElabM Name := do
   let artifactName := artifact.getId

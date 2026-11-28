@@ -26,7 +26,11 @@ python3 scripts/coverage.py --missing
 python3 scripts/coverage.py --require-complete
 ```
 
-Register model-level evidence in `coverage/proofs.json`. Each entry names the target and the Lean theorems that cover it. The checker builds the Lean library, finds each registered theorem, and checks its axiom dependencies. The full-coverage gate requires execution evidence for every eligible target. Model evidence covers decoded operations and selected VM transitions. Protocol correspondence to Stellar's Rust implementation remains open.
+Register model-level evidence in `coverage/proofs.json`. Each entry names the target and the Lean theorems that cover it. The checker builds the Lean library and checks each registered theorem's axiom dependencies. Model evidence covers decoded operations and selected VM transitions.
+
+An execution entry also supplies a `correspondence` theorem. The checker requires a closed `SorobanLean.Production.Corresponds` statement over the target's reviewed binding. Binding names follow the inventory, such as `SorobanLean.Production.Protocol30.Host.get_ledger_version` for `host:get_ledger_version`. The binding's type must match the target and the protocol, host revision, Wasmi, and wasmparser pins in the inventory. The theorem must cover every input and native start state in the binding, with a total initial projection and matching observations and related final states in both directions.
+
+Review each binding's domains, observations, and native source connection before registering it. Include errors, resource accounting, and relevant state effects in the production binding. The full-coverage gate requires an audited correspondence theorem for every eligible target. Replay the gate's Lean regression cases with `lake env lean examples/production-audit/ProofAudit.lean`.
 
 ## Run the checked-credit Wasm
 
