@@ -1,8 +1,8 @@
 use serde_json::{json, Value as JsonValue};
 use soroban_env_host::xdr::{
     AccountId, ContractDataDurability, ContractId, Duration, Hash, HostFunction, Int128Parts,
-    Int256Parts, InvokeContractArgs, PublicKey, ScAddress, ScError, ScMap, ScMapEntry, ScString,
-    ScSymbol, ScVal, ScVec, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+    Int256Parts, InvokeContractArgs, PublicKey, ScAddress, ScError, ScErrorCode, ScMap, ScMapEntry,
+    ScString, ScSymbol, ScVal, ScVec, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
     SorobanAuthorizedInvocation, SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts,
     Uint256, VecM,
 };
@@ -105,6 +105,44 @@ fn parse_wide(encoded: &str) -> Result<[u64; 4], &'static str> {
     Ok(parts)
 }
 
+fn parse_sc_error(value: &str) -> Result<ScError, Box<dyn Error>> {
+    let (kind, code) = value.split_once('/').ok_or("expected error kind/code")?;
+    let kind: i32 = kind.parse()?;
+    if kind == 0 {
+        return Ok(ScError::Contract(code.parse()?));
+    }
+    let code = ScErrorCode::try_from(code.parse::<i32>()?)?;
+    Ok(match kind {
+        1 => ScError::WasmVm(code),
+        2 => ScError::Context(code),
+        3 => ScError::Storage(code),
+        4 => ScError::Object(code),
+        5 => ScError::Crypto(code),
+        6 => ScError::Events(code),
+        7 => ScError::Budget(code),
+        8 => ScError::Value(code),
+        9 => ScError::Auth(code),
+        _ => return Err("unknown ScError type".into()),
+    })
+}
+
+fn error_value(error: ScError) -> String {
+    let kind = error.discriminant() as i32;
+    let code = match error {
+        ScError::Contract(code) => code,
+        ScError::WasmVm(code)
+        | ScError::Context(code)
+        | ScError::Storage(code)
+        | ScError::Object(code)
+        | ScError::Crypto(code)
+        | ScError::Events(code)
+        | ScError::Budget(code)
+        | ScError::Value(code)
+        | ScError::Auth(code) => code as u32,
+    };
+    format!("{kind}/{code}")
+}
+
 fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
     let (kind, value) = arg
         .to_str()
@@ -148,6 +186,8 @@ fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
             )
         }
         "u32" => ScVal::U32(value.parse()?),
+        "i32" => ScVal::I32(value.parse()?),
+        "error" => ScVal::Error(parse_sc_error(value)?),
         "u64" => ScVal::U64(value.parse()?),
         "i64" => ScVal::I64(value.parse()?),
         "u128" => {
@@ -224,6 +264,8 @@ fn typed_value(value: ScVal) -> Result<JsonValue, Box<dyn Error>> {
         }
         ScVal::Symbol(symbol) => typed_scalar("symbol", std::str::from_utf8(symbol.as_slice())?),
         ScVal::U32(value) => typed_scalar("u32", value),
+        ScVal::I32(value) => typed_scalar("i32", value),
+        ScVal::Error(value) => typed_scalar("error", error_value(value)),
         ScVal::U64(value) => typed_scalar("u64", value),
         ScVal::I64(value) => typed_scalar("i64", value),
         ScVal::U128(UInt128Parts { hi, lo }) => {

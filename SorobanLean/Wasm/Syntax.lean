@@ -153,6 +153,7 @@ inductive Trap where
   | invalidModule
   | unknownExport
   | unsupportedInstruction
+  | unsupportedValue
   | unsupportedImport
   | hostError (kind code : UInt32)
   deriving DecidableEq, Repr

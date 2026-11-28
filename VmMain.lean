@@ -79,6 +79,15 @@ private def parseTypedArgDepth : Nat → String → Except String RuntimeVal
       if input = "true" then return .bool true
       else if input = "false" then return .bool false
       else throw arg
+    | "error" =>
+      let [rawKind, rawCode] := input.splitOn "/" | throw arg
+      let kind ← parseU32 rawKind
+      let code ← parseU32 rawCode
+      return .error ⟨UInt32.ofBitVec kind, UInt32.ofBitVec code⟩
+    | "i32" =>
+      let some value := input.toInt? | throw arg
+      if value < -(2^31 : Int) || value ≥ 2^31 then throw arg
+      return .i32 (BitVec.ofInt 32 value)
     | "u32" =>
       return .u32 (← (parseU32 input).mapError fun _ => arg)
     | "u64" => return .u64 (← parseU64 input)
@@ -130,7 +139,9 @@ mutual
   private def typedValueFields : RuntimeVal → String × Json
     | .void => ("void", toJson (""))
     | .bool value => ("bool", toJson (toString value))
+    | .error error => ("error", toJson (s!"{error.kind.toNat}/{error.code.toNat}"))
     | .u32 bits => ("u32", toJson (toString bits.toNat))
+    | .i32 bits => ("i32", toJson (toString bits.toInt))
     | .u64 bits => ("u64", toJson (toString bits.toNat))
     | .i64 bits => ("i64", toJson (toString bits.toInt))
     | .int128 .unsigned bits => ("u128", toJson (toString bits.toNat))

@@ -6,7 +6,9 @@ namespace SorobanLean.Host.ValueOrder
 def typeRank : RuntimeVal → Nat
   | .bool _ => 0
   | .void => 1
+  | .error _ => 2
   | .u32 _ => 3
+  | .i32 _ => 4
   | .u64 _ => 5
   | .i64 _ => 6
   | .timepoint _ => 7
@@ -58,7 +60,9 @@ mutual
     match a, b with
     | .void, .void => .eq
     | .bool a, .bool b => compare a b
+    | .error a, .error b => compare [a.kind, a.code] [b.kind, b.code]
     | .u32 a, .u32 b => compare a b
+    | .i32 a, .i32 b => compare a.toInt b.toInt
     | .u64 a, .u64 b => compare a b
     | .i64 a, .i64 b => compare a.toInt b.toInt
     | .timepoint a, .timepoint b => compare a b
@@ -96,6 +100,10 @@ mutual
     cases a <;> cases b
     case vector.vector a b =>
       simpa only [compareValues, RuntimeVal.vector.injEq] using compareVector_eq_iff a b
+    case error.error a b =>
+      cases a
+      cases b
+      simp [compareValues]
     case map.map a b =>
       simpa only [compareValues, RuntimeVal.map.injEq, flattenMap_inj] using
         compareVector_eq_iff (flattenMap a) (flattenMap b)

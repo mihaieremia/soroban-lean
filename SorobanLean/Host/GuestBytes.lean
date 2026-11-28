@@ -11,6 +11,7 @@ private inductive Operation where
   | copyTo | copyFrom | newFrom
   | new | put | get | del | len | push | pop | front | back | insert | append | slice
   | stringToBytes | bytesToString
+  | stringCopyTo | stringNewFrom | stringLen
 
 private def operation (imported : Import) : Option Operation :=
   if imported.moduleName != "b" then none else
@@ -30,14 +31,17 @@ private def operation (imported : Import) : Option Operation :=
     | "d" => some .insert
     | "e" => some .append
     | "f" => some .slice
+    | "g" => some .stringCopyTo
+    | "i" => some .stringNewFrom
+    | "k" => some .stringLen
     | "n" => some .stringToBytes
     | "o" => some .bytesToString
     | _ => none
 
 private def Operation.arity : Operation → Nat
-  | .copyTo | .copyFrom => 4
+  | .copyTo | .copyFrom | .stringCopyTo => 4
   | .put | .insert | .slice => 3
-  | .newFrom | .get | .del | .push | .append => 2
+  | .newFrom | .stringNewFrom | .get | .del | .push | .append => 2
   | .new => 0
   | _ => 1
 
@@ -75,6 +79,9 @@ private def readNat (wire : Word) : Except Trap Nat :=
 @[simp] private theorem readNat_fromU32 (bits : BitVec 32) :
     readNat (Value.fromU32 bits) = .ok bits.toNat := by
   simp [readNat, GuestObjects.readU32, Value.fromU32, Value.tryU32, Pure.pure, Except.pure, Except.map]
+
+private def readStringArgument (table : Table) (wire : Word) : Except Trap ByteArray :=
+  (readString table wire).mapError fun _ => GuestObjects.invalidValue
 
 private abbrev Result := Except Trap (Word × Table × Option MemoryState)
 
@@ -127,6 +134,15 @@ private def execute (table : Table) (memory : Option MemoryState) :
     returnBytes table memory (Bytes.append (← readBytes table lhs) (← readBytes table rhs))
   | .slice, [.i64 buffer, .i64 first, .i64 last] => do
     returnBytes table memory (Bytes.slice (← readBytes table buffer) (← readNat first) (← readNat last))
+  | .stringCopyTo, [.i64 buffer, .i64 bufferPos, .i64 memoryPos, .i64 count] => do
+    let updated ← BytesMemory.copyToLinearMemory memory
+      (← readStringArgument table buffer) (← readNat bufferPos) (← readNat memoryPos) (← readNat count)
+    return (Value.fromVoid, table, some updated)
+  | .stringNewFrom, [.i64 memoryPos, .i64 count] => do
+    let bytes ← BytesMemory.newFromLinearMemory memory (← readNat memoryPos) (← readNat count)
+    allocate table memory (.string bytes)
+  | .stringLen, [.i64 buffer] => do
+    returnNumber table memory (Bytes.len (← readStringArgument table buffer))
   | .stringToBytes, [.i64 string] => do
     allocate table memory (.bytes (← readString table string))
   | .bytesToString, [.i64 buffer] => do
@@ -202,5 +218,37 @@ theorem string_as_bytes_wire (table : Table) (memory : Option MemoryState)
     invoke ⟨"b", "n", 0⟩ #[.i64 wire] memory table =
       reply table memory (allocate table memory (.bytes bytes)) := by
   simp [invoke, operation, execute, input, Bind.bind, Except.bind]
+
+theorem string_copy_to_wire (table : Table) (memory : Option MemoryState) (wire : Word)
+    (bufferPos memoryPos count : BitVec 32) (bytes : ByteArray) (updated : MemoryState)
+    (input : readString table wire = .ok bytes)
+    (copy : BytesMemory.copyToLinearMemory memory bytes bufferPos.toNat memoryPos.toNat
+      count.toNat = .ok updated) :
+    invoke ⟨"b", "g", 0⟩ #[.i64 wire, .i64 (Value.fromU32 bufferPos),
+      .i64 (Value.fromU32 memoryPos), .i64 (Value.fromU32 count)] memory table =
+      { result := .ok (some (.i64 Value.fromVoid)), memory := some updated, state := table } := by
+  simp [invoke, operation, execute, input, copy, reply, readStringArgument, Except.mapError,
+    Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+theorem string_new_from_wire (table : Table) (memory : Option MemoryState)
+    (memoryPos count : BitVec 32) (bytes : ByteArray)
+    (copied : BytesMemory.newFromLinearMemory memory memoryPos.toNat count.toNat = .ok bytes)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"b", "i", 0⟩ #[.i64 (Value.fromU32 memoryPos), .i64 (Value.fromU32 count)] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 73)))
+        memory
+        state := table.push (.string bytes) } := by
+  simp [invoke, operation, execute, copied, allocate, GuestObjects.alloc, Object.tag, capacity,
+    reply, Bind.bind, Except.bind, Except.map]
+
+theorem string_len_wire (table : Table) (memory : Option MemoryState) (wire : Word)
+    (bytes : ByteArray) (input : readString table wire = .ok bytes)
+    (fits : bytes.size < 2^32) :
+    invoke ⟨"b", "k", 0⟩ #[.i64 wire] memory table =
+      { result := .ok (some (.i64 (Value.fromU32 (BitVec.ofNat 32 bytes.size))))
+        memory
+        state := table } := by
+  simp [invoke, operation, execute, input, readStringArgument, returnNumber, Bytes.len,
+    fits, reply, Except.mapError, Bind.bind, Except.bind, Except.map]
 
 end SorobanLean.Host.GuestBytes

@@ -3,6 +3,7 @@ import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestSymbol
+import SorobanLean.Host.GuestXdr
 import SorobanLean.Host.Transaction
 
 namespace SorobanLean.Host.GuestLedger
@@ -86,16 +87,20 @@ inductive ImportGroup where
   | map
   | symbol
   | contractTtl
+  | failure
+  | xdr
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
   if (GuestStorage.arity imported).isSome then some .storage
   else if GuestContractTtl.supports imported then some .contractTtl
+  else if GuestXdr.supports imported then some .xdr
   else if GuestInt256.supports imported then some .integer
   else if GuestMap.supports imported then some .map
   else if GuestSymbol.supports imported then some .symbol
   else if GuestVector.supports imported then some .vector
   else if GuestAuth.supports imported then some .authorization
+  else if GuestError.supports imported then some .failure
   else if GuestContext.supports imported then some .context
   else none
 
@@ -111,6 +116,8 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .map => GuestMap.linkImport wasm imported
     | some .symbol => GuestSymbol.linkImport wasm imported
     | some .contractTtl => GuestContractTtl.linkImport wasm imported
+    | some .failure => GuestError.linkImport wasm imported
+    | some .xdr => GuestXdr.linkImport wasm imported
     | none => throw .unsupportedImport
 
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
@@ -143,6 +150,10 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     let reply := GuestContractTtl.invoke ctx.ttlContext ctx.time ctx.contractId state.objects
       imported args memory state.contractTtl
     { result := reply.result, memory := reply.memory, state := { state with contractTtl := reply.state } }
+  | some .failure => GuestError.invoke imported args memory state
+  | some .xdr =>
+    let reply := GuestXdr.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
 def prepare (ctx : Context) (store : Store) (request : Request)
@@ -165,7 +176,9 @@ def runExportOnLedger (wasm : Module) (ctx : Context) (fuel : Nat) (ledger : Led
   let (result, next) ← VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
     initial request.functionName argv fuel
   let some (.i64 wire) := result | throw .typeMismatch
-  return (← GuestInt256.decode next.objects wire, ⟨commitStorageFrame next.store, next.contractTtl⟩)
+  let value ← GuestInt256.decode next.objects wire
+  let value ← GuestError.checkReturn value
+  return (value, ⟨commitStorageFrame next.store, next.contractTtl⟩)
 
 def runExport (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store) (request : Request) :
     Except Trap (RuntimeVal × Store) :=

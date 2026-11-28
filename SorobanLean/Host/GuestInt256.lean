@@ -1,4 +1,5 @@
 import SorobanLean.Host.GuestBytes
+import SorobanLean.Host.GuestError
 import SorobanLean.Host.Int256Codec
 import SorobanLean.Host.SymbolCodec
 import SorobanLean.Host.ValueOrder
@@ -88,6 +89,7 @@ mutual
   /-- Check all decoded children before admitting the containing Soroban value. -/
   def validateDecodedValue : Val → Except Trap Unit
     | .symbol bytes => (SymbolCodec.validateObject bytes).map fun _ => ()
+    | .error error => (GuestError.encode error).map fun _ => ()
     | .vector items => validateVectorItems items
     | .map entries => do
       validateMapItems entries
@@ -130,7 +132,9 @@ theorem admitted_map_keys_ordered (entries : List (Val × Val))
 def encode (table : Table) : Val → Except Trap (Word × Table)
   | .void => .ok (Value.fromVoid, table)
   | .bool value => .ok (Value.fromBool value, table)
+  | .error error => (GuestError.encode error).map (·, table)
   | .u32 bits => .ok (Value.fromU32 bits, table)
+  | .i32 bits => .ok (Value.fromI32 bits, table)
   | .u64 bits => GuestObjects.encode table (.u64 bits)
   | .i64 bits => encodeI64 table bits
   | .int128 sign bits => encodeInt128 table sign bits
@@ -163,7 +167,11 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
     if wire = Value.fromBool (decide value) then .ok (.bool (decide value))
     else .error GuestObjects.invalidValue
   | 2 => if wire = Value.fromVoid then .ok .void else .error GuestObjects.invalidValue
+  | 3 => (GuestError.decode wire).map .error
   | 4 => (readU32 wire).map .u32
+  | 5 =>
+    if Value.minor wire = 0 then .ok (.i32 (Value.major wire))
+    else .error GuestObjects.invalidValue
   | 6 => .ok (.u64 (extendSmall .unsigned 64 (Value.body wire)))
   | 7 => .ok (.i64 (extendSmall .signed 64 (Value.body wire)))
   | 8 => .ok (.timepoint (extendSmall .unsigned 64 (Value.body wire)))

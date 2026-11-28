@@ -206,6 +206,20 @@ The fixture calls all five instance and code extension imports. It checks scope,
 
 Use `--contract-ttl <wasm> '@ttl' 'instance@u32:4095,u32:5000' '@ttl'` with the fixture to inspect the two entries and observe an instance-only extension.
 
+## Compare ScVal XDR, strings, and contract errors
+
+```sh
+(cd examples/xdr-values && stellar contract build --locked)
+python3 scripts/test_xdr_values.py \
+	--wasm examples/xdr-values/target/wasm32v1-none/release/xdr_values.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The fixture compares ScVal serialization and deserialization, three string imports, and explicit contract failure. The codec models the scalar, byte, string, symbol, vector, map, account-address, and contract-address variants represented by the runner. Muxed addresses and executable values require additional guest models. The tests cover malformed XDR, representation limits, and the error returned when a contract invocation fails.
+
+Use `i32:<signed decimal>` or `error:<kind>/<code>` for typed arguments. Error kind and code are decimal, with kind zero identifying contract errors.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.

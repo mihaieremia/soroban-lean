@@ -10,11 +10,18 @@ inductive IntSign where
 local instance : Repr ByteArray where
   reprPrec bytes prec := reprPrec bytes.data prec
 
+structure ScError where
+  kind : UInt32
+  code : UInt32
+  deriving DecidableEq, Repr
+
 /-- Decoded guest values that can cross invocation boundaries. -/
 inductive RuntimeVal where
   | void
   | bool (value : Bool)
+  | error (value : ScError)
   | u32 (bits : BitVec 32)
+  | i32 (bits : BitVec 32)
   | u64 (bits : BitVec 64)
   | i64 (bits : BitVec 64)
   | int128 (sign : IntSign) (bits : BitVec 128)
