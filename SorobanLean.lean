@@ -87,6 +87,7 @@ import SorobanLean.Host.Value
 import SorobanLean.Host.ValueOrder
 import SorobanLean.Host.VectorModel
 import SorobanLean.Host.WasmUpload
+import SorobanLean.SDK.Address
 import SorobanLean.SDK.Bytes
 import SorobanLean.SDK.Crypto
 import SorobanLean.SDK.Int256
