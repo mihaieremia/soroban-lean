@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 
 from extract_native_dispatch import DISPATCH_SHA256, DISPATCH_SOURCE, GETTERS, REFILL_HELPER, ROOT, without_tracing
+from extract import digest, executable
 
 
 NAME = "NativeDispatchControl"
@@ -32,6 +33,10 @@ EXTERNAL_TYPES = {
 }
 THEOREMS = (
     *(f"{NAME}.{theorem}" for theorem in WRAPPERS.values()),
+    *(f"{NAME}.{theorem}" for theorem in (
+        "version_metered", "version_charge_trap", "version_refills_charge_receipt",
+        "version_refills_available_budget",
+    )),
     "SorobanLean.Host.ImportDispatch.run_nullary_untraced",
 )
 
@@ -59,7 +64,8 @@ def specialize(original: bytes) -> bytes:
         ("caller.data().clone()", "clone_dispatch_host(&caller)"),
         ("FuelRefillable::return_fuel_to_host(&mut caller, &host).map_err(|he| Trap::from(he))?",
          "settle_dispatch_fuel(&mut caller, &host)?"),
-        ("host.charge_budget(ContractCostType::DispatchHostFunction, None)?", "charge_dispatch_host(&host)?"),
+        ("host.charge_budget(ContractCostType::DispatchHostFunction, None)?",
+         "charge_dispatch_host(&mut caller, &host)?"),
         ("host.$fn_id(&mut vmcaller, $(<$type>::check_env_arg(<$type>::try_marshal_from_relative_value("
          "Value::I64($arg), &host)?, &host)?),*)", "invoke_$fn_id(&host, &mut vmcaller)"),
         ("host.augment_err_result(res)", "augment_dispatch_result(&host, res)"),
@@ -119,7 +125,7 @@ def check(args):
     proof = output / "proof"
     command = [
         sys.executable, str(ROOT / "scripts/extract.py"), "--manifest", str(source / "Cargo.toml"),
-        "--output", str(proof), "--name", NAME, "--check",
+        "--output", str(proof), "--name", NAME,
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib", "--cargo-arg=--locked",
         "--external-models", str(EXAMPLE / "SourceModels"), "--bridge", str(EXAMPLE / "Bridge.lean"),
         "--include-rust", "soroban_wasmi::value::Value", "--opaque", "crate::host", "--opaque", "wasmi",
@@ -128,14 +134,28 @@ def check(args):
         command.extend(("--root", f"crate::{ARM}::{getter}"))
     for operation in OPERATIONS:
         command.extend(("--opaque", f"crate::{ARM}::{operation}"))
-    for theorem in THEOREMS:
-        command.extend(("--theorem", theorem))
     for option in ("charon", "aeneas", "aeneas_library"):
         if (value := getattr(args, option)) is not None:
             command.extend((f"--{option.replace('_', '-')}", str(value.resolve())))
     subprocess.run(command, env={**os.environ, "GIT_REVISION": revision}, check=True)
 
-    translation = json.loads((proof / "translation.json").read_text())
+    extraction_path = proof / "extraction.json"
+    extraction = json.loads(extraction_path.read_bytes())
+    translation_path = proof / "translation.json"
+    translation = json.loads(translation_path.read_bytes())
+    # The host state model uses ordinary Lean imports. Ask Aeneas to emit that
+    # form from the same LLBC before checking the generated source and bridge.
+    llbc = proof / "contract.llbc"
+    aeneas = executable(args.aeneas, "aeneas")
+    if digest(llbc) != extraction["llbc_sha256"] or digest(Path(aeneas)) != extraction["aeneas_sha256"]:
+        raise ValueError("the dispatcher LLBC or Aeneas binary changed")
+    subprocess.run([
+        aeneas, "-backend", "lean", "-dest", str(proof), "-subdir", f"{NAME}/Code",
+        "-namespace", f"{NAME}.Code", "-split-files", "-emit-json", "-abort-on-error",
+        "-use-lean-modules", "false", str(llbc),
+    ], cwd=source, check=True)
+    if json.loads(translation_path.read_bytes()) != translation:
+        raise ValueError("the ordinary Lean translation changed the dispatcher interfaces")
     transparent = {
         item["rust_name"] for item in translation["functions"]
         if item["is_local"] and not item["is_opaque"] and item.get("source", {}).get("file") == DISPATCH_SOURCE
@@ -148,14 +168,26 @@ def check(args):
     types = {item["rust_name"] for item in translation["types"] if item["lean_file"].endswith("External_Template.lean")}
     if types != EXTERNAL_TYPES:
         raise ValueError("the dispatcher external type interfaces changed")
-    extracted = (proof / "extraction.json").read_bytes()
-    extraction = json.loads(extracted)
-    if (tuple(extraction["checked_theorems"]) != THEOREMS or not extraction["lean_build_checked"]
+    if (extraction["missing_external_models"]
             or extraction["translated_local_sources_sha256"].get(DISPATCH_SOURCE) != projected_hash):
-        raise ValueError("the extraction did not audit the expected dispatcher proof")
+        raise ValueError("the extraction did not supply the expected dispatcher proof inputs")
+    package = proof / f"{NAME}.lean"
+    with package.open("a") as imports:
+        imports.write("".join(f"#audit_soroban_theorem {theorem}\n" for theorem in THEOREMS))
+    subprocess.run(["lake", "build"], cwd=proof, check=True)
+    extraction.update(
+        generated_functions_sha256=digest(proof / NAME / "Code/Funs.lean"),
+        translation_sha256=digest(translation_path),
+        aeneas_use_lean_modules=False,
+        requested_theorems=list(THEOREMS),
+        checked_theorems=list(THEOREMS),
+        lean_build_checked=True,
+    )
+    extraction_path.write_text(json.dumps(extraction, indent=2) + "\n")
+    extracted = extraction_path.read_bytes()
 
     report = {
-        "scope": "extracted-dispatch-control-and-projected-caller-state",
+        "scope": "extracted-dispatch-control-and-metered-caller-state",
         "protocol": inventory["protocol"],
         "host_revision": revision,
         "dispatch_source": DISPATCH_SOURCE,
@@ -166,8 +198,9 @@ def check(args):
         "type_interfaces": sorted(types),
         "boundaries": [
             "nullary U32 imports with no protocol bound and with tracing disabled",
-            "the result and caller state are observed through the modeled operations",
-            "shared Host writeback, diagnostics, and the Wasmi trap representation are interfaces",
+            "the caller state projects the shared budget, Wasmi fuel and ledger context",
+            "adapted charge relies on the caller and cloned Host denoting the same live budget",
+            "operation receipts, diagnostics and runtime trap mapping are external interfaces",
         ],
         "extraction": {"file": "proof/extraction.json", "sha256": sha256(extracted).hexdigest()},
     }

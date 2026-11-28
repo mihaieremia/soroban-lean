@@ -11,7 +11,9 @@ fn settle_dispatch_fuel(caller: &mut wasmi::Caller<Host>, host: &Host) -> Result
     FuelRefillable::return_fuel_to_host(caller, host).map_err(Trap::from)
 }
 
-fn charge_dispatch_host(host: &Host) -> Result<(), Trap> {
+// The caller and the cloned host share the budget. Keep a mutable caller
+// borrow here so the extraction can return the projected budget receipt.
+fn charge_dispatch_host(_caller: &mut wasmi::Caller<Host>, host: &Host) -> Result<(), Trap> {
     Ok(host.charge_budget(ContractCostType::DispatchHostFunction, None)?)
 }
 

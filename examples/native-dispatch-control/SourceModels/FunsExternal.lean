@@ -1,6 +1,4 @@
-module
-public import NativeDispatchControl.Code.Types
-@[expose] public section
+import NativeDispatchControl.Code.Types
 
 open Aeneas Aeneas.Std
 
@@ -25,8 +23,10 @@ def settle_dispatch_fuel (caller : Caller) (host : host.Host) :
   let (status, state) := host.settle caller.2
   .ok (rustResult status, (caller.1, state), id)
 
-def charge_dispatch_host (host : host.Host) : Result (core.result.Result Unit Trap) :=
-  .ok (rustResult host.charge)
+def charge_dispatch_host (caller : Caller) (host : host.Host) :
+    Result (core.result.Result Unit Trap × Caller × (Caller → Caller)) :=
+  let (status, state) := host.charge caller.2
+  .ok (rustResult status, (caller.1, state), id)
 
 def invoke_getter (getter : Getter) (host : host.Host) (caller : VmCaller) :
     Result (core.result.Result U64 U64 × VmCaller × (VmCaller → VmCaller)) :=
@@ -54,7 +54,7 @@ def marshal_dispatch_result (value : U64) (host : host.Host) :
     | .inl i32 => .I32 i32
     | .inr i64 => .I64 i64))
 
-def bad_dispatch_signature : Result Trap := .ok .badSignature
+def bad_dispatch_signature : Result Trap := .ok .typeMismatch
 
 def escalate_dispatch_error (host : host.Host) (error : U64) (_message : Str) : Result Trap :=
   .ok (host.escalate error)
