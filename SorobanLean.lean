@@ -26,6 +26,7 @@ import SorobanLean.Host.GuestBytes
 import SorobanLean.Host.GuestBls12381
 import SorobanLean.Host.GuestBn254
 import SorobanLean.Host.GuestContext
+import SorobanLean.Host.ImportDispatch
 import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestDelegatedAccountAuth

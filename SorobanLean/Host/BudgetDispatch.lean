@@ -7,6 +7,8 @@ abbrev CostType := Fin 95
 
 def CostType.wasmInsnExec : CostType := 0
 
+def CostType.dispatchHostFunction : CostType := 4
+
 /-- Input kinds follow the pinned host's `BudgetTracker::default`, keyed by XDR discriminant. -/
 def CostType.takesInput (kind : CostType) : Bool :=
   match kind.val with

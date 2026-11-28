@@ -547,6 +547,21 @@ python3 scripts/test_native_ledger_ttl.py \
 
 The script archives the pinned source, checks the hash of `ledger_info.rs`, and adds forwarding entry points in the temporary copy so Charon can reach both inherent methods. Lean proves agreement between the translated minimum and maximum deadlines and `LedgerContext.checkedLiveUntilLedger` for every `u32` sequence and TTL, including both minimum durability variants. The report records both native method proofs and their source provenance. Guest ABI, metering, and deployed execution still require separate correspondence proofs.
 
+## Check metered ledger imports
+
+```sh
+python3 scripts/test_native_metered_ledger.py \
+  --host /path/to/rs-soroban-env \
+  --output .soroban-lean/native-metered-ledger \
+  --charon /path/to/release/charon \
+  --aeneas /path/to/release/aeneas \
+  --aeneas-library /path/to/release/backends/lean
+```
+
+The checker links the pinned getters for protocol version, ledger sequence, and maximum live-until ledger to the Lean import dispatcher. The specialization starts at an admitted protocol with tracing disabled and uses the Lean resource meter. It returns the native getter's wire result after the modeled settlement, dispatch charge, and refill. The generic dispatcher also distinguishes validation and marshaling traps, which stop before refill, from returned host errors, which go through refill.
+
+Run `scripts/extract_native_dispatch.py` with the same options and a fresh output directory to generate the three native wrapper projections. The extraction disables tracing and moves caller access and refill into an explicit external interface. The generated wrappers still require a Lean correspondence proof.
+
 ## Prove the pinned Rust budget calculations
 
 ```sh
