@@ -319,6 +319,23 @@ python3 scripts/test_poseidon_abi.py --wasm /tmp/poseidon-abi.wasm --oracle "$or
 
 The signature models cover strict Ed25519 verification, low-S secp256r1 verification, and secp256k1 public-key recovery. The fixtures exercise known signatures, SHA-512 padding boundaries, malformed inputs, and both recovery IDs that use the second candidate x-coordinate. SDK models give fixed-width signatures and public keys their decoded types. The Poseidon fixtures compare both BN254 and BLS12-381 permutations over full and partial rounds, including all supported Poseidon2 widths. Proofs cover modeled results, traps, and guest state effects. Production resource charges and correspondence to Stellar's Rust cryptography dependencies remain open.
 
+## Compare curve operations and ML-DSA verification
+
+```sh
+lake build soroban-vm
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+oracle=tools/host-oracle/target/debug/soroban-host-oracle
+lean_runner=.lake/build/bin/soroban-vm
+wat2wasm --enable-annotations examples/bls12-381/contract.wat -o /tmp/bls12-381.wasm
+wat2wasm --enable-annotations examples/bn254-abi/contract.wat -o /tmp/bn254.wasm
+wat2wasm --enable-annotations examples/mldsa-abi/contract.wat -o /tmp/mldsa.wasm
+python3 scripts/test_bls12_381.py --wasm /tmp/bls12-381.wasm --oracle "$oracle" --lean "$lean_runner"
+python3 scripts/test_bn254_abi.py --wasm /tmp/bn254.wasm --oracle "$oracle" --lean "$lean_runner"
+python3 scripts/test_mldsa_abi.py --wasm /tmp/mldsa.wasm --oracle "$oracle" --lean "$lean_runner"
+```
+
+The curve models cover point decoding and validation, subgroup checks where exposed, arithmetic, mapping and hashing where exposed, and the two multi-pairing checks. The fixtures exercise malformed encodings and nontrivial pairings, including cancellation and bilinearity. The ML-DSA model covers pure external verification for ML-DSA-44, ML-DSA-65, and ML-DSA-87. The fixture uses public NIST ACVP verification vectors. Supply the pinned host's ACVP internal projection through `--acvp` to rerun all 45 pure external vectors. Resource charges and general correspondence to the native cryptography libraries remain open.
+
 ## Compare contract and asset IDs
 
 ```sh
@@ -369,9 +386,22 @@ python3 scripts/test_linked_contracts.py \
 
 The runner can register additional linked contracts with repeatable `--dependency <wasm>` options before the invocation steps. These contracts use the aliases `dep2`, `dep3`, and so on. Supply `--seed <hex>` to initialize the base PRNG separately for each top-level invocation.
 
-The invoker-auth adapter decodes `Contract` grant entries from `authorize_as_curr_contract` and matches descendant invocations against their exact arguments or their projected arguments. Entering and leaving a child expires grants scoped to that child, including when its failure is caught. Rollback restores the caller's storage, events, and frame PRNG while retaining advances to the shared base PRNG. Delegated contract-creation grant entries, delegated account signers, custom account authentication, and production resource accounting remain open.
+The invoker-auth adapter decodes `Contract` grant entries from `authorize_as_curr_contract` and matches descendant invocations against their exact arguments or their projected arguments. Entering and leaving a child expires grants scoped to that child, including when its failure is caught. Rollback restores the caller's storage, events, and frame PRNG while retaining advances to the shared base PRNG. Delegated contract-creation grant entries and production resource accounting remain open.
 
-`DelegatedAccountAuth` and `GuestDelegatedAccountAuth` model decoded delegated signer trees, the guest ABI, and rollback from a savepoint that included the active tracker. The guest model takes a callback for classic or custom signer checks. Linked execution of signed credentials and custom account callbacks remains open.
+## Compare delegated signer checks
+
+```sh
+lake build soroban-vm SorobanLean.Host.SignedAuthVectors
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+wat2wasm --enable-annotations examples/delegated-auth/root.wat -o /tmp/auth-root.wasm
+wat2wasm --enable-annotations examples/delegated-auth/checker.wat -o /tmp/auth-checker.wasm
+python3 scripts/test_delegated_auth.py --root /tmp/auth-root.wasm --checker /tmp/auth-checker.wasm \
+  --oracle tools/host-oracle/target/debug/soroban-host-oracle --lean .lake/build/bin/soroban-vm
+```
+
+`LinkedLedger.runCheckAuth` takes decoded authentication inputs and runs the account's Wasm `__check_auth` export. Delegated custom checks inherit the payload and context and share tracker exhaustion. The classic callback checks Ed25519 signatures and the account's medium threshold against the current classic ledger. The fixture compares nested signer checks, consumption, reentry, and classic signatures with the pinned host.
+
+`AuthPayload` models the legacy and address-bound XDR signing payloads, and `AuthNonce` models expiration and temporary nonce storage. [Signed authorization vectors](tools/signed-auth-vectors/README.md) compare both payload domains with the pinned Stellar XDR definitions. The differential test covers nonce rollback and replay on the native host. The Lean linked entry starts from decoded inputs. Wiring signed-entry matching and nonce consumption into ordinary `require_auth` calls remains open.
 
 ## Compare upload and deployment
 

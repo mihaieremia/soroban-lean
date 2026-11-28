@@ -1,4 +1,5 @@
 import SorobanLean.Host.GuestCall
+import SorobanLean.Host.GuestDelegatedAccountAuth
 import SorobanLean.Host.CreationAuth
 import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.StellarAsset
@@ -30,6 +31,8 @@ private def uploadImport (imported : Import) : Bool :=
 def link (wasm : Wasm.Module) : Except Trap Unit := do
   for imported in wasm.imports do
     if GuestCall.supports imported then GuestCall.linkImport wasm imported
+    else if GuestDelegatedAccountAuth.supports imported then
+      GuestDelegatedAccountAuth.linkImport wasm imported
     else if ContractCreation.supports imported then ContractCreation.linkImport wasm imported
     else if uploadImport imported then
       let some signature := wasm.types[imported.typeIndex]? | throw .badIndex
@@ -170,10 +173,33 @@ private def ready (registry : Registry protocol) (ctx : GuestLedger.Context)
     let inst ← (VM.instantiate wasm).mapError vmTrap
     return .wasm (wasm, inst, artifact.loaded.interfaceVersion.protocol)
 
+private inductive FrameMode where
+  | contract
+  | primaryAuth
+  | delegatedAuth
+
+private def FrameMode.authContext : FrameMode → DelegatedAccountAuth.Context
+  | .contract => .contract
+  | _ => .checkAuth
+
+/-- Classic verification runs against the ledger state current at the delegated check. -/
+abbrev ClassicCheck :=
+  SacClassic.State → SacClassic.AccountId → DelegatedAccountAuth.Check → Except Trap RuntimeVal
+
+private def invokeDelegated (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State)
+    (mode : FrameMode) : VM.Host GuestLedger.State := fun imported args memory state =>
+  let reply := GuestDelegatedAccountAuth.invoke runCheck mode.authContext imported args memory
+    ⟨state.delegatedAuth, state.objects, state⟩
+  { result := reply.result, memory := reply.memory
+    state := { reply.state.extension with
+      objects := reply.state.objects
+      delegatedAuth := reply.state.auth } }
+
 private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Instance)
     (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (argv : Array Wasm.Value) (initial : GuestLedger.State)
-    (runChild : Nested) :
+    (mode : FrameMode) (runChild : Nested)
+    (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State) :
     Except Trap RuntimeVal × GuestLedger.State :=
   if name = "__constructor" && argv.isEmpty && !(wasm.exports.any (·.name == name)) then
     (.ok .void, initial)
@@ -186,6 +212,8 @@ private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Ins
           runChild imported args memory state
       else if ContractCreation.supports imported || uploadImport imported then
         invokeLifecycle protocol ctx runChild imported args memory state
+      else if GuestDelegatedAccountAuth.supports imported then
+        invokeDelegated runCheck mode imported args memory state
       else GuestLedger.invoke ctx imported args memory state
     let (result, next) := VM.runExportOnInstance wasm inst (GuestBytes.withVisibleMemory wasm host)
       initial name argv fuel
@@ -196,24 +224,47 @@ private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Ins
 private def runFrame (protocol : UInt32) (executable : Executable Instantiated) (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (args : List RuntimeVal) (argv : Array Wasm.Value)
     (initial : GuestLedger.State)
-    (runChild : Nested) :
+    (mode : FrameMode) (runChild : Nested)
+    (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State) :
     Except Trap RuntimeVal × GuestLedger.State :=
   match executable with
-  | .wasm (wasm, inst, _) => runWasmFrame protocol wasm inst ctx fuel name argv initial runChild
+  | .wasm (wasm, inst, _) => runWasmFrame protocol wasm inst ctx fuel name argv initial mode runChild runCheck
   | .stellarAsset =>
-    match StellarAsset.invoke ctx initial name args with
-    | .ok (value, next) => (.ok value, next)
-    | .error trap => (.error trap, initial)
+    match mode with
+    | .contract =>
+      match StellarAsset.invoke ctx initial name args with
+      | .ok (value, next) => (.ok value, next)
+      | .error trap => (.error trap, initial)
+    | _ => (.error (.hostError 8 3), initial)
 
-/-- Preserve the shared random stream and expire pending invoker grants when the child exits. -/
+/-- Preserve the shared random stream and expire pending invoker grants when the child exits.
+    The current account tracker is borrowed by authentication and excluded from the savepoint. -/
 def rollbackChild (parent child : GuestLedger.State) : GuestLedger.State :=
-  { parent with auth := parent.auth.afterFailedChild, prngBase := child.prngBase }
+  { parent with
+    auth := parent.auth.afterFailedChild
+    prngBase := child.prngBase
+    delegatedAuth := child.delegatedAuth }
 
-def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel : Nat) :
-    Nat → GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State
-  | 0, _, parent => (.error .outOfFuel, parent)
-  | depth + 1, request, parent =>
-    if parent.auth.frames.any (fun frame => frame.isContractCall && frame.contract == request.contractId) then
+private def reentryBlocked (mode : FrameMode) (request : GuestCall.Request)
+    (parent : GuestLedger.State) : Bool :=
+  let frames := parent.auth.frames.filter (·.isContractCall)
+  let relevant : List (Auth.Invocation RuntimeVal) := match mode with
+    | .primaryAuth =>
+      if frames.head?.any (·.contract == request.contractId) then [] else frames
+    | _ => frames
+  relevant.any (·.contract == request.contractId)
+
+private def checkAuthReturn (mode : FrameMode) (value : RuntimeVal) : Except Trap RuntimeVal :=
+  match mode with
+  | .contract => .ok value
+  | _ => if value = .void then .ok .void else .error GuestObjects.unexpectedType
+
+private def runChildFrame (registry : Registry protocol) (fuel : Nat)
+    (classicCheck : ClassicCheck) : Nat → GuestLedger.Context → FrameMode →
+    GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State
+  | 0, _, _, _, parent => (.error .outOfFuel, parent)
+  | depth + 1, ctx, mode, request, parent =>
+    if reentryBlocked mode request parent then
       (.error GuestCall.invalidAction, parent)
     else
       let childContext := { ctx with storage := { ctx.storage with currentContract := request.contractId } }
@@ -231,11 +282,60 @@ def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel : 
         if legacy then
           if request.args.isEmpty then (.ok .void, parent) else (.error GuestCall.invalidAction, parent)
         else
+          let runNested := runChildFrame registry fuel classicCheck depth childContext .contract
+          let runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State :=
+            fun check frame state =>
+              match check.target with
+              | .classicAccount id => ⟨classicCheck state.classic id check, frame, state⟩
+              | .customAccount id =>
+                let entered := { state with delegatedAuth := frame :: state.delegatedAuth.drop 1 }
+                let (result, next) := runChildFrame registry fuel classicCheck depth childContext
+                  .delegatedAuth ⟨id, "__check_auth", check.arguments⟩ entered
+                ⟨result, next.delegatedAuth.head?.getD frame, next⟩
           let (value, child) := runFrame protocol executable childContext fuel request.functionName request.args argv
-            (enterChild parent request objects) (runChild registry childContext fuel depth)
+            (enterChild parent request objects) mode runNested runCheck
           match value with
           | .error trap => (.error trap, rollbackChild parent child)
-          | .ok result => (.ok result, leaveChild parent child request.contractId)
+          | .ok result =>
+            -- The native host has already committed this Wasm frame when it decodes Void.
+            (checkAuthReturn mode result, leaveChild parent child request.contractId)
+
+private def inactiveClassicCheck : ClassicCheck := fun _ _ _ =>
+  .error (GuestDelegatedAccountAuth.errorTrap .authInternal)
+
+private def inactiveDelegatedCheck :
+    GuestDelegatedAccountAuth.CheckCallback GuestLedger.State := fun _ frame state =>
+  ⟨.error (GuestDelegatedAccountAuth.errorTrap .authInternal), frame, state⟩
+
+def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel depth : Nat) :
+    Nested :=
+  runChildFrame registry fuel inactiveClassicCheck depth ctx .contract
+
+/-- Decoded inputs from the authentication pipeline. Signature payload derivation,
+    credential matching, and nonce consumption are performed by the caller. -/
+structure CheckAuthRequest where
+  account : Auth.ContractId
+  payload : BitVec 256
+  signature : RuntimeVal
+  context : List RuntimeVal
+  signers : Option (List DelegatedAccountAuth.Signer) := none
+
+/-- Call a custom account's reserved export in an authentication scope. The pending
+    authorization caller owns the savepoint for the whole operation. -/
+def runCheckAuthFrame (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (classicCheck : ClassicCheck) (parent : GuestLedger.State)
+    (request : CheckAuthRequest) : Except Trap RuntimeVal × GuestLedger.State :=
+  let tracker := request.signers.mapM DelegatedAccountAuth.Tracker.ofSigners
+  match tracker with
+  | .error error => (.error (GuestDelegatedAccountAuth.errorTrap error), parent)
+  | .ok tracker =>
+    let payload := RuntimeVal.bytes (Int256Codec.u256_val_to_be_bytes request.payload)
+    let context := RuntimeVal.vector request.context
+    let scope : DelegatedAccountAuth.Frame := ⟨payload, context, tracker⟩
+    let initial := { parent with delegatedAuth := scope :: parent.delegatedAuth }
+    let execution := runChildFrame registry fuel classicCheck depth ctx .primaryAuth
+      ⟨request.account, "__check_auth", [payload, request.signature, context]⟩ initial
+    (execution.1, { execution.2 with delegatedAuth := parent.delegatedAuth })
 
 private def commit (value : RuntimeVal) (state : GuestLedger.State) :
     GuestLedger.Invocation × GuestLedger.LedgerState :=
@@ -249,7 +349,7 @@ def runExport (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel m
   let (argv, initial) ← GuestLedger.prepare ctx ledger.store request ledger.contractTtl ledger.classic
   let executable ← ready registry ctx initial
   let (result, next) := runFrame protocol executable ctx fuel request.functionName request.args argv initial
-    (runChild registry ctx fuel maxChildDepth)
+    .contract (runChild registry ctx fuel maxChildDepth) inactiveDelegatedCheck
   let value ← result
   return commit value next
 
@@ -277,6 +377,14 @@ private def startHostFunction (ctx : GuestLedger.Context) (ledger : GuestLedger.
     prngBase := ctx.initialPrng
     prngFrame := none
     classic := ledger.classic }
+
+/-- Execute decoded account authentication as a transaction over the supplied ledger. -/
+def runCheckAuth (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (classicCheck : ClassicCheck) (ledger : GuestLedger.LedgerState)
+    (request : CheckAuthRequest) : Except Trap (GuestLedger.Invocation × GuestLedger.LedgerState) := do
+  let (result, next) := runCheckAuthFrame registry ctx fuel depth classicCheck
+    (startHostFunction ctx ledger []) request
+  return commit (← result) next
 
 private def runCreation (registry : Registry protocol) (ctx : GuestLedger.Context)
     (fuel maxChildDepth : Nat) (ledger : GuestLedger.LedgerState)
@@ -369,7 +477,42 @@ theorem reentry_rejected (registry : Registry protocol) (ctx : GuestLedger.Conte
     (active : parent.auth.frames.any
       (fun frame => frame.isContractCall && frame.contract == request.contractId) = true) :
     runChild registry ctx fuel (depth + 1) request parent = (.error GuestCall.invalidAction, parent) := by
-  simp [runChild, active]
+  simp [runChild, runChildFrame, reentryBlocked, List.any_filter, active]
+
+theorem delegated_reentry_rejected (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (classicCheck : ClassicCheck) (id : Auth.ContractId) (args : List RuntimeVal)
+    (parent : GuestLedger.State)
+    (active : parent.auth.frames.any (fun frame => frame.isContractCall && frame.contract == id) = true) :
+    runChildFrame registry fuel classicCheck (depth + 1) ctx .delegatedAuth
+        ⟨id, "__check_auth", args⟩ parent = (.error GuestCall.invalidAction, parent) := by
+  simp [runChildFrame, reentryBlocked, List.any_filter, active]
+
+theorem ordinary_frame_rejects_get_delegated_signers
+    (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State)
+    (state : GuestLedger.State) (memory : Option MemoryState) :
+    invokeDelegated runCheck .contract ⟨"a", "9", 0⟩ #[] memory state =
+      ⟨.error (.hostError 2 6), memory, state⟩ := by
+  simp [invokeDelegated, FrameMode.authContext,
+    GuestDelegatedAccountAuth.get_signers_non_auth_contract]
+
+theorem rollbackChild_keeps_borrowed_auth (parent child : GuestLedger.State) :
+    (rollbackChild parent child).delegatedAuth = child.delegatedAuth := rfl
+
+theorem runCheckAuthFrame_restores_scope (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (classicCheck : ClassicCheck) (parent : GuestLedger.State)
+    (request : CheckAuthRequest) :
+    (runCheckAuthFrame registry ctx fuel depth classicCheck parent request).2.delegatedAuth =
+      parent.delegatedAuth := by
+  unfold runCheckAuthFrame
+  cases request.signers.mapM DelegatedAccountAuth.Tracker.ofSigners <;> rfl
+
+theorem failed_check_auth_preserves_ledger (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (classicCheck : ClassicCheck) (ledger : GuestLedger.LedgerState)
+    (request : CheckAuthRequest) (trap : Trap)
+    (failed : runCheckAuth registry ctx fuel depth classicCheck ledger request = .error trap) :
+    Transaction.step (runCheckAuth registry ctx fuel depth classicCheck) ledger request =
+      (.error trap, ledger) :=
+  Transaction.step_error _ _ _ _ failed
 
 theorem rollbackChild_preserves_caller (parent child : GuestLedger.State) :
     (rollbackChild parent child).store = parent.store ∧
@@ -407,6 +550,15 @@ theorem leaveChild_commits_ledger_and_events (parent child : GuestLedger.State)
   split
   · cases child.store slot <;> rfl
   · rfl
+
+theorem external_reserved_export_rejected (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (ledger : GuestLedger.LedgerState) (request : GuestLedger.Request)
+    (reserved : request.functionName.startsWith "__" = true)
+    {bytes : ByteArray} (valid : SymbolCodec.validateObject request.functionName.toUTF8 = .ok bytes) :
+    runExport registry ctx fuel depth ledger request = .error GuestCall.invalidAction := by
+  change SymbolCodec.validateObject request.functionName.toByteArray = .ok bytes at valid
+  simp [runExport, valid, reserved, Bind.bind, Except.bind]
+  rfl
 
 theorem failed_export_rolls_back (registry : Registry protocol) (ctx : GuestLedger.Context)
     (fuel maxChildDepth : Nat) (ledger : GuestLedger.LedgerState) (request : GuestLedger.Request)

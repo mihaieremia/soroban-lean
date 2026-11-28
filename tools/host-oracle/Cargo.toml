@@ -5,5 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
+ed25519-dalek = "=2.1.1"
 serde_json = "1"
 soroban-env-host = { git = "https://github.com/stellar/rs-soroban-env", rev = "6e6c4a87f46c7fdab0c2e2be82901b1e32378223", features = ["testutils"] }

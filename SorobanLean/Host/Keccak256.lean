@@ -2,7 +2,7 @@ import Std
 
 namespace SorobanLean.Host.Keccak256
 
-private abbrev State := Vector UInt64 25
+abbrev State := Vector UInt64 25
 
 def rate : Nat := 136
 
@@ -65,12 +65,16 @@ private def round (state : State) (constant : UInt64) : State :=
 
 def blockCount (inputSize : Nat) : Nat := inputSize / rate + 1
 
-def paddedByte (input : ByteArray) (blockCount offset : Nat) : UInt8 :=
+private def spongePaddedByte (input : ByteArray) (rate : Nat) (suffix : UInt8)
+    (blockCount offset : Nat) : UInt8 :=
   if offset < input.size then
     input[offset]!
   else
-    (if offset == input.size then 0x01 else 0) |||
+    (if offset == input.size then suffix else 0) |||
       (if offset + 1 == blockCount * rate then 0x80 else 0)
+
+def paddedByte (input : ByteArray) (blockCount offset : Nat) : UInt8 :=
+  spongePaddedByte input rate 0x01 blockCount offset
 
 theorem input_fits_padded_blocks (inputSize : Nat) : inputSize < blockCount inputSize * rate := by
   have divided := Nat.mod_add_div inputSize rate
@@ -80,40 +84,49 @@ theorem input_fits_padded_blocks (inputSize : Nat) : inputSize < blockCount inpu
 
 theorem padded_byte_payload (input : ByteArray) (offset : Nat) (inside : offset < input.size) :
     paddedByte input (blockCount input.size) offset = input[offset]! := by
-  simp [paddedByte, inside]
+  simp [paddedByte, spongePaddedByte, inside]
 
 theorem padded_byte_fused (input : ByteArray)
     (last : input.size + 1 = blockCount input.size * rate) :
     paddedByte input (blockCount input.size) input.size = 0x81 := by
-  simp [paddedByte, last]
+  simp [paddedByte, spongePaddedByte, last]
 
 theorem padded_byte_suffix (input : ByteArray)
     (separate : input.size + 1 ≠ blockCount input.size * rate) :
     paddedByte input (blockCount input.size) input.size = 0x01 := by
-  simp [paddedByte, separate]
+  simp [paddedByte, spongePaddedByte, separate]
 
 theorem padded_byte_end (input : ByteArray) (offset : Nat) (after : input.size < offset)
     (last : offset + 1 = blockCount input.size * rate) :
     paddedByte input (blockCount input.size) offset = 0x80 := by
-  simp [paddedByte, Nat.not_lt_of_ge (Nat.le_of_lt after), Nat.ne_of_gt after, last]
+  simp [paddedByte, spongePaddedByte, Nat.not_lt_of_ge (Nat.le_of_lt after), Nat.ne_of_gt after, last]
 
-private def absorb (input : ByteArray) (blockCount : Nat) (state : State) (block : Nat) : State :=
+def permute (state : State) : State :=
+  roundConstants.foldl round state
+
+private def absorb (rate : Nat)
+    (padding : Nat → UInt8) (state : State) (block : Nat) : State :=
   let mixed : State := Vector.ofFn fun i =>
     if i.val < rate / 8 then
       let base := block * rate + 8 * i.val
       let word := (List.range 8).foldl (fun word byte =>
-        word ||| ((paddedByte input blockCount (base + byte)).toUInt64 <<<
+        word ||| ((padding (base + byte)).toUInt64 <<<
           UInt64.ofNat (8 * byte))) (0 : UInt64)
       state[i] ^^^ word
     else
       state[i]
-  roundConstants.foldl round mixed
+  permute mixed
+
+/-- Absorb a byte string with a Keccak delimited suffix and pad10*1. -/
+def absorbSponge (input : ByteArray) (rate : Nat) (suffix : UInt8) : State :=
+  let blocks := input.size / rate + 1
+  let padding := spongePaddedByte input rate suffix blocks
+  (List.range blocks).foldl (absorb rate padding) (Vector.replicate 25 0)
 
 /-- Legacy Keccak-256 as used by Soroban, with a 1088-bit rate, suffix 0x01,
     little-endian lanes, and Keccak-f[1600]. -/
 def digest (input : ByteArray) : ByteArray :=
-  let blocks := blockCount input.size
-  let state := (List.range blocks).foldl (absorb input blocks) (Vector.replicate 25 0)
+  let state := absorbSponge input rate 0x01
   ⟨Array.ofFn fun i : Fin 32 =>
     let lane : Fin 25 := ⟨i.val / 8, by have := i.isLt; omega⟩
     (state[lane] >>> UInt64.ofNat (8 * (i.val % 8))).toUInt8⟩

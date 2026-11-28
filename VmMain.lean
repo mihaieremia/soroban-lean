@@ -1,4 +1,6 @@
 import Lean
+import SorobanLean.Host.AuthPayload
+import SorobanLean.Host.ClassicAccountAuth
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger
@@ -456,6 +458,72 @@ private def runLinked (caller : LinkedLedger.Artifact SorobanMeta.supportedLedge
     addFixtureContract ctx state id hash) ledger.contractTtl
   runLinkedRequests (caller :: dependencies) ctx { ledger with contractTtl := state } lookup specs
 
+private def runDelegatedAuth (checker : LinkedLedger.Artifact SorobanMeta.supportedLedgerProtocol)
+    (specs : List String) : Except String Json := do
+  let network : ContractId.NetworkId := Vector.replicate 32 0
+  let contract := fun byte => ContractId.derive network
+    (.fromAddress (.account sourceAccount)
+      (BitVec.ofNat 256 (Int256Codec.bigEndianNat ⟨Array.replicate 32 byte⟩)))
+  let account := contract 2
+  let child := RuntimeVal.contractAddress (contract 3)
+  let grandchild := RuntimeVal.contractAddress (contract 4)
+  let self := RuntimeVal.contractAddress account
+  -- The pinned native fixture signs its address-bound payload with the RFC 8032 test key.
+  let publicKey ← parseHex "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+  let proof ← parseHex "197261ca1e888440428f7426853c7680c9ce62f6f8554ded2e90b92019403077421f86bc05293a1926611f352b7870d47130877247ec5c586e6dca950fd8520c"
+  let signerId := (ClassicAccountAuth.Signature.mk publicKey proof).signer
+  let signer := RuntimeVal.address signerId
+  let classicContext : SacClassic.Context := { footprint := fun _ => some .readWrite }
+  let ctx := { typedLedgerContext with storage := testStorageContext account, classic := some classicContext }
+  let ledger := fixtureLedger ctx checker.hash
+  let refs := [contract 3, contract 4].foldl (fun state id =>
+    addFixtureContract ctx state id checker.hash) ledger.contractTtl
+  let classic := ({} : SacClassic.State).putAccount signerId
+    { balance := 100000000, masterWeight := 1, mediumThreshold := 1 }
+  let ledger := { ledger with contractTtl := refs, classic }
+  let registry := [checker]
+  let auth := LinkedLedger.runCheckAuth registry ctx 10000 32
+    (ClassicAccountAuth.delegated classicContext) ledger
+  let call := LinkedLedger.runExport registry ctx 10000 32 ledger
+  let signature := fun (mode : BitVec 32) (args : List RuntimeVal) => RuntimeVal.vector (.u32 mode :: args)
+  let leaf := DelegatedAccountAuth.Signer.node child (signature 0 []) []
+  let context : List RuntimeVal := [
+    .vector [.symbol "Contract".toUTF8, .map [
+      (.symbol "args".toUTF8, .vector []),
+      (.symbol "contract".toUTF8, .contractAddress (contract 1)),
+      (.symbol "fn_name".toUTF8, .symbol "verify".toUTF8)]]]
+  let check := fun mode args signers =>
+    auth { account, payload := 0, signature := signature mode args, context, signers }
+  let digest ← (AuthPayload.digest network (.withAddress (.contract account)) 0x7fffffffffffffff 1000
+    (.node (.contract (.contract (contract 1)) "verify".toUTF8 []) [])).mapError reprStr
+  let classicPayload := BitVec.ofNat 256 (Int256Codec.bigEndianNat digest)
+  let checkClassic := fun valid =>
+    let bytes := if valid then proof else ⟨proof.data.set! 0 0x18⟩
+    let proof : ClassicAccountAuth.Signature := ⟨publicKey, bytes⟩
+    auth { account, payload := classicPayload, signature := signature 1 [signer], context
+           signers := some [.node signer (.vector [proof.toValue]) []] }
+  let rows ← specs.mapM fun spec => do
+    let result ← match spec with
+      | "empty" => pure <| check 0 [] none
+      | "empty_tree" => pure <| check 0 [] (some [])
+      | "leaf" => pure <| check 1 [child] (some [leaf])
+      | "chain" => pure <| check 1 [child] (some [
+          .node child (signature 1 [grandchild])
+            [.node grandchild (signature 5 [.bytes (Int256Codec.u256_val_to_be_bytes 0), .vector context]) []]])
+      | "classic" => pure <| checkClassic true
+      | "classic_bad_signature" => pure <| checkClassic false
+      | "repeated" => pure <| check 2 [child] (some [leaf])
+      | "undisclosed_v2" => pure <| check 3 [child] none
+      | "undisclosed" => pure <| check 3 [child] (some [])
+      | "child_fail" => pure <| check 1 [child] (some [.node child (signature 4 []) []])
+      | "reentry" => pure <| check 1 [self] (some [.node self (signature 0 []) []])
+      | "visible_outside" => pure <| call ⟨"visible", [], []⟩
+      | "delegate_outside" => pure <| call ⟨"delegate", [child], []⟩
+      | "reserved" => pure <| call ⟨"__check_auth", [], []⟩
+      | _ => throw spec
+    return eventResultJson (result.map Prod.fst)
+  return .arr rows.toArray
+
 private def parseLifecycleStep (ctx : GuestLedger.Context) (spec : String) :
     Except String LinkedLedger.HostFunction := do
   let [operation, raw] := spec.splitOn "@" | throw spec
@@ -667,6 +735,17 @@ def main : List String → IO UInt32
     | .ok output => printJson output; return 0
   | "--lifecycle" :: _ => do
     IO.eprintln "usage: soroban-vm --lifecycle <driver.wasm> <operation>@<args> ..."
+    return 2
+  | "--delegated-auth" :: checkerPath :: spec :: specs => do
+    let bytes ← IO.FS.readBinFile checkerPath
+    let checker ← match Contract.load bytes with
+      | .error error => printJson (loadError error); return 2
+      | .ok loaded => pure (LinkedLedger.Artifact.ofLoaded loaded)
+    match runDelegatedAuth checker (spec :: specs) with
+    | .ok output => printJson output; return 0
+    | .error input => printJson (errorJson "invalidDelegatedAuthCase" input); return 2
+  | "--delegated-auth" :: _ => do
+    IO.eprintln "usage: soroban-vm --delegated-auth <checker.wasm> <case> ..."
     return 2
   | "--linked" :: callerPath :: calleePath :: first :: rest => do
     let (paths, seed, steps) ← match linkedOptions (first :: rest) with

@@ -1,9 +1,17 @@
 import SorobanLean.ProofAudit
 import SorobanLean.Host.AddressExecutable
 import SorobanLean.Host.Auth
+import SorobanLean.Host.AuthNonce
+import SorobanLean.Host.AuthPayload
+import SorobanLean.Host.Bls12381
+import SorobanLean.Host.Bls12381Hash
+import SorobanLean.Host.Bls12381Pairing
+import SorobanLean.Host.Bn254
+import SorobanLean.Host.Bn254Pairing
 import SorobanLean.Host.Budget
 import SorobanLean.Host.Bytes
 import SorobanLean.Host.BytesMemory
+import SorobanLean.Host.ClassicAccountAuth
 import SorobanLean.Host.ContractCreation
 import SorobanLean.Host.ContractId
 import SorobanLean.Host.ContractTtl
@@ -13,6 +21,8 @@ import SorobanLean.Host.Ecdsa
 import SorobanLean.Host.Ed25519
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestBytes
+import SorobanLean.Host.GuestBls12381
+import SorobanLean.Host.GuestBn254
 import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
@@ -30,6 +40,7 @@ import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.LinkedLedger
 import SorobanLean.Host.LinkedArtifact
 import SorobanLean.Host.GuestMap
+import SorobanLean.Host.GuestMlDsa
 import SorobanLean.Host.GuestObjects
 import SorobanLean.Host.GuestPoseidon
 import SorobanLean.Host.GuestPrng
@@ -47,6 +58,7 @@ import SorobanLean.Host.Keccak256
 import SorobanLean.Host.LedgerContext
 import SorobanLean.Host.MapModel
 import SorobanLean.Host.Math
+import SorobanLean.Host.MlDsa
 import SorobanLean.Host.MuxedStrKey
 import SorobanLean.Host.Poseidon
 import SorobanLean.Host.RuntimeVal
@@ -59,6 +71,7 @@ import SorobanLean.Host.ScValEncode
 import SorobanLean.Host.ScValRoundtrip
 import SorobanLean.Host.ScalarCodec
 import SorobanLean.Host.ScalarField
+import SorobanLean.Host.Shake
 import SorobanLean.Host.Sha256
 import SorobanLean.Host.Sha512
 import SorobanLean.Host.SourceAccountAuth

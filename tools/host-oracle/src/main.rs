@@ -1,3 +1,5 @@
+mod delegated_auth;
+
 use serde_json::{json, Value as JsonValue};
 use soroban_env_host::xdr::{
     AccountId, ContractDataDurability, ContractEventBody, ContractEventType, ContractExecutable,
@@ -33,6 +35,7 @@ const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --ledger-context <sequence> <timestamp> <max-entry-ttl> <network-id-hex> <contract-id-hex> <wasm> <export>...\n\
                     or: soroban-host-oracle --contract-ttl <wasm> <@ttl|export@args> ...\n\
                     or: soroban-host-oracle --executables <wasm> <export>@<args> ...\n\
+                    or: soroban-host-oracle --delegated-auth <root-wasm> <checker-wasm> <case> ...\n\
                     or: soroban-host-oracle --storage-context\n\
                     or: soroban-host-oracle --version";
 
@@ -1540,6 +1543,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let host = Host::test_host_with_recording_footprint();
     if first == "--storage-context" && args.len() == 0 {
         return report_storage_context(&host);
+    }
+    if first == "--delegated-auth" {
+        return delegated_auth::run(&host, args);
     }
     if first == "--auth" {
         return run_auth(&host, args);

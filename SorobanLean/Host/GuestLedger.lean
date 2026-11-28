@@ -1,4 +1,7 @@
+import SorobanLean.Host.DelegatedAccountAuth
 import SorobanLean.Host.GuestAuth
+import SorobanLean.Host.GuestBls12381
+import SorobanLean.Host.GuestBn254
 import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
@@ -10,6 +13,7 @@ import SorobanLean.Host.GuestExecutableStorage
 import SorobanLean.Host.GuestExecutableUpdate
 import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestMap
+import SorobanLean.Host.GuestMlDsa
 import SorobanLean.Host.GuestPoseidon
 import SorobanLean.Host.GuestPrng
 import SorobanLean.Host.GuestScalarField
@@ -95,6 +99,7 @@ structure State where
   prngFrame : Option ChaCha20.Rng
   inadmissibleInstanceKeys : List RuntimeVal := []
   classic : SacClassic.State := {}
+  delegatedAuth : DelegatedAccountAuth.Stack := []
 
 structure Invocation where
   value : RuntimeVal
@@ -122,6 +127,9 @@ inductive ImportGroup where
   | hash
   | ecdsa
   | poseidon
+  | bls12381
+  | bn254
+  | mlDsa
   | ed25519
   | contractId
   | executable
@@ -138,6 +146,9 @@ def route (imported : Import) : Option ImportGroup :=
   else if GuestHash.supports imported then some .hash
   else if GuestEcdsa.supports imported then some .ecdsa
   else if GuestPoseidon.supports imported then some .poseidon
+  else if GuestBls12381.supports imported then some .bls12381
+  else if GuestBn254.supports imported then some .bn254
+  else if GuestMlDsa.supports imported then some .mlDsa
   else if GuestEd25519.supports imported then some .ed25519
   else if GuestContractId.supports imported then some .contractId
   else if GuestExecutable.supports imported then some .executable
@@ -173,6 +184,9 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .hash => GuestHash.linkImport wasm imported
     | some .ecdsa => GuestEcdsa.linkImport wasm imported
     | some .poseidon => GuestPoseidon.linkImport wasm imported
+    | some .bls12381 => GuestBls12381.linkImport wasm imported
+    | some .bn254 => GuestBn254.linkImport wasm imported
+    | some .mlDsa => GuestMlDsa.linkImport wasm imported
     | some .ed25519 => GuestEd25519.linkImport wasm imported
     | some .contractId => GuestContractId.linkImport wasm imported
     | some .executable => GuestExecutable.linkImport wasm imported
@@ -270,6 +284,15 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
   | some .poseidon =>
     let reply := GuestPoseidon.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .bls12381 =>
+    let reply := GuestBls12381.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .bn254 =>
+    let reply := GuestBn254.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .mlDsa =>
+    let reply := GuestMlDsa.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | some .ed25519 =>
     let reply := GuestEd25519.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state }
@@ -317,7 +340,7 @@ def prepare (ctx : Context) (store : Store) (request : Request)
   let (argv, objects) ← encodeArgs request.args
   let auth := SourceAccountAuth.State.start ctx.source
     ⟨ctx.contractId, request.functionName, request.args⟩ request.grants
-  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none, [], classic⟩)
+  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none, [], classic, []⟩)
 
 def finishInvocation (result : Option Wasm.Value) (state : State) :
     Except Trap (Invocation × LedgerState) := do

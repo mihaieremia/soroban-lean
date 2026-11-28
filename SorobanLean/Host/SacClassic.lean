@@ -17,7 +17,7 @@ structure Sponsorship where
   sponsored : UInt32 := 0
   deriving DecidableEq, Repr
 
-/-- Classic account fields observed by balance and issuer authorization operations. -/
+/-- Classic account fields observed by balance, issuer authorization, and authentication. -/
 structure Account where
   balance : Int
   flags : UInt32 := 0
@@ -25,6 +25,10 @@ structure Account where
   subentries : UInt32 := 0
   liabilities : Option Liabilities := none
   sponsorship : Option Sponsorship := none
+  masterWeight : UInt8 := 0
+  mediumThreshold : UInt8 := 0
+  /-- The ordered projection of the ledger signer list onto Ed25519 keys. -/
+  ed25519Signers : List (AccountId × UInt32) := []
   deriving DecidableEq, Repr
 
 structure Trustline where
@@ -180,7 +184,7 @@ def newAccount (ctx : Context) (delta : Int) : Except Trap Account := do
   if delta ≤ 0 then throw missingAccount
   if delta < 2 * (Int.ofNat ctx.baseReserve.toNat) then throw insufficientReserve
   if ctx.sequence.toNat > 2 ^ 31 - 1 then throw (.hostError 2 7)
-  return { balance := delta, sequence := 2 ^ 32 * (Int.ofNat ctx.sequence.toNat) }
+  return { balance := delta, sequence := 2 ^ 32 * (Int.ofNat ctx.sequence.toNat), masterWeight := 1 }
 
 /-- Apply the signed classic amount after the SAC's address authorization check. -/
 def applyDelta (ctx : Context) (asset : ContractId.Asset) (state : State)
@@ -309,7 +313,7 @@ theorem native_account_created (ctx : Context) (state : State) (who : AccountId)
     (writable : ctx.footprint (.account who) = some .readWrite)
     (missing : state.accounts who = none) :
     applyDelta ctx .native state who delta = .ok
-      (state.putAccount who { balance := delta, sequence := 2 ^ 32 * (Int.ofNat ctx.sequence.toNat) }) := by
+      (state.putAccount who { balance := delta, sequence := 2 ^ 32 * (Int.ofNat ctx.sequence.toNat), masterWeight := 1 }) := by
   have enough : ¬ delta < 2 * (ctx.baseReserve.toNat : Int) := by
     exact Int.not_lt.mpr reserve
   simp [applyDelta, issuer, findAccount, writeAccount, newAccount, enforce, Storage.Access.permits,

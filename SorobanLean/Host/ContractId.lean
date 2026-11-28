@@ -124,30 +124,35 @@ inductive Preimage where
   | fromAsset (asset : Asset)
   deriving DecidableEq, Repr
 
-private def encodeAddress : StrKey.Address → ByteArray
+def encodeAddress : StrKey.Address → ByteArray
   | .account key => writeU32 0 ++ writeU32 0 ++ writeBE 32 key.toNat
   | .contract id => writeU32 1 ++ writeBE 32 id.toNat
 
+/-- XDR for the inner ContractIdPreimage union, without a network or envelope prefix. -/
+def encodePreimageBody : Preimage → ByteArray
+  | .fromAddress address salt => writeU32 0 ++ encodeAddress address ++ writeBE 32 salt.toNat
+  | .fromAsset asset => writeU32 1 ++ encodeAsset asset
+
 /-- XDR HashIdPreimage::ContractId with envelope discriminant 8. -/
 def encodePreimage (network : NetworkId) (preimage : Preimage) : ByteArray :=
-  let header := writeU32 8 ++ (⟨network.toArray⟩ : ByteArray)
-  match preimage with
-  | .fromAddress address salt => header ++ writeU32 0 ++ encodeAddress address ++ writeBE 32 salt.toNat
-  | .fromAsset asset => header ++ writeU32 1 ++ encodeAsset asset
+  writeU32 8 ++ ⟨network.toArray⟩ ++ encodePreimageBody preimage
 
 theorem encode_account_preimage (network : NetworkId) (key salt : BitVec 256) :
     encodePreimage network (.fromAddress (.account key) salt) =
       writeU32 8 ++ ⟨network.toArray⟩ ++ writeU32 0 ++
-        (writeU32 0 ++ writeU32 0 ++ writeBE 32 key.toNat) ++ writeBE 32 salt.toNat := rfl
+        (writeU32 0 ++ writeU32 0 ++ writeBE 32 key.toNat) ++ writeBE 32 salt.toNat := by
+  simp [encodePreimage, encodePreimageBody, encodeAddress, ByteArray.append_assoc]
 
 theorem encode_contract_preimage (network : NetworkId) (id salt : BitVec 256) :
     encodePreimage network (.fromAddress (.contract id) salt) =
       writeU32 8 ++ ⟨network.toArray⟩ ++ writeU32 0 ++
-        (writeU32 1 ++ writeBE 32 id.toNat) ++ writeBE 32 salt.toNat := rfl
+        (writeU32 1 ++ writeBE 32 id.toNat) ++ writeBE 32 salt.toNat := by
+  simp [encodePreimage, encodePreimageBody, encodeAddress, ByteArray.append_assoc]
 
 theorem encode_asset_preimage (network : NetworkId) (asset : Asset) :
     encodePreimage network (.fromAsset asset) =
-      writeU32 8 ++ ⟨network.toArray⟩ ++ writeU32 1 ++ encodeAsset asset := rfl
+      writeU32 8 ++ ⟨network.toArray⟩ ++ writeU32 1 ++ encodeAsset asset := by
+  simp [encodePreimage, encodePreimageBody, ByteArray.append_assoc]
 
 def derive (network : NetworkId) (preimage : Preimage) : Id :=
   BitVec.ofNat 256 (Int256Codec.bigEndianNat (Sha256.digest (encodePreimage network preimage)))
