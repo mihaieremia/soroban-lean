@@ -31,6 +31,7 @@ EXACT_THEOREMS = (
     "NativeDispatchX2.FixtureRawInvocation.exact_fixture_raw_invocation",
 )
 COMPOSED_PREFLIGHT = "NativeDispatchX2.FixturePreflight.exact_fixture_with_preflight"
+COMPOSED_GUARDS = "NativeDispatchX2.FixtureGuarded.exact_fixture_with_guards"
 PREFLIGHT_MODULES = ("Code/Types", "Code/Funs", "ArtifactBytes", "Bridge")
 ARGUMENT_SOURCES = {
     "soroban-env-host/src/host/declared_size.rs": "d7dba05a3added5b195a2d3985fe7a6261055e30967cb71ccbedcafe54f91e5e",
@@ -107,6 +108,27 @@ def check_preflight(path, prefix_report, wasm, inventory):
     return modules, {report.name: digest(report)}
 
 
+def check_store_borrow(path, inventory):
+    report = path / "native-vm-store-borrow.json"
+    evidence = require_report(report, inventory, {
+        "NativeDispatchX2.StoreBorrow.access_releases",
+        "NativeDispatchX2.StoreBorrow.access_contended",
+        "NativeDispatchX2.StoreBorrow.call_settlement_releases",
+    })
+    if evidence["host_sources_sha256"][VM] != VM_SOURCES[VM]:
+        raise ValueError("the Store borrow evidence uses a different VM source")
+    modules = {}
+    for name, source in (
+        ("StoreBorrowSource", path / "proof/NativeDispatchX2/StoreBorrowSource.lean"),
+        ("StoreBorrow", FIXTURE / "StoreBorrow.lean"),
+    ):
+        relative = f"NativeDispatchX2/{name}.lean"
+        verify_hash(source, evidence["proof_sources_sha256"][relative])
+        modules[relative] = source
+    modules["NativeDispatchX2/InvocationPhases.lean"] = FIXTURE / "InvocationPhases.lean"
+    return modules, {report.name: digest(report)}
+
+
 def check(args):
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
@@ -141,12 +163,22 @@ def check(args):
     }
     invocation_modules = INVOCATION_MODULES
     exact_theorems = EXACT_THEOREMS
+    composed_guards = args.preflight is not None and args.store_borrow is not None
     if args.preflight is not None:
         preflight, preflight_reports = check_preflight(args.preflight.resolve(), prefix_report, wasm, inventory)
         modules.update(preflight)
         reports.update(preflight_reports)
         invocation_modules += ("FixturePreflight",)
         exact_theorems += (COMPOSED_PREFLIGHT,)
+    if args.store_borrow is not None:
+        borrow, borrow_reports = check_store_borrow(args.store_borrow.resolve(), inventory)
+        modules.update(borrow)
+        reports.update(borrow_reports)
+        invocation_modules += ("StoreBorrow", "InvocationPhases")
+    if composed_guards:
+        modules["NativeDispatchX2/FixtureGuarded.lean"] = FIXTURE / "FixtureGuarded.lean"
+        invocation_modules += ("FixtureGuarded",)
+        exact_theorems += (COMPOSED_GUARDS,)
     dependencies = [prefix / folder / ".lake/build/lib/lean" for folder in (*PROOF_DEPENDENCIES, "linker/proof")]
     env = {**os.environ, "LEAN_PATH": os.pathsep.join(map(str, (proof, *dependencies)))}
     checked = []
@@ -180,12 +212,14 @@ def check(args):
             "The fixture has no arguments. The argument-vector charges precede InvokeVmFunction and guest input conversion has no elements to visit.",
             ("Extracted preflight resolves the exact nullary export under successful symbol conversion and a shared store borrow."
              if args.preflight is not None else "The encoded export preflight decision is an input."),
-            "The initial mutable store borrow is an input. The no-op-on-missing path is outside scope.",
+            ("The projected Store starts idle. The three mutable borrows release on returned successes and errors. Rust unwind remains outside scope."
+             if composed_guards else "The initial mutable store borrow is an input."),
+            "The no-op-on-missing path is outside scope.",
             "The supplied arena and CodeMap prefixes project valid initialized Wasmi allocations; raw Rust pointer and Arc behavior remain interpretation boundaries.",
             "The typed nullary root frame has stack capacity and uses the observed zero-drop, one-keep Return.",
             "The shared Host has a live allocation and clone room. The initial budget cell is idle.",
             "The dispatcher projection uses canonical U32 integrity and diagnostics-disabled error handling.",
-            "Later Wasmi store borrows and engine pre-entry checks are represented by the admitted execution path. Outer Stellar transaction admission and commit remain outside this artifact theorem.",
+            "Wasmi engine pre-entry checks are represented by the admitted execution path. Outer Stellar transaction admission and commit remain outside this artifact theorem.",
         ],
     }
     destination = output / "native-x2-invocation.json"
@@ -206,6 +240,7 @@ if __name__ == "__main__":
         parser.add_argument(f"--{name}", type=Path, required=True, help=description)
     parser.add_argument("--runtime", type=Path, help="optional checked native VM probe for the exact fixture")
     parser.add_argument("--preflight", type=Path, help="optional checked export preflight for the exact fixture")
+    parser.add_argument("--store-borrow", type=Path, help="optional checked Store RefCell evidence")
     try:
         check(parser.parse_args())
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
