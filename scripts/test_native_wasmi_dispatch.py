@@ -25,6 +25,8 @@ from test_native_wasmi_integer import (
 EXECUTOR = "src/engine/executor.rs"
 STACK = "src/engine/stack/values/sp.rs"
 CODE = "src/engine/code_map.rs"
+TRANSLATOR = "src/engine/func_builder/translator.rs"
+BYTECODE = "src/engine/bytecode/mod.rs"
 CORE = "src/untyped.rs"
 THEOREMS = [
     "i32Kernel_eq",
@@ -38,6 +40,16 @@ THEOREMS = [
     "i64_subtraction_observation",
     "i64_division_overflow_observation",
     "i64_samples",
+]
+
+
+LOWERING_THEOREMS = [
+    "narrowI64_sound",
+    "visit_sound",
+    "compileBody_sound",
+    "compileBody_related",
+    "compiled_matches_completed_run",
+    "lowering_samples",
 ]
 
 
@@ -69,7 +81,7 @@ def audit_sources(args, inventory):
     engine = f"soroban-wasmi-{inventory['wasmi']}"
     files = {
         path: read_source(args.engine, engine, path, ENGINE_SHA256)
-        for path in (EXECUTOR, STACK, CODE)
+        for path in (EXECUTOR, STACK, CODE, TRANSLATOR, BYTECODE)
     }
     files[CORE] = read_source(args.crate, f"wasmi_core-{VERSION}", CORE, ARCHIVE_SHA256)
     if files[CORE][1] != SOURCE_HASHES[CORE]:
@@ -180,6 +192,74 @@ def audit_sources(args, inventory):
        "i64 as u64,",
        "op(T::from(self), T::from(rhs)).into()",
        "op(T::from(self), T::from(rhs)).map(Into::into)")
+    at(TRANSLATOR,
+       """
+       fn visit_i32_const(&mut self, value: i32) -> Result<(), TranslationError> {
+           self.translate_if_reachable(|builder| {
+               builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+               builder.stack_height.push();
+               builder.alloc.inst_builder.push_inst(Instruction::i32_const(value));
+               Ok(())
+           })
+       }
+       """,
+       """
+       fn visit_i64_const(&mut self, value: i64) -> Result<(), TranslationError> {
+           match i32::try_from(value) {
+               Ok(value) => self.translate_if_reachable(|builder| {
+                   builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+                   builder.stack_height.push();
+                   builder.alloc.inst_builder.push_inst(Instruction::I64Const32(value));
+                   Ok(())
+               }),
+               Err(_) => self.translate_const_ref(value),
+           }
+       }
+       """,
+       """
+       fn translate_binary_operation(&mut self, _value_type: ValueType, inst: Instruction,)
+           -> Result<(), TranslationError> {
+           self.translate_if_reachable(|builder| {
+               builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+               builder.stack_height.pop2();
+               builder.stack_height.push();
+               builder.alloc.inst_builder.push_inst(inst);
+               Ok(())
+           })
+       }
+       """,
+       """
+       fn translate_if_reachable<F>(&mut self, translator: F) -> Result<(), TranslationError>
+       where F: FnOnce(&mut Self) -> Result<(), TranslationError>,
+       {
+           if self.is_reachable() { translator(self)?; }
+           Ok(())
+       }
+       """,
+       "if self.alloc.control_frames.len() == 1 { self.visit_return()?; }",
+       """
+       fn visit_return(&mut self) -> Result<(), TranslationError> {
+           self.translate_if_reachable(|builder| {
+               let drop_keep = builder.drop_keep_return()?;
+               builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+               builder.bump_fuel_consumption(builder.fuel_costs().fuel_for_drop_keep(drop_keep))?;
+               builder.alloc.inst_builder.push_inst(Instruction::Return(drop_keep));
+               builder.reachable = false;
+               Ok(())
+           })
+       }
+       """,
+       "let height_diff = self.height_diff(depth);",
+       "current_height - origin_height",
+       "let drop = height_diff - keep;",
+       """
+       let max_depth = self.max_depth();
+       let drop_keep = self.compute_drop_keep(max_depth)?;
+       let len_params_locals = self.locals.len_registered() as usize;
+       DropKeep::new(drop_keep.drop() as usize + len_params_locals, drop_keep.keep() as usize,)
+       """)
+    at(BYTECODE,
+       "fn i32_const(value: i32) -> Self { Self::Const32(value.to_ne_bytes()) }")
     operations = [
         ("Add", "add", "i", "ArithmeticOps"), ("Sub", "sub", "i", "ArithmeticOps"),
         ("Mul", "mul", "i", "ArithmeticOps"), ("DivS", "div_s", "i", "Integer"),
@@ -196,6 +276,11 @@ def audit_sources(args, inventory):
             at(EXECUTOR,
                f"Instr::I{width}{variant} => self.visit_i{width}_{operation}(){propagation},",
                f"fn visit_i{width}_{operation}(i{width}_{operation});")
+            at(TRANSLATOR, f"""
+               fn visit_i{width}_{operation}(&mut self) -> Result<(), TranslationError> {{
+                   self.translate_binary_operation(ValueType::I{width}, Instruction::I{width}{variant})
+               }}
+            """)
             at(CORE, f"""
                fn i{width}_{operation}(self, rhs: Self) -> {result} {{
                    self.{method}(rhs, <{scalar} as {trait}<{scalar}>>::{operation[:3]})
@@ -213,18 +298,21 @@ def check(args):
     proof = args.output.resolve() / "proof"
     module = proof / "NativeWasmi/Dispatch.lean"
     shutil.copyfile(EXAMPLE / "Dispatch.lean", module)
+    lowering = proof / "NativeWasmi/Lowering.lean"
+    shutil.copyfile(EXAMPLE / "Lowering.lean", lowering)
     theorems = [f"NativeWasmi.Dispatch.{name}" for name in THEOREMS]
+    theorems.extend(f"NativeWasmi.Lowering.{name}" for name in LOWERING_THEOREMS)
     audit = proof / "NativeWasmi.lean"
     with audit.open("r+") as package:
         original = package.read()
         package.seek(0)
-        package.write("import NativeWasmi.Dispatch\n" + original)
+        package.write("import NativeWasmi.Lowering\n" + original)
         for theorem in theorems:
             package.write(f"\n#audit_soroban_theorem {theorem}")
         package.write("\n")
     subprocess.run(["lake", "build"], cwd=proof, check=True)
     report = {
-        "scope": "pinned-wasmi-integer-dispatch-cursor-model",
+        "scope": "pinned-wasmi-integer-lowering-and-dispatch-model",
         "host_revision": inventory["host_revision"],
         "host_lock_sha256": digest(lock),
         "engine_archive_sha256": ENGINE_SHA256,
@@ -232,16 +320,17 @@ def check(args):
         "upstream_sources_sha256": sources,
         "source_excerpts": spans,
         "dispatch_model_sha256": digest(module.read_bytes()),
+        "lowering_model_sha256": digest(lowering.read_bytes()),
         "kernel_report": "native-wasmi-integer.json",
         "checked_theorems": theorems,
         "source_model_boundary": (
-            "Audited source-level cursor and dispatch abstraction. The Lean proof starts at "
-            "paired lowered bytecode and decoded Wasm states, with valid stack and instruction "
-            "pointer backing. Each fragment uses one integer width. i64 constants use Wasmi’s "
-            "signed 32-bit immediate encoding. Return is the root, zero-drop, one-result case. "
-            "The source-to-model "
-            "translation is reviewed by inspection. Compilation, raw pointer safety, native fuel, "
-            "and host effects are outside the fragment."
+            "Audited source-level translator, cursor and dispatch abstractions. Successful "
+            "translation of an admitted decoded body establishes the initial instruction "
+            "relation. Each body is straight-line and uses one integer width with no locals "
+            "or parameters and one root result. i64 constants must fit a signed 32-bit "
+            "immediate. Wasm decoding and validation, constant-pool compilation, pointer "
+            "safety, fuel accounting, host effects and the source-to-model translation are "
+            "outside the Lean proof."
         ),
     }
     path = args.output / "native-wasmi-dispatch.json"
