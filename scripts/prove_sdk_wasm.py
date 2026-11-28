@@ -59,6 +59,12 @@ def write_snapshot(directory: Path, sources: dict[str, bytes]) -> None:
         path.write_bytes(content)
 
 
+def check_snapshot(directory: Path, sources: dict[str, bytes], operation: str) -> None:
+    for name, content in sources.items():
+        if (directory / name).read_bytes() != content:
+            raise ValueError(f"{operation} changed an input file: {name}")
+
+
 def build(directory: Path, sources: dict[str, bytes], env: dict[str, str], names: list[str]) -> list[Path]:
     workspace = directory / "workspace"
     write_snapshot(workspace, sources)
@@ -69,9 +75,7 @@ def build(directory: Path, sources: dict[str, bytes], env: dict[str, str], names
         env={**env, "CARGO_TARGET_DIR": str(directory / "target")},
         check=True,
     )
-    for name, content in sources.items():
-        if (workspace / name).read_bytes() != content:
-            raise ValueError(f"build changed an input file: {name}")
+    check_snapshot(workspace, sources, "build")
 
     paths = [artifacts / name for name in names]
     for path in paths:
@@ -98,6 +102,69 @@ def collect_artifacts(output: Path, checked: dict, expected_wasm: list[bytes]) -
     return retained
 
 
+def run_extraction(
+    args: argparse.Namespace, scratch: Path, sources: dict[str, bytes],
+    wasm: Path, proof: Path, bridge: bytes, output: Path,
+) -> None:
+    workspace = scratch / "extraction-workspace"
+    write_snapshot(workspace, sources)
+    bridge_file = scratch / "WasmBridge.lean"
+    bridge_file.write_bytes(bridge)
+    command = [
+        sys.executable, str(ROOT / "scripts/extract.py"),
+        "--manifest", str(workspace / args.extract_manifest),
+        "--output", str(output), "--name", args.name, "--cargo-arg=--locked",
+        "--wasm", str(wasm), "--wasm-proof", str(proof),
+        "--wasm-bridge", str(bridge_file), "--check",
+    ]
+    if args.aeneas_home:
+        command.extend(["--aeneas-home", str(args.aeneas_home)])
+    for root in args.rust_root:
+        command.extend(["--root", root])
+    for theorem in args.theorem:
+        command.extend(["--wasm-theorem", theorem])
+    for theorem in args.wasm_bridge_theorem:
+        command.extend(["--wasm-bridge-theorem", theorem])
+    env = {
+        **os.environ,
+        "RUSTC_WRAPPER": "",
+        "RUSTC_WORKSPACE_WRAPPER": "",
+        "CARGO_TARGET_DIR": str(scratch / "extraction-target"),
+    }
+    subprocess.run(command, env=env, check=True)
+    check_snapshot(workspace, sources, "extraction")
+
+
+def check_extraction(
+    args: argparse.Namespace, report: dict, output: Path, sources: dict[str, bytes],
+    bridge_source: bytes, wasm: bytes,
+) -> dict:
+    if not report["lean_build_checked"]:
+        raise ValueError("Lean did not check the extraction package")
+    manifest = args.extract_manifest
+    if report["manifest_sha256"] != sha256(sources[manifest.as_posix()]).hexdigest():
+        raise ValueError("extracted manifest differs from the captured workspace manifest")
+    lock = sources.get((manifest.parent / "Cargo.lock").as_posix())
+    if report["cargo_lock_sha256"] != (sha256(lock).hexdigest() if lock is not None else None):
+        raise ValueError("extracted lockfile differs from the captured lockfile")
+    for name, digest in report["translated_local_sources_sha256"].items():
+        source = sources.get((manifest.parent / name).as_posix())
+        if source is None or sha256(source).hexdigest() != digest:
+            raise ValueError(f"translated Rust file differs from the captured workspace: {name}")
+    if report["wasm_sha256"] != sha256(wasm).hexdigest():
+        raise ValueError("extraction audited a different Wasm artifact")
+
+    bridge = report["wasm_bridge_proof"]
+    if bridge["checked_theorems"] != args.wasm_bridge_theorem:
+        raise ValueError("Lean audit results differ from the requested source-to-Wasm theorems")
+    if bridge["artifact"] != report["wasm_proof"]["artifact"]["definition"]:
+        raise ValueError("source-to-Wasm bridge refers to a different artifact definition")
+    if (bridge["sha256"] != sha256(bridge_source).hexdigest()
+            or (output / bridge["file"]).read_bytes() != bridge_source):
+        raise ValueError("audited source-to-Wasm proof differs from the captured proof source")
+    return {"manifest": manifest.as_posix(), **bridge}
+
+
 def prove(args: argparse.Namespace) -> None:
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
@@ -105,6 +172,11 @@ def prove(args: argparse.Namespace) -> None:
 
     sources = read_sources(args.workspace.resolve(), args.source)
     proof = args.proof.read_bytes()
+    bridge_source = args.wasm_bridge.read_bytes() if args.wasm_bridge else None
+    if bridge_source is not None and (
+        args.extract_manifest.name != "Cargo.toml" or args.extract_manifest.as_posix() not in sources
+    ):
+        raise ValueError("--extract-manifest must name a captured workspace Cargo.toml")
     env = {
         **os.environ,
         "RUSTUP_TOOLCHAIN": args.rust_toolchain,
@@ -134,20 +206,28 @@ def prove(args: argparse.Namespace) -> None:
 
         proof_snapshot = workspace / "WasmProof.lean"
         proof_snapshot.write_bytes(proof)
-        command = [
-            sys.executable, str(ROOT / "scripts/prove_wasm.py"),
-            "--wasm", str(first[0]), "--output", str(output),
-            "--name", args.name, "--proof", str(proof_snapshot),
-        ]
-        for (module, _), path in zip(args.linked_artifact, first[1:], strict=True):
-            command.extend(["--linked-wasm", f"{module}={path}"])
-        for theorem in args.theorem:
-            command.extend(["--theorem", theorem])
-        subprocess.run(command, check=True)
+        if bridge_source is not None:
+            run_extraction(args, workspace, sources, first[0], proof_snapshot, bridge_source, output)
+            report_path = output / "extraction.json"
+        else:
+            command = [
+                sys.executable, str(ROOT / "scripts/prove_wasm.py"),
+                "--wasm", str(first[0]), "--output", str(output),
+                "--name", args.name, "--proof", str(proof_snapshot),
+            ]
+            for (module, _), path in zip(args.linked_artifact, first[1:], strict=True):
+                command.extend(["--linked-wasm", f"{module}={path}"])
+            for theorem in args.theorem:
+                command.extend(["--theorem", theorem])
+            subprocess.run(command, check=True)
+            report_path = output / "wasm-proof.json"
 
-    report_path = output / "wasm-proof.json"
     proof_report = report_path.read_bytes()
     checked = json.loads(proof_report)
+    bridge_report = None
+    if bridge_source is not None:
+        bridge_report = check_extraction(args, checked, output, sources, bridge_source, expected_wasm[0])
+        checked = checked["wasm_proof"]
     if checked["checked_theorems"] != args.theorem:
         raise ValueError("Lean audit results differ from the requested theorems")
     proof_hash = sha256(proof).hexdigest()
@@ -173,6 +253,8 @@ def prove(args: argparse.Namespace) -> None:
         "artifacts": artifacts,
         "lean_proof_report": {"file": report_path.name, "sha256": sha256(proof_report).hexdigest()},
     }
+    if bridge_report is not None:
+        reproduction["source_wasm_bridge"] = bridge_report
     reproduction_path = output / "source-reproduction.json"
     reproduction_path.write_text(json.dumps(reproduction, indent=2) + "\n")
     print(reproduction_path)
@@ -191,11 +273,29 @@ def main() -> None:
     parser.add_argument("--name", required=True, help="Lean package name")
     parser.add_argument("--proof", type=Path, required=True, help="Lean source to audit")
     parser.add_argument("--theorem", required=True, action="append", help="fully qualified theorem name, repeatable")
+    parser.add_argument("--rust-root", action="append", default=[],
+                        help="local Rust item for Charon to translate, repeatable")
+    parser.add_argument("--extract-manifest", type=Path,
+                        help="captured crate Cargo.toml relative to the workspace (default: Cargo.toml)")
+    parser.add_argument("--aeneas-home", type=Path, help="unpacked Charon and Aeneas release")
+    parser.add_argument("--wasm-bridge", type=Path, help="Lean proof relating extracted Rust to Wasm")
+    parser.add_argument("--wasm-bridge-theorem", action="append", default=[],
+                        help="fully qualified source-to-Wasm theorem name, repeatable")
     args = parser.parse_args()
     if not MODULE_NAME.fullmatch(args.name):
         parser.error("--name must be a single capitalized Lean module identifier")
     if not all(DECLARATION.fullmatch(name) for name in args.theorem):
         parser.error("--theorem requires fully qualified Lean identifiers")
+    extraction_options = (
+        args.rust_root, args.wasm_bridge, args.wasm_bridge_theorem, args.extract_manifest, args.aeneas_home,
+    )
+    if any(extraction_options) and not (args.rust_root and args.wasm_bridge and args.wasm_bridge_theorem):
+        parser.error("source-to-Wasm audit requires --rust-root, --wasm-bridge, and --wasm-bridge-theorem")
+    if args.wasm_bridge and args.linked_artifact:
+        parser.error("source-to-Wasm audit accepts one Wasm artifact")
+    if not all(DECLARATION.fullmatch(name) for name in args.wasm_bridge_theorem):
+        parser.error("--wasm-bridge-theorem requires fully qualified Lean identifiers")
+    args.extract_manifest = args.extract_manifest or Path("Cargo.toml")
     modules = [module.casefold() for module, _ in args.linked_artifact]
     if len(set(["artifact", "wasmproof", *modules])) != len(modules) + 2:
         parser.error("--linked-artifact requires distinct, non-reserved Lean module names")
