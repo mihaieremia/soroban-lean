@@ -147,7 +147,7 @@ theorem with_ledger_info_spec {F T : Type}
       match observedLedger host with
       | some ledger => callback.call_once f ledger.toNative
       | none => .ok (.Err ledgerError) := by
-  obtain ⟨ledger, blocked, allocation⟩ := host
+  obtain ⟨ledger, blocked, allocation, copyCharge, bytesAllocation⟩ := host
   cases blocked <;> cases ledger <;> simp
     [Code.host.Host.with_ledger_info, Code.host.Host.try_borrow_ledger, observedLedger,
       core.result.Result.Insts.CoreOpsTry.branch, core.cell.Ref.Insts.CoreOpsDerefDeref.deref,
@@ -282,10 +282,10 @@ theorem timestamp_inline_guest_import (self : Code.host.Host) (info : LedgerCont
   · simp [GuestContext.ledger_timestamp_wire, LedgerContext.getLedgerTimestamp, Except.mapError,
       Except.bind, GuestObjects.encode, small, guestReply]
 
-private theorem absolute_u64_index (index : Nat) (fits : index < 2^31) :
-    (SorobanLean.Host.Value.major (absoluteU64Reference index).bv).toNat = 2 * index + 1 := by
+private theorem absolute_object_index (index : Nat) (tag : BitVec 8) (fits : index < 2^31) :
+    (SorobanLean.Host.Value.major (absoluteObjectReference index tag).bv).toNat = 2 * index + 1 := by
   change (SorobanLean.Host.Value.major
-    (SorobanLean.Host.Value.packFields (BitVec.ofNat 32 (2 * index + 1)) 0 64)).toNat = _
+    (SorobanLean.Host.Value.packFields (BitVec.ofNat 32 (2 * index + 1)) 0 tag)).toNat = _
   rw [SorobanLean.Host.Value.major_packFields, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
 
 /-- Under a successful native allocation and guest-relative table capacity,
@@ -307,7 +307,7 @@ theorem timestamp_wide_guest_import (self : Code.host.Host) (info : LedgerContex
       GuestObjects.lookup (table.push object) relative = .ok object := by
   dsimp only
   have notSmall := Nat.not_lt.mpr wide
-  refine ⟨?_, absolute_u64_index absoluteIndex absoluteCapacity, ?_,
+  refine ⟨?_, absolute_object_index absoluteIndex 64 absoluteCapacity, ?_,
     GuestObjects.alloc_lookup table _ capacity⟩
   · simp [ledger_timestamp_matches self (some info) aligned, LedgerContext.getLedgerTimestamp,
       nativeTimestampResult, notSmall, Code.host.Host.allocateU64, allocated]
@@ -346,5 +346,133 @@ theorem max_live_until_guest_import (host : Code.host.Host) (info : Option Ledge
   cases LedgerContext.getMaxLiveUntilLedger info with
   | ok _ => rfl
   | error error => cases error; rfl
+
+private theorem clone_byte_slice (bytes : Slice U8) :
+    alloc.slice.Slice.to_vec core.clone.CloneU8 bytes = .ok ⟨bytes⟩ := by
+  have spec := alloc.slice.Slice.to_vec_spec core.clone.CloneU8 bytes (fun _ _ => rfl)
+  generalize alloc.slice.Slice.to_vec core.clone.CloneU8 bytes = result at spec ⊢
+  cases result using Result.cases with
+  | ret copied =>
+    have same := (Aeneas.Std.WP.spec_ok copied).mp spec
+    cases copied
+    cases same
+    rfl
+  | vis effect continuation => exact False.elim ((Aeneas.Std.WP.spec_vis effect continuation).mp spec)
+  | div => exact False.elim (Aeneas.Std.WP.spec_div.mp spec)
+
+private theorem scbytes_from_vec32 (self : Code.host.Host) (bytes : alloc.vec.Vec U8)
+    (length : bytes.slice.val.length = 32) :
+    Code.host.conversion.Host.scbytes_from_vec self bytes = .ok (.Ok bytes) := by
+  have lengthWord : alloc.vec.Vec.len bytes = 32#usize := by
+    apply UScalar.eq_of_val_eq
+    exact length
+  have castWord : UScalar.cast .U32 (32#usize) = 32#u32 := by
+    apply UScalar.eq_of_val_eq
+    simp [UScalar.cast_val_eq]
+  simp [Code.host.conversion.Host.scbytes_from_vec,
+    Code.stellar_xdr.generated.BytesM.Insts.CoreConvertTryFromVecU8Error.try_from,
+    lengthWord, core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from,
+    core.num.tryFromUScalar, core.result.Result.map_err, core.result.Result.Insts.CoreOpsTry.branch,
+    U32.max_eq, castWord, bind_ok]
+
+private theorem as_slice_len32 (networkId : Std.Array U8 32#usize) :
+    Slice.len (Std.Array.to_slice networkId) = 32#usize := by
+  apply UScalar.eq_of_val_eq
+  simp [Std.Array.to_slice]
+
+private theorem scbytes_from_network_id (self : Code.host.Host) (networkId : Std.Array U8 32#usize) :
+    Code.host.conversion.Host.scbytes_from_slice self (Std.Array.to_slice networkId) = .ok
+      (match self.chargeBytesCopy 32#u64 with
+       | .ok () => .Ok ⟨Std.Array.to_slice networkId⟩
+       | .error error => .Err ⟨error, none⟩) := by
+  have cast : UScalar.cast .U64 (32#usize) = 32#u64 := by
+    apply UScalar.eq_of_val_eq
+    simp [UScalar.cast_val_eq]
+  have wrap := scbytes_from_vec32 self ⟨Std.Array.to_slice networkId⟩ (by
+    simp [Std.Array.to_slice])
+  cases charged : self.chargeBytesCopy 32#u64 with
+  | error error =>
+    simp [Code.host.conversion.Host.scbytes_from_slice, Code.host.conversion.Host.metered_slice_to_vec,
+      Code.host.conversion.Host.native_charge_ledger_bytes_copy, as_slice_len32, cast, charged,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok, lift]
+  | ok success =>
+    cases success
+    simp [Code.host.conversion.Host.scbytes_from_slice, Code.host.conversion.Host.metered_slice_to_vec,
+      Code.host.conversion.Host.native_charge_ledger_bytes_copy, as_slice_len32, cast, charged,
+      core.result.Result.Insts.CoreOpsTry.branch, clone_byte_slice,
+      wrap, bind_ok, lift]
+
+private def nativeNetworkIdResult (self : Code.host.Host) :
+    core.result.Result U64 Code.host.error.HostError :=
+  match observedLedger self with
+  | none => .Err ledgerError
+  | some ledger =>
+    match self.chargeBytesCopy 32#u64 with
+    | .error error => .Err ⟨error, none⟩
+    | .ok () => self.allocateBytes ledger.networkId.val
+
+/-- The getter charges a 32-byte copy and allocates the copied sequence in its
+    original order. Failure of either operation is returned as a host error. -/
+theorem ledger_network_id_matches (self : Code.host.Host) :
+    native_ledger_network_id_entry self = .ok (nativeNetworkIdResult self) := by
+  unfold native_ledger_network_id_entry Code.host.Host.native_get_ledger_network_id
+  rw [with_ledger_info_spec]
+  cases available : observedLedger self with
+  | none => simp [nativeNetworkIdResult, available]
+  | some ledger =>
+    simp only [nativeNetworkIdResult, available, LedgerSnapshot.toNative,
+      Code.host.Host.native_get_ledger_network_id.closure.Insts.CoreOpsFunctionFnOnceTupleShared1LedgerInfoResultBytesObjectHostError.call_once,
+      scbytes_from_network_id, lift, bind_ok]
+    cases self.chargeBytesCopy 32#u64 with
+    | error error =>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok]
+    | ok success =>
+      cases success
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        Code.host.Host.native_allocate_ledger_bytes, bind_ok, Std.Array.to_slice]
+
+def networkIdBytes (snapshot : LedgerSnapshot) : ByteArray :=
+  ⟨(snapshot.networkId.val.map fun byte => UInt8.ofNat byte.val).toArray⟩
+
+theorem network_id_bytes_size (snapshot : LedgerSnapshot) : (networkIdBytes snapshot).size = 32 := by
+  simp [networkIdBytes, ByteArray.size, snapshot.networkId.property]
+
+theorem network_id_unavailable_guest_import (self : Code.host.Host)
+    (unavailable : self.borrowBlocked = true ∨ self.ledger = none) (contractId : Option (BitVec 256))
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    native_ledger_network_id_entry self = .ok (.Err ledgerError) ∧
+      GuestContext.invoke none contractId ⟨"x", "6", 0⟩ #[] memory table =
+        guestReply memory table (.Err ledgerError) := by
+  refine ⟨?_, rfl⟩
+  rw [ledger_network_id_matches]
+  rcases unavailable with blocked | absent
+  · simp [nativeNetworkIdResult, observedLedger, blocked]
+  · simp [nativeNetworkIdResult, observedLedger, absent]
+
+theorem network_id_guest_import (self : Code.host.Host) (snapshot : LedgerSnapshot)
+    (present : self.ledger = some snapshot) (borrowed : self.borrowBlocked = false)
+    (info : LedgerContext.Info) (aligned : networkIdBytes snapshot = ⟨info.networkId.toArray⟩)
+    (copied : self.chargeBytesCopy 32#u64 = .ok ()) (absoluteIndex : Nat)
+    (allocated : self.allocateBytesIndex snapshot.networkId.val = .ok absoluteIndex)
+    (absoluteCapacity : absoluteIndex < 2^31)
+    (contractId : Option (BitVec 256)) (memory : Option MemoryState) (table : GuestObjects.Table)
+    (capacity : table.size < 2^31) :
+    let object := GuestObjects.Object.bytes (networkIdBytes snapshot)
+    let relative := GuestObjects.reference table.size object.tag
+    native_ledger_network_id_entry self = .ok (.Ok (absoluteBytesReference absoluteIndex)) ∧
+      (SorobanLean.Host.Value.major (absoluteBytesReference absoluteIndex).bv).toNat = 2 * absoluteIndex + 1 ∧
+      GuestContext.invoke (some info) contractId ⟨"x", "6", 0⟩ #[] memory table =
+        { result := .ok (some (.i64 relative)), memory, state := table.push object } ∧
+      GuestObjects.lookup (table.push object) relative = .ok object := by
+  dsimp only
+  refine ⟨?_, absolute_object_index absoluteIndex 72 absoluteCapacity, ?_,
+    GuestObjects.alloc_lookup table _ capacity⟩
+  · simp [ledger_network_id_matches, nativeNetworkIdResult, observedLedger, present, borrowed,
+      copied, Code.host.Host.allocateBytes, allocated]
+  · simp only [Nat.reducePow] at capacity
+    simp [GuestContext.ledger_network_id_wire, LedgerContext.getLedgerNetworkId, Except.mapError,
+      Except.bind, GuestObjects.alloc, capacity, aligned]
 
 end NativeLedgerContext.Bridge

@@ -22,10 +22,12 @@ HOST_ERROR = "soroban-env-host/src/host/error.rs"
 ERROR = "soroban-env-common/src/error.rs"
 CONVERT = "soroban-env-common/src/convert.rs"
 VMCALLER = "soroban-env-common/src/vmcaller_env.rs"
+HOST_CONVERT = "soroban-env-host/src/host/conversion.rs"
 GETTERS = (
     ("get_ledger_version", "native_ledger_version_entry", "x/2", "U32Val"),
     ("get_ledger_sequence", "native_ledger_sequence_entry", "x/3", "U32Val"),
     ("get_ledger_timestamp", "native_ledger_timestamp_entry", "x/4", "U64Val"),
+    ("get_ledger_network_id", "native_ledger_network_id_entry", "x/6", "BytesObject"),
     ("get_max_live_until_ledger", "native_max_live_until_ledger_entry", "x/8", "U32Val"),
 )
 SOURCES = {
@@ -40,22 +42,30 @@ SOURCES = {
     ERROR: "efd9f516f411d55dd01a22e33f3418068d82c715290382e98a5cba4f58bdc46e",
     CONVERT: "0ec5cb77ee4849bd270ce7ad629c793e921246f7f26e9c5d12bc6f412214b5ab",
     VMCALLER: "ea4fba3d54f89bdaacb93ba6132955f6b9fb4d78e4d07890adee5cdb6f6da1d8",
+    HOST_CONVERT: "bccb03358f834c0558e7b077de23643c2a5cb2bbf13b427612c63c34a59a93f4",
+    "soroban-env-host/src/host/metered_clone.rs": "e987eab2736380414d73d6d353743c42410751fac027630a9172fd6e812c1469",
+    "soroban-env-common/src/bytes.rs": "768838872830e2352670e97ad9d9313c24db0efb8854847474739ed33c7c5735",
     "soroban-env-host/src/host/num.rs": "db5c486082fc7c58daba77fb9690801c6e68601b3db7a6a2de9ed04590327d3a",
     "soroban-env-host/src/host_object.rs": "f48df34cfd08f6a06c2b6a7e34e227524832648db1999792ff3f656d308e916e",
     HOST_ERROR: "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
 }
 INCLUDED = (
     "soroban_env_common::num", "soroban_env_common::val", "soroban_env_common::error",
+    "soroban_env_common::bytes",
     "stellar_xdr::generated::sc_error_type", "stellar_xdr::generated::sc_error_code",
+    "stellar_xdr::generated::sc_bytes", "stellar_xdr::generated::BytesM",
+    "stellar_xdr::generated::_::try_from",
 )
 OPAQUE = (
     "crate::host::Host", "crate::host::error::DebugInfo",
     "crate::host::_::try_borrow_ledger", "crate::host::error::_::err",
     "crate::host::timestamp_extraction::_::obj_from_u64",
+    "crate::host::_::native_allocate_ledger_bytes",
+    "crate::host::conversion::_::native_charge_ledger_bytes_copy",
 )
 METHODS = {
     **{f"host.Host.native_{method}": HOST for method, _, _, result_type in GETTERS
-       if result_type == "U32Val"},
+       if result_type != "U64Val"},
     "host.timestamp_extraction.Host.native_get_ledger_timestamp": HOST,
     **{root: ENTRY for _, root, _, _ in GETTERS},
     "host.Host.get_ledger_protocol_version": HOST,
@@ -69,14 +79,19 @@ METHODS = {
     "soroban_env_common.error.Error.from_type_and_code": ERROR,
     "host.error.HostError.Insts.CoreConvertFrom.from": HOST_ERROR,
     "host.error.HostError.Insts.CoreConvertIntoError.into": HOST_ERROR,
+    "host.conversion.Host.scbytes_from_slice": HOST_CONVERT,
+    "host.conversion.Host.scbytes_from_vec": HOST_CONVERT,
+    "host.conversion.Host.metered_slice_to_vec": HOST_CONVERT,
 }
 EXTERNAL_FUNCTIONS = {
     "core.cell.Ref.Insts.CoreOpsDerefDeref.deref", "core.option.Option.as_ref",
     "core.option.Option.ok_or_else", "host.error.Host.err", "host.Host.try_borrow_ledger",
     "host.Host.Insts.Soroban_env_hostHostTimestamp_extractionObjectAllocation.obj_from_u64",
+    "host.conversion.Host.native_charge_ledger_bytes_copy", "host.Host.native_allocate_ledger_bytes",
 }
 EXTERNAL_TYPES = {
     "core::cell::Ref",
+    "core::io::error::Error", "core::str::error::Utf8Error",
     "soroban_env_host::host::error::DebugInfo", "soroban_env_host::host::Host",
 }
 THEOREMS = tuple(f"NativeLedgerContext.Bridge.{theorem}" for theorem in (
@@ -85,6 +100,8 @@ THEOREMS = tuple(f"NativeLedgerContext.Bridge.{theorem}" for theorem in (
     "ledger_version_matches", "ledger_sequence_matches", "max_live_until_matches",
     "version_guest_import", "sequence_guest_import", "max_live_until_guest_import",
     "timestamp_unavailable_guest_import", "timestamp_inline_guest_import", "timestamp_wide_guest_import",
+    "ledger_network_id_matches", "network_id_bytes_size", "network_id_unavailable_guest_import",
+    "network_id_guest_import",
 ))
 
 
@@ -156,6 +173,62 @@ mod timestamp_extraction {
     return module.replace(b"BODY", lowered_body).replace(b"GETTER", getter), digest(body)
 
 
+def specialize_network_id_effects(directory, getter):
+    # Both shims forward to the same Rust operations at concrete types.
+    allocator = b"self.add_host_object(self.scbytes_from_slice(li.network_id.as_slice())?)"
+    if getter.count(allocator) != 1:
+        raise ValueError("cannot isolate the network ID allocation call")
+    getter = getter.replace(allocator, b"self.native_allocate_ledger_bytes(self.scbytes_from_slice(li.network_id.as_slice())?)")
+    allocation_shim = b"""
+    fn native_allocate_ledger_bytes(&self, bytes: ScBytes) -> Result<BytesObject, HostError> {
+        self.add_host_object(bytes)
+    }
+"""
+    conversion_path = directory / HOST_CONVERT
+    conversion = conversion_path.read_bytes()
+    charge = b"Vec::<u8>::charge_bulk_init_cpy(s.len() as u64, self)?;"
+    if conversion.count(charge) != 1:
+        raise ValueError("cannot isolate the byte copy charge")
+    charge_shim = b"""
+impl Host {
+    fn native_charge_ledger_bytes_copy(&self, len: u64) -> Result<(), HostError> {
+        Vec::<u8>::charge_bulk_init_cpy(len, self)
+    }
+}
+"""
+    conversion_path.write_bytes(conversion.replace(charge, b"self.native_charge_ledger_bytes_copy(s.len() as u64)?;")
+                                + charge_shim)
+    return getter + allocation_shim
+
+
+def check_xdr_bytes(translation):
+    names = {item["lean_name"]: item for item in (*translation["functions"], *translation["types"])}
+    expected = {
+        "BytesM.Insts.CoreConvertTryFromVecU8Error.try_from": (
+            "generated.rs", "b13d3c32a853a0329805e3988be2e66ae1508cfc89670b70f8fa65f6e1f439a6"
+        ),
+        "sc_bytes.ScBytes": (
+            "generated/sc_bytes.rs", "d73bfbbc5dc4b6ed33c86dae342a7dab1a8d97fee0c6ee36fa452dc12d7d6e2b"
+        ),
+    }
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    checked = {}
+    for name, (file, expected_hash) in expected.items():
+        item = names.get(f"NativeLedgerContext.Code.stellar_xdr.generated.{name}")
+        if not item or item.get("is_opaque") or not item.get("source"):
+            raise ValueError(f"the native XDR item was not translated: {name}")
+        path = Path(item["source"]["file"])
+        pinned_path = f"stellar-xdr-30.0.0/src/{file}"
+        if not path.as_posix().endswith(f"/{pinned_path}"):
+            raise ValueError(f"unexpected source for {name}: {path}")
+        if path.is_relative_to("/cargo/registry/src"):
+            path = cargo_home / path.relative_to("/cargo")
+        if digest(path.read_bytes()) != expected_hash:
+            raise ValueError(f"unexpected pinned XDR source hash: {path}")
+        checked[pinned_path] = expected_hash
+    return checked
+
+
 def add_extraction_roots(directory):
     source = (directory / HOST).read_bytes()
     methods = []
@@ -177,6 +250,8 @@ def add_extraction_roots(directory):
                          f"(&self) -> Result<{result_type}, HostError> ".encode() + body)
         if method == "get_ledger_timestamp":
             timestamp_module, conversion_hash = specialize_timestamp_conversion(directory, method_source)
+        elif method == "get_ledger_network_id":
+            methods.append(b"    " + specialize_network_id_effects(directory, method_source))
         else:
             methods.append(b"    " + method_source)
         roots.append(f"pub fn {root}(env: &Host) -> Result<{result_type}, HostError> {{\n"
@@ -240,21 +315,25 @@ def check(args):
                       if item["lean_file"] == "NativeLedgerContext/Code/TypesExternal_Template.lean"}
     if external_functions != EXTERNAL_FUNCTIONS or external_types != EXTERNAL_TYPES:
         raise ValueError("the extraction dependencies differ from the ledger proof boundary")
+    xdr_sources = check_xdr_bytes(translation)
 
     report = {
         "scope": "pinned-rust-getter-bodies-and-guest-results",
         "protocol": inventory["protocol"],
         "host_revision": revision,
         "pinned_sources_sha256": SOURCES,
+        "pinned_xdr_sources_sha256": xdr_sources,
         "getter_body_sha256": body_hashes,
         "timestamp_conversion_body_sha256": conversion_hash,
         "timestamp_conversion_lowering": (
             "Specialize TryFromVal to Host with a scoped object allocation trait. "
             "Replace the map_err and ? expression with an explicit match."
         ),
-        "wrapper_change": "copy getter bodies verbatim into inherent methods without the unused VmCaller",
+        "wrapper_change": "Move getter bodies into inherent methods without the unused VmCaller.",
+        "network_id_lowering": "Specialize byte-copy charging and BytesObject allocation through forwarding shims.",
         "guest_imports": [guest_import for _, _, guest_import, _ in GETTERS],
-        "external_interfaces": ["shared ledger borrow", "diagnostic error construction", "U64 object allocation"],
+        "external_interfaces": ["shared ledger borrow", "diagnostic error construction", "U64 object allocation",
+                                "byte-copy charging", "BytesObject allocation"],
         "external_functions": sorted(external_functions),
         "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
