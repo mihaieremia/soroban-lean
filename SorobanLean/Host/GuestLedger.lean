@@ -1,5 +1,6 @@
 import SorobanLean.Host.DelegatedAccountAuth
 import SorobanLean.Host.GuestAuth
+import SorobanLean.Host.SignedAuthorization
 import SorobanLean.Host.GuestBls12381
 import SorobanLean.Host.GuestBn254
 import SorobanLean.Host.GuestContext
@@ -86,6 +87,7 @@ structure Context where
   initialPrng : Option ChaCha20.Rng := none
   executableAccounts : AddressExecutable.Accounts := fun _ => .ok false
   classic : Option SacClassic.Context := none
+  signedAuthorization : Option SignedAuthorization.Context := none
 
 def Context.contractId (ctx : Context) : Auth.ContractId := ctx.storage.currentContract
 
@@ -100,6 +102,7 @@ structure State where
   inadmissibleInstanceKeys : List RuntimeVal := []
   classic : SacClassic.State := {}
   delegatedAuth : DelegatedAccountAuth.Stack := []
+  signedAuthorization : Option (SignedAuthorization.State Unit) := none
 
 structure Invocation where
   value : RuntimeVal
@@ -340,7 +343,7 @@ def prepare (ctx : Context) (store : Store) (request : Request)
   let (argv, objects) ← encodeArgs request.args
   let auth := SourceAccountAuth.State.start ctx.source
     ⟨ctx.contractId, request.functionName, request.args⟩ request.grants
-  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none, [], classic, []⟩)
+  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none, [], classic, [], none⟩)
 
 def finishInvocation (result : Option Wasm.Value) (state : State) :
     Except Trap (Invocation × LedgerState) := do

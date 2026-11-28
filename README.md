@@ -40,7 +40,11 @@ python3 scripts/test_vm.py \
 
 The Lean runner loads the binary, checks Wasm types and the Soroban interface version, links the supported imports, and executes the named export. It implements the Soroban U64 ABI and the two U64 object imports used by the fixture. The script compares result values and overflow traps against the exact host revision in the coverage inventory.
 
-The Lean runner uses a step limit and configured allocation caps. Stellar CPU and memory accounting and the remaining host imports need their own execution and correspondence proofs.
+The Lean runner uses a step limit and configured allocation caps. All 201 guest imports have model evidence. Exact production CPU and memory accounting and execution correspondence remain open.
+
+`Wasm.VM.Terminates` describes terminal evaluator derivations, including trapped executions. Lean proves that a derivation agrees with the runner at any sufficient step bound and that any two terminal derivations agree. Once a proof connects a native transition system to the Lean model, `ForwardSimulation.matches_completed_run` transports an existing completed Lean run to matching native observations. Its hypotheses still require proofs of native stepping, initialization, and observation matching.
+
+`BudgetDispatch` models the cost-type dispatcher, normal and shadow accounting, and CPU-before-memory errors. `BudgetFuel` models Wasmi fuel refill and settlement. Run `lake build SorobanLean.Host.BudgetDispatchVectors` to check the 95 cost-input classifications and seven pinned Rust transition fixtures with Lean.
 
 ## Compare storage transactions
 
@@ -401,7 +405,16 @@ python3 scripts/test_delegated_auth.py --root /tmp/auth-root.wasm --checker /tmp
 
 `LinkedLedger.runCheckAuth` takes decoded authentication inputs and runs the account's Wasm `__check_auth` export. Delegated custom checks inherit the payload and context and share tracker exhaustion. The classic callback checks Ed25519 signatures and the account's medium threshold against the current classic ledger. The fixture compares nested signer checks, consumption, reentry, and classic signatures with the pinned host.
 
-`AuthPayload` models the legacy and address-bound XDR signing payloads, and `AuthNonce` models expiration and temporary nonce storage. [Signed authorization vectors](tools/signed-auth-vectors/README.md) compare both payload domains with the pinned Stellar XDR definitions. The differential test covers nonce rollback and replay on the native host. The Lean linked entry starts from decoded inputs. Wiring signed-entry matching and nonce consumption into ordinary `require_auth` calls remains open.
+`AuthPayload` models the legacy and address-bound XDR signing payloads, and `AuthNonce` models expiration and temporary nonce storage. [Signed authorization vectors](tools/signed-auth-vectors/README.md) compare both payload domains with the pinned Stellar XDR definitions. The differential test covers nonce rollback and replay on the native host. The typed signed runner starts from decoded credentials and resolves their authorization trees through ordinary `require_auth`, native SAC calls, and contract creation. The Lean fixture checks real linked Wasm and nonce rollback, retry, and replay across those call paths.
+
+```sh
+wat2wasm --enable-annotations examples/lifecycle/driver.wat -o /tmp/creation-driver.wasm
+wat2wasm --enable-annotations examples/lifecycle/initialized.wat -o /tmp/constructor.wasm
+lake env lean --run SorobanLean/Host/SignedAuthorizationChecks.lean \
+  /tmp/auth-root.wasm /tmp/auth-checker.wasm /tmp/creation-driver.wasm /tmp/constructor.wasm
+```
+
+Transaction XDR admission, ledger restoration, and production correspondence remain open.
 
 ## Compare upload and deployment
 
@@ -480,30 +493,38 @@ Lean checks the exact Wasm caller built with WABT 1.0.41 and a concrete XLM sequ
 
 ## Extract Rust code to Lean
 
-Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.
+Unpack the [nightly-2026.11.12-0d21a9e release](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e) for your platform. Set `AENEAS_HOME` to the directory containing `charon`, `aeneas`, and `backends/lean`. Install the pinned Charon toolchain and add the Wasm target to the Rust toolchain that Stellar CLI uses.
 
 ```sh
-(cd examples/checked-credit && stellar contract build --locked)
+rustup toolchain install nightly-2026-09-17 --profile minimal -c rustc-dev -c llvm-tools -c rust-src
+rustup target add wasm32v1-none
+lake build soroban-vm
+```
+
+With Stellar CLI 25.2 or later on `PATH`, build and audit the `checked-credit` example.
+
+```sh
 python3 scripts/extract.py \
 	--manifest examples/checked-credit/Cargo.toml \
 	--output .soroban-lean/credit \
 	--name CreditProof \
 	--root checked_credit::credit_amount \
 	--cargo-arg=--locked \
-	--charon /path/to/charon \
-	--aeneas /path/to/aeneas \
+	--aeneas-home "$AENEAS_HOME" \
 	--bridge examples/checked-credit/Bridge.lean \
 	--theorem CreditProof.Bridge.credit_amount_matches_host \
-	--wasm examples/checked-credit/target/wasm32v1-none/release/checked_credit.wasm \
+	--build-wasm \
 	--wasm-inspector .lake/build/bin/soroban-vm \
 	--check
 ```
 
-Extraction builds Rust inputs. Run it on a checkout you trust or inside an isolated worker. Charon produces LLBC and Aeneas generates Lean. The output package imports the generated code and `SorobanLean`. Supply `--external-models` when Aeneas emits templates for foreign definitions. Supply `--bridge`, `--theorem`, and `--check` to import and audit a proof that relates generated code to a Soroban Lean theorem.
+`--build-wasm` runs a locked Stellar CLI release build with the contract's default features. It stores the emitted bytes as `contract.wasm` and records their SHA-256, the build command, and tool versions in `extraction.json`. Use `--wasm-toolchain` to select a Rust toolchain for that build. For an existing artifact, use `--wasm` to supply its bytes.
 
-The extraction report records source and tool inputs and distinguishes generation from a successful Lean build. Use `--wasm` to record a release artifact's hash. Add `--wasm-inspector` to validate those same bytes and record their protocol version, function exports, and host import proof scopes. A source-model theorem has source-model scope until an execution correspondence proof connects it to that artifact.
+The source theorem checks the extracted `credit_amount` on the success domain of U64 addition. The Wasm inspection records the release artifact's protocol version, exports, and host import proof scopes. Source-to-Wasm execution correspondence requires a separate proof.
 
-## Prove the pinned Rust ledger deadline
+Run extraction on a checkout you trust or in an isolated worker. Charon produces LLBC and Aeneas generates Lean. The output package imports the generated code and `SorobanLean`. Supply `--external-models` when Aeneas emits templates for foreign definitions.
+
+## Prove the pinned Rust ledger deadlines
 
 Use the Rust toolchain specified by the Charon and Aeneas release. Point `--host` at an `rs-soroban-env` checkout that contains the Protocol 30 commit recorded in the inventory.
 
@@ -516,7 +537,18 @@ python3 scripts/test_native_ledger_ttl.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-The script archives the pinned source, checks the hash of `ledger_info.rs`, and adds a forwarding entry point in the temporary copy so Charon can reach the inherent method. Lean proves that the extracted `LedgerInfo::max_live_until_ledger_checked` and `LedgerContext.checkedLiveUntilLedger` return the same result for every `u32` sequence and TTL. The report records the native method proof and its source provenance. Guest ABI, metering, and deployed execution still require separate correspondence proofs.
+The script archives the pinned source, checks the hash of `ledger_info.rs`, and adds forwarding entry points in the temporary copy so Charon can reach both inherent methods. Lean proves agreement between the translated minimum and maximum deadlines and `LedgerContext.checkedLiveUntilLedger` for every `u32` sequence and TTL, including both minimum durability variants. The report records both native method proofs and their source provenance. Guest ABI, metering, and deployed execution still require separate correspondence proofs.
+
+## Prove the pinned Wasmi integer kernels
+
+```sh
+python3 scripts/test_native_wasmi_integer.py \
+  --host /path/to/rs-soroban-env --crate /path/to/wasmi_core-0.13.0.crate \
+  --output .soroban-lean/native-wasmi --charon /path/to/release/charon \
+  --aeneas /path/to/release/aeneas --aeneas-library /path/to/release/backends/lean
+```
+
+The script verifies the Wasmi engine and kernel checksums in the pinned host lockfile and extracts the original Rust integer implementations. Lean proves agreement with `Wasm.Integer.evalBin` for i32 and i64 addition, subtraction, multiplication, signed and unsigned division, and signed and unsigned remainder. The four Rust wrapping-remainder primitives use explicit definitions built from Aeneas's bitvector remainder operations. The certificate covers the integer kernels, including division errors. Engine lowering, stack dispatch, and fuel scheduling remain separate proof obligations.
 
 ### Check a proof of compiled Wasm
 

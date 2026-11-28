@@ -42,6 +42,8 @@ def extend (ctx : GuestLedger.Context) (state : GuestLedger.State) :
     (6 * 17280) (7 * 17280)).mapError GuestContractTtl.errorTrap
   return { state with contractTtl := lifecycle }
 
+abbrev Authorize := GuestLedger.State → Address → Except Trap GuestLedger.State
+
 def authorize (state : GuestLedger.State) (sender : Address) : Except Trap GuestLedger.State := do
   let auth ← (match sender with
     | .account id => SourceAccountAuth.authorize state.auth id .current
@@ -147,9 +149,10 @@ private def moveBalances (ctx : GuestLedger.Context) (state : GuestLedger.State)
   return { received with events }
 
 def transfer (ctx : GuestLedger.Context) (state : GuestLedger.State) (sender destination : Address)
-    (mux : Option (BitVec 64)) (quantity : Int) : Except Trap GuestLedger.State := do
+    (mux : Option (BitVec 64)) (quantity : Int) (check : Authorize := authorize) :
+    Except Trap GuestLedger.State := do
   if quantity < 0 then throw (.hostError 0 8)
-  let checked ← authorize state sender
+  let checked ← check state sender
   let live ← extend ctx checked
   moveBalances ctx live sender destination mux quantity
 
@@ -160,9 +163,10 @@ def allowance (ctx : GuestLedger.Context) (state : GuestLedger.State) (owner spe
   return (quantity, live)
 
 def approve (ctx : GuestLedger.Context) (state : GuestLedger.State) (owner spender : Address)
-    (quantity : Int) (liveUntil : UInt32) : Except Trap GuestLedger.State := do
+    (quantity : Int) (liveUntil : UInt32) (check : Authorize := authorize) :
+    Except Trap GuestLedger.State := do
   if quantity < 0 then throw (.hostError 0 8)
-  let checked ← authorize state owner
+  let checked ← check state owner
   let live ← extend ctx checked
   let store ← SacAllowance.write ctx.storage ctx.time live.store owner.value spender.value quantity liveUntil
   emit ctx { live with store } "approve" [owner.value, spender.value]
@@ -174,9 +178,10 @@ private def deductAllowance (ctx : GuestLedger.Context) (state : GuestLedger.Sta
   return { state with store }
 
 def transferFrom (ctx : GuestLedger.Context) (state : GuestLedger.State)
-    (spender owner destination : Address) (quantity : Int) : Except Trap GuestLedger.State := do
+    (spender owner destination : Address) (quantity : Int) (check : Authorize := authorize) :
+    Except Trap GuestLedger.State := do
   if quantity < 0 then throw (.hostError 0 8)
-  let checked ← authorize state spender
+  let checked ← check state spender
   let live ← extend ctx checked
   let delegated ← deductAllowance ctx live owner spender quantity
   moveBalances ctx delegated owner destination none quantity
@@ -187,12 +192,13 @@ private def rejectIssuer (ctx : GuestLedger.Context) (state : GuestLedger.State)
 
 /-- Burn directly or spend an allowance first, according to the entry point. -/
 def burn (ctx : GuestLedger.Context) (state : GuestLedger.State) (owner : Address)
-    (spender : Option Address) (quantity : Int) : Except Trap GuestLedger.State := do
+    (spender : Option Address) (quantity : Int) (check : Authorize := authorize) :
+    Except Trap GuestLedger.State := do
   if quantity < 0 then throw (.hostError 0 8)
   let asset ← SacMetadata.asset ctx.storage state.store
   if asset = .native then throw (.hostError 0 2)
   rejectIssuer ctx state owner
-  let checked ← authorize state (spender.getD owner)
+  let checked ← check state (spender.getD owner)
   let live ← extend ctx checked
   let delegated ← match spender with
     | none => pure live
@@ -200,16 +206,18 @@ def burn (ctx : GuestLedger.Context) (state : GuestLedger.State) (owner : Addres
   let debited ← spend ctx delegated owner quantity
   emit ctx debited "burn" [owner.value] (intValue quantity)
 
-private def authorizeAdmin (ctx : GuestLedger.Context) (state : GuestLedger.State) :
+private def authorizeAdmin (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (check : Authorize := authorize) :
     Except Trap (Address × GuestLedger.State) := do
   let admin ← address (← SacMetadata.administrator ctx.storage state.store)
-  return (admin, ← authorize state admin)
+  return (admin, ← check state admin)
 
 def mint (ctx : GuestLedger.Context) (state : GuestLedger.State)
-    (destination : Address) (quantity : Int) : Except Trap GuestLedger.State := do
+    (destination : Address) (quantity : Int) (check : Authorize := authorize) :
+    Except Trap GuestLedger.State := do
   if quantity < 0 then throw (.hostError 0 8)
   rejectIssuer ctx state destination
-  let (_, checked) ← authorizeAdmin ctx state
+  let (_, checked) ← authorizeAdmin ctx state check
   let live ← extend ctx checked
   let credited ← receive ctx live destination quantity
   emit ctx credited "mint" [destination.value] (intValue quantity)
@@ -221,26 +229,27 @@ private def checkClawbackable (ctx : GuestLedger.Context) (state : GuestLedger.S
   | .contract id => SacContractBalance.checkClawbackable ctx.storage state.store id
 
 def clawback (ctx : GuestLedger.Context) (state : GuestLedger.State)
-    (owner : Address) (quantity : Int) : Except Trap GuestLedger.State := do
+    (owner : Address) (quantity : Int) (check : Authorize := authorize) :
+    Except Trap GuestLedger.State := do
   if quantity < 0 then throw (.hostError 0 8)
   checkClawbackable ctx state owner
   rejectIssuer ctx state owner
-  let (_, checked) ← authorizeAdmin ctx state
+  let (_, checked) ← authorizeAdmin ctx state check
   let live ← extend ctx checked
   let debited ← spendIgnoringAuthorization ctx live owner quantity
   emit ctx debited "clawback" [owner.value] (intValue quantity)
 
 def setAdmin (ctx : GuestLedger.Context) (state : GuestLedger.State)
-    (successor : Address) : Except Trap GuestLedger.State := do
-  let (admin, checked) ← authorizeAdmin ctx state
+    (successor : Address) (check : Authorize := authorize) : Except Trap GuestLedger.State := do
+  let (admin, checked) ← authorizeAdmin ctx state check
   let live ← extend ctx checked
   let store ← (Storage.putContractData ctx.storage live.store .instance SacMetadata.adminKey
     ⟨successor.value, none⟩).mapError GuestStorage.errorTrap
   emit ctx { live with store } "set_admin" [admin.value] successor.value
 
 def setAuthorized (ctx : GuestLedger.Context) (state : GuestLedger.State)
-    (owner : Address) (flag : Bool) : Except Trap GuestLedger.State := do
-  let (_, checked) ← authorizeAdmin ctx state
+    (owner : Address) (flag : Bool) (check : Authorize := authorize) : Except Trap GuestLedger.State := do
+  let (_, checked) ← authorizeAdmin ctx state check
   let live ← extend ctx checked
   unless flag do
     unless ← policy SacClassic.authRevocable ctx live () do throw (.hostError 0 2)
@@ -254,7 +263,7 @@ def setAuthorized (ctx : GuestLedger.Context) (state : GuestLedger.State)
   emit ctx updated "set_authorized" [owner.value] (.bool flag)
 
 def trust (ctx : GuestLedger.Context) (state : GuestLedger.State)
-    (owner : Address) : Except Trap GuestLedger.State := do
+    (owner : Address) (check : Authorize := authorize) : Except Trap GuestLedger.State := do
   let live ← extend ctx state
   match owner with
   | .contract _ => return live
@@ -262,7 +271,7 @@ def trust (ctx : GuestLedger.Context) (state : GuestLedger.State)
     let asset ← SacMetadata.asset ctx.storage live.store
     let classic := classicContext ctx
     if ← SacClassic.trustRequired classic asset live.classic id then
-      let checked ← authorize live owner
+      let checked ← check live owner
       let classic ← SacClassic.createTrustline classic asset checked.classic id
       return { checked with classic }
     else return live
@@ -295,13 +304,15 @@ def initAsset (ctx : GuestLedger.Context) (state : GuestLedger.State) (bytes : B
       |>.mapError GuestStorage.errorTrap
   return { state with store }
 
-def invoke (ctx : GuestLedger.Context) (state : GuestLedger.State) :
-    String → List RuntimeVal → Except Trap (RuntimeVal × GuestLedger.State)
+def invoke (ctx : GuestLedger.Context) (state : GuestLedger.State) (name : String)
+    (args : List RuntimeVal) (check : Authorize := authorize) :
+    Except Trap (RuntimeVal × GuestLedger.State) :=
+  match name, args with
   | "transfer", [sender, destination, raw] => do
     let sender ← address sender
     let (destination, mux) ← recipient destination
     let value ← amount raw
-    return (.void, ← transfer ctx state sender destination mux value)
+    return (.void, ← transfer ctx state sender destination mux value check)
   | "balance", [who] => do
     let who ← address who
     let live ← extend ctx state
@@ -326,27 +337,27 @@ def invoke (ctx : GuestLedger.Context) (state : GuestLedger.State) :
     let spender ← address spender
     let value ← amount quantity
     let .u32 liveUntil := expiration | throw (.hostError 8 8)
-    return (.void, ← approve ctx state owner spender value ⟨liveUntil⟩)
+    return (.void, ← approve ctx state owner spender value ⟨liveUntil⟩ check)
   | "transfer_from", [spender, owner, destination, quantity] => do
     return (.void, ← transferFrom ctx state (← address spender) (← address owner)
-      (← address destination) (← amount quantity))
+      (← address destination) (← amount quantity) check)
   | "burn", [owner, quantity] => do
-    return (.void, ← burn ctx state (← address owner) none (← amount quantity))
+    return (.void, ← burn ctx state (← address owner) none (← amount quantity) check)
   | "burn_from", [spender, owner, quantity] => do
     let delegate ← address spender
-    return (.void, ← burn ctx state (← address owner) (some delegate) (← amount quantity))
+    return (.void, ← burn ctx state (← address owner) (some delegate) (← amount quantity) check)
   | "mint", [destination, quantity] => do
-    return (.void, ← mint ctx state (← address destination) (← amount quantity))
+    return (.void, ← mint ctx state (← address destination) (← amount quantity) check)
   | "clawback", [owner, quantity] => do
-    return (.void, ← clawback ctx state (← address owner) (← amount quantity))
+    return (.void, ← clawback ctx state (← address owner) (← amount quantity) check)
   | "set_admin", [successor] => do
-    return (.void, ← setAdmin ctx state (← address successor))
+    return (.void, ← setAdmin ctx state (← address successor) check)
   | "set_authorized", [owner, flag] => do
     let owner ← address owner
     let .bool flag := flag | throw (.hostError 8 8)
-    return (.void, ← setAuthorized ctx state owner flag)
+    return (.void, ← setAuthorized ctx state owner flag check)
   | "trust", [owner] => do
-    return (.void, ← trust ctx state (← address owner))
+    return (.void, ← trust ctx state (← address owner) check)
   | "transfer", _ | "balance", _ | "authorized", _ | "decimals", _
   | "name", _ | "symbol", _ | "admin", _ | "init_asset", _ => .error (.hostError 2 9)
   | "allowance", _ | "approve", _ | "transfer_from", _ | "burn", _ | "burn_from", _

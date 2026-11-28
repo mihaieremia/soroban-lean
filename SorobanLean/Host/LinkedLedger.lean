@@ -75,6 +75,8 @@ def enterChild (parent : GuestLedger.State) (request : GuestCall.Request)
     (objects : GuestObjects.Table) : GuestLedger.State :=
   { parent with
     auth := parent.auth.pushFrame ⟨request.contractId, request.functionName, request.args⟩
+    signedAuthorization := parent.signedAuthorization.map
+      (·.pushFrame ⟨request.contractId, request.functionName, request.args⟩)
     objects
     prngFrame := none
     inadmissibleInstanceKeys := [] }
@@ -87,6 +89,7 @@ def leaveChild (parent child : GuestLedger.State) (id : Auth.ContractId) : Guest
           { entry with value := { entry.value with source := none } }
       else child.store slot
     auth := child.auth.popFrame
+    signedAuthorization := child.signedAuthorization.map SignedAuthorization.State.popFrame
     objects := parent.objects
     prngFrame := parent.prngFrame
     inadmissibleInstanceKeys := parent.inadmissibleInstanceKeys }
@@ -115,20 +118,38 @@ def upload (protocol : UInt32) (ctx : GuestLedger.Context) (state : GuestLedger.
   let (hash, contractTtl) ← WasmUpload.upload link protocol ctx.ttlContext state.contractTtl bytes
   return (.bytes (Int256Codec.u256_val_to_be_bytes hash), { state with contractTtl })
 
+private abbrev Authorize := GuestLedger.State → StrKey.Address → Auth.Args RuntimeVal →
+  Except Trap GuestLedger.State
+
+private def authorizeCreation (state : GuestLedger.State) (request : ContractCreation.Request)
+    (check : Option Authorize) : Except Trap GuestLedger.State := do
+  match check with
+  | none => return { state with auth := ← CreationAuth.authorize state.auth request }
+  | some authorize =>
+    let some deployer := request.deployer | return state
+    let some signed := state.signedAuthorization | throw SignedAuthorization.internalError
+    let frame := CreationAuth.frame request deployer
+    let entered := { state with
+      auth := state.auth.pushFrame frame
+      signedAuthorization := some (signed.pushFrame frame) }
+    authorize entered deployer .current
+
 def stageCreation (ctx : GuestLedger.Context) (state : GuestLedger.State)
-    (request : ContractCreation.Request) : Except Trap (Auth.ContractId × GuestLedger.State) := do
-  let auth ← CreationAuth.authorize state.auth request
+    (request : ContractCreation.Request) (check : Option Authorize := none) :
+    Except Trap (Auth.ContractId × GuestLedger.State) := do
+  let authorized ← authorizeCreation state request check
   let some ledger := ctx.ledgerInfo | throw (.hostError 2 7)
-  let refs := GuestExecutableStorage.effectiveReferences state.store state.contractTtl
+  let refs := GuestExecutableStorage.effectiveReferences authorized.store authorized.contractTtl
   let (id, contractTtl) ← ContractCreation.stage ledger.networkId ctx.ttlContext refs request
-  return (id, { state with auth, contractTtl })
+  return (id, { authorized with contractTtl })
 
 def constructorTrap (trap : Trap) : Trap :=
   if (GuestCall.recoveryCode trap).isSome then GuestCall.invalidAction else trap
 
 def deploy (ctx : GuestLedger.Context) (runNested : Nested) (state : GuestLedger.State)
-    (request : ContractCreation.Request) : Except Trap RuntimeVal × GuestLedger.State :=
-  match stageCreation ctx state request with
+    (request : ContractCreation.Request) (check : Option Authorize := none) :
+    Except Trap RuntimeVal × GuestLedger.State :=
+  match stageCreation ctx state request check with
   | .error trap => (.error trap, state)
   | .ok (id, staged) =>
     let (entry, isConstructor) : GuestCall.Request × Bool := match request.preimage with
@@ -140,9 +161,15 @@ def deploy (ctx : GuestLedger.Context) (runNested : Nested) (state : GuestLedger
     | .error trap => (.error (if isConstructor then constructorTrap trap else trap), restored)
     | .ok value =>
       if isConstructor && value != .void then (.error (.hostError 8 8), restored)
-      else (.ok (.contractAddress id), { next with auth := CreationAuth.finish next.auth request })
+      else
+        let finished := { next with auth := CreationAuth.finish next.auth request }
+        let finished := if check.isSome && request.deployer.isSome then
+          { finished with signedAuthorization := finished.signedAuthorization.map (·.popFrame) }
+        else finished
+        (.ok (.contractAddress id), finished)
 
-private def invokeLifecycle (protocol : UInt32) (ctx : GuestLedger.Context) (runNested : Nested) :
+private def invokeLifecycle (protocol : UInt32) (ctx : GuestLedger.Context) (runNested : Nested)
+    (authorize : Authorize) :
     VM.Host GuestLedger.State := fun imported args memory state =>
   let (result, next) := if uploadImport imported then
     let uploaded : Except Trap (RuntimeVal × GuestLedger.State) := do
@@ -152,7 +179,7 @@ private def invokeLifecycle (protocol : UInt32) (ctx : GuestLedger.Context) (run
     | .error trap => (.error trap, state)
     | .ok (value, next) => (.ok value, next)
   else match ContractCreation.decode state.objects imported args with
-    | .ok request => deploy ctx runNested state request
+    | .ok request => deploy ctx runNested state request (state.signedAuthorization.map (fun _ => authorize))
     | .error trap => (.error trap, state)
   match result with
   | .error trap => ⟨.error trap, memory, next⟩
@@ -195,10 +222,25 @@ private def invokeDelegated (runCheck : GuestDelegatedAccountAuth.CheckCallback 
       objects := reply.state.objects
       delegatedAuth := reply.state.auth } }
 
+private def invokeSignedAuthorization (authorize : Authorize) (request : Except Trap GuestAuth.Request)
+    (memory : Option Wasm.MemoryState) (state : GuestLedger.State) : VM.HostReply GuestLedger.State :=
+  let result := do
+    match ← request with
+    | .require address args => authorize state address args
+    | .addInvoker trees => do
+      let some signed := state.signedAuthorization | throw SignedAuthorization.internalError
+      return { state with signedAuthorization := some (← signed.addInvokerGrants trees) }
+  match result with
+  | .ok next => ⟨.ok (some (.i64 Value.fromVoid)), memory, next⟩
+  | .error trap => ⟨.error trap, memory, state⟩
+
+private def disabledAuthorization : Authorize := fun _ _ _ =>
+  .error SignedAuthorization.internalError
+
 private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Instance)
     (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (argv : Array Wasm.Value) (initial : GuestLedger.State)
-    (mode : FrameMode) (runChild : Nested)
+    (mode : FrameMode) (runChild : Nested) (authorize : Authorize)
     (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State) :
     Except Trap RuntimeVal × GuestLedger.State :=
   if name = "__constructor" && argv.isEmpty && !(wasm.exports.any (·.name == name)) then
@@ -211,9 +253,12 @@ private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Ins
         GuestCall.invokeKeepingState (·.objects) (fun next objects => { next with objects })
           runChild imported args memory state
       else if ContractCreation.supports imported || uploadImport imported then
-        invokeLifecycle protocol ctx runChild imported args memory state
+        invokeLifecycle protocol ctx runChild authorize imported args memory state
       else if GuestDelegatedAccountAuth.supports imported then
         invokeDelegated runCheck mode imported args memory state
+      else if let some request := state.signedAuthorization.bind (fun _ =>
+          GuestAuth.decodeRequest state.objects imported args) then
+        invokeSignedAuthorization authorize request memory state
       else GuestLedger.invoke ctx imported args memory state
     let (result, next) := VM.runExportOnInstance wasm inst (GuestBytes.withVisibleMemory wasm host)
       initial name argv fuel
@@ -224,15 +269,20 @@ private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Ins
 private def runFrame (protocol : UInt32) (executable : Executable Instantiated) (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (args : List RuntimeVal) (argv : Array Wasm.Value)
     (initial : GuestLedger.State)
-    (mode : FrameMode) (runChild : Nested)
+    (mode : FrameMode) (runChild : Nested) (authorize : Authorize)
     (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State) :
     Except Trap RuntimeVal × GuestLedger.State :=
   match executable with
-  | .wasm (wasm, inst, _) => runWasmFrame protocol wasm inst ctx fuel name argv initial mode runChild runCheck
+  | .wasm (wasm, inst, _) => runWasmFrame protocol wasm inst ctx fuel name argv initial mode runChild authorize runCheck
   | .stellarAsset =>
     match mode with
     | .contract =>
-      match StellarAsset.invoke ctx initial name args with
+      let check : StellarAsset.Authorize := fun state who =>
+        if state.signedAuthorization.isNone then StellarAsset.authorize state who
+        else match who with
+          | .account id => authorize state (.account id) .current
+          | .contract id => authorize state (.contract id) .current
+      match StellarAsset.invoke ctx initial name args check with
       | .ok (value, next) => (.ok value, next)
       | .error trap => (.error trap, initial)
     | _ => (.error (.hostError 8 3), initial)
@@ -242,6 +292,7 @@ private def runFrame (protocol : UInt32) (executable : Executable Instantiated) 
 def rollbackChild (parent child : GuestLedger.State) : GuestLedger.State :=
   { parent with
     auth := parent.auth.afterFailedChild
+    signedAuthorization := parent.signedAuthorization.map SignedAuthorization.State.afterFailedChild
     prngBase := child.prngBase
     delegatedAuth := child.delegatedAuth }
 
@@ -258,6 +309,41 @@ private def checkAuthReturn (mode : FrameMode) (value : RuntimeVal) : Except Tra
   match mode with
   | .contract => .ok value
   | _ => if value = .void then .ok .void else .error GuestObjects.unexpectedType
+
+private def classicContext (ctx : GuestLedger.Context) : Except Trap SacClassic.Context :=
+  match ctx.classic with
+  | some classic => .ok classic
+  | none => .error (.hostError 3 7)
+
+/-- Run the check with the borrowed manager installed, then resume that manager
+    using the state after the authentication frame. -/
+private def authenticate (ctx : GuestLedger.Context) (runCheckAuth : Nested) :
+    SignedAuthorization.Authenticate GuestLedger.State := fun state request => do
+  match request.address with
+  | .account id =>
+    ClassicAccountAuth.check (← classicContext ctx) state.effects.classic id request.payload request.signature
+    return state
+  | .contract id =>
+    let delegates ← (request.signers.mapM DelegatedAccountAuth.Tracker.ofSigners)
+      |>.mapError GuestDelegatedAccountAuth.errorTrap
+    let payload := RuntimeVal.bytes request.payload
+    let contexts := RuntimeVal.vector request.contexts
+    let scope : DelegatedAccountAuth.Frame := ⟨payload, contexts, delegates⟩
+    let initial := { state.effects with
+      signedAuthorization := some (state.withEffects ())
+      delegatedAuth := scope :: state.effects.delegatedAuth }
+    let (result, next) := runCheckAuth ⟨id, "__check_auth", [payload, request.signature, contexts]⟩ initial
+    let _ ← result
+    let some signed := next.signedAuthorization | throw SignedAuthorization.internalError
+    return signed.withEffects { next with delegatedAuth := state.effects.delegatedAuth }
+
+private def authorizeFrame (ctx : GuestLedger.Context) (runCheckAuth : Nested) : Authorize :=
+  fun state address args => do
+    let some config := ctx.signedAuthorization | throw SignedAuthorization.internalError
+    let some signed := state.signedAuthorization | throw SignedAuthorization.internalError
+    let next ← SignedAuthorization.authorize config (authenticate ctx runCheckAuth)
+      (signed.withEffects state) address args
+    return { next.effects with signedAuthorization := some (next.withEffects ()) }
 
 private def runChildFrame (registry : Registry protocol) (fuel : Nat)
     (classicCheck : ClassicCheck) : Nat → GuestLedger.Context → FrameMode →
@@ -292,8 +378,10 @@ private def runChildFrame (registry : Registry protocol) (fuel : Nat)
                 let (result, next) := runChildFrame registry fuel classicCheck depth childContext
                   .delegatedAuth ⟨id, "__check_auth", check.arguments⟩ entered
                 ⟨result, next.delegatedAuth.head?.getD frame, next⟩
+          let authorize := authorizeFrame childContext
+            (runChildFrame registry fuel classicCheck depth childContext .primaryAuth)
           let (value, child) := runFrame protocol executable childContext fuel request.functionName request.args argv
-            (enterChild parent request objects) mode runNested runCheck
+            (enterChild parent request objects) mode runNested authorize runCheck
           match value with
           | .error trap => (.error trap, rollbackChild parent child)
           | .ok result =>
@@ -349,7 +437,7 @@ def runExport (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel m
   let (argv, initial) ← GuestLedger.prepare ctx ledger.store request ledger.contractTtl ledger.classic
   let executable ← ready registry ctx initial
   let (result, next) := runFrame protocol executable ctx fuel request.functionName request.args argv initial
-    .contract (runChild registry ctx fuel maxChildDepth) inactiveDelegatedCheck
+    .contract (runChild registry ctx fuel maxChildDepth) disabledAuthorization inactiveDelegatedCheck
   let value ← result
   return commit value next
 
@@ -377,6 +465,57 @@ private def startHostFunction (ctx : GuestLedger.Context) (ledger : GuestLedger.
     prngBase := ctx.initialPrng
     prngFrame := none
     classic := ledger.classic }
+
+structure SignedRequest where
+  contractId : Auth.ContractId
+  functionName : String
+  args : List RuntimeVal
+  grants : List SignedAuthorization.Grant
+
+structure SignedLedger where
+  ledger : GuestLedger.LedgerState
+  nonces : AuthNonce.State
+
+private def startSigned (ctx : GuestLedger.Context) (ledger : SignedLedger)
+    (grants : List SignedAuthorization.Grant) : Except Trap GuestLedger.State := do
+  let signed ← SignedAuthorization.State.ofGrants ctx.source grants ledger.nonces ()
+  return { (startHostFunction ctx ledger.ledger []) with signedAuthorization := some signed }
+
+private def commitSigned (result : Except Trap RuntimeVal) (next : GuestLedger.State) :
+    Except Trap (GuestLedger.Invocation × SignedLedger) := do
+  let (invocation, ledger) := commit (← result) next
+  let some signed := next.signedAuthorization | throw SignedAuthorization.internalError
+  return (invocation, ⟨ledger, signed.nonces⟩)
+
+private def checkDelegatedClassic (ctx : GuestLedger.Context) : ClassicCheck := fun state id check => do
+  ClassicAccountAuth.delegated (← classicContext ctx) state id check
+
+/-- Execute an ordinary contract invocation with ordered source and signed
+    authorization entries. Commit account effects and replay protection together. -/
+def runSignedExport (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (authorization : SignedAuthorization.Context) (fuel maxChildDepth : Nat)
+    (ledger : SignedLedger) (request : SignedRequest) :
+    Except Trap (GuestLedger.Invocation × SignedLedger) := do
+  let _ ← SymbolCodec.validateObject request.functionName.toUTF8
+  if request.functionName.startsWith "__" then throw GuestCall.invalidAction
+  let initial ← startSigned ctx ledger request.grants
+  let (result, next) := runChildFrame registry fuel (checkDelegatedClassic ctx) (maxChildDepth + 1)
+    { ctx with signedAuthorization := some authorization } .contract
+    ⟨request.contractId, request.functionName, request.args⟩ initial
+  commitSigned result next
+
+/-- Execute decoded CreateContractV2, including the signed creation frame and
+    any authorizations required by the constructor. -/
+def runSignedCreation (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (authorization : SignedAuthorization.Context) (fuel maxChildDepth : Nat) (ledger : SignedLedger)
+    (request : ContractCreation.Request) (grants : List SignedAuthorization.Grant) :
+    Except Trap (GuestLedger.Invocation × SignedLedger) := do
+  let initial ← startSigned ctx ledger grants
+  let ctx := { ctx with signedAuthorization := some authorization }
+  let runFrame := runChildFrame registry fuel (checkDelegatedClassic ctx) maxChildDepth ctx
+  let authorize := authorizeFrame ctx (runFrame .primaryAuth)
+  let (result, next) := deploy ctx (runFrame .contract) initial request (some authorize)
+  commitSigned result next
 
 /-- Execute decoded account authentication as a transaction over the supplied ledger. -/
 def runCheckAuth (registry : Registry protocol) (ctx : GuestLedger.Context)

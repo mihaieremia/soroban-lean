@@ -2,6 +2,7 @@ import SorobanLean.Host.GuestObjects
 import SorobanLean.Host.GuestVector
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.SourceAccountAuth
+import SorobanLean.Host.StrKey
 
 namespace SorobanLean.Host.GuestAuth
 
@@ -120,6 +121,32 @@ def invoke : VM.Host State := fun imported args memory state =>
     | none => .error .unsupportedImport
     | some op => execute state memory op args.toList
   wrap memory state result
+
+/-- Decode only authorization operations whose execution depends on the manager. -/
+inductive Request where
+  | require (address : StrKey.Address) (args : Auth.Args RuntimeVal)
+  | addInvoker (trees : List (Auth.Tree RuntimeVal))
+
+private def decodeAddress (objects : GuestObjects.Table) (wire : Word) : Except Trap StrKey.Address := do
+  match ← GuestObjects.readAddress objects wire with
+  | .address account => return .account account
+  | .contractAddress id => return .contract id
+  | _ => throw GuestObjects.invalidValue
+
+def decodeRequest (objects : GuestObjects.Table) (imported : Import) (args : Array Wasm.Value) :
+    Option (Except Trap Request) :=
+  match operation imported with
+  | some .require => some <| do
+    let [.i64 who] := args.toList | throw .typeMismatch
+    return .require (← decodeAddress objects who) .current
+  | some .requireFor => some <| do
+    let [.i64 who, .i64 vector] := args.toList | throw .typeMismatch
+    let address ← decodeAddress objects who
+    return .require address (.explicit (← GuestObjects.readVector objects vector))
+  | some .addInvoker => some <| do
+    let [.i64 vector] := args.toList | throw .typeMismatch
+    return .addInvoker (← InvokerAuth.decode (← GuestObjects.readVector objects vector))
+  | _ => none
 
 def runExport (wasm : Module) (source : SourceAccountAuth.Account)
     (contractId : Auth.ContractId) (grants : List (Auth.Tree SourceAccountAuth.Value))

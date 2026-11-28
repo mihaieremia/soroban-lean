@@ -9,6 +9,8 @@ import SorobanLean.Host.Bls12381Pairing
 import SorobanLean.Host.Bn254
 import SorobanLean.Host.Bn254Pairing
 import SorobanLean.Host.Budget
+import SorobanLean.Host.BudgetDispatch
+import SorobanLean.Host.BudgetFuel
 import SorobanLean.Host.Bytes
 import SorobanLean.Host.BytesMemory
 import SorobanLean.Host.ClassicAccountAuth
@@ -74,6 +76,7 @@ import SorobanLean.Host.ScalarField
 import SorobanLean.Host.Shake
 import SorobanLean.Host.Sha256
 import SorobanLean.Host.Sha512
+import SorobanLean.Host.SignedAuthorization
 import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.StellarAsset
 import SorobanLean.Host.Storage
@@ -92,6 +95,7 @@ import SorobanLean.SDK.Map
 import SorobanLean.SDK.Math
 import SorobanLean.SDK.Storage
 import SorobanLean.SDK.Vector
+import SorobanLean.Wasm.Execution
 import SorobanLean.Wasm.Integer
 import SorobanLean.Wasm.Memory
 import SorobanLean.Wasm.Binary

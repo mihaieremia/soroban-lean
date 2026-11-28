@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract and prove the pinned Stellar host's checked ledger deadline."""
+"""Extract and prove the pinned Stellar host's checked ledger deadlines."""
 
 import argparse
 import hashlib
@@ -14,12 +14,24 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "soroban-env-host/src/ledger_info.rs"
 SOURCE_SHA256 = "5a7d202b945c0e639624746f926040eb873f640217652d55fb68fbc5acfb1f4c"
-LEAN_METHOD = "NativeLedgerTtl.Code.ledger_info.LedgerInfo.max_live_until_ledger_checked"
-THEOREM = "NativeLedgerTtl.Bridge.max_live_until_matches_host"
+METHODS = {
+    f"NativeLedgerTtl.Code.ledger_info.LedgerInfo.{bound}_live_until_ledger_checked":
+        f"NativeLedgerTtl.Bridge.{bound}_live_until_matches_host"
+    for bound in ("max", "min")
+}
 ENTRY = "soroban-env-host/src/lib.rs"
 WRAPPER = b"""
 pub fn native_ttl_entry(ledger: &ledger_info::LedgerInfo) -> Option<u32> {
     ledger.max_live_until_ledger_checked()
+}
+
+pub fn native_min_ttl_entry(ledger: &ledger_info::LedgerInfo, persistent: bool) -> Option<u32> {
+    let durability = if persistent {
+        xdr::ContractDataDurability::Persistent
+    } else {
+        xdr::ContractDataDurability::Temporary
+    };
+    ledger.min_live_until_ledger_checked(durability)
 }
 """
 
@@ -60,12 +72,14 @@ def check(args):
         "--manifest", str(native / "Cargo.toml"),
         "--output", str(extraction),
         "--name", "NativeLedgerTtl",
-        "--root", "crate::native_ttl_entry",
+        "--root", "crate::native_ttl_entry", "--root", "crate::native_min_ttl_entry",
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib",
         "--cargo-arg=--locked",
         "--bridge", str(ROOT / "examples/native-ledger-ttl/Bridge.lean"),
-        "--theorem", THEOREM, "--check",
+        "--check",
     ]
+    for theorem in METHODS.values():
+        command.extend(("--theorem", theorem))
     for flag in ("charon", "aeneas", "aeneas_library"):
         value = getattr(args, flag)
         if value is not None:
@@ -73,22 +87,21 @@ def check(args):
     subprocess.run(command, check=True, env={**os.environ, "GIT_REVISION": revision})
 
     evidence = json.loads((extraction / "extraction.json").read_text())
-    if THEOREM not in evidence["checked_theorems"]:
-        raise ValueError("extraction did not audit the requested theorem")
+    if not set(METHODS.values()) <= set(evidence["checked_theorems"]):
+        raise ValueError("extraction did not audit both requested TTL theorems")
     if evidence["translated_local_sources_sha256"].get(SOURCE) != SOURCE_SHA256:
         raise ValueError("extraction did not use the pinned native source")
     if evidence["opaque_items"] or evidence["external_models_sha256"]:
         raise ValueError("extraction used custom replacements for Rust items")
 
     translation = json.loads((extraction / "translation.json").read_text())
-    if translation["crate"] != "soroban_env_host" or not any(
-        function["lean_name"] == LEAN_METHOD
-        and function.get("is_local")
-        and not function.get("is_opaque")
+    translated = {
+        function["lean_name"] for function in translation["functions"]
+        if function.get("is_local") and not function.get("is_opaque")
         and function.get("source", {}).get("file") == SOURCE
-        for function in translation["functions"]
-    ):
-        raise ValueError("the original native method was not translated")
+    }
+    if translation["crate"] != "soroban_env_host" or not set(METHODS) <= translated:
+        raise ValueError("the original native TTL methods were not translated")
 
     report = {
         "scope": "pinned-rust-native-method-model",
@@ -98,7 +111,8 @@ def check(args):
         "upstream_source_sha256": SOURCE_SHA256,
         "extraction_entry": ENTRY,
         "extraction_entry_sha256": digest((native / ENTRY).read_bytes()),
-        "checked_theorem": THEOREM,
+        "checked_theorems": list(METHODS.values()),
+        "translated_methods": list(METHODS),
         "extraction_report": "proof/extraction.json",
     }
     report_path = output / "native-ledger-ttl.json"

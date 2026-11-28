@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -31,6 +32,45 @@ def executable(path, name):
 
 def run(command, cwd):
     subprocess.run([str(item) for item in command], cwd=cwd, check=True)
+
+
+def build_release_wasm(manifest, toolchain):
+    stellar = shutil.which("stellar")
+    if stellar is None:
+        raise ValueError("stellar is required on PATH for --build-wasm")
+    crate = manifest.parent
+    env = os.environ.copy()
+    if toolchain:
+        env["RUSTUP_TOOLCHAIN"] = toolchain
+    stellar_version = subprocess.check_output([stellar, "--version"], cwd=crate, text=True).strip()
+    rustc_version = subprocess.check_output(
+        ["rustc", "--version", "--verbose"], cwd=crate, env=env, text=True,
+    ).strip()
+    with tempfile.TemporaryDirectory(prefix="soroban-lean-build-") as directory:
+        command = [
+            stellar, "contract", "build", "--manifest-path", str(manifest),
+            "--locked", "--profile", "release", "--out-dir", directory,
+        ]
+        subprocess.run(command, cwd=crate, env=env, check=True)
+        artifacts = sorted(Path(directory).glob("*.wasm"))
+        if len(artifacts) != 1:
+            raise ValueError(
+                f"expected one contract Wasm from {manifest}, got {len(artifacts)}; "
+                "pass the specific contract crate manifest"
+            )
+        artifact = artifacts[0]
+        wasm = artifact.read_bytes()
+        if not wasm.startswith(b"\0asm"):
+            raise ValueError(f"Stellar CLI produced a file without a Wasm header: {artifact.name}")
+    return wasm, {
+        "file": "contract.wasm",
+        "stellar_command": command,
+        "stellar_version": stellar_version,
+        "rustc_version": rustc_version,
+        "rustup_toolchain": env.get("RUSTUP_TOOLCHAIN"),
+        "built_filename": artifact.name,
+        "profile": "release",
+    }
 
 
 def wasm_evidence(wasm, inspector):
@@ -131,9 +171,15 @@ def extract(args):
         raise ValueError(f"choose an empty output directory: {output}")
     charon = executable(args.charon, "charon")
     aeneas = executable(args.aeneas, "aeneas")
-    wasm = args.wasm.read_bytes() if args.wasm else None
+    wasm_build = None
+    if args.build_wasm:
+        wasm, wasm_build = build_release_wasm(manifest, args.wasm_toolchain)
+    else:
+        wasm = args.wasm.read_bytes() if args.wasm else None
     wasm_hash, inspection = wasm_evidence(wasm, args.wasm_inspector)
     output.mkdir(parents=True, exist_ok=True)
+    if wasm_build:
+        (output / wasm_build["file"]).write_bytes(wasm)
     code = output / args.name / "Code"
     code.mkdir(parents=True)
     llbc = output / "contract.llbc"
@@ -194,6 +240,7 @@ def extract(args):
         "aeneas_sha256": digest(Path(aeneas)),
         "charon_sha256": digest(Path(charon)),
         "wasm_sha256": wasm_hash,
+        "wasm_build": wasm_build,
         "wasm_inspection": inspection,
         "wasm_proof": wasm_proof,
         "bridge_sha256": digest(bridge) if args.bridge else None,
@@ -227,6 +274,7 @@ def main():
     parser.add_argument("--root", action="append", default=[], help="Charon item filter")
     parser.add_argument("--opaque", action="append", default=[], help="delegate a Rust item to a Lean model")
     parser.add_argument("--cargo-arg", action="append", default=[], help="argument to pass to Cargo")
+    parser.add_argument("--aeneas-home", type=Path, help=f"unpacked {AENEAS_TAG} release")
     parser.add_argument("--charon", type=Path)
     parser.add_argument("--aeneas", type=Path)
     parser.add_argument("--aeneas-library", type=Path, help="local backends/lean checkout")
@@ -237,7 +285,11 @@ def main():
                         help="replace an opaque Lean call with a parameter of the effect lift")
     parser.add_argument("--bridge", type=Path, help="Lean file importing generated and host modules")
     parser.add_argument("--theorem", action="append", default=[], help="fully qualified theorem")
-    parser.add_argument("--wasm", type=Path, help="record an independently built Wasm hash")
+    wasm_input = parser.add_mutually_exclusive_group()
+    wasm_input.add_argument("--wasm", type=Path, help="record an independently built Wasm hash")
+    wasm_input.add_argument("--build-wasm", action="store_true",
+                            help="build and retain a locked Stellar CLI release Wasm")
+    parser.add_argument("--wasm-toolchain", help="Rustup toolchain for the release Wasm build")
     parser.add_argument("--wasm-inspector", type=Path, help="use the built soroban-vm to inspect Wasm")
     parser.add_argument("--wasm-proof", type=Path, help="Lean file certifying the embedded Wasm bytes")
     parser.add_argument("--wasm-theorem", action="append", default=[],
@@ -256,12 +308,21 @@ def main():
         parser.error("--effect-external requires an --effect-root")
     if args.effect_root and not args.effect_external:
         parser.error("--effect-root requires an --effect-external")
-    if args.wasm_inspector and not args.wasm:
-        parser.error("--wasm-inspector requires --wasm")
+    if args.aeneas_home:
+        if args.charon or args.aeneas or args.aeneas_library:
+            parser.error("--aeneas-home supplies --charon, --aeneas, and --aeneas-library")
+        args.charon = args.aeneas_home / "charon"
+        args.aeneas = args.aeneas_home / "aeneas"
+        args.aeneas_library = args.aeneas_home / "backends" / "lean"
+    if args.wasm_toolchain and not args.build_wasm:
+        parser.error("--wasm-toolchain requires --build-wasm")
+    has_wasm = args.wasm or args.build_wasm
+    if args.wasm_inspector and not has_wasm:
+        parser.error("--wasm-inspector requires --wasm or --build-wasm")
     if (args.wasm_proof or args.wasm_theorem) and not (
-        args.wasm_proof and args.wasm_theorem and args.wasm and args.check
+        args.wasm_proof and args.wasm_theorem and has_wasm and args.check
     ):
-        parser.error("artifact proofs require --wasm, --wasm-proof, --wasm-theorem, and --check")
+        parser.error("artifact proofs require --wasm or --build-wasm, plus --wasm-proof, --wasm-theorem, and --check")
     try:
         extract(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
