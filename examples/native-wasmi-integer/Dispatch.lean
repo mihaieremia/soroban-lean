@@ -363,13 +363,13 @@ theorem sample_runs :
     NativeTerminates Advances Finishes (sample .sub 11 4) (.result 7) ∧
     NativeTerminates Advances Finishes (sample .divS 11 0) (.trap .IntegerDivisionByZero) := by
   constructor
-  · refine .next (middle := ⟨[.const32 4, .binary .sub, .ret], 1, ⟨[11], [0]⟩⟩) rfl ?_
-    refine .next (middle := ⟨[.binary .sub, .ret], 2, ⟨[4, 11], []⟩⟩) rfl ?_
+  · refine .next (middle := ⟨[.const32 4, .binary .sub, .ret], 1, ⟨[11], [0]⟩⟩) (by rfl) ?_
+    refine .next (middle := ⟨[.binary .sub, .ret], 2, ⟨[4, 11], []⟩⟩) (by rfl) ?_
     refine .next (middle := ⟨[.ret], 3, ⟨[7], [4]⟩⟩) ?_ (.done ⟨7, rfl, rfl⟩)
     simp [Advances, step, evalTop2, Stack.pop, i32Kernel_eq, Opcode.wasm,
       Integer.evalBin, Except.map, Except.mapError]
-  · refine .next (middle := ⟨[.const32 0, .binary .divS, .ret], 1, ⟨[11], [0]⟩⟩) rfl ?_
-    refine .next (middle := ⟨[.binary .divS, .ret], 2, ⟨[0, 11], []⟩⟩) rfl ?_
+  · refine .next (middle := ⟨[.const32 0, .binary .divS, .ret], 1, ⟨[11], [0]⟩⟩) (by rfl) ?_
+    refine .next (middle := ⟨[.binary .divS, .ret], 2, ⟨[0, 11], []⟩⟩) (by rfl) ?_
     refine .done ⟨⟨[.binary .divS, .ret], 2, ⟨[11], [0]⟩⟩, ?_⟩
     simp [step, evalTop2, Stack.pop, i32Kernel_eq, Opcode.wasm,
       Integer.evalBin, Except.map, Except.mapError, nativeTrap]
