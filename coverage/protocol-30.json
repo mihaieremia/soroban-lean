@@ -6,7 +6,7 @@
   "sources": {
     "host_imports": {
       "url": "https://github.com/stellar/rs-soroban-env/blob/6e6c4a87f46c7fdab0c2e2be82901b1e32378223/soroban-env-common/env.json",
-      "sha256": "d68873eaf612bd2fb19624b29a145fd8c420aa5458e186f0ca8e7deeee43480d"
+      "sha256": "1d923c53304031a6d77a5f1a555f6aca75f91a123eb1f82e53f8dbf0d2efe534"
     },
     "wasm_operators": {
       "url": "https://docs.rs/crate/wasmparser/0.116.1/source/src/lib.rs",

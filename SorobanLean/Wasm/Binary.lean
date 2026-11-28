@@ -492,6 +492,13 @@ private def instructions : Nat → List Instr → Reader (List Instr × Terminat
           let instruction ← simpleInstruction opcode
           instructions fuel (instruction :: reversed)
 
+theorem instructions_stop_at_else (fuel : Nat) (reversed : List Instr)
+    (before after : Cursor) (byte : readByte before = .ok (0x05, after)) :
+    instructions (fuel + 1) reversed before = .ok ((reversed.reverse, .else_), after) := by
+  rw [instructions]
+  change readerBind readByte _ before = _
+  simp only [readerBind, byte] <;> rfl
+
 private structure Code where
   locals : Array (Nat × ValType)
   body : List Instr

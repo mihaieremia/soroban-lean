@@ -1,0 +1,91 @@
+import SorobanLean.Host.GuestU64
+
+namespace SorobanLean.Host.GuestObjects
+
+open SorobanLean.Wasm
+
+abbrev Word := BitVec 64
+abbrev Account := BitVec 256
+
+inductive Scalar where
+  | u64 (value : Word)
+  | address (account : Account)
+  deriving DecidableEq, Repr
+
+inductive Object where
+  | scalar (value : Scalar)
+  | vector (values : List Scalar)
+  deriving DecidableEq, Repr
+
+abbrev Table := Array Object
+
+def Object.tag : Object → Value.Tag
+  | .scalar (.u64 _) => 64
+  | .scalar (.address _) => 77
+  | .vector _ => 75
+
+def invalidValue : Trap := .hostError 8 2
+
+def reference (index : Nat) (tag : Value.Tag) : Word :=
+  Value.packFields (BitVec.ofNat 32 (2 * index)) 0 tag
+
+/-- All object kinds share one invocation-local table of relative handles. -/
+def lookup (table : Table) (wire : Word) : Except Trap Object := do
+  let handle := (Value.major wire).toNat
+  if Value.minor wire != 0 || handle % 2 != 0 then throw invalidValue
+  let some object := table[handle / 2]? | throw invalidValue
+  if Value.rawTag wire != object.tag then throw invalidValue
+  return object
+
+def alloc (table : Table) (object : Object) : Except Trap (Word × Table) :=
+  if table.size < 2^31 then .ok (reference table.size object.tag, table.push object)
+  else .error .resourceLimit
+
+def encode (table : Table) (value : Scalar) : Except Trap (Word × Table) :=
+  match value with
+  | .u64 v =>
+    if v.toNat < GuestU64.smallMaxExclusive then .ok (GuestU64.encodeInline v, table)
+    else alloc table (.scalar value)
+  | .address _ => alloc table (.scalar value)
+
+def decode (table : Table) (wire : Word) : Except Trap Scalar := do
+  if wire.toNat % 256 = 6 then
+    return .u64 (BitVec.ofNat 64 (wire.toNat / 256))
+  let .scalar value ← lookup table wire | throw invalidValue
+  return value
+
+def readU64 (table : Table) (wire : Word) : Except Trap Word := do
+  let .scalar (.u64 value) ← lookup table wire | throw invalidValue
+  return value
+
+def readAccount (table : Table) (wire : Word) : Except Trap Account := do
+  let .scalar (.address account) ← lookup table wire | throw invalidValue
+  return account
+
+def readVector (table : Table) (wire : Word) : Except Trap (List Scalar) := do
+  let .vector values ← lookup table wire | throw invalidValue
+  return values
+
+theorem lookup_reference (table : Table) (i : Nat) (tag : Value.Tag) (fits : i < 2^31) :
+    lookup table (reference i tag) =
+      match table[i]? with
+      | none => .error invalidValue
+      | some object => if tag = object.tag then .ok object else .error invalidValue := by
+  have handle : (BitVec.ofNat 32 (2 * i)).toNat = 2 * i := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : 2*i < 2^32)]
+  have even : (2 * i) % 2 = 0 := by omega
+  have half : (2 * i) / 2 = i := by omega
+  cases found : table[i]? <;>
+    simp [lookup, reference, handle, even, half, found, Bind.bind, Except.bind, Pure.pure] <;> rfl
+
+theorem alloc_lookup (table : Table) (object : Object) (capacity : table.size < 2^31) :
+    lookup (table.push object) (reference table.size object.tag) = .ok object := by
+  rw [lookup_reference _ _ _ capacity]
+  simp
+
+theorem wrong_reference_tag (table : Table) (index : Nat) (object : Object) (tag : Value.Tag)
+    (capacity : index < 2^31) (found : table[index]? = some object) (mismatch : tag ≠ object.tag) :
+    lookup table (reference index tag) = .error invalidValue := by
+  simp [lookup_reference _ _ _ capacity, found, mismatch]
+
+end SorobanLean.Host.GuestObjects

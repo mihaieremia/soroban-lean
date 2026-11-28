@@ -1,9 +1,12 @@
 import SorobanLean.ProofAudit
 import SorobanLean.Host.Auth
 import SorobanLean.Host.Budget
+import SorobanLean.Host.GuestAuth
+import SorobanLean.Host.GuestObjects
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.GuestU64
 import SorobanLean.Host.Math
+import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.Storage
 import SorobanLean.Host.Transaction
 import SorobanLean.Host.Value

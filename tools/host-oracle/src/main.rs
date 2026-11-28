@@ -1,12 +1,20 @@
 use soroban_env_host::xdr::{
     AccountId, ContractDataDurability, HostFunction, InvokeContractArgs, PublicKey, ScAddress,
-    ScError, ScSymbol, ScVal, Uint256, VecM,
+    ScError, ScSymbol, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+    SorobanAuthorizedInvocation, SorobanCredentials, Uint256, VecM,
 };
 use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
-use std::{env, error::Error, ffi::OsStr, fs, process::ExitCode};
+use std::{
+    env,
+    error::Error,
+    ffi::{OsStr, OsString},
+    fs,
+    process::ExitCode,
+};
 
 const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
+                    or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --storage-context\n\
                     or: soroban-host-oracle --version";
 
@@ -44,13 +52,14 @@ fn parse_u64(arg: &OsStr) -> Result<u64, String> {
         .ok_or_else(|| format!("expected a u64 argument, got {arg:?}"))
 }
 
-fn contract_call(name: &str, args: Vec<u64>) -> Result<Step, Box<dyn Error>> {
-    let name = name
-        .try_into()
-        .map_err(|_| "export name exceeds the ScSymbol length limit")?;
-    let args = args.into_iter().map(ScVal::U64).collect::<Vec<_>>();
+fn function_name(name: &str) -> Result<ScSymbol, Box<dyn Error>> {
+    name.try_into()
+        .map_err(|_| "export name exceeds the ScSymbol length limit".into())
+}
+
+fn contract_call(name: &str, args: Vec<ScVal>) -> Result<Step, Box<dyn Error>> {
     Ok(Step::Call {
-        name,
+        name: function_name(name)?,
         args: args.try_into()?,
     })
 }
@@ -82,12 +91,72 @@ fn parse_step(step: &OsStr) -> Result<Step, Box<dyn Error>> {
             key: *key,
         });
     }
-    contract_call(name, args)
+    contract_call(name, args.into_iter().map(ScVal::U64).collect())
+}
+
+fn fixture_account(byte: u8) -> AccountId {
+    AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([byte; 32])))
+}
+
+fn account_arg(name: &str) -> Result<ScVal, Box<dyn Error>> {
+    let byte = match name {
+        "source" => 1,
+        "other" => 2,
+        _ => return Err("account argument must be source or other".into()),
+    };
+    Ok(ScVal::Address(ScAddress::Account(fixture_account(byte))))
+}
+
+fn authorization_entries(
+    address: &ScAddress,
+    grants: &str,
+) -> Result<Vec<SorobanAuthorizationEntry>, Box<dyn Error>> {
+    if grants == "-" {
+        return Ok(Vec::new());
+    }
+    grants
+        .split('|')
+        .map(|grant| authorization_entry(address, grant))
+        .collect()
+}
+
+fn authorization_entry(
+    address: &ScAddress,
+    grant: &str,
+) -> Result<SorobanAuthorizationEntry, Box<dyn Error>> {
+    let (name, raw_args) = grant
+        .split_once(':')
+        .ok_or("grant must be - or <function>:<argument>,...")?;
+    if name.is_empty() {
+        return Err("grant requires an authorized function name".into());
+    }
+    let args = if raw_args.is_empty() {
+        Vec::new()
+    } else {
+        raw_args
+            .split(',')
+            .map(|arg| match arg {
+                "source" | "other" => account_arg(arg),
+                _ => Ok(ScVal::U64(parse_u64(OsStr::new(arg))?)),
+            })
+            .collect::<Result<_, Box<dyn Error>>>()?
+    };
+    Ok(SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::SourceAccount,
+        root_invocation: SorobanAuthorizedInvocation {
+            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                contract_address: address.clone(),
+                function_name: function_name(name)?,
+                args: args.try_into()?,
+            }),
+            sub_invocations: VecM::default(),
+        },
+    })
 }
 
 fn register(host: &Host, wasm_path: &OsStr) -> Result<ScAddress, Box<dyn Error>> {
     let wasm = fs::read(wasm_path)?;
-    let deployer = AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([1; 32])));
+    let deployer = fixture_account(1);
     let address = host.register_test_contract_wasm_from_source_account(&wasm, deployer, [0; 32])?;
     let address = ScVal::try_from_val(host, &Val::from(address))
         .map_err(|error| format!("could not read the registered contract address: {error:?}"))?;
@@ -167,6 +236,26 @@ fn report_storage_context(host: &Host) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn run_auth(host: &Host, mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let wasm_path = args.next().ok_or(USAGE)?;
+    let export = args.next().ok_or(USAGE)?;
+    let export = export.to_str().ok_or("export name must be UTF-8")?;
+    let who = args.next().ok_or(USAGE)?;
+    let who = account_arg(who.to_str().ok_or("account argument must be UTF-8")?)?;
+    let grant = args.next().ok_or(USAGE)?;
+    let grant = grant.to_str().ok_or("grant must be UTF-8")?;
+    let mut params = vec![who];
+    for arg in args {
+        params.push(ScVal::U64(parse_u64(&arg)?));
+    }
+    let step = contract_call(export, params)?;
+    let address = register(host, &wasm_path)?;
+    host.set_source_account(fixture_account(1))?;
+    host.set_authorization_entries(authorization_entries(&address, grant)?)?;
+    println!("{}", execute_step(host, &address, step)?);
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let first = args.next().ok_or(USAGE)?;
@@ -180,6 +269,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let host = Host::test_host_with_recording_footprint();
     if first == "--storage-context" && args.len() == 0 {
         return report_storage_context(&host);
+    }
+    if first == "--auth" {
+        return run_auth(&host, args);
     }
     if first == "--sequence" {
         let wasm_path = args.next().ok_or(USAGE)?;
@@ -201,7 +293,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let export = args.next().ok_or(USAGE)?;
     let export = export.to_str().ok_or("export name must be UTF-8")?;
     let params = args
-        .map(|arg| parse_u64(&arg))
+        .map(|arg| parse_u64(&arg).map(ScVal::U64))
         .collect::<Result<Vec<_>, _>>()?;
     let step = contract_call(export, params)?;
     let address = register(&host, &first)?;

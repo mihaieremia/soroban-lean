@@ -58,6 +58,22 @@ The sequence runner commits storage after each successful invocation and retains
 
 The comparison uses the pinned host's fixed test ledger and recording footprint. Lean uses the same ledger settings and a read-write footprint for the fixture. The library adapter also accepts a caller-supplied footprint. The exercise covers the tested results and ledger state observations. Production metering, state restoration, and proof of correspondence to the native host remain open.
 
+## Compare source-account authorization
+
+Build the authorization fixture and use the same Lean runner and pinned host oracle.
+
+```sh
+(cd examples/auth-guard && stellar contract build --locked)
+python3 scripts/test_auth.py \
+	--wasm examples/auth-guard/target/wasm32v1-none/release/auth_guard.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+Both runners accept `--auth <wasm> <export> <source|other> <grants> [<u64>...]`. The selected account is the first contract argument. Use `-` for no grants or quote a list such as `'check_twice:source,41|check_twice:source,41'`. Each grant specifies a root function and ordered arguments. Grant arguments accept either account alias or a decimal U64.
+
+The fixture compares exact and projected argument matching and consumption of matching source-account grants. It assumes an authenticated transaction source and uses a single contract frame. Signature and nonce handling, nested cross-contract execution, and production correspondence remain open.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.

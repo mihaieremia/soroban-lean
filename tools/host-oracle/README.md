@@ -28,3 +28,15 @@ tools/host-oracle/target/debug/soroban-host-oracle --sequence \
 ```
 
 `--storage-context` reports the ledger sequence and inclusive TTL bounds from the pinned host configuration. `@ttl:0,key` reads the inclusive live-until ledger for a temporary key. `@ttl:1,key` reads a persistent key. TTL probes use the native host's test-frame API. An absent key reports `Storage/MissingValue`.
+
+## Exercise source-account authorization
+
+Use `--auth` with an export whose first argument is an address and whose remaining arguments are U64 values. The aliases `source` and `other` represent distinct synthetic accounts. The oracle sets `source` as the authenticated transaction source and installs an enforcing authorization manager.
+
+```sh
+tools/host-oracle/target/debug/soroban-host-oracle --auth \
+	examples/auth-guard/target/wasm32v1-none/release/auth_guard.wasm \
+	check source 'check:source,41' 41
+```
+
+Pass `-` for an empty grant list. Pass `function:arg1,arg2` for one source-account grant rooted at the registered contract. Quote multiple grants and separate them with `|`. Grant arguments accept decimal U64 values and the two account aliases. The fixture uses this mode to check exact function and argument matching, argument projection, and consumption of a grant on first use. It exercises the host's source-account authorization logic with synthetic transaction inputs.

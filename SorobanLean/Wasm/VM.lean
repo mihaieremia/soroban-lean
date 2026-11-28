@@ -560,4 +560,453 @@ theorem i64_add_step (m : Module) (host : Host σ) (limits : LimitsConfig)
     Operands.add_step .i64 lhs rhs state.frame.stack
   simp [step, instruction, operandResult, outputStack] <;> rfl
 
+theorem block_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (result : Option ValType) (body rest : List Instr) :
+    step m host limits { state with frame := { state.frame with code := .block result body :: rest } } =
+      .next { state with frame := { state.frame with
+        code := body
+        labels := ⟨.block, result, state.frame.stack, rest⟩ :: state.frame.labels } } :=
+  rfl
+
+theorem loop_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (result : Option ValType) (body rest : List Instr) :
+    step m host limits { state with frame := { state.frame with code := .loop result body :: rest } } =
+      .next { state with frame := { state.frame with
+        code := body
+        labels := ⟨.loop body, result, state.frame.stack, rest⟩ :: state.frame.labels } } :=
+  rfl
+
+theorem if_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (result : Option ValType) (yes no rest : List Instr) :
+    let before := { state with frame := { state.frame with code := .ite result yes no :: rest } }
+    step m host limits before =
+      match state.frame.stack with
+      | [] => .done (.error .stackUnderflow) before
+      | .i32 cond :: stack => .next { state with frame := { state.frame with
+          stack
+          code := if cond = 0 then no else yes
+          labels := ⟨.block, result, stack, rest⟩ :: state.frame.labels } }
+      | .i64 _ :: _ => .done (.error .typeMismatch) before := by
+  cases hs : state.frame.stack with
+  | nil => simp [step, instruction, popI32, hs] <;> rfl
+  | cons value stack =>
+    cases value <;> simp [step, instruction, popI32, hs, enter] <;> rfl
+
+theorem return_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) :
+    let before := { state with frame := { state.frame with code := .ret :: rest } }
+    let branchState := { state with frame := { state.frame with
+      code := .br state.frame.labels.length :: rest } }
+    step m host limits before =
+      match step m host limits branchState with
+      | .done (.error trap) _ => .done (.error trap) before
+      | other => other := by
+  simp [step, instruction, branch]
+  cases hr : takeResult state.frame.result state.frame.stack with
+  | error trap => first | rfl | simp [hr]
+  | ok result => cases hc : state.callers <;> first | rfl | simp [hr, finish, hc]
+
+theorem end_label_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (target : Label) (outer : List Label)
+    (labels : state.frame.labels = target :: outer) :
+    let before := { state with frame := { state.frame with code := [] } }
+    let next := fun (result : Option Value) =>
+      let stack := result.toList ++ target.base
+      if state.frame.stack = stack then
+        Step.next { state with frame := { state.frame with
+          stack, labels := outer, code := target.continuation } }
+      else .done (.error .typeMismatch) before
+    step m host limits before =
+      match target.result, state.frame.stack with
+      | none, _ => next none
+      | some _, [] => .done (.error .stackUnderflow) before
+      | some ty, value :: _ =>
+        if value.type = ty then next (some value)
+        else .done (.error .typeMismatch) before := by
+  cases hr : target.result with
+  | none =>
+    by_cases hs : state.frame.stack = target.base <;>
+      simp [step, naturalEnd, labels, takeResult, pushResult, hr, hs] <;> rfl
+  | some ty =>
+    cases hs : state.frame.stack with
+    | nil => simp [step, naturalEnd, labels, takeResult, hr, hs] <;> rfl
+    | cons value tail =>
+      by_cases hty : value.type = ty
+      · by_cases hbase : tail = target.base <;>
+          simp [step, naturalEnd, labels, takeResult, pushResult, hr, hs, hty, hbase] <;> rfl
+      · simp [step, naturalEnd, labels, takeResult, hr, hs, hty] <;> rfl
+
+theorem end_function_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (labels : state.frame.labels = []) :
+    let before := { state with frame := { state.frame with code := [] } }
+    let next := fun (result : Option Value) =>
+      if state.frame.stack = result.toList then
+        match state.callers with
+        | [] => Step.done (.ok result) before
+        | caller :: callers =>
+          .next { state with frame := { caller with stack := result.toList ++ caller.stack }, callers }
+      else .done (.error .typeMismatch) before
+    step m host limits before =
+      match state.frame.result, state.frame.stack with
+      | none, _ => next none
+      | some _, [] => .done (.error .stackUnderflow) before
+      | some ty, value :: _ =>
+        if value.type = ty then next (some value)
+        else .done (.error .typeMismatch) before := by
+  cases hr : state.frame.result with
+  | none => cases hs : state.frame.stack <;> cases hc : state.callers <;>
+      simp [step, naturalEnd, labels, takeResult, finish, pushResult, hr, hs] <;> (try rw [hc]) <;> rfl
+  | some ty =>
+    cases hs : state.frame.stack with
+    | nil => simp [step, naturalEnd, labels, takeResult, hr, hs] <;> rfl
+    | cons value tail =>
+      by_cases hty : value.type = ty
+      · by_cases htail : tail = [] <;> cases hc : state.callers <;>
+          simp [step, naturalEnd, labels, takeResult, finish, pushResult, hr, hs, hty, htail] <;>
+          (try rw [hc]) <;> rfl
+      · simp [step, naturalEnd, labels, takeResult, hr, hs, hty] <;> rfl
+
+/-- A branch's own failure reports the pre-step state chosen by its caller. -/
+private theorem branch_trap_state (state first second : State σ) (depth : Nat) :
+    (match branch state depth with
+    | .error trap => Step.done (.error trap) first
+    | .ok next => next) =
+    match (match branch state depth with
+      | .error trap => Step.done (.error trap) second
+      | .ok next => next) with
+    | .done (.error trap) _ => .done (.error trap) first
+    | other => other := by
+  by_cases hf : depth = state.frame.labels.length
+  · cases hr : takeResult state.frame.result state.frame.stack with
+    | error trap => simp [branch, hf, hr] <;> rfl
+    | ok result => cases hc : state.callers <;> simp [branch, hf, hr, finish, hc] <;> rfl
+  · cases hl : state.frame.labels.drop depth with
+    | nil => simp [branch, hf, hl] <;> rfl
+    | cons target outer =>
+      cases hk : target.kind with
+      | loop body => simp [branch, hf, hl, hk] <;> rfl
+      | block =>
+        cases hr : takeResult target.result state.frame.stack <;>
+          simp [branch, hf, hl, hk, hr] <;> rfl
+
+theorem branch_if_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (depth : Nat) (rest : List Instr) :
+    let before := { state with frame := { state.frame with code := .brIf depth :: rest } }
+    step m host limits before =
+      match state.frame.stack with
+      | [] => .done (.error .stackUnderflow) before
+      | .i64 _ :: _ => .done (.error .typeMismatch) before
+      | .i32 cond :: stack =>
+        if cond = 0 then .next { state with frame := { state.frame with stack, code := rest } }
+        else
+          let branchState := { state with frame := { state.frame with
+            stack, code := .br depth :: rest } }
+          match step m host limits branchState with
+          | .done (.error trap) _ => .done (.error trap) before
+          | other => other := by
+  cases hs : state.frame.stack with
+  | nil => simp [step, instruction, popI32, hs] <;> rfl
+  | cons value stack =>
+    cases value with
+    | i64 _ => simp [step, instruction, popI32, hs] <;> rfl
+    | i32 cond =>
+      by_cases hz : cond = 0#32
+      · simp [step, instruction, popI32, hs, hz] <;> rfl
+      · simp [step, instruction, popI32, hs, hz]
+        apply branch_trap_state
+
+theorem branch_table_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (targets : Array Nat) (fallback : Nat) (rest : List Instr) :
+    let before := { state with frame := { state.frame with code := .brTable targets fallback :: rest } }
+    step m host limits before =
+      match state.frame.stack with
+      | [] => .done (.error .stackUnderflow) before
+      | .i64 _ :: _ => .done (.error .typeMismatch) before
+      | .i32 cond :: stack =>
+        let depth := targets[cond.toNat]?.getD fallback
+        let branchState := { state with frame := { state.frame with stack, code := .br depth :: rest } }
+        match step m host limits branchState with
+        | .done (.error trap) _ => .done (.error trap) before
+        | other => other := by
+  cases hs : state.frame.stack with
+  | nil => simp [step, instruction, popI32, hs] <;> rfl
+  | cons value stack =>
+    cases value with
+    | i64 _ => simp [step, instruction, popI32, hs] <;> rfl
+    | i32 cond =>
+      simp [step, instruction, popI32, hs]
+      apply branch_trap_state
+/-- `memory.init` checks the segment before the memory and both ranges before the copy. -/
+theorem memory_init_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (segment : Nat) (count source dest : BitVec 32) :
+    let before := { state with frame := { state.frame with
+      code := .memory (.init segment) :: rest
+      stack := .i32 count :: .i32 source :: .i32 dest :: state.frame.stack } }
+    step m host limits before =
+      match state.inst.data[segment]? with
+      | none => .done (.error .badIndex) before
+      | some bytes =>
+        match state.inst.memory with
+        | none => .done (.error .noMemory) before
+        | some memory =>
+          if source.toNat + count.toNat ≤ bytes.size ∧ dest.toNat + count.toNat ≤ memory.bytes.size then
+            let written := (bytes.data.extract source.toNat (source.toNat + count.toNat)).map UInt8.toBitVec
+            let updated := { memory with bytes := writeRange memory.bytes dest.toNat written }
+            .next { state with
+              frame := { state.frame with code := rest }
+              inst := { state.inst with memory := some updated } }
+          else .done (.error (.memory .outOfBounds)) before := by
+  cases hd : state.inst.data[segment]? with
+  | none => simp [step, instruction, memoryInit, index, hd] <;> rfl
+  | some bytes =>
+    cases hm : state.inst.memory with
+    | none => simp [step, instruction, memoryInit, index, popI32, hd, hm] <;> rfl
+    | some memory =>
+      by_cases hs : source.toNat + count.toNat ≤ bytes.size <;>
+        by_cases ht : dest.toNat + count.toNat ≤ memory.bytes.size <;>
+        simp [step, instruction, memoryInit, index, popI32, readByteArray, hd, hm,
+          hs, ht, Nat.not_lt.mpr, Nat.lt_of_not_ge] <;> rfl
+
+/-- An existing data segment becomes empty. An invalid segment traps before any update. -/
+theorem data_drop_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (segment : Nat) :
+    let before := { state with frame := { state.frame with code := .memory (.dataDrop segment) :: rest } }
+    step m host limits before =
+      match state.inst.data[segment]? with
+      | none => .done (.error .badIndex) before
+      | some _ => .next { state with
+          frame := { state.frame with code := rest }
+          inst := { state.inst with data := state.inst.data.setIfInBounds segment ByteArray.empty } } := by
+  cases h : state.inst.data[segment]? <;> simp [step, instruction, index, h] <;> rfl
+
+/-- `table.init` validates a passive segment and both ranges before writing entries. -/
+theorem table_init_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (segment : Nat) (count source dest : BitVec 32) :
+    let before := { state with frame := { state.frame with
+      code := .tableInit segment :: rest
+      stack := .i32 count :: .i32 source :: .i32 dest :: state.frame.stack } }
+    step m host limits before =
+      match state.inst.elements[segment]? with
+      | none => .done (.error .badIndex) before
+      | some functions =>
+        match state.inst.table with
+        | none => .done (.error .noTable) before
+        | some table =>
+          if source.toNat + count.toNat ≤ functions.size ∧ dest.toNat + count.toNat ≤ table.size then
+            let written := (functions.extract source.toNat (source.toNat + count.toNat)).map some
+            .next { state with
+              frame := { state.frame with code := rest }
+              inst := { state.inst with table := some (writeRange table dest.toNat written) } }
+          else .done (.error .badIndex) before := by
+  cases he : state.inst.elements[segment]? with
+  | none => simp [step, instruction, tableInit, index, he] <;> rfl
+  | some functions =>
+    cases ht : state.inst.table with
+    | none => simp [step, instruction, tableInit, index, popI32, he, ht] <;> rfl
+    | some table =>
+      by_cases hs : source.toNat + count.toNat ≤ functions.size <;>
+        by_cases hd : dest.toNat + count.toNat ≤ table.size <;>
+        simp [step, instruction, tableInit, index, popI32, he, ht, hs, hd,
+          Nat.not_lt.mpr, Nat.lt_of_not_ge] <;> rfl
+
+/-- An existing element segment becomes empty. An invalid segment traps before any update. -/
+theorem elem_drop_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (segment : Nat) :
+    let before := { state with frame := { state.frame with code := .elemDrop segment :: rest } }
+    step m host limits before =
+      match state.inst.elements[segment]? with
+      | none => .done (.error .badIndex) before
+      | some _ => .next { state with
+          frame := { state.frame with code := rest }
+          inst := { state.inst with elements := state.inst.elements.setIfInBounds segment #[] } } := by
+  cases h : state.inst.elements[segment]? <;> simp [step, instruction, index, h] <;> rfl
+
+/-- `table.copy` reads the source slice from the old table, including if the ranges overlap. -/
+theorem table_copy_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (count source dest : BitVec 32) :
+    let before := { state with frame := { state.frame with
+      code := .tableCopy :: rest
+      stack := .i32 count :: .i32 source :: .i32 dest :: state.frame.stack } }
+    step m host limits before =
+      match state.inst.table with
+      | none => .done (.error .noTable) before
+      | some table =>
+        if source.toNat + count.toNat ≤ table.size ∧ dest.toNat + count.toNat ≤ table.size then
+          let written := table.extract source.toNat (source.toNat + count.toNat)
+          .next { state with
+            frame := { state.frame with code := rest }
+            inst := { state.inst with table := some (writeRange table dest.toNat written) } }
+        else .done (.error .badIndex) before := by
+  cases ht : state.inst.table with
+  | none => simp [step, instruction, tableCopy, popI32, ht] <;> rfl
+  | some table =>
+    by_cases hs : source.toNat + count.toNat ≤ table.size <;>
+      by_cases hd : dest.toNat + count.toNat ≤ table.size <;>
+      simp [step, instruction, tableCopy, popI32, ht, hs, hd,
+        Nat.not_lt.mpr, Nat.lt_of_not_ge] <;> rfl
+
+/-- A direct import call checks arguments before entering the host. A host error keeps its
+returned memory and host state. A VM argument or result type error keeps the original state. -/
+theorem call_import_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (i : Nat) (ty : FuncType) (imported : Import)
+    (isImport : i < m.imports.size) (foundImport : m.imports[i]? = some imported)
+    (foundType : functionType m i = .ok ty) :
+    let before := { state with frame := { state.frame with code := .call i :: rest } }
+    let args := (state.frame.stack.take ty.params.size).reverse.toArray
+    step m host limits before =
+      if args.size ≠ ty.params.size then .done (.error .stackUnderflow) before
+      else if args.map Value.type ≠ ty.params then .done (.error .typeMismatch) before
+      else
+        let reply := host imported args state.inst.memory state.host
+        let updated := { state with
+          host := reply.state
+          inst := { state.inst with memory := reply.memory }
+          frame := { state.frame with code := rest } }
+        match reply.result with
+        | .error trap => .done (.error trap) updated
+        | .ok value =>
+          if value.map Value.type = ty.result then
+            .next { updated with frame := { updated.frame with
+              stack := value.toList ++ state.frame.stack.drop ty.params.size } }
+          else .done (.error .typeMismatch) before := by
+  let args := (state.frame.stack.take ty.params.size).reverse.toArray
+  have hi : index m.imports i = .ok imported := by unfold index; rw [foundImport]
+  by_cases hsize : args.size = ty.params.size
+  · by_cases htypes : args.map Value.type = ty.params
+    · have taken : takeArguments ty.params state.frame.stack =
+          .ok (args, state.frame.stack.drop ty.params.size) := by
+        simp [args] at hsize htypes
+        simp [takeArguments, args, hsize, htypes] <;> rfl
+      cases hresult : (host imported args state.inst.memory state.host).result with
+      | error trap =>
+        simp [step, instruction, call, isImport, hi, foundType, taken]
+        have hresultExpanded := hresult
+        simp [args] at hsize htypes hresultExpanded
+        simp [hsize, htypes, hresult, hresultExpanded] <;> rfl
+      | ok value =>
+        have hresultExpanded := hresult
+        by_cases htype : value.map Value.type = ty.result <;>
+          simp [step, instruction, call, isImport, hi, foundType, taken] <;>
+          simp [args] at hsize htypes hresultExpanded <;>
+          simp [hsize, htypes, hresult, hresultExpanded, checkResult, htype, pushResult] <;> rfl
+    · have taken : takeArguments ty.params state.frame.stack = .error .typeMismatch := by
+        simp [args] at hsize htypes
+        simp [takeArguments, hsize, htypes] <;> rfl
+      simp [step, instruction, call, foundType, taken]
+      simp [args] at hsize htypes
+      simp [hsize, htypes] <;> rfl
+  · have taken : takeArguments ty.params state.frame.stack = .error .stackUnderflow := by
+      simp [args] at hsize
+      simp [takeArguments, hsize] <;> rfl
+    simp [step, instruction, call, foundType, taken]
+    simp [args] at hsize
+    simp [hsize] <;> rfl
+
+/-- A direct internal call either pushes a new frame or traps before changing the state. -/
+theorem call_defined_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (i : Nat) (ty : FuncType) (fn : Function)
+    (isDefined : m.imports.size ≤ i) (foundFunction : m.functions[i - m.imports.size]? = some fn)
+    (foundType : functionType m i = .ok ty) :
+    let before := { state with frame := { state.frame with code := .call i :: rest } }
+    let args := (state.frame.stack.take ty.params.size).reverse.toArray
+    let localsCount := fn.locals.foldl (fun n (count, _) => n + count) args.size
+    step m host limits before =
+      if args.size ≠ ty.params.size then .done (.error .stackUnderflow) before
+      else if args.map Value.type ≠ ty.params then .done (.error .typeMismatch) before
+      else if localsCount > limits.locals then .done (.error .resourceLimit) before
+      else
+        let locals := fn.locals.foldl (fun acc (count, kind) => acc ++ Array.replicate count kind.zero) args
+        .next { state with
+          frame := { result := ty.result, locals, code := fn.body }
+          callers := { state.frame with code := rest, stack := state.frame.stack.drop ty.params.size } :: state.callers } := by
+  let args := (state.frame.stack.take ty.params.size).reverse.toArray
+  let localsCount := fn.locals.foldl (fun n (count, _) => n + count) args.size
+  have hImport : ¬ i < m.imports.size := Nat.not_lt.mpr isDefined
+  have hi : index m.functions (i - m.imports.size) = .ok fn := by
+    unfold index
+    rw [foundFunction]
+  by_cases hsize : args.size = ty.params.size
+  · by_cases htypes : args.map Value.type = ty.params
+    · have taken : takeArguments ty.params state.frame.stack =
+          .ok (args, state.frame.stack.drop ty.params.size) := by
+        simp [args] at hsize htypes
+        simp [takeArguments, args, hsize, htypes] <;> rfl
+      by_cases hlocals : localsCount > limits.locals
+      · have hframe : newFrame fn ty args limits = .error .resourceLimit := by
+          simp only [newFrame, localsCount, ite_eq_left hlocals]
+          rfl
+        simp [step, instruction, call, hImport, hi, foundType, taken]
+        simp [args, localsCount] at hsize htypes hlocals
+        simp [hsize] at hlocals
+        simp [hsize, htypes, hlocals, hframe] <;> rfl
+      · let locals := fn.locals.foldl (fun acc (count, kind) => acc ++ Array.replicate count kind.zero) args
+        have hframe : newFrame fn ty args limits = .ok { result := ty.result, locals, code := fn.body } := by
+          simp only [newFrame, localsCount, ite_eq_right hlocals, locals]
+          rfl
+        simp [step, instruction, call, hImport, hi, foundType, taken]
+        simp [args, localsCount] at hsize htypes hlocals
+        simp [hsize] at hlocals
+        simp [hsize, htypes, Nat.not_lt.mpr hlocals, hframe, locals, args] <;> rfl
+    · have taken : takeArguments ty.params state.frame.stack = .error .typeMismatch := by
+        simp [args] at hsize htypes
+        simp [takeArguments, hsize, htypes] <;> rfl
+      simp [step, instruction, call, foundType, taken]
+      simp [args] at hsize htypes
+      simp [hsize, htypes] <;> rfl
+  · have taken : takeArguments ty.params state.frame.stack = .error .stackUnderflow := by
+      simp [args] at hsize
+      simp [takeArguments, hsize] <;> rfl
+    simp [step, instruction, call, foundType, taken]
+    simp [args] at hsize
+    simp [hsize] <;> rfl
+
+/-- A missing function or function type traps before the call reads its arguments. -/
+theorem call_missing_type_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (i : Nat) (trap : Trap)
+    (missingType : functionType m i = .error trap) :
+    let before := { state with frame := { state.frame with code := .call i :: rest } }
+    step m host limits before = .done (.error trap) before := by
+  simp [step, instruction, call, missingType] <;> rfl
+
+/-- An indirect call validates its table entry and signature before dispatching the callee. -/
+theorem call_indirect_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (rest : List Instr) (expected : Nat) (selector : BitVec 32) :
+    let before := { state with frame := { state.frame with
+      code := .callIndirect expected :: rest
+      stack := .i32 selector :: state.frame.stack } }
+    step m host limits before =
+      match state.inst.table with
+      | none => .done (.error .noTable) before
+      | some table =>
+        match table[selector.toNat]? with
+        | none => .done (.error .badIndex) before
+        | some none => .done (.error .uninitializedElement) before
+        | some (some fn) =>
+          match functionType m fn, m.types[expected]? with
+          | .error trap, _ => .done (.error trap) before
+          | .ok _, none => .done (.error .badIndex) before
+          | .ok ty, some expectedType =>
+            if ty = expectedType then
+              match call m host limits { state with frame := { state.frame with code := rest } } fn with
+              | .error trap => .done (.error trap) before
+              | .ok next => next
+            else .done (.error .indirectCallTypeMismatch) before := by
+  cases ht : state.inst.table with
+  | none => simp [step, instruction, popI32, ht] <;> rfl
+  | some table =>
+    cases he : table[selector.toNat]? with
+    | none => simp [step, instruction, popI32, index, ht, he] <;> rfl
+    | some entry =>
+      cases entry with
+      | none => simp [step, instruction, popI32, index, ht, he] <;> rfl
+      | some fn =>
+        cases hf : functionType m fn with
+        | error trap => simp [step, instruction, popI32, index, ht, he, hf] <;> rfl
+        | ok ty =>
+          cases hexp : m.types[expected]? with
+          | none => simp [step, instruction, popI32, index, ht, he, hf, hexp] <;> rfl
+          | some expectedType =>
+            by_cases hsig : ty = expectedType <;>
+              simp [step, instruction, popI32, index, ht, he, hf, hexp, hsig] <;> rfl
+
 end SorobanLean.Wasm.VM

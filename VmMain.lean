@@ -1,4 +1,5 @@
 import Lean
+import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.Transaction
 import SorobanLean.Wasm.Contract
@@ -34,6 +35,30 @@ private def parseU64 (arg : String) : Except String (BitVec 64) := do
   let some value := arg.toNat? | throw arg
   if value ≥ 2^64 then throw arg
   return BitVec.ofNat 64 value
+
+private def sourceAccount : SourceAccountAuth.Account :=
+  0x0101010101010101010101010101010101010101010101010101010101010101
+
+private def otherAccount : SourceAccountAuth.Account :=
+  0x0202020202020202020202020202020202020202020202020202020202020202
+
+private def parseAccount : String → Except String SourceAccountAuth.Account
+  | "source" => .ok sourceAccount
+  | "other" => .ok otherAccount
+  | value => .error value
+
+private def parseAuthValue (value : String) : Except String SourceAccountAuth.Value :=
+  if value = "source" || value = "other" then (parseAccount value).map .address
+  else (parseU64 value).map .u64
+
+private def parseGrant (contractId : Auth.ContractId) (spec : String) :
+    Except String (List (Auth.Tree SourceAccountAuth.Value)) := do
+  if spec = "-" then return []
+  (spec.splitOn "|").mapM fun entry => do
+    let [name, args] := entry.splitOn ":" | throw entry
+    if name.isEmpty then throw entry
+    let values ← (if args.isEmpty then [] else args.splitOn ",").mapM parseAuthValue
+    return .node ⟨contractId, name, values⟩ []
 
 private inductive Request where
   | invoke (name : String) (args : Array (BitVec 64))
@@ -80,6 +105,25 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded => printJson (inspect loaded); return 0
+  | "--auth" :: path :: name :: who :: grant :: values => do
+    let contractId : Auth.ContractId := 0
+    let parsed : Except String
+        (List GuestObjects.Scalar × List (Auth.Tree SourceAccountAuth.Value)) := do
+      let actor ← parseAccount who
+      let nums ← values.mapM parseU64
+      return (.address actor :: nums.map .u64, ← parseGrant contractId grant)
+    let (args, grants) ← match parsed with
+      | .ok inputs => pure inputs
+      | .error input => printJson (errorJson "invalidAuthRequest" input); return 2
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded =>
+      printJson (resultJson (GuestAuth.runExport loaded.core sourceAccount contractId grants name args))
+      return 0
+  | "--auth" :: _ => do
+    IO.eprintln "usage: soroban-vm --auth <wasm> <export> <source|other> <grant-or-> [<u64>...]"
+    return 2
   | "--sequence" :: path :: specs => do
     let requests ← match specs.mapM parseRequest with
       | .ok requests => pure requests
@@ -105,4 +149,5 @@ def main : List String → IO UInt32
     IO.eprintln "usage: soroban-vm <wasm> <export> [<u64>...]"
     IO.eprintln "       soroban-vm --sequence <wasm> <export>:<args> ..."
     IO.eprintln "       soroban-vm --inspect <wasm>"
+    IO.eprintln "       soroban-vm --auth <wasm> <export> <source|other> <grant-or-> [<u64>...]"
     return 2

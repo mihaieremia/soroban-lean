@@ -1,0 +1,158 @@
+import SorobanLean.Host.GuestObjects
+import SorobanLean.Host.GuestStorage
+import SorobanLean.Host.SourceAccountAuth
+
+namespace SorobanLean.Host.GuestAuth
+
+open SorobanLean.Wasm
+
+abbrev Word := GuestObjects.Word
+
+def toAuthValue : GuestObjects.Scalar → SourceAccountAuth.Value
+  | .u64 value => .u64 value
+  | .address account => .address account
+
+structure State where
+  auth : SourceAccountAuth.State
+  objects : GuestObjects.Table := #[]
+
+def authTrap : SourceAccountAuth.Error → Trap
+  | .invalidAction => .hostError 9 6
+  | .internalError => .hostError 2 7
+
+private inductive Op where
+  | readU64
+  | makeU64
+  | require
+  | requireFor
+  | vecFromMemory
+
+private def operation (imported : Import) : Option Op :=
+  match imported.moduleName, imported.fieldName with
+  | "i", "0" => some .readU64
+  | "i", "_" => some .makeU64
+  | "a", "0" => some .require
+  | "a", "_" => some .requireFor
+  | "v", "g" => some .vecFromMemory
+  | _, _ => none
+
+private def Op.arity : Op → Nat
+  | .readU64 | .makeU64 | .require => 1
+  | .requireFor | .vecFromMemory => 2
+
+def link (wasm : Module) : Except Trap Unit := do
+  for imported in wasm.imports do
+    let some op := operation imported | throw .unsupportedImport
+    let some sig := wasm.types[imported.typeIndex]? | throw .badIndex
+    if sig.params != Array.replicate op.arity .i64 || sig.result != some .i64 then
+      throw .typeMismatch
+
+private def authorize (state : State) (account : GuestObjects.Account)
+    (args : Auth.Args SourceAccountAuth.Value) : Except Trap (Word × State) :=
+  ((SourceAccountAuth.authorize state.auth account args).mapError authTrap).map fun next =>
+    (Value.fromVoid, { state with auth := next })
+
+private def newObject (state : State) (object : GuestObjects.Object) : Except Trap (Word × State) :=
+  (GuestObjects.alloc state.objects object).map fun (wire, objects) =>
+    (wire, { state with objects })
+
+def readVectorMemory (table : GuestObjects.Table) (memory : MemoryState) (position count : UInt32) :
+    Except Trap (List GuestObjects.Scalar) := do
+  if position.toNat + count.toNat * 8 > memory.bytes.size then throw (.memory .outOfBounds)
+  (List.range count.toNat).mapM fun i =>
+    let start := position.toNat + 8 * i
+    GuestObjects.decode table (BitVec.ofNat 64 (Memory.assembleLE (Memory.readBytes memory.bytes start 8)))
+
+theorem read_vector_memory_out_of_bounds (table : GuestObjects.Table) (memory : MemoryState)
+    (position count : UInt32) (outside : position.toNat + count.toNat * 8 > memory.bytes.size) :
+    readVectorMemory table memory position count = .error (.memory .outOfBounds) := by
+  simp [readVectorMemory, outside, Bind.bind, Except.bind] <;> rfl
+
+private def execute (state : State) (memory : Option MemoryState) :
+    Op → List Wasm.Value → Except Trap (Word × State)
+  | .readU64, [.i64 ref] =>
+    (GuestObjects.readU64 state.objects ref).map (·, state)
+  | .makeU64, [.i64 raw] => newObject state (.scalar (.u64 raw))
+  | .require, [.i64 who] => do
+    authorize state (← GuestObjects.readAccount state.objects who) .current
+  | .requireFor, [.i64 who, .i64 vector] => do
+    let account ← GuestObjects.readAccount state.objects who
+    let values ← GuestObjects.readVector state.objects vector
+    authorize state account (.explicit (values.map toAuthValue))
+  | .vecFromMemory, [.i64 rawPosition, .i64 rawCount] => do
+    let position ← GuestStorage.decodeU32 rawPosition
+    let count ← GuestStorage.decodeU32 rawCount
+    let some memory := memory | throw .noMemory
+    let values ← readVectorMemory state.objects memory position count
+    newObject state (.vector values)
+  | _, _ => .error .typeMismatch
+
+private def wrap (memory : Option MemoryState) (state : State) :
+    Except Trap (Word × State) → VM.HostReply State
+  | .error error => { result := .error error, memory, state }
+  | .ok (wire, next) => { result := .ok (some (.i64 wire)), memory, state := next }
+
+def invoke : VM.Host State := fun imported args memory state =>
+  let result := match operation imported with
+    | none => .error .unsupportedImport
+    | some op => execute state memory op args.toList
+  wrap memory state result
+
+def runExport (wasm : Module) (source : SourceAccountAuth.Account)
+    (contractId : Auth.ContractId) (grants : List (Auth.Tree SourceAccountAuth.Value))
+    (name : String) (args : List GuestObjects.Scalar) (fuel : Nat := 10000) :
+    Except Trap Word := do
+  link wasm
+  let mut objects := #[]
+  let mut argv := #[]
+  for arg in args do
+    let (wire, next) ← GuestObjects.encode objects arg
+    objects := next
+    argv := argv.push (.i64 wire)
+  let auth := SourceAccountAuth.State.start source ⟨contractId, name, args.map toAuthValue⟩ grants
+  let (result, next) ← VM.runExport wasm invoke { auth, objects } name argv fuel
+  let some (.i64 wire) := result | throw .typeMismatch
+  let .u64 value ← GuestObjects.decode next.objects wire | throw .typeMismatch
+  return value
+
+theorem require_auth_wire (state : State) (memory : Option MemoryState) (rawAccount : Word)
+    (account : GuestObjects.Account)
+    (decoded : GuestObjects.readAccount state.objects rawAccount = .ok account) :
+    invoke ⟨"a", "0", 0⟩ #[.i64 rawAccount] memory state =
+      match SourceAccountAuth.authorize state.auth account .current with
+      | .error error => { result := .error (authTrap error), memory, state }
+      | .ok next => {
+          result := .ok (some (.i64 Value.fromVoid))
+          memory
+          state := { state with auth := next } } := by
+  cases auth : SourceAccountAuth.authorize state.auth account .current <;>
+    simp [invoke, operation, execute, decoded, authorize, auth, wrap,
+      Bind.bind, Except.bind, Except.map, Except.mapError]
+
+theorem require_auth_for_args_wire (state : State) (memory : Option MemoryState)
+    (rawAccount rawVector : Word) (account : GuestObjects.Account) (values : List GuestObjects.Scalar)
+    (accountDecoded : GuestObjects.readAccount state.objects rawAccount = .ok account)
+    (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok values) :
+    invoke ⟨"a", "_", 0⟩ #[.i64 rawAccount, .i64 rawVector] memory state =
+      match SourceAccountAuth.authorize state.auth account (.explicit (values.map toAuthValue)) with
+      | .error error => { result := .error (authTrap error), memory, state }
+      | .ok next => {
+          result := .ok (some (.i64 Value.fromVoid))
+          memory
+          state := { state with auth := next } } := by
+  cases auth : SourceAccountAuth.authorize state.auth account (.explicit (values.map toAuthValue)) <;>
+    simp [invoke, operation, execute, accountDecoded, vectorDecoded, authorize, auth, wrap,
+      Bind.bind, Except.bind, Except.map, Except.mapError]
+
+theorem vec_from_memory_wire (state : State) (memory : MemoryState)
+    (position count : UInt32) (values : List GuestObjects.Scalar)
+    (read : readVectorMemory state.objects memory position count = .ok values)
+    (capacity : state.objects.size < 2^31) :
+    invoke ⟨"v", "g", 0⟩ #[.i64 (Value.fromU32 position.toBitVec),
+      .i64 (Value.fromU32 count.toBitVec)] (some memory) state =
+      { result := .ok (some (.i64 (GuestObjects.reference state.objects.size 75))),
+        memory := some memory, state := { state with objects := state.objects.push (.vector values) } } := by
+  simp [invoke, operation, execute, read, newObject, GuestObjects.alloc, GuestObjects.Object.tag,
+    capacity, wrap, Bind.bind, Except.bind, Except.map]
+
+end SorobanLean.Host.GuestAuth
