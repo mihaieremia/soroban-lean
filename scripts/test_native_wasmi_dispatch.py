@@ -34,6 +34,8 @@ from test_native_wasmi_integer import (
 
 
 EXECUTOR = "src/engine/executor.rs"
+ENGINE = "src/engine/mod.rs"
+CONST_POOL = "src/engine/const_pool.rs"
 STACK = "src/engine/stack/values/sp.rs"
 CODE = "src/engine/code_map.rs"
 TRANSLATOR = "src/engine/func_builder/translator.rs"
@@ -70,7 +72,11 @@ MIXED_THEOREMS = [
     "compiled_matches_run",
     "run_matches_vm",
     "mixed_samples",
+    "visit_pooled",
+    "visit_i64_has_lowering",
+    "pooled_sample",
 ]
+CONST_POOL_THEOREMS = ["allocate_hit", "allocate_miss", "allocate_full", "allocate_room", "Extends.trans"]
 
 
 def stripped(text):
@@ -101,7 +107,7 @@ def audit_sources(args, inventory):
     engine = f"soroban-wasmi-{inventory['wasmi']}"
     files = {
         path: read_source(args.engine, engine, path, ENGINE_SHA256)
-        for path in (EXECUTOR, STACK, CODE, TRANSLATOR, BYTECODE)
+        for path in (EXECUTOR, STACK, CODE, TRANSLATOR, BYTECODE, ENGINE, CONST_POOL)
     }
     files[UNTYPED_SOURCE] = read_source(args.crate, f"wasmi_core-{VERSION}", UNTYPED_SOURCE, ARCHIVE_SHA256)
     if files[UNTYPED_SOURCE][1] != SOURCE_HASHES[UNTYPED_SOURCE]:
@@ -114,6 +120,15 @@ def audit_sources(args, inventory):
 
     at(EXECUTOR,
        "match *self.ip.get() { Instr::LocalGet",
+       "Instr::ConstRef(cref) => self.visit_const(cref),",
+       """
+       fn visit_const(&mut self, cref: ConstRef) {
+           let value = self.const_pool.get(cref)
+               .unwrap_or_else(|| unreachable!("missing constant value for const reference"));
+           self.sp.push(value);
+           self.next_instr()
+       }
+       """,
        "Instr::Const32(bytes) => self.visit_const_32(bytes),",
        "Instr::I64Const32(value) => self.visit_i64_const_32(value),",
        """
@@ -226,6 +241,7 @@ def audit_sources(args, inventory):
        "i32 as u32,",
        "i64 as u64,",
        "pub struct UntypedValue { bits: u64, }",
+       "#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord)] #[repr(transparent)] pub struct UntypedValue",
        BOOL_ENCODING,
        "op(T::from(self)).into()",
        "op(T::from(self), T::from(rhs)).into()",
@@ -257,6 +273,20 @@ def audit_sources(args, inventory):
                }),
                Err(_) => self.translate_const_ref(value),
            }
+       }
+       """,
+       """
+       fn translate_const_ref<T>(&mut self, value: T) -> Result<(), TranslationError>
+       where T: Into<UntypedValue>,
+       {
+           self.translate_if_reachable(|builder| {
+               builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+               let value = value.into();
+               builder.stack_height.push();
+               let cref = builder.engine().alloc_const(value)?;
+               builder.alloc.inst_builder.push_inst(Instruction::ConstRef(cref));
+               Ok(())
+           })
        }
        """,
        """
@@ -344,7 +374,62 @@ def audit_sources(args, inventory):
        DropKeep::new(drop_keep.drop() as usize + len_params_locals, drop_keep.keep() as usize,)
        """)
     at(BYTECODE,
+       "ConstRef(ConstRef),",
        "fn i32_const(value: i32) -> Self { Self::Const32(value.to_ne_bytes()) }")
+    at(CONST_POOL,
+       "pub struct ConstRef(u32);",
+       """
+       impl TryFrom<usize> for ConstRef {
+           type Error = TranslationError;
+           fn try_from(index: usize) -> Result<Self, Self::Error> {
+               match u32::try_from(index) {
+                   Ok(index) => Ok(Self(index)),
+                   Err(_) => Err(TranslationError::new(TranslationErrorInner::ConstRefOutOfBounds,)),
+               }
+           }
+       }
+       """,
+       "fn to_usize(self) -> usize { self.0 as usize }",
+       "#[derive(Debug, Default)] pub struct ConstPool { "
+       "const2idx: BTreeMap<UntypedValue, ConstRef>, idx2const: Vec<UntypedValue>, }",
+       """
+       pub fn alloc(&mut self, value: UntypedValue) -> Result<ConstRef, TranslationError> {
+           match self.const2idx.entry(value) {
+               btree_map::Entry::Occupied(entry) => Ok(*entry.get()),
+               btree_map::Entry::Vacant(entry) => {
+                   let idx = self.idx2const.len();
+                   let cref = ConstRef::try_from(idx)?;
+                   entry.insert(cref);
+                   self.idx2const.push(value);
+                   Ok(cref)
+               }
+           }
+       }
+       """,
+       "fn view(&self) -> ConstPoolView { ConstPoolView { idx2const: &self.idx2const, } }",
+       """
+       impl ConstPoolView<'_> {
+           pub fn get(&self, cref: ConstRef) -> Option<UntypedValue> {
+               self.idx2const.get(cref.to_usize()).copied()
+           }
+       }
+       """)
+    at(ENGINE,
+       "const_pool: ConstPool::default(),",
+       """
+       pub(super) fn alloc_const(&self, value: UntypedValue) -> Result<ConstRef, TranslationError> {
+           self.inner.alloc_const(value)
+       }
+       """,
+       """
+       fn alloc_const(&self, value: UntypedValue) -> Result<ConstRef, TranslationError> {
+           self.res.write().const_pool.alloc(value)
+       }
+       """,
+       """
+       let const_pool = self.res.const_pool.view();
+       execute_wasm(store_inner, cache, value_stack, call_stack, code_map, const_pool, &mut resource_limiter,)
+       """)
     operations = [
         ("Add", "add", "i", "ArithmeticOps"), ("Sub", "sub", "i", "ArithmeticOps"),
         ("Mul", "mul", "i", "ArithmeticOps"), ("DivS", "div_s", "i", "Integer"),
@@ -417,10 +502,13 @@ def check(args):
     shutil.copyfile(EXAMPLE / "Comparison.lean", comparison)
     mixed = proof / "NativeWasmi/Mixed.lean"
     shutil.copyfile(EXAMPLE / "Mixed.lean", mixed)
+    const_pool = proof / "NativeWasmi/ConstPool.lean"
+    shutil.copyfile(EXAMPLE / "ConstPool.lean", const_pool)
     theorems = [f"NativeWasmi.Dispatch.{name}" for name in THEOREMS]
     theorems.extend(f"NativeWasmi.Lowering.{name}" for name in LOWERING_THEOREMS)
     theorems.extend(f"NativeWasmi.Comparison.{name}" for name in COMPARISON_THEOREMS)
     theorems.extend(f"NativeWasmi.Mixed.{name}" for name in MIXED_THEOREMS)
+    theorems.extend(f"NativeWasmi.ConstPool.{name}" for name in CONST_POOL_THEOREMS)
     audit = proof / "NativeWasmi.lean"
     with audit.open("r+") as package:
         original = package.read()
@@ -442,6 +530,7 @@ def check(args):
         "lowering_model_sha256": digest(lowering.read_bytes()),
         "comparison_model_sha256": digest(comparison.read_bytes()),
         "mixed_model_sha256": digest(mixed.read_bytes()),
+        "const_pool_model_sha256": digest(const_pool.read_bytes()),
         "kernel_report": "native-wasmi-integer.json",
         "checked_theorems": theorems,
         "source_model_boundary": (
@@ -476,11 +565,17 @@ def check(args):
             "Executable lowering of decoded straight-line integer bodies to a typed view "
             "of the audited Wasmi instructions. The view tracks operand kinds while using "
             "the native word stack and scalar-backed visitors. For a native execution that "
-            "returns an outcome, the theorem transfers its root return or integer trap to a finite Lean "
-            "VM run. The fragment uses inline constants, an empty entry stack and a single "
-            "root result. i64 constants must fit a signed i32 immediate. Wasm parsing, "
-            "production pointer behavior, control flow, the constant pool and metering "
-            "are outside the mixed-width theorem."
+            "returns an outcome, the theorem transfers its root return or integer trap to a "
+            "finite Lean VM run. The fragment uses an empty entry stack, a single root result "
+            "and both inline and pooled i64 constants. Wasm parsing, raw pointers, control "
+            "flow and metering require separate correspondence proofs."
+        ),
+        "const_pool_source_model_boundary": (
+            "Audited ConstRef translation, engine wiring, allocation, lookup and dispatch. "
+            "The proof models the BTreeMap as the inverse index of a deduplicated append-only "
+            "vector. Compilation preserves every prior reference and resolves all references "
+            "used by the body in the final pool. Concrete map, vector and lock implementations "
+            "remain source-level abstractions."
         ),
     }
     path = args.output / "native-wasmi-dispatch.json"
