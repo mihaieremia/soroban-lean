@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from coverage import check_theorems, inventory_targets, validate_entries
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,7 +48,7 @@ def write_host_obligations(output: Path, artifacts: list[dict]) -> dict:
     inventory_bytes = (ROOT / "coverage/protocol-30.json").read_bytes()
     proof_bytes = (ROOT / "coverage/proofs.json").read_bytes()
     inventory = json.loads(inventory_bytes)
-    proofs = json.loads(proof_bytes)
+    proofs = validate_entries(inventory_targets(inventory), json.loads(proof_bytes))
 
     inspected = []
     targets, unmapped = set(), set()
@@ -73,6 +75,11 @@ def write_host_obligations(output: Path, artifacts: list[dict]) -> dict:
             "imports": inspection["imports"],
         })
 
+    execution = {target: proofs[target] for target in targets
+                 if proofs.get(target, {}).get("scope") == "execution"}
+    if execution:
+        check_theorems(execution, inventory, audit_models=False)
+
     report = {
         "scope": "declared-wasm-host-imports",
         "ledger_protocol": inventory["protocol"],
@@ -85,6 +92,8 @@ def write_host_obligations(output: Path, artifacts: list[dict]) -> dict:
                 **{key: target[key] for key in ("id", "import", "parameters", "result", "min_protocol", "max_protocol")},
                 "registered_scope": proofs.get(target["id"], {}).get("scope"),
                 "registered_theorems": proofs.get(target["id"], {}).get("theorems", []),
+                **({"checked_correspondence": execution[target["id"]]["correspondence"]}
+                   if target["id"] in execution else {}),
             }
             for target in inventory["targets"] if target["id"] in targets
         ],

@@ -23,9 +23,7 @@ def inventory_targets(inventory):
     return {target["id"]: target for target in targets if target["eligible"]}
 
 
-def entries(targets):
-    path = ROOT / "coverage" / "proofs.json"
-    records = json.loads(path.read_text())
+def validate_entries(targets, records):
     for target, record in records.items():
         if target not in targets:
             raise ValueError(f"unknown or ineligible target {target}")
@@ -82,7 +80,7 @@ def main():
     try:
         inventory = json.loads((ROOT / "coverage" / "protocol-30.json").read_text())
         targets = inventory_targets(inventory)
-        records = entries(targets)
+        records = validate_entries(targets, json.loads((ROOT / "coverage" / "proofs.json").read_text()))
         if audit_models or any(record["scope"] == "execution" for record in records.values()):
             checked = check_theorems(records, inventory, audit_models=audit_models)
             print(f"Audited {checked} distinct theorem declarations")

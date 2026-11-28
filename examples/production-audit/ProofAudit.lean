@@ -38,6 +38,15 @@ example : ¬ Corresponds missingNative := by
   obtain ⟨_, _, impossible⟩ := (claim.2.2 (0 : Nat) (0 : Nat) (0 : Nat) rfl).1
   exact impossible
 
+private def extraModelOutcomes : FixtureBinding := {auditFixture with model := fun _ _ _ _ => True}
+
+example : ¬ Corresponds extraModelOutcomes := by
+  intro claim
+  have steps := claim.2.2 (0 : Nat) (0 : Nat) (0 : Nat) rfl
+  obtain ⟨_, impossible, _⟩ := steps.2.2 (1 : Nat) (0 : Nat) trivial
+  have wrong : (0 : Nat) = 1 := congrArg Prod.fst impossible
+  contradiction
+
 end SorobanLean.Production.Protocol30.Host
 
 #audit_soroban_production_theorem SorobanLean.Production.Protocol30.Host.complete
