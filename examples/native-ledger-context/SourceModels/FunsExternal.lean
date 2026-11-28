@@ -1,0 +1,36 @@
+module
+public import Aeneas
+public import NativeLedgerContext.Code.Types
+@[expose] public section
+
+open Aeneas Aeneas.Std
+open NativeLedgerContext.Code
+
+@[rust_fun "core::cell::{core::ops::deref::Deref<core::cell::Ref<'0, @T>, @T>}::deref"]
+def core.cell.Ref.Insts.CoreOpsDerefDeref.deref {T : Type} (value : core.cell.Ref T) : Result T :=
+  .ok value
+
+@[rust_fun "core::option::{core::option::Option<@T>}::as_ref"]
+def core.option.Option.as_ref {T : Type} (value : Option T) : Result (Option T) :=
+  .ok value
+
+namespace NativeLedgerContext.Code
+
+def host.error.Host.err (_ : host.Host)
+    (kind : stellar_xdr.generated.sc_error_type.ScErrorType)
+    (code : stellar_xdr.generated.sc_error_code.ScErrorCode)
+    (_ : Str) (_ : Slice soroban_env_common.val.Val) : Result host.error.HostError :=
+  .ok ⟨(read_discriminant kind, read_discriminant code), none⟩
+
+def ledgerError : host.error.HostError := ⟨(2#i32, 7#i32), none⟩
+
+def LedgerSnapshot.toNative (snapshot : LedgerSnapshot) : ledger_info.LedgerInfo :=
+  ⟨snapshot.protocolVersion, snapshot.sequence, snapshot.timestamp, snapshot.networkId,
+    snapshot.baseReserve, snapshot.minTempEntryTtl, snapshot.minPersistentEntryTtl,
+    snapshot.maxEntryTtl⟩
+
+def host.Host.try_borrow_ledger (self : host.Host) :
+    Result (core.result.Result (core.cell.Ref (Option ledger_info.LedgerInfo)) host.error.HostError) :=
+  .ok (if self.borrowBlocked then .Err ledgerError else .Ok (self.ledger.map LedgerSnapshot.toNative))
+
+end NativeLedgerContext.Code

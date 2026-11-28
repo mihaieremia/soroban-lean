@@ -81,6 +81,22 @@ theorem invoke_preserves_memory (info : Option LedgerContext.Info) (contractId :
   unfold invoke
   split <;> rfl
 
+theorem ledger_version_wire (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    invoke info contractId ⟨"x", "2", 0⟩ #[] memory table =
+      { result := ((LedgerContext.getLedgerVersion info).mapError errorTrap).map
+          (fun bits => some (.i64 (Value.fromU32 bits))),
+        memory, state := table } := by
+  cases info <;> rfl
+
+theorem ledger_sequence_wire (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    invoke info contractId ⟨"x", "3", 0⟩ #[] memory table =
+      { result := ((LedgerContext.getLedgerSequence info).mapError errorTrap).map
+          (fun bits => some (.i64 (Value.fromU32 bits))),
+        memory, state := table } := by
+  cases info <;> rfl
+
 theorem dummy_wire (info : Option LedgerContext.Info) (contractId : Option (BitVec 256))
     (memory : Option MemoryState) (table : GuestObjects.Table) :
     invoke info contractId ⟨"t", "_", 0⟩ #[] memory table =
