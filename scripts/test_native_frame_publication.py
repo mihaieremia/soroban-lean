@@ -9,6 +9,7 @@ import subprocess
 
 from test_native_invoke_publication import EXAMPLE, ROOT, digest
 from test_native_dispatch_x2_shared_host import verify_hash
+from wasm_lean import write_artifact_module
 
 
 def check(args):
@@ -53,11 +54,23 @@ def check(args):
         raise ValueError("missing joined rollback and publication theorem")
 
     proof = output / "proof"
+    wasm = args.publication / "contract.wasm"
+    artifact = write_artifact_module(wasm.read_bytes(), proof, "NativeInvokePublication", "FixtureBytes")
+    sources[artifact["file"]] = proof / artifact["file"]
+    fixture = "NativeInvokePublication/FixtureModel.lean"
+    sources[fixture] = EXAMPLE / "FixtureModel.lean"
+    fixture_theorem = "NativeInvokePublication.FixtureModel.exact_fixture_outcomes"
+    if f"#audit_soroban_artifact_theorem {fixture_theorem} for {artifact['definition']}" not in (
+        sources[fixture].read_text().splitlines()
+    ):
+        raise ValueError("missing exact Wasm model audit for the publication fixture")
+
     env = {**os.environ, "LEAN_PATH": str(proof)}
     for relative, source in sources.items():
         target = proof / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        if source != target:
+            shutil.copyfile(source, target)
         subprocess.run(["lake", "env", "lean", f"--root={proof}", "-o", target.with_suffix(".olean"), target],
                        cwd=args.lean_env, env=env, check=True)
     report = output / "native-frame-publication.json"
@@ -68,11 +81,13 @@ def check(args):
         "components_sha256": {path.name: digest(path) for path in (frame_path, publication_path)},
         "proof_sources_sha256": {relative: digest(proof / relative) for relative in sources},
         "checked_theorems": audits,
+        "fixture_model": {**artifact, "theorem": fixture_theorem},
         "native_probe": {"artifact_sha256": native["artifact_sha256"], "observations": native["observations"]},
         "boundaries": [
             "The frame proof starts with the necessary borrows and lifecycle hooks admitted.",
             "Authorization tracker cleanup, memory refund, and Host finalization use projected results.",
             "The projection compares the error word and publication shape. Per-entry XDR and persistent ledger application are outside scope.",
+            "The exact fixture theorem evaluates the guest model under the probe's starting storage projection and does not derive native Wasmi correspondence for these imports.",
         ],
     }, indent=2) + "\n")
     print(report)
