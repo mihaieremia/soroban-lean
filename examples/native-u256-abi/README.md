@@ -1,0 +1,11 @@
+# Protocol 30 U256 addition ABI
+
+The raw Wasmi imports `i/n` and `i/H` accept two `U256Val` payloads. They use the same checked Ethnum addition. On arithmetic overflow, `i/n` produces an Object/ArithDomain host error and `i/H` returns canonical `Void`. The returned Wasmi I64 preserves the result payload's full 64 bits.
+
+The Lean bridge runs structural validation before resolving each guest object reference against the current VM frame. An even handle selects a slot in that frame. The slot can contain an absolute reference to a different numeric index. Missing slots, tag mismatches, and odd guest handles produce Value/InvalidInput. The outer dispatcher then validates the resolved referent and charges for that visit before entering the separately metered typed Host method.
+
+On the return path, the outer dispatcher checks the result before publishing an object. Publishing charges for one eight-byte Object wrapper, appends the absolute word to the current frame, and uses the old frame-table length as the relative index. Publication failure retains effects already applied. Small words and `Void` pass through without publication. The lookup round-trip theorem assumes the frame index is below `2^31`, where shifting left one bit into a U32 handle preserves the index.
+
+Run `scripts/test_native_u256_abi.py --help` for the checker inputs. It archives the pinned Soroban host revision, extracts the actual generated dispatchers and their conversion dependencies with Charon, checks reviewed LLBC fingerprints, rebuilds the typed U256 Host and Ethnum proof dependencies, and audits the composed Lean theorems. In this extraction Aeneas reports mixed mutually recursive trait declarations. The bridge uses reviewed LLBC for the dispatcher and shared host frame operations, with the direct translation diagnostic retained in the audit bundle.
+
+The source model projects an accessible VM frame and its vector operations, normal allocation, a valid absolute object table, and error type and code. Diagnostic events are outside that projection. The proven dispatcher body starts after protocol guards, VM fuel settlement, and the dispatch charge, and ends before caller recovery and fuel refill. The audit report records these boundaries.
