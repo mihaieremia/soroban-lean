@@ -74,12 +74,14 @@ def check(args):
         report, entry_sources = check_invoke_entry(args.invoke_entry, frame_path, inventory)
         sources.update(entry_sources)
         components.append(report)
-        entry_theorem = "NativeInvokeFrameEntry.Publication.direct_wasm_error_routes_to_publication"
-        if f"#audit_soroban_theorem {entry_theorem}" not in sources[
-            "NativeInvokeFrameEntry/Publication.lean"
-        ].read_text().splitlines():
+        entry_theorems = [
+            f"NativeInvokeFrameEntry.Publication.{theorem}" for theorem in
+            ("direct_wasm_error_routes_to_publication", "direct_wasm_success_is_published")
+        ]
+        audited = sources["NativeInvokeFrameEntry/Publication.lean"].read_text().splitlines()
+        if not all(f"#audit_soroban_theorem {theorem}" in audited for theorem in entry_theorems):
             raise ValueError("missing joined invoke entry publication theorem")
-        audits.append(entry_theorem)
+        audits.extend(entry_theorems)
 
     proof = output / "proof"
     wasm = args.publication / "contract.wasm"

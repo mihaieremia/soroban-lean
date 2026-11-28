@@ -50,6 +50,39 @@ theorem direct_wasm_error_routes_to_publication [DecidableEq ContractId]
   cases returnedError error savepoint dirty cleanup
   rfl
 
+/-- After the admitted Wasm frame and Host return conversion succeed, the
+extractor's publication tail returns the encoded value and both output vectors. -/
+theorem direct_wasm_success_is_published [DecidableEq ContractId]
+    (decode : Decode InputName InputArg Symbol Value U64)
+    (address : Address ContractId) (inputName : InputName) (args : List InputArg)
+    (frames : List (Option ContractId)) (ops : WasmOps ContractId Vm Instance Hash U64)
+    (outer : WithHostFrame Value U64 FrameState)
+    (inner : WithWasmFrame Vm Instance Symbol Value Object U64)
+    (raw : Vm → Symbol → List Value → Bool → Except U64 Value)
+    (encode : Value → Except U64 ScVal) (call : Call ContractId Symbol Value)
+    (entry : WasmEntry Vm Instance Symbol Value Object)
+    (value : Value) (scVal : ScVal) (final : FrameState)
+    (identity : ScVal → U64) (clearTrace : Status) (finish : FrameState → Status)
+    (encoded ledger events : U64)
+    (admitted : externalCall decode address inputName args frames = .ok call)
+    (prepared : prepareWasm ops call = .ok entry)
+    (completed : outer .invokeContract
+      (fun () => inner entry (fun () => raw entry.vm entry.name entry.args false)) = (.ok value, final))
+    (converted : encode value = .ok scVal) (finished : finish final = .Ok ()) :
+    publishReturned (invokeWasmContract decode address inputName args frames ops outer inner raw encode)
+      identity false clearTrace finish (.Ok encoded) (.Ok ledger) (.Ok events) =
+      .ok (.Ok (.Ok encoded, some ledger, some events), final) := by
+  have returned : invokeWasmContract decode address inputName args frames ops outer inner raw encode =
+      (.ok scVal, final) := by
+    rw [admitted_invoke_routes_raw decode address inputName args frames ops outer inner raw encode call entry
+      admitted prepared]
+    simp only [invokeFunction, completed, Bind.bind, Except.bind, converted]
+  rw [returned, publishReturned]
+  change Aeneas.Std.bind (NativeInvokePublication.Code.publish false clearTrace (finish final)
+    (.Ok (identity scVal)) (.Ok encoded) (.Ok ledger) (.Ok events)) _ = _
+  rw [finished, NativeInvokePublication.completed_success_publishes, bind_ok]
+
 end NativeInvokeFrameEntry.Publication
 
 #audit_soroban_theorem NativeInvokeFrameEntry.Publication.direct_wasm_error_routes_to_publication
+#audit_soroban_theorem NativeInvokeFrameEntry.Publication.direct_wasm_success_is_published
