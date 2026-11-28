@@ -28,6 +28,8 @@ def main() -> int:
         "--proof", str(FIXTURE / "WasmProof.lean"),
         "--theorem", "SdkTokenVault.deposit_and_rollback",
         "--theorem", "SdkTokenVault.deposit_amounts",
+        "--theorem", "SdkTokenVault.deposit_rollbacks",
+        "--theorem", "SdkTokenVault.receipt_overflow_rolls_back",
     ]
     if args.reuse_lean_from:
         command.extend(["--reuse-lean-from", str(args.reuse_lean_from)])
@@ -38,6 +40,7 @@ def main() -> int:
             "--rust-root", "proof_sdk_vault::receipt_total",
             "--wasm-bridge", str(FIXTURE / "WasmBridge.lean"),
             "--wasm-bridge-theorem", "SdkTokenVault.WasmBridge.deposit_receipt_matches_source",
+            "--wasm-bridge-theorem", "SdkTokenVault.WasmBridge.receipt_overflow_matches_source",
         ])
     return subprocess.run(command).returncode
 

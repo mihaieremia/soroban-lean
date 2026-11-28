@@ -34,14 +34,15 @@ private def balanceSlot (who : RuntimeVal) : Storage.Slot Auth.ContractId Runtim
 
 private def receiptSlot : Storage.Slot Auth.ContractId RuntimeVal := ⟨vaultId, .persistent, donor⟩
 
-private def initial (vaultCode tokenCode : ContractTtl.Hash) : GuestLedger.LedgerState :=
+private def initial (vaultCode tokenCode : ContractTtl.Hash) (receipt : BitVec 32 := 7) :
+    GuestLedger.LedgerState :=
   let lifecycle := putLifecycle (fun _ => none) (.instance vaultId) (.instance (.wasm vaultCode))
   let lifecycle := putLifecycle lifecycle (.code vaultCode) .wasmCode
   let lifecycle := putLifecycle lifecycle (.instance tokenId) (.instance (.wasm tokenCode))
   let lifecycle := putLifecycle lifecycle (.code tokenCode) .wasmCode
   let store := Storage.updateSlot (fun _ => none) (balanceSlot donor) (some ⟨.u32 100, some 4095⟩)
   let store := Storage.updateSlot store (balanceSlot vault) (some ⟨.u32 10, some 4095⟩)
-  let store := Storage.updateSlot store receiptSlot (some ⟨.u32 7, some 4095⟩)
+  let store := Storage.updateSlot store receiptSlot (some ⟨.u32 receipt, some 4095⟩)
   { store, contractTtl := lifecycle }
 
 private def request (amount : BitVec 32) (abort withTransferGrant : Bool) : GuestLedger.Request :=
@@ -79,15 +80,30 @@ private def observed (result : Outcome) (donorTokens vaultTokens donorReceipt : 
     Observation :=
   ⟨result, some (.u32 donorTokens), some (.u32 vaultTokens), some (.u32 donorReceipt)⟩
 
+def depositRollbacks (registry : LinkedLedger.Registry 30) (amount : BitVec 32) : Prop :=
+  match registry with
+  | [vaultCode, tokenCode] =>
+    let ledger := initial vaultCode.hash tokenCode.hash
+    Transaction.step (runDeposit registry) ledger (request amount false false) =
+      (.error (.hostError 9 6), ledger) ∧
+    Transaction.step (runDeposit registry) ledger (request amount true true) =
+      (.error (.hostError 0 43), ledger)
+  | _ => False
+
+def receiptOverflowRollback (registry : LinkedLedger.Registry 30) : Prop :=
+  match registry with
+  | [vaultCode, tokenCode] =>
+    let ledger := initial vaultCode.hash tokenCode.hash 4294967295#32
+    Transaction.step (runDeposit registry) ledger (request 1 false true) =
+      (.error (.hostError 1 6), ledger)
+  | _ => False
+
 def depositChecks (registry : LinkedLedger.Registry 30) : Prop :=
   match registry with
   | [vaultCode, tokenCode] =>
     let ledger := initial vaultCode.hash tokenCode.hash
     observe registry ledger (request 25 false true) = observed (.returned .void) 75 35 32 ∧
-    Transaction.step (runDeposit registry) ledger (request 25 false false) =
-      (.error (.hostError 9 6), ledger) ∧
-    Transaction.step (runDeposit registry) ledger (request 25 true true) =
-      (.error (.hostError 0 43), ledger)
+    depositRollbacks registry 25
   | _ => False
 
 def depositAccounting (registry : LinkedLedger.Registry 30) (amount receipt : BitVec 32) : Prop :=
@@ -139,19 +155,70 @@ private theorem failed {result : Except Trap α} {trap : Trap}
     (witness : failure result = some trap) : result = .error trap := by
   cases result <;> simp_all [failure]
 
-private theorem replayed : depositChecks [checkedVault, checkedToken] := by
-  change _ ∧ _ ∧ _
-  refine ⟨?_, ?_, ?_⟩
-  · decide +kernel
-  · exact LinkedLedger.failed_export_rolls_back _ _ _ _ _ _ _ (failed (by decide +kernel))
-  · exact LinkedLedger.failed_export_rolls_back _ _ _ _ _ _ _ (failed (by decide +kernel))
+private theorem checkedAmount (property : BitVec 32 → Prop) [DecidablePred property]
+    (checked : (List.range 101).all (fun n => decide (property (BitVec.ofNat 32 n))) = true)
+    (amount : BitVec 32) (withinBalance : amount.toNat ≤ 100) : property amount := by
+  have member : amount.toNat ∈ List.range 101 := List.mem_range.mpr (by omega)
+  have confirmed := of_decide_eq_true (List.all_eq_true.mp checked amount.toNat member)
+  simpa using confirmed
 
-/-- The exact compiled SDK contracts transfer funds and update the receipt with nested authorization.
-    Missing child authorization and a caller error after the transfer both preserve the initial ledger. -/
+private def rejectionOutcomes (registry : LinkedLedger.Registry 30) (amount : BitVec 32) : Prop :=
+  match registry with
+  | [vaultCode, tokenCode] =>
+    let ledger := initial vaultCode.hash tokenCode.hash
+    failure (runDeposit registry ledger (request amount false false)) = some (.hostError 9 6) ∧
+    failure (runDeposit registry ledger (request amount true true)) = some (.hostError 0 43)
+  | _ => False
+
+private instance (registry : LinkedLedger.Registry 30) (amount : BitVec 32) :
+    Decidable (rejectionOutcomes registry amount) := by
+  unfold rejectionOutcomes
+  split <;> infer_instance
+
+private theorem allRejectionsChecked :
+    (List.range 101).all
+      (fun n => decide (rejectionOutcomes [checkedVault, checkedToken] (BitVec.ofNat 32 n))) = true := by
+  decide +kernel
+
+private theorem rollsBack {registry : LinkedLedger.Registry 30} {ledger : GuestLedger.LedgerState}
+    {request : GuestLedger.Request} {trap : Trap}
+    (error : failure (runDeposit registry ledger request) = some trap) :
+    Transaction.step (runDeposit registry) ledger request = (.error trap, ledger) :=
+  LinkedLedger.failed_export_rolls_back registry context 1000 2 ledger request trap (failed error)
+
+private theorem boundedRollbacks (amount : BitVec 32) (withinBalance : amount.toNat ≤ 100) :
+    depositRollbacks [checkedVault, checkedToken] amount := by
+  have errors := checkedAmount _ allRejectionsChecked amount withinBalance
+  change _ ∧ _ at errors
+  change _ ∧ _
+  exact ⟨rollsBack errors.1, rollsBack errors.2⟩
+
+private theorem replayed : depositChecks [checkedVault, checkedToken] := by
+  change _ ∧ _
+  exact ⟨by decide +kernel, boundedRollbacks 25 (by decide)⟩
+
+/-- The 25-unit deposit succeeds with nested authorization and rolls back on either rejection. -/
 theorem deposit_and_rollback :
     LinkedArtifact.Satisfies [SdkTokenVault.Artifact.bytes, SdkTokenVault.Token.bytes] 30
       depositChecks :=
   LinkedArtifact.satisfies_of_registry [checkedVault, checkedToken] rfl replayed
+
+/-- Every in-range rejected deposit preserves the complete ledger. An error returns
+    no invocation and therefore no committed event buffer. -/
+theorem deposit_rollbacks :
+    LinkedArtifact.Satisfies [SdkTokenVault.Artifact.bytes, SdkTokenVault.Token.bytes] 30
+      (fun registry => ∀ amount, amount.toNat ≤ 100 → depositRollbacks registry amount) :=
+  LinkedArtifact.satisfies_of_registry [checkedVault, checkedToken] rfl boundedRollbacks
+
+/-- A one-unit deposit into a full receipt traps after the authorized token transfer
+    and preserves the full input ledger. -/
+theorem receipt_overflow_rolls_back :
+    LinkedArtifact.Satisfies [SdkTokenVault.Artifact.bytes, SdkTokenVault.Token.bytes] 30
+      receiptOverflowRollback := by
+  refine LinkedArtifact.satisfies_of_registry [checkedVault, checkedToken] rfl ?_
+  change _ = _
+  apply rollsBack
+  decide +kernel
 
 private instance (registry : LinkedLedger.Registry 30) (amount : BitVec 32) :
     Decidable (depositBalances registry amount) := by
@@ -164,11 +231,8 @@ private theorem allDepositsChecked :
   decide +kernel
 
 private theorem boundedDeposits (amount : BitVec 32) (withinBalance : amount.toNat ≤ 100) :
-    depositBalances [checkedVault, checkedToken] amount := by
-  have member : amount.toNat ∈ List.range 101 := List.mem_range.mpr (by omega)
-  have checked := List.all_eq_true.mp allDepositsChecked amount.toNat member
-  have confirmed := of_decide_eq_true checked
-  simpa using confirmed
+    depositBalances [checkedVault, checkedToken] amount :=
+  checkedAmount _ allDepositsChecked amount withinBalance
 
 /-- Every amount in the donor's initial balance succeeds with the specified accounting. -/
 theorem deposit_amounts :

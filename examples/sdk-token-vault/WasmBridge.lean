@@ -27,4 +27,14 @@ theorem deposit_receipt_matches_source :
   rw [receiptBits]
   exact deposits amount.bv withinBalance
 
+/-- Aeneas reports overflow for the saturated receipt. The linked Wasm traps and
+    retains both contracts' state. -/
+theorem receipt_overflow_matches_source :
+    LinkedArtifact.Satisfies [SdkTokenVault.Artifact.bytes, SdkTokenVault.Token.bytes] 30
+      (fun registry =>
+        Code.receipt_total 4294967295#u32 1#u32 = Result.fail .integerOverflow ∧
+          receiptOverflowRollback registry) := by
+  obtain ⟨registry, loaded, rollback⟩ := receipt_overflow_rolls_back
+  exact ⟨registry, loaded, rfl, rollback⟩
+
 end SdkTokenVault.WasmBridge

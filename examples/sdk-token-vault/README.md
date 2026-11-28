@@ -6,13 +6,15 @@ Install Stellar CLI 28.0.0, Rust 1.95.0, and the Rust `wasm32v1-none` target. Th
 python3 examples/sdk-token-vault/prove.py --output .soroban-lean/sdk-token-vault
 ```
 
-The command builds both contracts in two temporary workspaces with separate Cargo target directories. It compares the Wasm files byte for byte, then runs both linked Lean theorems against those files.
+The command builds both contracts in two temporary workspaces with separate Cargo target directories. It compares the Wasm files byte for byte, then checks the linked Lean theorems against those files.
 
 After the audit passes, the output contains the exact source snapshot under `source/`. The `source-reproduction.json` report links the source hashes, compiler versions, and Wasm hashes to `wasm-proof.json`. This records build reproducibility in the local environment. Compiler correctness and production execution correspondence remain separate proof obligations.
 
-The theorem checks two exact SDK-built binaries against the protocol 30 Lean linked execution model. The initialized donor and vault token balances are 100 and 10, and the donor's receipt starts at 7. An authorized deposit of 25 produces balances of 75 and 35 and updates the receipt to 32. A root grant without the matching token-transfer child fails authorization. With both grants, an explicit vault error after the transfer and receipt write also fails. Lean proves equality of the entire ledger before and after each failed invocation.
+The proof uses the Protocol 30 Lean linked execution model. The donor starts with 100 tokens, the vault starts with 10, and the donor's receipt starts at 7. An authorized deposit of 25 produces balances of 75 and 35 and updates the receipt to 32.
 
-The second theorem covers every deposit amount from 0 through 100 with matching root and child grants. For amount `a`, the donor balance is `100 - a`, the vault balance is `10 + a`, and the receipt is `7 + a`. Lean checks all 101 amounts for the specified starting ledger.
+`SdkTokenVault.deposit_amounts` checks every authorized amount from 0 through 100. For an amount `a`, the donor balance is `100 - a`, the vault balance is `10 + a`, and the receipt is `7 + a`.
+
+`SdkTokenVault.deposit_rollbacks` checks both rejected paths for every amount in the same range. A root grant without the token-transfer child fails authorization. With both grants, an explicit vault error after the transfer and receipt write also fails. Each case returns the expected error and the complete input ledger, including both contracts' storage. Events are published through successful invocations in this model. Each rejected case returns only the error and the ledger. The fixture leaves the event buffer empty.
 
 ## Check the Rust receipt calculation against the linked Wasm
 
@@ -25,7 +27,9 @@ python3 examples/sdk-token-vault/prove.py \
 
 The command extracts `proof_sdk_vault::receipt_total` from the captured vault source and checks a theorem about the ordered vault and token Wasm binaries. For every authorized amount from 0 through 100, the modeled deposit returns successfully, updates both token balances, and stores the receipt returned by the extracted Rust function. The initial ledger and authorization grants are the same as in the Wasm-only proof.
 
-The audit records the extracted root, both linked artifacts, and the checked theorem in `extraction.json`. The bridge covers the vault receipt calculation and execution of both binaries in the Lean model. It assumes the fixture's initial ledger. Production execution correspondence remains a separate proof obligation.
+A second source theorem checks a one-unit deposit with the receipt already at the U32 maximum. The extracted Rust function reports integer overflow. The linked Wasm traps after the authorized token transfer and preserves the complete input ledger.
+
+The audit records the extracted root, both linked artifacts, and the checked theorems in `extraction.json`. The bridge covers the vault receipt calculation and execution of both binaries in the Lean model. It assumes the fixture's initial ledger. Production execution correspondence remains a separate proof obligation.
 
 ## Reuse an earlier Lean build
 
