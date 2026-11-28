@@ -24,6 +24,7 @@ inductive Object where
   | i64 (bits : Word)
   | int256 (sign : IntSign) (bits : BitVec 256)
   | bytes (value : ByteArray)
+  | string (value : ByteArray)
   deriving DecidableEq, Repr
 
 abbrev Table := Array Object
@@ -36,8 +37,11 @@ def Object.tag : Object → Value.Tag
   | .int256 .unsigned _ => 70
   | .int256 .signed _ => 71
   | .bytes _ => 72
+  | .string _ => 73
 
 def invalidValue : Trap := .hostError 8 2
+
+def unexpectedType : Trap := .hostError 8 8
 
 def reference (index : Nat) (tag : Value.Tag) : Word :=
   Value.packFields (BitVec.ofNat 32 (2 * index)) 0 tag
@@ -82,6 +86,21 @@ def readAccount (table : Table) (wire : Word) : Except Trap Account := do
 def readVector (table : Table) (wire : Word) : Except Trap (List RuntimeVal) := do
   let .vector values ← lookup table wire | throw invalidValue
   return values
+
+def readBytes (table : Table) (wire : Word) : Except Trap ByteArray := do
+  if Value.rawTag wire != 72 then throw unexpectedType
+  let .bytes bytes ← lookup table wire | throw unexpectedType
+  return bytes
+
+def readString (table : Table) (wire : Word) : Except Trap ByteArray := do
+  if Value.rawTag wire != 73 then throw unexpectedType
+  let .string bytes ← lookup table wire | throw unexpectedType
+  return bytes
+
+def readU32 (wire : Word) : Except Trap (BitVec 32) := do
+  let some bits := Value.tryU32 wire | throw unexpectedType
+  if Value.minor wire != 0 then throw invalidValue
+  return bits
 
 theorem lookup_reference (table : Table) (i : Nat) (tag : Value.Tag) (fits : i < 2^31) :
     lookup table (reference i tag) =

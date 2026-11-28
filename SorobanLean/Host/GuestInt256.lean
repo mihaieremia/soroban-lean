@@ -1,4 +1,4 @@
-import SorobanLean.Host.GuestObjects
+import SorobanLean.Host.GuestBytes
 import SorobanLean.Host.Int256Codec
 
 namespace SorobanLean.Host.GuestInt256
@@ -10,7 +10,7 @@ abbrev Word := BitVec 64
 
 abbrev Val := RuntimeVal
 
-private def unexpectedType : Trap := .hostError 8 8
+private abbrev unexpectedType := GuestObjects.unexpectedType
 
 def intSmallTag : IntSign → Value.Tag
   | .unsigned => 12
@@ -54,15 +54,8 @@ private def readU64Object (table : Table) (wire : Word) : Except Trap Word :=
   if Value.rawTag wire = 64 then GuestObjects.readU64 table wire
   else .error unexpectedType
 
-def readBytes (table : Table) (wire : Word) : Except Trap ByteArray := do
-  if Value.rawTag wire != 72 then throw unexpectedType
-  let .bytes bytes ← GuestObjects.lookup table wire | throw unexpectedType
-  return bytes
-
-def readU32 (wire : Word) : Except Trap (BitVec 32) := do
-  let some bits := Value.tryU32 wire | throw unexpectedType
-  if Value.minor wire != 0 then throw GuestObjects.invalidValue
-  return bits
+abbrev readBytes := GuestObjects.readBytes
+abbrev readU32 := GuestObjects.readU32
 
 def encode (table : Table) : Val → Except Trap (Word × Table)
   | .void => .ok (Value.fromVoid, table)
@@ -72,6 +65,7 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
   | .i64 bits => encodeI64 table bits
   | .int256 sign bits => encodeInt256 table sign bits
   | .bytes bytes => GuestObjects.alloc table (.bytes bytes)
+  | .string bytes => GuestObjects.alloc table (.string bytes)
   | .address account => GuestObjects.encode table (.address account)
 
 def readStorageKey (table : Table) (wire : Word) : Except Trap Word := do
@@ -93,6 +87,7 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 64 => (readU64Object table wire).map .u64
   | 65 => (readI64Object table wire).map .i64
   | 72 => (readBytes table wire).map .bytes
+  | 73 => (GuestObjects.readString table wire).map .string
   | 77 => (GuestObjects.readAccount table wire).map .address
   | _ => .error unexpectedType
 
@@ -204,8 +199,6 @@ private inductive Operation where
   | toBE (sign : IntSign)
   | binary (sign : IntSign) (op : Math.Word → Math.Word → ArithmeticResult)
   | counted (sign : IntSign) (op : Math.Word → Math.U32 → ArithmeticResult)
-  | byteAt
-  | bytesLen
 
 private def operation (imported : Import) : Option Operation :=
   match imported.moduleName, imported.fieldName with
@@ -251,23 +244,24 @@ private def operation (imported : Import) : Option Operation :=
   | "i", "M" => some (.binary .signed (nullable Math.i256_checked_sub))
   | "i", "N" => some (.binary .signed (nullable Math.i256_checked_mul))
   | "i", "O" => some (.counted .signed (nullable Math.i256_checked_pow))
-  | "b", "6" => some .byteAt
-  | "b", "8" => some .bytesLen
   | _, _ => none
 
 private def Operation.arity : Operation → Nat
   | .fromParts _ => 4
-  | .binary _ _ | .counted _ _ | .byteAt => 2
+  | .binary _ _ | .counted _ _ => 2
   | _ => 1
 
-def supports (imported : Import) : Bool := (operation imported).isSome
+def supports (imported : Import) : Bool :=
+  (operation imported).isSome || GuestBytes.supports imported
 
 def link (wasm : Module) : Except Trap Unit := do
   for imported in wasm.imports do
-    let some op := operation imported | throw .unsupportedImport
-    let some signature := wasm.types[imported.typeIndex]? | throw .badIndex
-    if signature.params != Array.replicate op.arity .i64 || signature.result != some .i64 then
-      throw .typeMismatch
+    match operation imported with
+    | none => GuestBytes.linkImport wasm imported
+    | some op =>
+      let some signature := wasm.types[imported.typeIndex]? | throw .badIndex
+      if signature.params != Array.replicate op.arity .i64 || signature.result != some .i64 then
+        throw .typeMismatch
 
 def arithmeticReply (table : Table) (sign : IntSign) : ArithmeticResult →
     Except Trap (Word × Table)
@@ -298,14 +292,6 @@ private def execute (table : Table) : Operation → List Wasm.Value → Except T
     let x ← readInt256 table sign lhs
     let n ← readU32 rhs
     arithmeticReply table sign (op x n)
-  | .byteAt, [.i64 token, .i64 index] => do
-    let bytes ← readBytes table token
-    let i ← readU32 index
-    let some byte := bytes.data[i.toNat]? | throw (.hostError 4 1)
-    return (Value.fromU32 (BitVec.ofNat 32 byte.toNat), table)
-  | .bytesLen, [.i64 token] => do
-    let bytes ← readBytes table token
-    return (Value.fromU32 (BitVec.ofNat 32 bytes.size), table)
   | _, _ => .error .typeMismatch
 
 private def reply (table : Table) (memory : Option MemoryState) :
@@ -314,10 +300,9 @@ private def reply (table : Table) (memory : Option MemoryState) :
   | .ok (wire, next) => { result := .ok (some (.i64 wire)), memory, state := next }
 
 def invoke : VM.Host Table := fun imported args memory table =>
-  reply table memory <|
-    match operation imported with
-    | none => .error .unsupportedImport
-    | some op => execute table op args.toList
+  match operation imported with
+  | none => GuestBytes.invoke imported args memory table
+  | some op => reply table memory (execute table op args.toList)
 
 def runExport (wasm : Module) (name : String) (args : List Val) (fuel : Nat := 10000) :
     Except Trap Val := do
@@ -328,7 +313,7 @@ def runExport (wasm : Module) (name : String) (args : List Val) (fuel : Nat := 1
     let (wire, next) ← encode table arg
     table := next
     argv := argv.push (.i64 wire)
-  let (result, next) ← VM.runExport wasm invoke table name argv fuel
+  let (result, next) ← VM.runExport wasm (GuestBytes.withVisibleMemory wasm invoke) table name argv fuel
   let some (.i64 wire) := result | throw .typeMismatch
   decode next wire
 
@@ -403,25 +388,5 @@ theorem invoke_counted (table : Table) (memory : Option MemoryState)
     invoke imported #[.i64 lhs, .i64 rhs] memory table =
       reply table memory (arithmeticReply table sign (op x n)) := by
   simp [invoke, dispatch, execute, left, right, Bind.bind, Except.bind]
-
-theorem bytes_get_wire (table : Table) (memory : Option MemoryState)
-    (token : Word) (i : BitVec 32) (bytes : ByteArray) (input : readBytes table token = .ok bytes) :
-    invoke ⟨"b", "6", 0⟩ #[.i64 token, .i64 (Value.fromU32 i)] memory table =
-      { result := match bytes.data[i.toNat]? with
-          | none => .error (.hostError 4 1)
-          | some byte => .ok (some (.i64 (Value.fromU32 (BitVec.ofNat 32 byte.toNat))))
-        memory
-        state := table } := by
-  cases atIndex : bytes.data[i.toNat]? <;>
-    simp [invoke, operation, execute, reply, input, atIndex, readU32, Value.fromU32,
-      Value.tryU32, Bind.bind, Except.bind, Pure.pure, Except.pure] <;> rfl
-
-theorem bytes_len_wire (table : Table) (memory : Option MemoryState)
-    (token : Word) (bytes : ByteArray) (input : readBytes table token = .ok bytes) :
-    invoke ⟨"b", "8", 0⟩ #[.i64 token] memory table =
-      { result := .ok (some (.i64 (Value.fromU32 (BitVec.ofNat 32 bytes.size))))
-        memory
-        state := table } := by
-  simp [invoke, operation, execute, reply, input, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
 end SorobanLean.Host.GuestInt256

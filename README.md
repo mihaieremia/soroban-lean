@@ -88,6 +88,18 @@ The SDK 29.0.1 fixture calls all 38 Protocol 30 U256 and I256 imports. The compa
 
 Both runners accept `--int256 <wasm> <export> [<type>:<value>...]`. Use decimal for `u32`, `u64`, and `i64`. Use exactly 64 hexadecimal digits for the big-endian bits of `u256` or `i256`, including two's complement for negative values. Use an even number of hexadecimal digits for `bytes`. A checked operation that returns `None` appears as a successful result of type `void`.
 
+## Compare byte buffers and memory transfers
+
+```sh
+(cd examples/bytes-buffer && stellar contract build --locked)
+python3 scripts/test_bytes.py \
+	--wasm examples/bytes-buffer/target/wasm32v1-none/release/bytes_buffer.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The SDK fixture covers 17 host imports for byte-buffer access and updates, memory transfers, and byte/string conversion. The Lean models cover bounds and error precedence, zero-filled growth, and the data copied into or out of linear memory. Both runners use hexadecimal for typed `string` values so the comparison preserves their original bytes.
+
 ## Compare authorized ledger transactions
 
 ```sh

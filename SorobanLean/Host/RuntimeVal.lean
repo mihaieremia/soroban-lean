@@ -19,6 +19,7 @@ inductive RuntimeVal where
   | i64 (bits : BitVec 64)
   | int256 (sign : IntSign) (bits : BitVec 256)
   | bytes (value : ByteArray)
+  | string (value : ByteArray)
   | address (account : BitVec 256)
   deriving DecidableEq, Repr
 

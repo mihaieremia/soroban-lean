@@ -51,7 +51,7 @@ tools/host-oracle/target/debug/soroban-host-oracle --int256 \
 	i_parts i64:-2 u64:1 u64:2 u64:3 u64:0
 ```
 
-Pass decimal strings for `u32`, `u64`, and `i64`. Pass 64 hex digits for `u256` and `i256`, using big-endian two's-complement bits for signed values. Pass an even number of hex digits for `bytes`. The output reports lowercase hex, decimal strings, or an empty string for a `void` result such as a checked operation returning `None`. This example prints `{"status":"ok","type":"i64","value":"-2"}`. Invocation errors use the same XDR classes and codes as the other modes.
+Pass decimal strings for `u32`, `u64`, and `i64`. Pass 64 hex digits for `u256` and `i256`, using big-endian two's-complement bits for signed values. Pass an even number of hex digits for `bytes` and `string`. The output reports lowercase hex, decimal strings, or an empty string for a `void` result such as a checked operation returning `None`. This example prints `{"status":"ok","type":"i64","value":"-2"}`. Invocation errors use the same XDR classes and codes as the other modes.
 
 Use `scripts/test_int256.py` to compare the pinned host and Lean on the compiled fixture. The script verifies that the fixture imports every eligible U256 and I256 host function in the protocol inventory, plus `bytes_get` and `bytes_len`. Its expected results cover representation boundaries, big-endian conversion, limb extraction, arithmetic, and checked operations.
 

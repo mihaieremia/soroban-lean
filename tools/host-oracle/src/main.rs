@@ -1,7 +1,8 @@
 use soroban_env_host::xdr::{
     AccountId, ContractDataDurability, HostFunction, Int256Parts, InvokeContractArgs, PublicKey,
-    ScAddress, ScError, ScSymbol, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
-    SorobanAuthorizedInvocation, SorobanCredentials, UInt256Parts, Uint256, VecM,
+    ScAddress, ScError, ScString, ScSymbol, ScVal, SorobanAuthorizationEntry,
+    SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, UInt256Parts,
+    Uint256, VecM,
 };
 use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
 use std::{
@@ -120,6 +121,7 @@ fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
             })
         }
         "bytes" => ScVal::Bytes(decode_hex(value)?.try_into()?),
+        "string" => ScVal::String(ScString(decode_hex(value)?.try_into()?)),
         _ => return Err(format!("unsupported argument type {kind:?}").into()),
     })
 }
@@ -163,6 +165,7 @@ fn report_typed_result(value: ScVal) -> Result<String, Box<dyn Error>> {
             format_args!("{hi_hi:016x}{hi_lo:016x}{lo_hi:016x}{lo_lo:016x}"),
         ),
         ScVal::Bytes(bytes) => report_typed_ok("bytes", encode_hex(bytes.as_ref())),
+        ScVal::String(string) => report_typed_ok("string", encode_hex(string.as_slice())),
         _ => return Err(format!("unsupported typed result {value:?}").into()),
     })
 }

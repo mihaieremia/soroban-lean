@@ -75,6 +75,7 @@ private def parseTypedArg (arg : String) : Except String RuntimeVal := do
     let .ok bits := Int256Codec.u256_val_from_be_bytes bytes | throw arg
     return .int256 (if kind = "u256" then .unsigned else .signed) bits
   | "bytes" => return .bytes (← parseHex input)
+  | "string" => return .string (← parseHex input)
   | _ => throw arg
 
 private def typedResultJson : Except Trap RuntimeVal → Json
@@ -89,6 +90,7 @@ private def typedResultJson : Except Trap RuntimeVal → Json
       | .int256 .unsigned bits => ("u256", hexBytes (Int256Codec.u256_val_to_be_bytes bits))
       | .int256 .signed bits => ("i256", hexBytes (Int256Codec.i256_val_to_be_bytes bits))
       | .bytes bytes => ("bytes", hexBytes bytes)
+      | .string bytes => ("string", hexBytes bytes)
       | .address account => ("address", hexBytes (Int256Codec.u256_val_to_be_bytes account))
     Json.mkObj [("status", toJson "ok"), ("type", toJson kind), ("value", toJson text)]
 

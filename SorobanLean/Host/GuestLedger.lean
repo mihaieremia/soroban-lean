@@ -77,7 +77,8 @@ def runExport (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store) (requ
     Except Trap (RuntimeVal × Store) := do
   link wasm
   let (argv, initial) ← prepare ctx store request
-  let (result, next) ← VM.runExport wasm (invoke ctx) initial request.functionName argv fuel
+  let (result, next) ← VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
+    initial request.functionName argv fuel
   let some (.i64 wire) := result | throw .typeMismatch
   return (← GuestInt256.decode next.objects wire, next.store)
 
@@ -105,7 +106,8 @@ theorem runExport_vm_error (wasm : Module) (ctx : Context) (fuel : Nat) (store :
     (request : Request) (args : Array Wasm.Value) (initial : State) (trap : Trap)
     (linked : link wasm = .ok ())
     (prepared : prepare ctx store request = .ok (args, initial))
-    (failed : VM.runExport wasm (invoke ctx) initial request.functionName args fuel = .error trap) :
+    (failed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
+      initial request.functionName args fuel = .error trap) :
     runExport wasm ctx fuel store request = .error trap := by
   simp [runExport, linked, prepared, failed, Bind.bind, Except.bind]
 
@@ -121,7 +123,8 @@ theorem run_vm_trap_rolls_back (wasm : Module) (ctx : Context) (fuel : Nat) (sto
     (request : Request) (rest : List Request) (args : Array Wasm.Value) (initial : State)
     (trap : Trap) (linked : link wasm = .ok ())
     (prepared : prepare ctx store request = .ok (args, initial))
-    (failed : VM.runExport wasm (invoke ctx) initial request.functionName args fuel = .error trap) :
+    (failed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
+      initial request.functionName args fuel = .error trap) :
     run wasm ctx store (request :: rest) fuel =
       (.error trap :: (run wasm ctx store rest fuel).1, (run wasm ctx store rest fuel).2) :=
   run_failed_head wasm ctx fuel store request rest trap
