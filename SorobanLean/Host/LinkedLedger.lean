@@ -80,43 +80,66 @@ private def checkExport (wasm : Wasm.Module) (name : String) (arity : Nat) : Exc
   unless signature.params.all (· == .i64) && signature.result == some .i64 do
     throw (.hostError 1 8)
 
-private def runFrame (registry : Registry protocol) (ctx : GuestLedger.Context)
-    (fuel : Nat) (name : String) (argv : Array Wasm.Value) (initial : GuestLedger.State)
-    (runChild : GuestCall.Request → GuestLedger.State → Except Trap (RuntimeVal × GuestLedger.State)) :
-    Except Trap (RuntimeVal × GuestLedger.State) := do
+private def ready (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (initial : GuestLedger.State) : Except Trap (Wasm.Module × VM.Instance) := do
   let artifact ← resolve registry ctx initial
   let wasm := artifact.loaded.core
   link wasm
-  checkExport wasm name argv.size
-  let host : VM.Host GuestLedger.State := fun imported args memory state =>
-    if GuestCall.supports imported then
-      GuestCall.invoke (·.objects) (fun next objects => { next with objects })
-        runChild imported args memory state
-    else GuestLedger.invoke ctx imported args memory state
-  let (result, next) ← (VM.runExport wasm (GuestBytes.withVisibleMemory wasm host)
-    initial name argv fuel).mapError vmTrap
-  let (invocation, _) ← GuestLedger.finishInvocation result next
-  return (invocation.value, next)
+  let inst ← (VM.instantiate wasm).mapError vmTrap
+  return (wasm, inst)
+
+private def runFrame (wasm : Wasm.Module) (inst : VM.Instance) (ctx : GuestLedger.Context)
+    (fuel : Nat) (name : String) (argv : Array Wasm.Value) (initial : GuestLedger.State)
+    (runChild : GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State) :
+    Except Trap RuntimeVal × GuestLedger.State :=
+  match checkExport wasm name argv.size with
+  | .error trap => (.error trap, initial)
+  | .ok () =>
+    let host : VM.Host GuestLedger.State := fun imported args memory state =>
+      if GuestCall.supports imported then
+        GuestCall.invokeKeepingState (·.objects) (fun next objects => { next with objects })
+          runChild imported args memory state
+      else GuestLedger.invoke ctx imported args memory state
+    let (result, next) := VM.runExportOnInstance wasm inst (GuestBytes.withVisibleMemory wasm host)
+      initial name argv fuel
+    let value := (result.mapError vmTrap).bind fun returned =>
+      (GuestLedger.finishInvocation returned next).map fun (invocation, _) => invocation.value
+    (value, next)
+
+/-- Preserve the shared random stream and expire pending invoker grants when the child exits. -/
+def rollbackChild (parent child : GuestLedger.State) : GuestLedger.State :=
+  { parent with auth := parent.auth.afterFailedChild, prngBase := child.prngBase }
 
 def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel : Nat) :
-    Nat → GuestCall.Request → GuestLedger.State → Except Trap (RuntimeVal × GuestLedger.State)
-  | 0, _, _ => .error .outOfFuel
-  | depth + 1, request, parent => do
+    Nat → GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State
+  | 0, _, parent => (.error .outOfFuel, parent)
+  | depth + 1, request, parent =>
     if parent.auth.frames.any (·.contract == request.contractId) then
-      throw GuestCall.invalidAction
-    let (argv, objects) ← GuestLedger.encodeArgs request.args
-    let childContext := { ctx with storage := { ctx.storage with currentContract := request.contractId } }
-    let (value, child) ← runFrame registry childContext fuel request.functionName argv
-      (enterChild parent request objects) (runChild registry childContext fuel depth)
-    return (value, leaveChild parent child request.contractId)
+      (.error GuestCall.invalidAction, parent)
+    else
+      let childContext := { ctx with storage := { ctx.storage with currentContract := request.contractId } }
+      let prepared : Except Trap (Wasm.Module × VM.Instance × Array Wasm.Value × GuestObjects.Table) := do
+        let (wasm, inst) ← ready registry childContext parent
+        let (argv, objects) ← GuestLedger.encodeArgs request.args
+        return (wasm, inst, argv, objects)
+      match prepared with
+      | .error trap => (.error trap, parent)
+      | .ok (wasm, inst, argv, objects) =>
+        let (value, child) := runFrame wasm inst childContext fuel request.functionName argv
+          (enterChild parent request objects) (runChild registry childContext fuel depth)
+        match value with
+        | .error trap => (.error trap, rollbackChild parent child)
+        | .ok result => (.ok result, leaveChild parent child request.contractId)
 
 def runExport (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel maxChildDepth : Nat)
     (ledger : GuestLedger.LedgerState) (request : GuestLedger.Request) :
     Except Trap (GuestLedger.Invocation × GuestLedger.LedgerState) := do
   if request.functionName.startsWith "__" then throw GuestCall.invalidAction
   let (argv, initial) ← GuestLedger.prepare ctx ledger.store request ledger.contractTtl
-  let (value, next) ← runFrame registry ctx fuel request.functionName argv initial
+  let (wasm, inst) ← ready registry ctx initial
+  let (result, next) := runFrame wasm inst ctx fuel request.functionName argv initial
     (runChild registry ctx fuel maxChildDepth)
+  let value ← result
   return (⟨value, next.events⟩, ⟨GuestLedger.commitStorageFrame next.store, next.contractTtl⟩)
 
 def run (registry : Registry protocol) (ctx : GuestLedger.Context) (ledger : GuestLedger.LedgerState)
@@ -127,8 +150,18 @@ def run (registry : Registry protocol) (ctx : GuestLedger.Context) (ledger : Gue
 theorem reentry_rejected (registry : Registry protocol) (ctx : GuestLedger.Context)
     (fuel depth : Nat) (request : GuestCall.Request) (parent : GuestLedger.State)
     (active : parent.auth.frames.any (·.contract == request.contractId) = true) :
-    runChild registry ctx fuel (depth + 1) request parent = .error GuestCall.invalidAction := by
-  simp [runChild, active, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+    runChild registry ctx fuel (depth + 1) request parent = (.error GuestCall.invalidAction, parent) := by
+  simp [runChild, active]
+
+theorem rollbackChild_preserves_caller (parent child : GuestLedger.State) :
+    (rollbackChild parent child).store = parent.store ∧
+    (rollbackChild parent child).contractTtl = parent.contractTtl ∧
+    (rollbackChild parent child).events = parent.events ∧
+    (rollbackChild parent child).objects = parent.objects ∧
+    (rollbackChild parent child).prngFrame = parent.prngFrame ∧
+    (rollbackChild parent child).prngBase = child.prngBase ∧
+    (rollbackChild parent child).auth = parent.auth.afterFailedChild :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem leaveChild_restores_frame (parent child : GuestLedger.State) (id : Auth.ContractId) :
     (leaveChild parent child id).objects = parent.objects ∧

@@ -26,6 +26,7 @@ private inductive Op where
   | makeU64
   | require
   | requireFor
+  | addInvoker
   | vecFromMemory
 
 private def operation (imported : Import) : Option Op :=
@@ -34,11 +35,12 @@ private def operation (imported : Import) : Option Op :=
   | "i", "_" => some .makeU64
   | "a", "0" => some .require
   | "a", "_" => some .requireFor
+  | "a", "3" => some .addInvoker
   | "v", "g" => some .vecFromMemory
   | _, _ => none
 
 private def Op.arity : Op → Nat
-  | .readU64 | .makeU64 | .require => 1
+  | .readU64 | .makeU64 | .require | .addInvoker => 1
   | .requireFor | .vecFromMemory => 2
 
 def supports (imported : Import) : Bool := (operation imported).isSome
@@ -55,18 +57,18 @@ private def authorize (state : State) (account : GuestObjects.Account)
   ((SourceAccountAuth.authorize state.auth account args).mapError authTrap).map fun next =>
     (Value.fromVoid, { state with auth := next })
 
-/-- Soroban considers the immediate calling contract to have authorized its direct calls.
-    The model's credentials consist of the transaction source and the direct invoker. -/
+private def contractAuthTrap : SourceAccountAuth.Error → Trap
+  | .internalError => .hostError 9 7
+  | .invalidAction => authTrap .invalidAction
+
+/-- Direct callers authorize their immediate calls. More distant callers
+    authorize descendants by declaring matching invoker grants. -/
 private def authorizeAddress (state : State) (args : Auth.Args SourceAccountAuth.Value) :
     RuntimeVal → Except Trap (Word × State)
   | .address account => authorize state account args
   | .contractAddress contractId =>
-    match state.auth.frames with
-    | [] => .error (.hostError 9 7)
-    | _ :: invoker :: _ =>
-      if invoker.contract = contractId then .ok (Value.fromVoid, state)
-      else .error (authTrap .invalidAction)
-    | [_] => .error (authTrap .invalidAction)
+    ((SourceAccountAuth.authorizeContract state.auth contractId args).mapError contractAuthTrap).map
+      fun next => (Value.fromVoid, { state with auth := next })
   | _ => .error GuestObjects.invalidValue
 
 private def newObject (state : State) (object : GuestObjects.Object) : Except Trap (Word × State) :=
@@ -96,6 +98,11 @@ private def execute (state : State) (memory : Option MemoryState) :
     let address ← GuestObjects.readAddress state.objects who
     let values ← GuestObjects.readVector state.objects vector
     authorizeAddress state (.explicit values) address
+  | .addInvoker, [.i64 vector] => do
+    let entries ← GuestObjects.readVector state.objects vector
+    let grants ← InvokerAuth.decode entries
+    let next ← (state.auth.addInvokerGrants grants).mapError authTrap
+    return (Value.fromVoid, { state with auth := next })
   | .vecFromMemory, [.i64 rawPosition, .i64 rawCount] => do
     let position ← GuestStorage.decodeU32 rawPosition
     let count ← GuestStorage.decodeU32 rawCount
@@ -182,7 +189,8 @@ theorem require_auth_direct_invoker_wire (state : State) (memory : Option Memory
     (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress invoker.contract)) :
     invoke ⟨"a", "0", 0⟩ #[.i64 rawAddress] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state } := by
-  simp [invoke, operation, execute, decoded, authorizeAddress, frames, wrap, Bind.bind, Except.bind]
+  simp [invoke, operation, execute, decoded, authorizeAddress, SourceAccountAuth.authorizeContract,
+    frames, wrap, Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem require_auth_for_args_direct_invoker_wire (state : State) (memory : Option MemoryState)
     (rawAddress rawVector : Word) (current invoker : Auth.Invocation RuntimeVal)
@@ -193,7 +201,7 @@ theorem require_auth_for_args_direct_invoker_wire (state : State) (memory : Opti
     invoke ⟨"a", "_", 0⟩ #[.i64 rawAddress, .i64 rawVector] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state } := by
   simp [invoke, operation, execute, decoded, vectorDecoded, authorizeAddress, frames, wrap,
-    Bind.bind, Except.bind]
+    SourceAccountAuth.authorizeContract, Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem require_auth_for_args_invalid_vector (state : State) (memory : Option MemoryState)
     (rawAddress rawVector : Word) (address : RuntimeVal) (trap : Trap)
@@ -208,11 +216,53 @@ theorem require_auth_contract_noninvoker_wire (state : State) (memory : Option M
     (current invoker : Auth.Invocation RuntimeVal) (ancestors : List (Auth.Invocation RuntimeVal))
     (frames : state.auth.frames = current :: invoker :: ancestors)
     (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress contractId))
-    (different : invoker.contract ≠ contractId) :
+    (different : invoker.contract ≠ contractId)
+    (ungranted : InvokerAuth.consumeFirst current.contract contractId .current state.auth.invokerTrackers =
+      none) :
     invoke ⟨"a", "0", 0⟩ #[.i64 rawAddress] memory state =
       { result := .error (authTrap .invalidAction), memory, state } := by
-  simp [invoke, operation, execute, decoded, authorizeAddress, frames, different, wrap,
-    Bind.bind, Except.bind]
+  simp [invoke, operation, execute, decoded, authorizeAddress, SourceAccountAuth.authorizeContract,
+    frames, different, ungranted, wrap, contractAuthTrap, Bind.bind, Except.bind, Except.map,
+    Except.mapError]
+
+theorem require_auth_contract_grant_wire (state : State) (memory : Option MemoryState)
+    (rawAddress : Word) (contractId : Auth.ContractId) (next : SourceAccountAuth.State)
+    (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress contractId))
+    (authorized : SourceAccountAuth.authorizeContract state.auth contractId .current = .ok next) :
+    invoke ⟨"a", "0", 0⟩ #[.i64 rawAddress] memory state =
+      { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with auth := next } } := by
+  simp [invoke, operation, execute, decoded, authorizeAddress, authorized, wrap, Bind.bind,
+    Except.bind, Except.map, Except.mapError]
+
+theorem require_auth_for_args_contract_grant_wire (state : State) (memory : Option MemoryState)
+    (rawAddress rawVector : Word) (contractId : Auth.ContractId) (values : List RuntimeVal)
+    (next : SourceAccountAuth.State)
+    (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress contractId))
+    (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok values)
+    (authorized : SourceAccountAuth.authorizeContract state.auth contractId (.explicit values) = .ok next) :
+    invoke ⟨"a", "_", 0⟩ #[.i64 rawAddress, .i64 rawVector] memory state =
+      { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with auth := next } } := by
+  simp [invoke, operation, execute, decoded, vectorDecoded, authorizeAddress, authorized, wrap,
+    Bind.bind, Except.bind, Except.map, Except.mapError]
+
+theorem authorize_as_curr_contract_wire (state : State) (memory : Option MemoryState)
+    (rawVector : Word) (entries : List RuntimeVal) (grants : List (Auth.Tree RuntimeVal))
+    (next : SourceAccountAuth.State)
+    (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok entries)
+    (grantsDecoded : InvokerAuth.decode entries = .ok grants)
+    (registered : state.auth.addInvokerGrants grants = .ok next) :
+    invoke ⟨"a", "3", 0⟩ #[.i64 rawVector] memory state =
+      { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with auth := next } } := by
+  simp [invoke, operation, execute, vectorDecoded, grantsDecoded, registered, wrap, Bind.bind,
+    Except.bind, Except.mapError, Pure.pure, Except.pure]
+
+theorem authorize_as_curr_contract_invalid_entry (state : State) (memory : Option MemoryState)
+    (rawVector : Word) (entries : List RuntimeVal) (trap : Trap)
+    (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok entries)
+    (rejected : InvokerAuth.decode entries = .error trap) :
+    invoke ⟨"a", "3", 0⟩ #[.i64 rawVector] memory state =
+      { result := .error trap, memory, state } := by
+  simp [invoke, operation, execute, vectorDecoded, rejected, wrap, Bind.bind, Except.bind]
 
 theorem vec_from_memory_wire (state : State) (memory : MemoryState)
     (position count : UInt32) (entries : List GuestObjects.VectorEntry)

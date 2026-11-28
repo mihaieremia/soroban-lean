@@ -75,10 +75,8 @@ def runRequest (run : Request → σ → Except Trap (RuntimeVal × σ)) (reques
   let (result, next) ← run request state
   return (← GuestError.checkReturn result, next)
 
-/-- Marshal values through the caller's table. A failed child leaves the caller's
-    state intact, including when try_call turns that failure into an error value. -/
-def invoke (objects : σ → Table) (setObjects : σ → Table → σ)
-    (run : Request → σ → Except Trap (RuntimeVal × σ)) : VM.Host σ :=
+private def invokeWith (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap RuntimeVal × σ) : VM.Host σ :=
   fun imported args memory state =>
     match operation imported with
     | none => errorReply memory state .unsupportedImport
@@ -86,13 +84,44 @@ def invoke (objects : σ → Table) (setObjects : σ → Table → σ)
       match decodeRequest (objects state) args.toList with
       | .error trap => errorReply memory state trap
       | .ok request =>
-        match runRequest run request state with
-        | .error trap => recover op memory state trap
-        | .ok (result, next) =>
+        match run request state with
+        | (.error trap, next) => recover op memory next trap
+        | (.ok result, next) =>
           match GuestInt256.encode (objects state) result with
           | .error trap => errorReply memory state trap
           | .ok (wire, table) =>
             { result := .ok (some (.i64 wire)), memory, state := setObjects next table }
+
+/-- Adapt a child evaluator whose failure always restores the entire caller state. -/
+def invoke (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap (RuntimeVal × σ)) : VM.Host σ :=
+  invokeWith objects setObjects fun request state =>
+    match runRequest run request state with
+    | .error trap => (.error trap, state)
+    | .ok (result, next) => (.ok result, next)
+
+/-- The child evaluator returns the caller state after rollback on failure. -/
+def invokeKeepingState (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap RuntimeVal × σ) : VM.Host σ :=
+  invokeWith objects setObjects fun request state =>
+    if request.functionName.startsWith "__" then (.error invalidAction, state)
+    else
+      match run request state with
+      | (.error trap, next) => (.error trap, next)
+      | (.ok result, next) =>
+        match GuestError.checkReturn result with
+        | .error trap => (.error trap, state)
+        | .ok value => (.ok value, next)
+
+theorem try_call_keeps_rolled_back_state (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap RuntimeVal × σ) (args : Array Wasm.Value)
+    (memory : Option MemoryState) (state next : σ) (request : Request) (trap : Trap)
+    (error : ScError) (decoded : decodeRequest (objects state) args.toList = .ok request)
+    (external : request.functionName.startsWith "__" = false)
+    (failed : run request state = (.error trap, next)) (recovered : recoveryCode trap = some error) :
+    invokeKeepingState objects setObjects run ⟨"d", "0", index⟩ args memory state =
+      { result := .ok (some (.i64 (GuestError.word error))), memory, state := next } := by
+  simp [invokeKeepingState, invokeWith, operation, decoded, external, failed, recover, recovered]
 
 theorem input_failure (objects : σ → Table) (setObjects : σ → Table → σ)
     (run : Request → σ → Except Trap (RuntimeVal × σ)) (imported : Import)
@@ -101,7 +130,7 @@ theorem input_failure (objects : σ → Table) (setObjects : σ → Table → σ
     (decoded : decodeRequest (objects state) args.toList = .error trap) :
     invoke objects setObjects run imported args memory state =
       { result := .error trap, memory, state } := by
-  simp [invoke, linked, decoded, errorReply]
+  simp [invoke, invokeWith, linked, decoded, errorReply]
 
 theorem invocation_success (objects : σ → Table) (setObjects : σ → Table → σ)
     (run : Request → σ → Except Trap (RuntimeVal × σ)) (imported : Import)
@@ -113,7 +142,7 @@ theorem invocation_success (objects : σ → Table) (setObjects : σ → Table �
     (encoded : GuestInt256.encode (objects state) result = .ok (wire, table)) :
     invoke objects setObjects run imported args memory state =
       { result := .ok (some (.i64 wire)), memory, state := setObjects next table } := by
-  simp [invoke, linked, decoded, returned, encoded]
+  simp [invoke, invokeWith, linked, decoded, returned, encoded]
 
 theorem call_failure (objects : σ → Table) (setObjects : σ → Table → σ)
     (run : Request → σ → Except Trap (RuntimeVal × σ))
@@ -123,7 +152,7 @@ theorem call_failure (objects : σ → Table) (setObjects : σ → Table → σ)
     (failed : runRequest run request state = .error trap) :
     invoke objects setObjects run ⟨"d", "_", index⟩ args memory state =
       { result := .error trap, memory, state } := by
-  simp [invoke, operation, decoded, failed, recover, errorReply]
+  simp [invoke, invokeWith, operation, decoded, failed, recover, errorReply]
 
 theorem try_call_unrecoverable (objects : σ → Table) (setObjects : σ → Table → σ)
     (run : Request → σ → Except Trap (RuntimeVal × σ))
@@ -134,7 +163,7 @@ theorem try_call_unrecoverable (objects : σ → Table) (setObjects : σ → Tab
     (fatal : recoveryCode trap = none) :
     invoke objects setObjects run ⟨"d", "0", index⟩ args memory state =
       { result := .error trap, memory, state } := by
-  simp [invoke, operation, decoded, failed, recover, fatal, errorReply]
+  simp [invoke, invokeWith, operation, decoded, failed, recover, fatal, errorReply]
 
 theorem try_call_recoverable (objects : σ → Table) (setObjects : σ → Table → σ)
     (run : Request → σ → Except Trap (RuntimeVal × σ))
@@ -145,7 +174,7 @@ theorem try_call_recoverable (objects : σ → Table) (setObjects : σ → Table
     (recovered : recoveryCode trap = some error) :
     invoke objects setObjects run ⟨"d", "0", index⟩ args memory state =
       { result := .ok (some (.i64 (GuestError.word error))), memory, state } := by
-  simp [invoke, operation, decoded, failed, recover, recovered]
+  simp [invoke, invokeWith, operation, decoded, failed, recover, recovered]
 
 @[simp] theorem recovery_contract (code : UInt32) :
     recoveryCode (.hostError 0 code) = some ⟨0, code⟩ := rfl
@@ -210,6 +239,6 @@ theorem output_failure (objects : σ → Table) (setObjects : σ → Table → �
     (encoded : GuestInt256.encode (objects state) result = .error trap) :
     invoke objects setObjects run imported args memory state =
       { result := .error trap, memory, state } := by
-  simp [invoke, linked, decoded, returned, encoded, errorReply]
+  simp [invoke, invokeWith, linked, decoded, returned, encoded, errorReply]
 
 end SorobanLean.Host.GuestCall

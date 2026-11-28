@@ -531,21 +531,47 @@ theorem branch_if_zero (m : Module) (host : Host σ) (limits : LimitsConfig)
   simp [step, instruction, popI32]
   rfl
 
-def runExport (m : Module) (host : Host σ) (initial : σ) (name : String)
-    (args : Array Value) (fuel : Nat) (limits : LimitsConfig := {}) :
-    Except Trap (Option Value × σ) := do
+private def exportType (m : Module) (name : String) (args : Array Value) :
+    Except Trap (Export × FuncType) := do
   let some exported := m.exports.find? fun item => item.name = name && item.kind = .func
     | throw .unknownExport
   let ty ← functionType m exported.index
   if args.map Value.type != ty.params then throw .typeMismatch
-  let inst ← instantiate m limits
+  return (exported, ty)
+
+private def startExport (m : Module) (inst : Instance) (host : Host σ) (initial : σ)
+    (exported : Export) (ty : FuncType) (args : Array Value) (limits : LimitsConfig) :
+    Except Trap (Step σ) :=
   let caller : Frame := { result := ty.result, stack := args.toList.reverse }
   let state : State σ := { frame := caller, inst, host := initial }
-  match ← call m host limits state exported.index with
-  | .done result updated => return (← result, updated.host)
-  | .next state =>
+  call m host limits state exported.index
+
+private def finishExport (m : Module) (host : Host σ) (initial : σ)
+    (fuel : Nat) (limits : LimitsConfig) (begun : Except Trap (Step σ)) :
+    Except Trap (Option Value) × σ :=
+  match begun with
+  | .error trap => (.error trap, initial)
+  | .ok (.done result updated) => (result, updated.host)
+  | .ok (.next state) =>
     let (result, updated) := run m host limits fuel state
-    return (← result, updated.host)
+    (result, updated.host)
+
+/-- Run an export after instantiation, keeping host effects available for frame rollback. -/
+def runExportOnInstance (m : Module) (inst : Instance) (host : Host σ) (initial : σ)
+    (name : String) (args : Array Value) (fuel : Nat) (limits : LimitsConfig := {}) :
+    Except Trap (Option Value) × σ :=
+  finishExport m host initial fuel limits do
+    let (exported, ty) ← exportType m name args
+    startExport m inst host initial exported ty args limits
+
+def runExport (m : Module) (host : Host σ) (initial : σ) (name : String)
+    (args : Array Value) (fuel : Nat) (limits : LimitsConfig := {}) :
+    Except Trap (Option Value × σ) :=
+  let (result, updated) := finishExport m host initial fuel limits do
+    let (exported, ty) ← exportType m name args
+    let inst ← instantiate m limits
+    startExport m inst host initial exported ty args limits
+  result.map (·, updated)
 
 /-- A defined export starts its body with the decoded arguments and zeroed
     locals in the instantiated module. -/
@@ -581,9 +607,9 @@ theorem runExport_defined (m : Module) (host : Host σ) (initial : σ) (name : S
         fn.body, []⟩ := by
     simp only [newFrame, ite_eq_right (Nat.not_lt.mpr capacity)]
     rfl
-  simp [runExport, foundExport, foundType, argumentTypes, initialized, call, taken, indexed,
+  simp [runExport, finishExport, exportType, startExport, foundExport, foundType,
+    argumentTypes, initialized, call, taken, indexed,
     Nat.not_lt.mpr defined, frame, Bind.bind, Except.bind, Pure.pure, Except.pure]
-  split <;> simp_all [Except.map]
 
 theorem i64_add_step (m : Module) (host : Host σ) (limits : LimitsConfig)
     (state : State σ) (rest : List Instr) (lhs rhs : BitVec 64) :

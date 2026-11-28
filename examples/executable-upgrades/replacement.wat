@@ -1,0 +1,11 @@
+(module
+  (@custom "contractenvmetav0" "\00\00\00\00\00\00\00\1e\00\00\00\00")
+  (import "l" "6" (func $update (param i64) (result i64)))
+  (import "l" "_" (func $put (param i64 i64 i64) (result i64)))
+  (import "l" "1" (func $get (param i64 i64) (result i64)))
+  (export "upgrade" (func $update))
+  (func (export "put") (param i64 i64) (result i64)
+    (call $put (local.get 0) (local.get 1) (i64.const 1)))
+  (func (export "get") (param i64) (result i64)
+    (call $get (local.get 0) (i64.const 1)))
+  (func (export "version") (result i64) (i64.const 0x200000004)))

@@ -352,7 +352,36 @@ python3 scripts/test_linked_contracts.py \
 
 `LinkedLedger` resolves each invocation through its ledger instance and loads the matching validated Wasm bytes from a hash-indexed registry. Nested frames exchange decoded values using separate object tables. The fixture compares direct invoker authorization, event order, isolated persistent storage, rollback of a caught child error, and rollback of both contracts when a parent traps after a successful child call. The `--linked` fixture command registers two Wasm files in a deterministic test ledger.
 
-This runner provides model evidence for Wasm-to-Wasm dispatch. Native Stellar Asset Contract dispatch, delegated and custom-account credentials, and production resource accounting are open. In particular, the model rolls back the child PRNG state with the other frame state. Stellar can retain advances to its base PRNG after a failed child.
+The runner can register additional linked contracts with repeatable `--dependency <wasm>` options before the invocation steps. These contracts use the aliases `dep2`, `dep3`, and so on. Supply `--seed <hex>` to initialize the base PRNG separately for each top-level invocation.
+
+The invoker-auth adapter decodes `Contract` grant entries from `authorize_as_curr_contract` and matches descendant invocations against their exact arguments or their projected arguments. Entering and leaving a child expires grants scoped to that child, including when its failure is caught. Rollback restores the caller's storage, events, and frame PRNG while retaining advances to the shared base PRNG. Contract-creation grant entries, delegated account signers, custom account authentication, native Stellar Asset Contract dispatch, and production resource accounting remain open.
+
+## Check scalar fields, executable upgrades, and nested frame behavior
+
+```sh
+lake build soroban-vm
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+oracle=tools/host-oracle/target/debug/soroban-host-oracle
+lean_runner=.lake/build/bin/soroban-vm
+
+wat2wasm --enable-annotations examples/scalar-fields/contract.wat -o /tmp/scalar-fields.wasm
+python3 scripts/test_scalar_fields.py --wasm /tmp/scalar-fields.wasm --oracle "$oracle" --lean "$lean_runner"
+
+wat2wasm --enable-annotations examples/executable-upgrades/current.wat -o /tmp/upgrade-current.wasm
+wat2wasm --enable-annotations examples/executable-upgrades/replacement.wat -o /tmp/upgrade-next.wasm
+python3 scripts/test_executable_upgrades.py --current /tmp/upgrade-current.wasm \
+  --replacement /tmp/upgrade-next.wasm --oracle "$oracle" --lean "$lean_runner"
+
+wat2wasm --enable-annotations examples/invoker-auth/root.wat -o /tmp/invoker-root.wasm
+wat2wasm --enable-annotations examples/invoker-auth/worker.wat -o /tmp/invoker-worker.wasm
+python3 scripts/test_invoker_auth.py --root /tmp/invoker-root.wasm --worker /tmp/invoker-worker.wasm \
+  --oracle "$oracle" --lean "$lean_runner"
+
+wat2wasm --enable-annotations examples/linked-prng/contract.wat -o /tmp/linked-prng.wasm
+python3 scripts/test_linked_prng.py --wasm /tmp/linked-prng.wasm --oracle "$oracle" --lean "$lean_runner"
+```
+
+The scalar-field model reduces U256 inputs modulo the BLS12-381 or BN254 scalar modulus. Its theorems cover modular arithmetic, exponentiation, inverse correctness on success, and rejection of zero residues. The inverse success theorem assumes coprimality. The executable-upgrade fixture checks typed system events, storage preservation, rollback, and dispatch through a reference whose target changes between calls.
 
 ## Extract Rust code to Lean
 

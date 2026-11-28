@@ -15,6 +15,7 @@ import SorobanLean.Host.GuestError
 import SorobanLean.Host.GuestEvents
 import SorobanLean.Host.GuestExecutable
 import SorobanLean.Host.GuestExecutableStorage
+import SorobanLean.Host.GuestExecutableUpdate
 import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger
@@ -23,6 +24,7 @@ import SorobanLean.Host.LinkedArtifact
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestObjects
 import SorobanLean.Host.GuestPrng
+import SorobanLean.Host.GuestScalarField
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.GuestStrKey
 import SorobanLean.Host.GuestSymbol
@@ -31,6 +33,7 @@ import SorobanLean.Host.GuestValueMemory
 import SorobanLean.Host.GuestVector
 import SorobanLean.Host.GuestXdr
 import SorobanLean.Host.Int256Codec
+import SorobanLean.Host.InvokerAuth
 import SorobanLean.Host.Keccak256
 import SorobanLean.Host.LedgerContext
 import SorobanLean.Host.MapModel
@@ -41,6 +44,7 @@ import SorobanLean.Host.ScValDecode
 import SorobanLean.Host.ScValEncode
 import SorobanLean.Host.ScValRoundtrip
 import SorobanLean.Host.ScalarCodec
+import SorobanLean.Host.ScalarField
 import SorobanLean.Host.Sha256
 import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.Storage

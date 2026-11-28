@@ -1,5 +1,4 @@
-import SorobanLean.Host.Auth
-import SorobanLean.Host.RuntimeVal
+import SorobanLean.Host.InvokerAuth
 
 namespace SorobanLean.Host.SourceAccountAuth
 
@@ -7,8 +6,8 @@ namespace SorobanLean.Host.SourceAccountAuth
 Enforcing authorization for already authenticated transaction source accounts
 under the pinned Protocol 30 host. The caller supplies decoded contract frames
 and authorization trees from SourceAccount credentials. The native host
-authenticates the source account at the transaction boundary. Other credential
-forms, invoker-contract authorization, metering, and rollback are separate.
+authenticates the source account at the transaction boundary. Contract invokers
+use direct authorization and separate trackers for declared descendant calls.
 -/
 
 abbrev Account := BitVec 256
@@ -24,19 +23,80 @@ structure State where
   source : Account
   frames : List (Auth.Invocation Value)
   trackers : List (Auth.Tracker Value)
+  invokerTrackers : List InvokerAuth.Tracker := []
 
 def State.ofGrants (source : Account) (grants : List (Auth.Tree Value)) : State :=
-  ⟨source, [], grants.map (fun tree => { root := tree })⟩
+  { source, frames := [], trackers := grants.map (fun tree => { root := tree }) }
 
 def State.pushFrame (state : State) (invocation : Auth.Invocation Value) : State :=
   { state with
     frames := invocation :: state.frames
-    trackers := state.trackers.map (·.push invocation) }
+    trackers := state.trackers.map (·.push invocation)
+    invokerTrackers := state.invokerTrackers.map (·.push invocation) }
 
 def State.popFrame (state : State) : State :=
   { state with
     frames := state.frames.drop 1
-    trackers := state.trackers.map Auth.Tracker.pop }
+    trackers := state.trackers.map Auth.Tracker.pop
+    invokerTrackers := InvokerAuth.expire (state.invokerTrackers.map InvokerAuth.Tracker.pop) }
+
+/-- Apply to the pre-child state after a failed invocation that entered its
+    authorization frame. Frame-local changes are discarded, but authorization
+    declared for that immediate child has reached the end of its scope. -/
+def State.afterFailedChild (state : State) : State :=
+  { state with invokerTrackers := InvokerAuth.expire state.invokerTrackers }
+
+def State.addInvokerGrants (state : State) (trees : List (Auth.Tree Value)) : Except Error State :=
+  match state.frames with
+  | [] => .error .internalError
+  | current :: _ => .ok {
+    state with
+    invokerTrackers := state.invokerTrackers ++ trees.map (InvokerAuth.Tracker.start current.contract) }
+
+def authorizeContract (state : State) (who : Auth.ContractId) (args : Auth.Args Value) :
+    Except Error State :=
+  match state.frames with
+  | [] => .error .internalError
+  | [_] => .error .invalidAction
+  | current :: invoker :: _ =>
+    if invoker.contract = who then .ok state
+    else match InvokerAuth.consumeFirst current.contract who args state.invokerTrackers with
+      | some trackers => .ok { state with invokerTrackers := trackers }
+      | none => .error .invalidAction
+
+theorem addInvokerGrants_appends (state : State) (current : Auth.Invocation Value)
+    (ancestors : List (Auth.Invocation Value)) (trees : List (Auth.Tree Value))
+    (hasFrame : state.frames = current :: ancestors) :
+    state.addInvokerGrants trees = .ok { state with
+      invokerTrackers := state.invokerTrackers ++ trees.map (InvokerAuth.Tracker.start current.contract) } := by
+  simp [State.addInvokerGrants, hasFrame]
+
+theorem pop_pushed_frame_expires_pending_grants (state : State) (invocation : Auth.Invocation Value) :
+    (state.pushFrame invocation).popFrame = state.afterFailedChild := by
+  have popAccount (tracker : Auth.Tracker Value) : (tracker.push invocation).pop = tracker := by
+    cases tracker
+    rfl
+  simp [State.pushFrame, State.popFrame, State.afterFailedChild, List.map_map, Function.comp_def,
+    popAccount, InvokerAuth.Tracker.pop_push]
+
+theorem authorizeContract_uses_grant {state next : State} {who : Auth.ContractId}
+    {args : Auth.Args Value} {current invoker : Auth.Invocation Value}
+    {ancestors : List (Auth.Invocation Value)}
+    (frames : state.frames = current :: invoker :: ancestors) (indirect : invoker.contract ≠ who)
+    (success : authorizeContract state who args = .ok next) :
+    ∃ before selected after path consumed,
+      state.invokerTrackers = before ++ selected :: after ∧
+      next = { state with invokerTrackers := before ++ consumed :: after } ∧
+      selected.tryMatch current.contract who args = some (path, consumed) ∧
+      ∀ skipped ∈ before, skipped.tryMatch current.contract who args = none := by
+  cases selected : InvokerAuth.consumeFirst current.contract who args state.invokerTrackers with
+  | none => simp [authorizeContract, frames, indirect, selected] at success
+  | some trackers =>
+    simp [authorizeContract, frames, indirect, selected] at success
+    obtain ⟨before, matched, after, path, consumed, old, rfl, matchFound, skipped⟩ :=
+      InvokerAuth.consumeFirst_success selected
+    exact ⟨before, matched, after, path, consumed, old, by simpa [frames] using success.symm,
+      matchFound, skipped⟩
 
 def State.start (source : Account) (invocation : Auth.Invocation Value)
     (grants : List (Auth.Tree Value)) : State :=
@@ -207,7 +267,7 @@ theorem authorize_single_grant (source who : Account) (invocation : Auth.Invocat
     (grant : Auth.Tree Value) (args : Auth.Args Value) :
     authorize (State.start source invocation [grant]) who args =
       if who = source ∧ grant.invocation = invocation.withArgs args then
-        .ok ⟨source, [invocation], [⟨grant, [[]], [⟨invocation, some []⟩]⟩]⟩
+        .ok ⟨source, [invocation], [⟨grant, [[]], [⟨invocation, some []⟩]⟩], []⟩
       else .error .invalidAction := by
   by_cases same : who = source
   · by_cases permitted : grant.invocation = invocation.withArgs args <;>
@@ -237,10 +297,10 @@ theorem repeated_two_grants_allowed (source : Account) (invocation : Auth.Invoca
       authorize first source secondArgs = .ok next := by
   let first : State :=
     ⟨source, [invocation], [⟨firstGrant, [[]], [⟨invocation, some []⟩]⟩,
-      ⟨secondGrant, [], [⟨invocation, none⟩]⟩]⟩
+      ⟨secondGrant, [], [⟨invocation, none⟩]⟩], []⟩
   let next : State :=
     ⟨source, [invocation], [⟨firstGrant, [[]], [⟨invocation, some []⟩]⟩,
-      ⟨secondGrant, [[]], [⟨invocation, some []⟩]⟩]⟩
+      ⟨secondGrant, [[]], [⟨invocation, some []⟩]⟩], []⟩
   refine ⟨first, next, ?_, ?_⟩
   · simp [authorize, State.start, State.ofGrants, State.pushFrame, Auth.Tracker.push, first, allowNewRoot,
       blocksNewRoot, consumeFirst, Auth.Tracker.extendMatch, Auth.nearestMatched, Auth.select,

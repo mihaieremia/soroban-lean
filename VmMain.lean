@@ -368,7 +368,7 @@ private def parseEventRequest (spec : String) : Except String GuestLedger.Reques
   return ⟨name, args.toList.map RuntimeVal.u64, []⟩
 
 private def eventJson (event : GuestEvents.ContractEvent) : Json :=
-  Json.mkObj [("type", toJson "contract"),
+  Json.mkObj [("type", toJson (if event.isSystem then "system" else "contract")),
     ("contract_id", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes event.contractId))),
     ("topics", .arr (typedVectorItems event.topics).toArray),
     ("data", typedItem (typedValueFields event.data))]
@@ -386,48 +386,68 @@ private def runEvents (core : SorobanLean.Wasm.Module) (hash : ContractTtl.Hash)
     (fixtureLedger typedLedgerContext hash) requests
   .arr (results.map eventResultJson).toArray
 
-private def parseLinkedGrant (caller callee : Auth.ContractId)
+private def parseLinkedGrant (address : String → Option Auth.ContractId)
     (parseArgument : String → Except String RuntimeVal) :
     Nat → Json → Except String (Auth.Tree RuntimeVal)
   | 0, _ => .error "grant tree exceeds 64 frames"
   | depth + 1, grant => do
     let target ← grant.getObjValAs? String "target"
-    let id ← match target with
-      | "self" => pure caller
-      | "callee" => pure callee
-      | _ => throw "grant target must be self or callee"
+    let some id := address target | throw s!"unknown linked grant target {target}"
     let name ← grant.getObjValAs? String "function"
     if name.isEmpty then throw "grant function must be nonempty"
     let args ← grant.getObjValAs? (List String) "args"
     let values ← args.mapM parseArgument
     let children ← grant.getObjValAs? (List Json) "children"
-    return .node ⟨id, name, values⟩ (← children.mapM (parseLinkedGrant caller callee parseArgument depth))
+    return .node ⟨id, name, values⟩ (← children.mapM (parseLinkedGrant address parseArgument depth))
 
-private def runLinked (caller callee : LinkedLedger.Artifact SorobanMeta.supportedLedgerProtocol)
+private def linkedOptions : List String →
+    Except String (List String × Option ChaCha20.Seed × List String)
+  | "--dependency" :: path :: rest =>
+    (linkedOptions rest).map fun (paths, seed, steps) => (path :: paths, seed, steps)
+  | "--dependency" :: [] => .error "dependency requires a Wasm file"
+  | "--seed" :: value :: rest => do
+    let seed ← parsePrngSeed value
+    let (paths, repeated, steps) ← linkedOptions rest
+    if repeated.isSome then throw "expected one --seed"
+    return (paths, some seed, steps)
+  | "--seed" :: [] => .error "seed requires 32 bytes of hex"
+  | steps => .ok ([], none, steps)
+
+private def runLinked (caller : LinkedLedger.Artifact SorobanMeta.supportedLedgerProtocol)
+    (dependencies : LinkedLedger.Registry SorobanMeta.supportedLedgerProtocol)
+    (seed : Option ChaCha20.Seed)
     (specs : List String) : Except String Json := do
-  let ctx := typedLedgerContext
-  let salt : BitVec 256 := 0x0101010101010101010101010101010101010101010101010101010101010101
-  let calleeId := ContractId.derive (Vector.replicate 32 0)
-    (.fromAddress (.account sourceAccount) salt)
-  let parseArgument : String → Except String RuntimeVal
-    | "self" => .ok (.contractAddress ctx.contractId)
-    | "callee" => .ok (.contractAddress calleeId)
-    | input => parseLedgerValue input
+  let ctx := { typedLedgerContext with initialPrng := seed.map fun input =>
+      (Protocol30Prng.setupBase input).base }
+  let contracts := dependencies.zipIdx 1 |>.map fun (artifact, index) =>
+    let salt := BitVec.ofNat 256
+      (Int256Codec.bigEndianNat ⟨Array.replicate 32 (UInt8.ofNat index)⟩)
+    let id := ContractId.derive (Vector.replicate 32 0) (.fromAddress (.account sourceAccount) salt)
+    (if index = 1 then "callee" else s!"dep{index}", id, artifact.hash)
+  let address := fun alias =>
+    if alias = "self" then some ctx.contractId
+    else (contracts.find? (·.1 == alias)).map (·.2.1)
+  let parseArgument := fun input =>
+    match address input with
+    | some id => .ok (.contractAddress id)
+    | none => parseLedgerValue input
   let requests ← specs.mapM fun spec => do
     let (name, grants, rawArgs) ← match spec.splitOn "@" with
       | [name, rawArgs] => pure (name, [], rawArgs)
       | [name, rawGrants, rawArgs] => do
         let json ← Json.parse rawGrants
         let .arr grants := json | throw "grants must be a JSON array"
-        let roots ← grants.toList.mapM (parseLinkedGrant ctx.contractId calleeId parseArgument 64)
+        let roots ← grants.toList.mapM (parseLinkedGrant address parseArgument 64)
         pure (name, roots, rawArgs)
       | _ => throw spec
     if name.isEmpty then throw spec
     let args ← (if rawArgs.isEmpty then [] else rawArgs.splitOn ",").mapM parseArgument
     return (⟨name, args, grants⟩ : GuestLedger.Request)
   let ledger := fixtureLedger ctx caller.hash
-  let state := addFixtureContract ctx ledger.contractTtl calleeId callee.hash
-  let (results, _) := LinkedLedger.run [caller, callee] ctx { ledger with contractTtl := state } requests
+  let state := contracts.foldl (fun state (_, id, hash) =>
+    addFixtureContract ctx state id hash) ledger.contractTtl
+  let (results, _) := LinkedLedger.run (caller :: dependencies) ctx
+    { ledger with contractTtl := state } requests
   return .arr (results.map eventResultJson).toArray
 
 private def executeLedgerStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedger.Context)
@@ -541,19 +561,27 @@ def main : List String → IO UInt32
     | .error error => printJson (loadError error); return 2
     | .ok loaded => printJson (inspect loaded); return 0
   | "--linked" :: callerPath :: calleePath :: first :: rest => do
+    let (paths, seed, steps) ← match linkedOptions (first :: rest) with
+      | .error error => printJson (errorJson "invalidLinkedRequest" error); return 2
+      | .ok result => pure result
+    if steps.isEmpty || paths.length ≥ 255 then
+      printJson (errorJson "invalidLinkedRequest" "expected at least one step and at most 254 added dependencies")
+      return 2
     let callerBytes ← IO.FS.readBinFile callerPath
-    let calleeBytes ← IO.FS.readBinFile calleePath
     let caller ← match Contract.load callerBytes with
       | .error error => printJson (loadError error); return 2
       | .ok loaded => pure (LinkedLedger.Artifact.ofLoaded loaded)
-    let callee ← match Contract.load calleeBytes with
+    let mut dependencies := []
+    for path in calleePath :: paths do
+      let bytes ← IO.FS.readBinFile path
+      match Contract.load bytes with
       | .error error => printJson (loadError error); return 2
-      | .ok loaded => pure (LinkedLedger.Artifact.ofLoaded loaded)
-    match runLinked caller callee (first :: rest) with
+      | .ok loaded => dependencies := LinkedLedger.Artifact.ofLoaded loaded :: dependencies
+    match runLinked caller dependencies.reverse seed steps with
     | .error input => printJson (errorJson "invalidLinkedRequest" input); return 2
     | .ok output => printJson output; return 0
   | "--linked" :: _ => do
-    IO.eprintln "usage: soroban-vm --linked <caller.wasm> <callee.wasm> <export>@[<grants>@]<args> ..."
+    IO.eprintln "usage: soroban-vm --linked <caller.wasm> <callee.wasm> [--dependency <wasm>] ... [--seed <hex>] <export>@[<grants>@]<args> ..."
     return 2
   | "--events" :: path :: first :: rest => do
     let requests ← match (first :: rest).mapM parseEventRequest with

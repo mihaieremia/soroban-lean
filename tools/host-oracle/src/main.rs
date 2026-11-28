@@ -21,7 +21,7 @@ use std::{
 
 const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --events <wasm> <export>:<u64>,... ...\n\
-                    or: soroban-host-oracle --linked <caller-wasm> <callee-wasm> <export>@[<grants>@]<args> ...\n\
+                    or: soroban-host-oracle --linked <caller-wasm> <callee-wasm> [--dependency <wasm>] ... [--seed <hex>] <export>@[<grants>@]<args> ...\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
@@ -694,35 +694,40 @@ fn run_events(
         .collect::<Result<Vec<_>, _>>()?;
     host.enable_debug()?;
     let address = register(host, &wasm_path)?;
-    print_event_results(host, address, steps.into_iter().map(|step| (step, None)))
+    print_event_results(
+        host,
+        address,
+        steps.into_iter().map(|step| (step, None)),
+        None,
+    )
 }
 
-fn parse_linked_arg(
-    arg: &str,
-    caller: &ScAddress,
-    callee: &ScAddress,
-) -> Result<ScVal, Box<dyn Error>> {
-    match arg {
-        "self" => Ok(ScVal::Address(caller.clone())),
-        "callee" => Ok(ScVal::Address(callee.clone())),
-        _ => parse_ledger_arg(arg),
+fn linked_address<'a>(addresses: &'a [(String, ScAddress)], target: &str) -> Option<&'a ScAddress> {
+    addresses
+        .iter()
+        .find(|(alias, _)| alias == target)
+        .map(|(_, address)| address)
+}
+
+fn parse_linked_arg(arg: &str, addresses: &[(String, ScAddress)]) -> Result<ScVal, Box<dyn Error>> {
+    match linked_address(addresses, arg) {
+        Some(address) => Ok(ScVal::Address(address.clone())),
+        None => parse_ledger_arg(arg),
     }
 }
 
 fn parse_linked_grant(
     grant: &JsonValue,
-    caller: &ScAddress,
-    callee: &ScAddress,
+    addresses: &[(String, ScAddress)],
     depth: usize,
 ) -> Result<SorobanAuthorizedInvocation, Box<dyn Error>> {
     if depth == 0 {
         return Err("grant tree exceeds 64 frames".into());
     }
-    let address = match grant["target"].as_str() {
-        Some("self") => caller,
-        Some("callee") => callee,
-        _ => return Err("grant target must be self or callee".into()),
-    };
+    let address = grant["target"]
+        .as_str()
+        .and_then(|target| linked_address(addresses, target))
+        .ok_or("unknown linked grant target")?;
     let name = grant["function"]
         .as_str()
         .filter(|name| !name.is_empty())
@@ -733,14 +738,14 @@ fn parse_linked_grant(
         .iter()
         .map(|value| {
             let arg = value.as_str().ok_or("grant arguments must be strings")?;
-            parse_linked_arg(arg, caller, callee)
+            parse_linked_arg(arg, addresses)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let children = grant["children"]
         .as_array()
         .ok_or("grant children must be an array")?
         .iter()
-        .map(|child| parse_linked_grant(child, caller, callee, depth - 1))
+        .map(|child| parse_linked_grant(child, addresses, depth - 1))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(SorobanAuthorizedInvocation {
         function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
@@ -764,6 +769,35 @@ fn run_linked(
     host.enable_debug()?;
     let caller = register(host, &caller_wasm)?;
     let callee = register_with_salt(host, &callee_wasm, [1; 32])?;
+    let mut args = args.peekable();
+    let mut addresses = vec![("self".into(), caller.clone()), ("callee".into(), callee)];
+    let mut seed = None;
+    while let Some(option) = args.peek().and_then(|arg| arg.to_str()) {
+        match option {
+            "--dependency" => {
+                args.next();
+                let wasm = args.next().ok_or("dependency requires a Wasm file")?;
+                let index =
+                    u8::try_from(addresses.len()).map_err(|_| "too many linked dependencies")?;
+                addresses.push((
+                    format!("dep{index}"),
+                    register_with_salt(host, &wasm, [index; 32])?,
+                ));
+            }
+            "--seed" => {
+                args.next();
+                if seed.is_some() {
+                    return Err("expected one --seed".into());
+                }
+                let value = args.next().ok_or("seed requires 32 bytes of hex")?;
+                seed = Some(parse_hash(value.to_str().ok_or("seed must be UTF-8")?)?);
+            }
+            _ => break,
+        }
+    }
+    if args.len() == 0 {
+        return Err(USAGE.into());
+    }
     host.set_source_account(fixture_account(1))?;
     let steps = args
         .map(|step| {
@@ -780,7 +814,7 @@ fn run_linked(
                         .map(|grant| {
                             Ok(SorobanAuthorizationEntry {
                                 credentials: SorobanCredentials::SourceAccount,
-                                root_invocation: parse_linked_grant(grant, &caller, &callee, 64)?,
+                                root_invocation: parse_linked_grant(grant, &addresses, 64)?,
                             })
                         })
                         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
@@ -792,19 +826,20 @@ fn run_linked(
                 Vec::new()
             } else {
                 args.split(',')
-                    .map(|arg| parse_linked_arg(arg, &caller, &callee))
+                    .map(|arg| parse_linked_arg(arg, &addresses))
                     .collect::<Result<Vec<_>, _>>()?
             };
             Ok((contract_call(export, values)?, Some(grants)))
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    print_event_results(host, caller, steps.into_iter())
+    print_event_results(host, caller, steps.into_iter(), seed)
 }
 
 fn print_event_results(
     host: &Host,
     address: ScAddress,
     steps: impl ExactSizeIterator<Item = (Step, Option<Vec<SorobanAuthorizationEntry>>)>,
+    seed: Option<[u8; 32]>,
 ) -> Result<(), Box<dyn Error>> {
     let mut first_event = host.get_events()?.0.len();
     let mut results = Vec::with_capacity(steps.len());
@@ -814,6 +849,9 @@ fn print_event_results(
         };
         if let Some(grants) = grants {
             host.set_authorization_entries(grants)?;
+        }
+        if let Some(seed) = seed {
+            host.set_base_prng_seed(seed)?;
         }
         let invocation = InvokeContractArgs {
             contract_address: address.clone(),

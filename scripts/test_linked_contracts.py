@@ -111,9 +111,10 @@ def cases():
     yield result(read_callee, success(appended))
 
 
-def check_sequence(runner, caller, callee, vectors):
+def check_sequence(runner, caller, callee, vectors, options=()):
     command = [
         str(runner.resolve()), "--linked", str(caller.resolve()), str(callee.resolve()),
+        *map(str, options),
         *(step for step, _ in vectors),
     ]
     completed = subprocess.run(command, capture_output=True, check=True, text=True, timeout=30)

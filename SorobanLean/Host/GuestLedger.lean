@@ -5,9 +5,11 @@ import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestEvents
 import SorobanLean.Host.GuestExecutable
 import SorobanLean.Host.GuestExecutableStorage
+import SorobanLean.Host.GuestExecutableUpdate
 import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestPrng
+import SorobanLean.Host.GuestScalarField
 import SorobanLean.Host.GuestStrKey
 import SorobanLean.Host.GuestSymbol
 import SorobanLean.Host.GuestXdr
@@ -113,6 +115,8 @@ inductive ImportGroup where
   | hash
   | contractId
   | executable
+  | executableUpdate
+  | scalarField
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
@@ -124,6 +128,8 @@ def route (imported : Import) : Option ImportGroup :=
   else if GuestHash.supports imported then some .hash
   else if GuestContractId.supports imported then some .contractId
   else if GuestExecutable.supports imported then some .executable
+  else if GuestExecutableUpdate.supports imported then some .executableUpdate
+  else if GuestScalarField.supports imported then some .scalarField
   else if GuestInt256.supports imported then some .integer
   else if GuestMap.supports imported then some .map
   else if GuestSymbol.supports imported then some .symbol
@@ -154,6 +160,8 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .hash => GuestHash.linkImport wasm imported
     | some .contractId => GuestContractId.linkImport wasm imported
     | some .executable => GuestExecutable.linkImport wasm imported
+    | some .executableUpdate => GuestExecutableUpdate.linkImport wasm imported
+    | some .scalarField => GuestScalarField.linkImport wasm imported
     | none => throw .unsupportedImport
 
 mutual
@@ -247,6 +255,19 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     let ledger := GuestExecutableStorage.effectiveReferences state.store state.contractTtl
     let reply := GuestExecutable.invoke ctx.executableAccounts ctx.ttlContext ledger
       imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .executableUpdate =>
+    let ledger := GuestExecutableStorage.effectiveReferences state.store state.contractTtl
+    let reply := GuestExecutableUpdate.invoke ctx.ttlContext ctx.contractId state.objects
+      imported args memory ⟨ledger, state.events⟩
+    { result := reply.result, memory := reply.memory,
+      state := match reply.result with
+        | .error _ => state
+        | .ok _ => { state with
+            contractTtl := reply.state.ledger
+            events := reply.state.events } }
+  | some .scalarField =>
+    let reply := GuestScalarField.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 

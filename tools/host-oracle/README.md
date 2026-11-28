@@ -61,7 +61,9 @@ For the typed command, pass vectors as `vec:["u32:7","bytes:ff","vec:[]"]`. Each
 
 Use `--ledger` to register one contract and invoke a sequence of typed calls through the enforcing host. Each invocation takes `export@grants@args`. Grant and call arguments accept the same scalar types as `--int256` plus `address:source` and `address:other`. Use `-` for an empty grant list, or join multiple `function=arg1,arg2` grants with `|`. The transaction source is the same synthetic `source` account as in `--auth`. Each invocation installs its own grants.
 
-For `--linked`, an optional grant array between the export and the arguments supplies source-account authorization for that invocation. Each node has `target` (`self` or `callee`), `function`, `args` (typed strings), and `children` (a list of nodes). For example, `withdraw@[{"target":"self","function":"withdraw","args":["address:source","callee","u32:7"],"children":[]}]@address:source,callee,u32:7` authorizes the vault withdrawal in the token fixture. The usual `export@args` form supplies an empty grant array.
+For `--linked`, an optional grant array between the export and the arguments supplies source-account authorization for that invocation. Each node has `target` (a contract alias), `function`, `args` (typed strings), and `children` (a list of nodes). For example, `withdraw@[{"target":"self","function":"withdraw","args":["address:source","callee","u32:7"],"children":[]}]@address:source,callee,u32:7` authorizes the vault withdrawal in the token fixture. The usual `export@args` form supplies an empty grant array.
+
+After the caller and callee Wasm paths, repeat `--dependency <wasm>` to register contracts with aliases `dep2`, `dep3`, and so on. Pass `--seed <32-byte hex>` to reset the base PRNG before each top-level step. Both options go before the first step.
 
 ```sh
 amount=0000000000000000000000000000000000000000000000010000000000000000

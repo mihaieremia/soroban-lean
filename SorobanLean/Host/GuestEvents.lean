@@ -9,18 +9,23 @@ structure ContractEvent where
   contractId : BitVec 256
   topics : List RuntimeVal
   data : RuntimeVal
+  isSystem : Bool := false
   deriving DecidableEq, Repr
 
 abbrev Buffer := Array ContractEvent
 
 def record (buffer : Buffer) (contractId : BitVec 256)
     (topics : List RuntimeVal) (data : RuntimeVal) : Buffer :=
-  buffer.push ⟨contractId, topics, data⟩
+  buffer.push { contractId, topics, data }
+
+def recordSystem (buffer : Buffer) (contractId : BitVec 256)
+    (topics : List RuntimeVal) (data : RuntimeVal) : Buffer :=
+  buffer.push ⟨contractId, topics, data, true⟩
 
 theorem record_order (buffer : Buffer) (contractId : BitVec 256)
     (topics : List RuntimeVal) (data : RuntimeVal) :
     (record buffer contractId topics data).toList =
-      buffer.toList ++ [⟨contractId, topics, data⟩] := by
+      buffer.toList ++ [⟨contractId, topics, data, false⟩] := by
   simp [record]
 
 private inductive Operation where
