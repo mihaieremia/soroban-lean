@@ -8,7 +8,7 @@ use soroban_env_host::xdr::{
     Uint256, VecM,
 };
 use soroban_env_host::{
-    AddressObject, Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION,
+    AddressObject, Env, EnvBase, Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION,
 };
 use std::{
     env,
@@ -28,6 +28,7 @@ const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --ledger <wasm> <export>@<grants>@<args> ...\n\
                     or: soroban-host-oracle --ledger-context <sequence> <timestamp> <max-entry-ttl> <network-id-hex> <contract-id-hex> <wasm> <export>...\n\
                     or: soroban-host-oracle --contract-ttl <wasm> <@ttl|export@args> ...\n\
+                    or: soroban-host-oracle --executables <wasm> <export>@<args> ...\n\
                     or: soroban-host-oracle --storage-context\n\
                     or: soroban-host-oracle --version";
 
@@ -257,6 +258,7 @@ fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
         }
         "bytes" => ScVal::Bytes(decode_hex(value)?.try_into()?),
         "string" => ScVal::String(ScString(decode_hex(value)?.try_into()?)),
+        "executable-tag" => ScVal::ExecutableTag(decode_hex(value)?.try_into()?),
         _ => return Err(format!("unsupported argument type {kind:?}").into()),
     })
 }
@@ -344,6 +346,7 @@ fn typed_value(value: ScVal) -> Result<JsonValue, Box<dyn Error>> {
         ),
         ScVal::Bytes(bytes) => typed_scalar("bytes", encode_hex(bytes.as_ref())),
         ScVal::String(string) => typed_scalar("string", encode_hex(string.as_slice())),
+        ScVal::ExecutableTag(tag) => typed_scalar("executable-tag", encode_hex(tag.as_slice())),
         _ => return Err(format!("unsupported typed result {value:?}").into()),
     })
 }
@@ -864,6 +867,141 @@ fn run_ledger_context(
     Ok(())
 }
 
+fn run_executables(
+    host: &Host,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    use soroban_env_host::xdr::{
+        AccountEntry, AccountEntryExt, Asset, LedgerEntry, LedgerEntryData, LedgerEntryExt,
+        LedgerKey, LedgerKeyAccount, SequenceNumber, Thresholds, WriteXdr,
+    };
+    use std::rc::Rc;
+
+    let wasm = fs::read(args.next().ok_or(USAGE)?)?;
+    if args.len() == 0 {
+        return Err(USAGE.into());
+    }
+
+    let account = fixture_account(1);
+    host.add_ledger_entry(
+        &Rc::new(LedgerKey::Account(LedgerKeyAccount {
+            account_id: account.clone(),
+        })),
+        &Rc::new(LedgerEntry {
+            last_modified_ledger_seq: 0,
+            data: LedgerEntryData::Account(AccountEntry {
+                account_id: account.clone(),
+                balance: 0,
+                seq_num: SequenceNumber(0),
+                num_sub_entries: 0,
+                inflation_dest: None,
+                flags: 0,
+                home_domain: Default::default(),
+                thresholds: Thresholds([0; 4]),
+                signers: Default::default(),
+                ext: AccountEntryExt::V0,
+            }),
+            ext: LedgerEntryExt::V0,
+        }),
+        None,
+    )?;
+    let address =
+        host.register_test_contract_wasm_from_source_account(&wasm, account.clone(), [0; 32])?;
+    let ScVal::Address(contract_address) =
+        ScVal::try_from_val(host, &address.to_val()).map_err(|_| "invalid fixture address")?
+    else {
+        return Err("expected fixture address".into());
+    };
+    let mut reference_wasm = wasm.clone();
+    // A custom section named "x" gives the reference a distinct code hash.
+    reference_wasm.extend_from_slice(&[0, 2, 1, b'x']);
+    let reference_hash = host.upload_wasm(host.bytes_new_from_slice(&reference_wasm)?)?;
+    let asset = host.create_asset_contract(
+        host.bytes_new_from_slice(&Asset::Native.to_xdr(soroban_env_host::DEFAULT_XDR_RW_LIMITS)?)?,
+    )?;
+    let ScVal::Address(asset_address) =
+        ScVal::try_from_val(host, &asset.to_val()).map_err(|_| "invalid fixture address")?
+    else {
+        return Err("expected fixture address".into());
+    };
+    let tag = host.create_executable_tag(host.string_new_from_slice(b"external")?)?;
+    let ScAddress::Contract(owner) = contract_address.clone() else {
+        return Err("expected fixture contract address".into());
+    };
+    host.with_test_contract_frame(
+        owner.clone(),
+        Symbol::try_from_small_str("set_ref").map_err(|_| "invalid fixture symbol")?,
+        || {
+            host.put_contract_data(
+                tag.to_val(),
+                reference_hash.to_val(),
+                StorageType::Persistent,
+            )
+            .map(Into::into)
+        },
+    )?;
+    let deployer_val =
+        Val::try_from_val(host, &ScVal::Address(ScAddress::Account(account.clone())))
+            .map_err(|_| "invalid fixture deployer")?;
+    let deployer =
+        AddressObject::try_from_val(host, &deployer_val).map_err(|_| "invalid fixture deployer")?;
+    let prior_auth = host.snapshot_auth_manager()?;
+    host.switch_to_recording_auth(true)?;
+    let reference = host.create_external_ref_contract(
+        deployer,
+        address,
+        tag,
+        host.bytes_new_from_slice(&[1; 32])?,
+        host.vec_new()?,
+    )?;
+    host.set_auth_manager(prior_auth)?;
+    let ScVal::Address(reference_address) =
+        ScVal::try_from_val(host, &reference.to_val()).map_err(|_| "invalid fixture address")?
+    else {
+        return Err("expected fixture address".into());
+    };
+
+    let mut results = Vec::with_capacity(args.len());
+    for step in args {
+        let step = step.to_str().ok_or("expected UTF-8 step")?;
+        if step == "@addresses" {
+            results.push(json!({
+                "account": typed_value(ScVal::Address(ScAddress::Account(account.clone())))?,
+                "current": typed_value(ScVal::Address(contract_address.clone()))?,
+                "sac": typed_value(ScVal::Address(asset_address.clone()))?,
+                "reference": typed_value(ScVal::Address(reference_address.clone()))?,
+            }));
+            continue;
+        }
+        let (name, encoded) = step.split_once('@').ok_or("expected <export>@<args>")?;
+        let values = if encoded.is_empty() {
+            Vec::new()
+        } else {
+            encoded
+                .split(',')
+                .map(|arg| match arg {
+                    "account" => Ok(ScVal::Address(ScAddress::Account(account.clone()))),
+                    "sac" => Ok(ScVal::Address(asset_address.clone())),
+                    "reference" => Ok(ScVal::Address(reference_address.clone())),
+                    "self" => Ok(ScVal::Address(contract_address.clone())),
+                    _ => parse_typed_arg(OsStr::new(arg)),
+                })
+                .collect::<Result<Vec<_>, Box<dyn Error>>>()?
+        };
+        let result = invoke_typed(
+            host,
+            InvokeContractArgs {
+                contract_address: contract_address.clone(),
+                function_name: function_name(name)?,
+                args: values.try_into()?,
+            },
+        )?;
+        results.push(serde_json::from_str(&result)?);
+    }
+    println!("{}", json!(results));
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let first = args.next().ok_or(USAGE)?;
@@ -888,6 +1026,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         let seed = args.next().ok_or(USAGE)?;
         host.set_base_prng_seed(parse_hash(seed.to_str().ok_or("seed must be UTF-8")?)?)?;
         return run_int256(&host, args);
+    }
+    if first == "--executables" {
+        return run_executables(&host, args);
     }
     if first == "--contract-ttl" {
         return run_contract_ttl(&host, args);

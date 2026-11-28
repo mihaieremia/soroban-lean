@@ -147,6 +147,7 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
   | .contractAddress contractId => GuestObjects.alloc table (.contractAddress contractId)
   | .muxedAccount key id => GuestObjects.alloc table (.muxedAccount key id)
   | .muxedContract hash id => GuestObjects.alloc table (.muxedContract hash id)
+  | .executableTag bytes => GuestObjects.alloc table (.executableTag bytes)
   | .symbol bytes => do
     match ← SymbolCodec.encode bytes with
     | .small word => return (word, table)
@@ -196,7 +197,22 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 76 => (GuestObjects.readMap table wire).map .map
   | 77 => GuestObjects.readAddress table wire
   | 78 => GuestObjects.readMuxedAddress table wire
+  | 79 => (GuestObjects.readExecutableTag table wire).map .executableTag
   | _ => .error unexpectedType
+
+theorem decode_encoded_executableTag (table : Table) (bytes : ByteArray)
+    (capacity : table.size < 2^31) :
+    decode (table.push (.executableTag bytes)) (GuestObjects.reference table.size 79) =
+      .ok (.executableTag bytes) := by
+  have found := GuestObjects.alloc_lookup table (.executableTag bytes) capacity
+  change GuestObjects.lookup (table.push (.executableTag bytes))
+    (GuestObjects.reference table.size 79#8) = .ok (.executableTag bytes) at found
+  unfold decode
+  simp only [GuestObjects.rawTag_reference]
+  change (GuestObjects.readExecutableTag (table.push (.executableTag bytes))
+    (GuestObjects.reference table.size 79)).map RuntimeVal.executableTag = .ok (.executableTag bytes)
+  simp [GuestObjects.readExecutableTag, found, Bind.bind, Except.bind, Pure.pure, Except.pure,
+    Except.map]
 
 theorem decode_encoded_muxed_account (table : Table) (key : BitVec 256) (id : Word)
     (capacity : table.size < 2^31) :

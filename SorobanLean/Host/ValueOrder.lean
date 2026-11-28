@@ -25,6 +25,7 @@ def typeRank : RuntimeVal → Nat
   | .vector _ => 16
   | .map _ => 17
   | .address _ | .contractAddress _ | .muxedAccount .. | .muxedContract .. => 18
+  | .executableTag _ => 22
 
 /-- Lexicographic comparison of pairs compares each key before its value. -/
 def flattenMap : List (RuntimeVal × RuntimeVal) → List RuntimeVal
@@ -76,6 +77,7 @@ mutual
     | .bytes a, .bytes b => compare a b
     | .string a, .string b => compare a b
     | .symbol a, .symbol b => compare a b
+    | .executableTag a, .executableTag b => compare a b
     | .vector a, .vector b => compareVector a b
     | .map a, .map b => compareVector (flattenMap a) (flattenMap b)
     | .address a, .address b => compare a b
@@ -169,6 +171,10 @@ theorem compareValues_string (a b : ByteArray) :
 
 theorem compareValues_symbol (a b : ByteArray) :
     compareValues (.symbol a) (.symbol b) = compare a.data.toList b.data.toList := by
+  rw [compareValues, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
+
+theorem compareValues_executableTag (a b : ByteArray) :
+    compareValues (.executableTag a) (.executableTag b) = compare a.data.toList b.data.toList := by
   rw [compareValues, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
 
 theorem compareValues_map (a b : List (RuntimeVal × RuntimeVal)) :

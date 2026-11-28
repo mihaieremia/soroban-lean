@@ -117,6 +117,7 @@ private def parseTypedArgDepth : Nat → String → Except String RuntimeVal
       let id ← parseU64 rawId
       return if kind = "muxed-account" then .muxedAccount address id else .muxedContract address id
     | "string" => return .string (← parseHex input)
+    | "executable-tag" => return .executableTag (← parseHex input)
     | "symbol" => return .symbol input.toUTF8
     | "vec" =>
       let .ok json := Json.parse input | throw arg
@@ -159,6 +160,7 @@ mutual
     | .duration bits => ("duration", toJson (toString bits.toNat))
     | .bytes bytes => ("bytes", toJson (hexBytes bytes))
     | .string bytes => ("string", toJson (hexBytes bytes))
+    | .executableTag bytes => ("executable-tag", toJson (hexBytes bytes))
     | .address account => ("address", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes account)))
     | .contractAddress id => ("contract-address", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes id)))
     | .muxedAccount key id =>
@@ -291,7 +293,52 @@ private def typedLedgerContext : GuestLedger.Context :=
   }
   -- The native oracle registers every fixture from the source account with zero salt.
   let contractId := ContractId.derive ledgerInfo.networkId (.fromAddress (.account sourceAccount) 0)
-  { storage := testStorageContext contractId, source := sourceAccount, ledgerInfo := some ledgerInfo }
+  { storage := testStorageContext contractId, source := sourceAccount, ledgerInfo := some ledgerInfo,
+    ttlContext := testStorageContext () }
+
+private def wasmCodeHash (bytes : ByteArray) : ContractTtl.Hash :=
+  BitVec.ofNat 256 (Int256Codec.bigEndianNat (Sha256.digest bytes))
+
+private def fixtureLedger (ctx : GuestLedger.Context) (hash : ContractTtl.Hash) : GuestLedger.LedgerState :=
+  let deadline := some ctx.ttlContext.persistentMinLiveUntil
+  let state := Storage.updateSlot (fun _ => none) (ContractTtl.slot (.instance ctx.contractId))
+    (some ⟨ContractTtl.Payload.instance (.wasm hash), deadline⟩)
+  let state := Storage.updateSlot state (ContractTtl.slot (.code hash))
+    (some ⟨ContractTtl.Payload.wasmCode, deadline⟩)
+  ⟨fun _ => none, state⟩
+
+private def runExecutables (core : SorobanLean.Wasm.Module) (bytes : ByteArray)
+    (specs : List String) : Except String Json := do
+  let ctx := { typedLedgerContext with executableAccounts := fun key => .ok (key == sourceAccount) }
+  let network := Vector.replicate 32 (0 : UInt8)
+  let assetId := ContractId.derive network (.fromAsset .native)
+  let salt : BitVec 256 := 0x0101010101010101010101010101010101010101010101010101010101010101
+  let referenceId := ContractId.derive network (.fromAddress (.account sourceAccount) salt)
+  let parseArgument : String → Except String RuntimeVal
+    | "self" => .ok (.contractAddress ctx.contractId)
+    | "account" => .ok (.address sourceAccount)
+    | "sac" => .ok (.contractAddress assetId)
+    | "reference" => .ok (.contractAddress referenceId)
+    | input => parseLedgerValue input
+  let requests ← specs.mapM fun spec => do
+    let [name, rawArgs] := spec.splitOn "@" | throw spec
+    if name.isEmpty then throw spec
+    let args ← (if rawArgs.isEmpty then [] else rawArgs.splitOn ",").mapM parseArgument
+    return (⟨name, args, []⟩ : GuestLedger.Request)
+  let ledger := fixtureLedger ctx (wasmCodeHash bytes)
+  -- The oracle uploads a second copy with an empty custom section named "x".
+  let referenceHash := wasmCodeHash (bytes ++ ⟨#[0, 2, 1, 120]⟩)
+  let reference := ⟨.contractAddress ctx.contractId, "external".toUTF8⟩
+  let deadline := some ctx.ttlContext.persistentMinLiveUntil
+  let put := fun state key payload =>
+    Storage.updateSlot state (ContractTtl.slot key) (some ⟨payload, deadline⟩)
+  let state := put ledger.contractTtl (.instance assetId) (.instance .stellarAsset)
+  let state := put state (.code referenceHash) .wasmCode
+  let state := put state (.reference reference)
+    (.reference (Int256Codec.u256_val_to_be_bytes referenceHash))
+  let state := put state (.instance referenceId) (.instance (.externalRef reference))
+  let (results, _) := GuestLedger.runOnLedger core ctx { ledger with contractTtl := state } requests
+  return .arr (results.map typedResultJson).toArray
 
 private def parsePrngSeed (input : String) : Except String ChaCha20.Seed := do
   let bytes ← parseHex input
@@ -307,7 +354,8 @@ private def runTypedExport (ctx : GuestLedger.Context) (path name : String)
   match Contract.load bytes with
   | .error error => printJson (loadError error); return 2
   | .ok loaded =>
-    let result := GuestLedger.runExport loaded.core ctx 10000 (fun _ => none) ⟨name, args, []⟩
+    let result := GuestLedger.runExportOnLedger loaded.core ctx 10000
+      (fixtureLedger ctx (wasmCodeHash bytes)) ⟨name, args, []⟩
     printJson (typedResultJson (result.map Prod.fst))
     return 0
 
@@ -328,20 +376,21 @@ private def eventResultJson : Except Trap GuestLedger.Invocation → Json
   | .error trap =>
     Json.mkObj [("result", typedResultJson (.error trap)), ("events", .arr #[])]
 
-private def runEvents (core : SorobanLean.Wasm.Module) (requests : List GuestLedger.Request) : Json :=
+private def runEvents (core : SorobanLean.Wasm.Module) (hash : ContractTtl.Hash)
+    (requests : List GuestLedger.Request) : Json :=
   let (results, _) := GuestLedger.runOnLedgerWithEvents core typedLedgerContext
-    ⟨fun _ => none, fun _ => none⟩ requests
+    (fixtureLedger typedLedgerContext hash) requests
   .arr (results.map eventResultJson).toArray
 
 private def executeLedgerStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedger.Context)
-    (store : GuestLedger.Store) : LedgerStep → Except Trap (RuntimeVal × GuestLedger.Store)
-  | .invoke request => GuestLedger.runExport core ctx 10000 store request
+    (ledger : GuestLedger.LedgerState) : LedgerStep → Except Trap (RuntimeVal × GuestLedger.LedgerState)
+  | .invoke request => GuestLedger.runExportOnLedger core ctx 10000 ledger request
   | .ttl durability key => do
     GuestInt256.validateDecodedValue key
     unless GuestLedger.admissibleStorageKey key do throw (GuestStorage.errorTrap .invalidInput)
-    let some ttl := Storage.ttlAt store (ctx.storage.slot durability key)
+    let some ttl := Storage.ttlAt ledger.store (ctx.storage.slot durability key)
       | throw (.hostError 3 3)
-    return (.u32 ttl.toBitVec, store)
+    return (.u32 ttl.toBitVec, ledger)
 
 private def executeContractTtlStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedger.Context)
     (hash : ContractTtl.Hash) (ledger : GuestLedger.LedgerState) :
@@ -357,16 +406,11 @@ private def executeContractTtlStep (core : SorobanLean.Wasm.Module) (ctx : Guest
     return (Json.mkObj [("status", toJson "ok"), ("instance", toJson instanceTtl.toNat),
       ("code", toJson codeTtl.toNat)], ledger)
 
-private def runContractTtl (core : SorobanLean.Wasm.Module) (steps : List ContractTtlStep) : Json :=
-  let ctx := { typedLedgerContext with ttlContext := testStorageContext () }
-  let hash : ContractTtl.Hash := 0
-  let initialTtl := some ctx.ttlContext.persistentMinLiveUntil
-  let state := Storage.updateSlot (fun _ => none) (ContractTtl.slot (.instance ctx.contractId))
-    (some ⟨ContractTtl.Payload.instance (.wasm hash), initialTtl⟩)
-  let state := Storage.updateSlot state (ContractTtl.slot (.code hash))
-    (some ⟨ContractTtl.Payload.wasmCode, initialTtl⟩)
+private def runContractTtl (core : SorobanLean.Wasm.Module) (hash : ContractTtl.Hash)
+    (steps : List ContractTtlStep) : Json :=
+  let ctx := typedLedgerContext
   let (results, _) := Transaction.run (executeContractTtlStep core ctx hash)
-    ⟨fun _ => none, state⟩ steps
+    (fixtureLedger ctx hash) steps
   .arr (results.map (fun
     | .ok json => json
     | .error trap => typedResultJson (.error trap))).toArray
@@ -395,7 +439,7 @@ private def parseContext (sequence timestamp maxTtl network contract : String) :
     return (info, ← parseHash contract)
   else throw network
 
-private def runLedgerContext (core : SorobanLean.Wasm.Module) (info : LedgerContext.Info)
+private def runLedgerContext (core : SorobanLean.Wasm.Module) (hash : ContractTtl.Hash) (info : LedgerContext.Info)
     (contractId : Auth.ContractId) (exports : List String) : Except String Json := do
   let deadline := LedgerContext.checkedLiveUntilLedger info.sequence info.maxEntryTtl
   if deadline.isNone && core.imports.any (fun imported =>
@@ -413,9 +457,12 @@ private def runLedgerContext (core : SorobanLean.Wasm.Module) (info : LedgerCont
     time := ⟨sequence, maxLiveUntil⟩
     source := sourceAccount
     ledgerInfo := some info
+    ttlContext := { testStorageContext () with
+      temporaryMinLiveUntil := sequence
+      persistentMinLiveUntil := sequence }
   }
   let requests := exports.map fun name => (⟨name, [], []⟩ : GuestLedger.Request)
-  let (results, _) := GuestLedger.run core ctx (fun _ => none) requests
+  let (results, _) := GuestLedger.runOnLedger core ctx (fixtureLedger ctx hash) requests
   return .arr (results.map typedResultJson).toArray
 
 private def execute (core : SorobanLean.Wasm.Module) (store : GuestStorage.Store) :
@@ -452,9 +499,20 @@ def main : List String → IO UInt32
     let bytes ← IO.FS.readBinFile path
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
-    | .ok loaded => printJson (runEvents loaded.core requests); return 0
+    | .ok loaded => printJson (runEvents loaded.core (wasmCodeHash bytes) requests); return 0
   | "--events" :: _ => do
     IO.eprintln "usage: soroban-vm --events <wasm> <export>:<u64>,... ..."
+    return 2
+  | "--executables" :: path :: first :: rest => do
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded =>
+      match runExecutables loaded.core bytes (first :: rest) with
+      | .error input => printJson (errorJson "invalidExecutableRequest" input); return 2
+      | .ok output => printJson output; return 0
+  | "--executables" :: _ => do
+    IO.eprintln "usage: soroban-vm --executables <wasm> <export>@<args> ..."
     return 2
   | "--ledger-context" :: sequence :: timestamp :: maxTtl :: network :: contract :: path :: first :: rest => do
     let (info, contractId) ← match parseContext sequence timestamp maxTtl network contract with
@@ -464,7 +522,7 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded =>
-      match runLedgerContext loaded.core info contractId (first :: rest) with
+      match runLedgerContext loaded.core (wasmCodeHash bytes) info contractId (first :: rest) with
       | .error input => printJson (errorJson "invalidLedgerContext" input); return 2
       | .ok output => printJson output; return 0
   | "--ledger-context" :: _ => do
@@ -477,7 +535,7 @@ def main : List String → IO UInt32
     let bytes ← IO.FS.readBinFile path
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
-    | .ok loaded => printJson (runContractTtl loaded.core steps); return 0
+    | .ok loaded => printJson (runContractTtl loaded.core (wasmCodeHash bytes) steps); return 0
   | "--contract-ttl" :: _ => do
     IO.eprintln contractTtlUsage
     return 2
@@ -490,7 +548,8 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded =>
-      let (results, _) := Transaction.run (executeLedgerStep loaded.core ctx) (fun _ => none) requests
+      let (results, _) := Transaction.run (executeLedgerStep loaded.core ctx)
+        (fixtureLedger ctx (wasmCodeHash bytes)) requests
       printJson (.arr (results.map typedResultJson).toArray)
       return 0
   | "--ledger" :: _ => do

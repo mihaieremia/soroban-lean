@@ -41,6 +41,7 @@ inductive Object where
   | contractAddress (contractId : Account)
   | muxedAccount (key : BitVec 256) (id : BitVec 64)
   | muxedContract (hash : BitVec 256) (id : BitVec 64)
+  | executableTag (bytes : ByteArray)
   deriving DecidableEq, Repr
 
 abbrev Table := Array Object
@@ -61,6 +62,7 @@ def Object.tag : Object → Value.Tag
   | .symbol _ => 74
   | .contractAddress _ => 77
   | .muxedAccount .. | .muxedContract .. => 78
+  | .executableTag _ => 79
 
 def invalidValue : Trap := .hostError 8 2
 
@@ -166,6 +168,11 @@ def readBytesArgument (table : Table) (wire : Word) : Except Trap ByteArray :=
 def readString (table : Table) (wire : Word) : Except Trap ByteArray := do
   if Value.rawTag wire != 73 then throw unexpectedType
   let .string bytes ← lookup table wire | throw unexpectedType
+  return bytes
+
+def readExecutableTag (table : Table) (wire : Word) : Except Trap ByteArray := do
+  if Value.rawTag wire != 79 then throw unexpectedType
+  let .executableTag bytes ← lookup table wire | throw unexpectedType
   return bytes
 
 def readU32 (wire : Word) : Except Trap (BitVec 32) := do

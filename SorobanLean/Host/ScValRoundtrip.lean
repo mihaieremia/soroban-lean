@@ -139,6 +139,54 @@ theorem decode_encode_error (error : ScError) (valid : GuestError.IsValid error)
     rfl
   · simp [bytes, header]
 
+/-- Canonical executable-tag XDR preserves the raw bytes of any representable ScString. -/
+theorem decode_encode_executableTag (payload : ByteArray) (fits : payload.size < 2^32) :
+    decode (encode (.executableTag payload)) = .ok (.executableTag payload) := by
+  rw [encode_executableTag]
+  let bytes := writeU32 22 ++ encodeOpaque payload
+  let last := 4 + (encodeOpaque payload).size
+  have sizeEq : bytes.size = last := by simp [bytes, last, ByteArray.size_append]
+  apply decode_consumed_input bytes (.ok (.executableTag payload)) ⟨bytes, last⟩
+  · unfold parsePrefix xdrDepthLimit
+    apply readExecutableTag_payload 499 _ ⟨bytes, 4⟩ _ payload (by decide)
+    · exact read_u32_first 22 (encodeOpaque payload) (by decide)
+    have lengthRead : readU32.run ⟨bytes, 4⟩ = .ok (payload.size, ⟨bytes, 8⟩) := by
+      simpa [bytes, encodeOpaque, readU32, writeU32, ByteArray.append_assoc] using
+        read_be_written (writeU32 22) (payload ++ ⟨Array.replicate (paddingLength payload.size) 0⟩)
+          4 payload.size fits
+    have endOfPadding : 8 + payload.size + paddingLength payload.size = last := by
+      simp only [last, opaque_size]
+      omega
+    have slice (start stop : Nat) :
+        bytes.extract (4 + start) (4 + stop) = (encodeOpaque payload).extract start stop := by
+      exact ByteArray.extract_append_size_add' (write_u32_size 22).symm
+    have body := readOpaque_slice ⟨bytes, 4⟩ ⟨bytes, 8⟩ 499 (2^32 - 1) payload.size
+      (by decide) (by omega) lengthRead (by
+        change 8 + payload.size + paddingLength payload.size ≤ bytes.size
+        rw [endOfPadding, sizeEq]
+        exact Nat.le_refl _)
+    have dataSlice : bytes.extract 8 (8 + payload.size) = payload := by
+      rw [show 8 + payload.size = 4 + (4 + payload.size) by omega]
+      exact (slice 4 (4 + payload.size)).trans (opaque_payload payload)
+    have padSlice :
+        bytes.extract (8 + payload.size) (8 + payload.size + paddingLength payload.size) =
+          ⟨Array.replicate (paddingLength payload.size) 0⟩ := by
+      rw [show 8 + payload.size = 4 + (4 + payload.size) by omega, Nat.add_assoc]
+      exact (slice (4 + payload.size) (4 + payload.size + paddingLength payload.size)).trans
+        (opaque_zero_padding payload)
+    change (readOpaque 499).run ⟨bytes, 4⟩ = (if (bytes.extract (8 + payload.size)
+      (8 + payload.size + paddingLength payload.size)).data.all (· == 0) then
+        .ok (bytes.extract 8 (8 + payload.size),
+          ⟨bytes, 8 + payload.size + paddingLength payload.size⟩)
+      else .error .invalidInput) at body
+    rw [dataSlice, padSlice, endOfPadding] at body
+    have zeroPadding : (Array.replicate (paddingLength payload.size) (0 : UInt8)).all
+        (· == 0) = true := by
+      rw [Array.all_replicate]
+      split <;> rfl
+    simpa only [zeroPadding, ite_true] using body
+  · exact sizeEq.symm
+
 /-- Canonical muxed account XDR preserves the key and all 64 bits of the muxed ID. -/
 theorem decode_encode_muxed_account (key : BitVec 256) (id : BitVec 64) :
     decode (encode (.muxedAccount key id)) = .ok (.muxedAccount key id) := by

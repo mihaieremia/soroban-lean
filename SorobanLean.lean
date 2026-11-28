@@ -1,4 +1,5 @@
 import SorobanLean.ProofAudit
+import SorobanLean.Host.AddressExecutable
 import SorobanLean.Host.Auth
 import SorobanLean.Host.Budget
 import SorobanLean.Host.Bytes
@@ -12,6 +13,8 @@ import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestError
 import SorobanLean.Host.GuestEvents
+import SorobanLean.Host.GuestExecutable
+import SorobanLean.Host.GuestExecutableStorage
 import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger

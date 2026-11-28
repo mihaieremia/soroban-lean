@@ -216,7 +216,7 @@ python3 scripts/test_xdr_values.py \
 	--lean .lake/build/bin/soroban-vm
 ```
 
-The fixture compares ScVal serialization and deserialization, three string imports, and explicit contract failure. The codec models the scalar, byte, string, symbol, vector, map, and address variants represented by the runner, including muxed accounts and contracts. Executable values require additional guest models. The tests cover malformed XDR, representation limits, and the error returned when a contract invocation fails.
+The fixture compares ScVal serialization and deserialization, three string imports, and explicit contract failure. The codec models the scalar, byte, string, symbol, vector, map, address, and executable-tag variants represented by the runner. The tests cover malformed XDR, representation limits, and the error returned when a contract invocation fails.
 
 Use `i32:<signed decimal>` or `error:<kind>/<code>` for typed arguments. Error kind and code are decimal, with kind zero identifying contract errors.
 
@@ -315,6 +315,18 @@ python3 scripts/test_contract_ids.py \
 ```
 
 `SorobanLean.Host.ContractId` encodes the network-specific XDR preimages for account and contract deployers and for all three Stellar asset variants. The proof library checks canonical asset encoding and decoding and that the derived ID preserves all 32 SHA-256 digest bytes. The fixture supplies four networks through `--ledger-context` and compares IDs and malformed asset inputs with the pinned host. Deployment, ledger writes, and production resource charges are separate from address derivation.
+
+## Compare executable tags and address lookup
+
+```sh
+wat2wasm --enable-annotations examples/executables/contract.wat -o executable-fixture.wasm
+python3 scripts/test_executables.py \
+	--wasm executable-fixture.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The fixture compares executable tags as guest values and XDR, and address lookup for Wasm contracts, accounts, Stellar Asset contracts, and missing addresses. It seeds an external reference with a distinct Wasm hash and checks that updating the owner's persistent tag changes both the storage read and the referenced executable. An explicit executable-tag key must use persistent storage, store an existing 32-byte Wasm hash, and survive delete attempts. Use `executable-tag:<hex bytes>` for typed values. Ledger restoration and production metering are still open.
 
 ## Check a vault proof composed with a token specification
 

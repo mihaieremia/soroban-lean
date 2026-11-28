@@ -3,6 +3,8 @@ import SorobanLean.Host.GuestContext
 import SorobanLean.Host.GuestContractId
 import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestEvents
+import SorobanLean.Host.GuestExecutable
+import SorobanLean.Host.GuestExecutableStorage
 import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestPrng
@@ -71,6 +73,7 @@ structure Context where
   ledgerInfo : Option LedgerContext.Info := none
   /-- Base stream supplied by the embedder for each top-level invocation. -/
   initialPrng : Option ChaCha20.Rng := none
+  executableAccounts : AddressExecutable.Accounts := fun _ => .ok false
 
 def Context.contractId (ctx : Context) : Auth.ContractId := ctx.storage.currentContract
 
@@ -109,6 +112,7 @@ inductive ImportGroup where
   | prng
   | hash
   | contractId
+  | executable
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
@@ -119,6 +123,7 @@ def route (imported : Import) : Option ImportGroup :=
   else if GuestPrng.supports imported then some .prng
   else if GuestHash.supports imported then some .hash
   else if GuestContractId.supports imported then some .contractId
+  else if GuestExecutable.supports imported then some .executable
   else if GuestInt256.supports imported then some .integer
   else if GuestMap.supports imported then some .map
   else if GuestSymbol.supports imported then some .symbol
@@ -148,6 +153,7 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .prng => GuestPrng.linkImport wasm imported
     | some .hash => GuestHash.linkImport wasm imported
     | some .contractId => GuestContractId.linkImport wasm imported
+    | some .executable => GuestExecutable.linkImport wasm imported
     | none => throw .unsupportedImport
 
 mutual
@@ -171,14 +177,20 @@ end
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
   match route imported with
   | some .storage =>
-    let reply := GuestStorage.invokeStorageWithDurability ctx.storage ctx.time GuestInt256.decode
-      GuestVector.readEntry returnStoredValue admissibleStorageKey imported args memory
-      ⟨state.store, state.objects, state.inadmissibleInstanceKeys⟩
+    let store := GuestExecutableStorage.projectStorage state.contractTtl state.store
+    let validation := GuestExecutableStorage.validation ctx.ttlContext state.contractTtl
+      GuestObjects.VectorEntry.value
+    let reply := GuestStorage.invokeStorageValidated ctx.storage ctx.time GuestInt256.decode
+      GuestVector.readEntry returnStoredValue admissibleStorageKey validation imported args memory
+      ⟨store, state.objects, state.inadmissibleInstanceKeys⟩
     { result := reply.result, memory := reply.memory,
-      state := { state with
-        store := reply.state.store
-        objects := reply.state.objects
-        inadmissibleInstanceKeys := reply.state.inadmissibleInstanceKeys } }
+      state := match reply.result with
+        | .error _ => state
+        | .ok _ => { state with
+            store := reply.state.store
+            contractTtl := GuestExecutableStorage.projectReferences reply.state.store state.contractTtl
+            objects := reply.state.objects
+            inadmissibleInstanceKeys := reply.state.inadmissibleInstanceKeys } }
   | some .integer =>
     let reply := GuestInt256.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
@@ -199,9 +211,15 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     let reply := GuestSymbol.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | some .contractTtl =>
+    let references := GuestExecutableStorage.effectiveReferences state.store state.contractTtl
     let reply := GuestContractTtl.invoke ctx.ttlContext ctx.time ctx.contractId state.objects
-      imported args memory state.contractTtl
-    { result := reply.result, memory := reply.memory, state := { state with contractTtl := reply.state } }
+      imported args memory references
+    { result := reply.result, memory := reply.memory,
+      state := match reply.result with
+        | .error _ => state
+        | .ok _ => { state with
+            store := GuestExecutableStorage.projectStorage reply.state state.store
+            contractTtl := reply.state } }
   | some .failure => GuestError.invoke imported args memory state
   | some .xdr =>
     let reply := GuestXdr.invoke imported args memory state.objects
@@ -224,6 +242,11 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | some .contractId =>
     let reply := GuestContractId.invoke ctx.ledgerInfo imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .executable =>
+    let ledger := GuestExecutableStorage.effectiveReferences state.store state.contractTtl
+    let reply := GuestExecutable.invoke ctx.executableAccounts ctx.ttlContext ledger
+      imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
@@ -402,7 +425,8 @@ theorem run_on_ledger_failed_head (wasm : Module) (ctx : Context) (fuel : Nat)
 theorem storage_preserves_auth (ctx : Context) (imported : Import) (args : Array Wasm.Value)
     (memory : Option MemoryState) (state : State) (routed : route imported = some .storage) :
     (invoke ctx imported args memory state).state.auth = state.auth := by
-  simp [invoke, routed]
+  simp only [invoke, routed]
+  split <;> rfl
 
 theorem integer_preserves_store_and_auth (ctx : Context) (imported : Import) (args : Array Wasm.Value)
     (memory : Option MemoryState) (state : State) (routed : route imported = some .integer) :
@@ -431,8 +455,12 @@ theorem contract_ttl_preserves_data_and_auth (ctx : Context) (imported : Import)
     (args : Array Wasm.Value) (memory : Option MemoryState) (state : State)
     (routed : route imported = some .contractTtl) :
     let next := (invoke ctx imported args memory state).state
-    next.store = state.store ∧ next.auth = state.auth := by
-  simp [invoke, routed]
+    (∀ slot, GuestExecutableStorage.refOfSlot slot = none → next.store slot = state.store slot) ∧
+      next.auth = state.auth := by
+  simp only [invoke, routed]
+  split
+  · exact ⟨fun _ _ => rfl, rfl⟩
+  · exact ⟨fun _ h => GuestExecutableStorage.storage_projection_ordinary _ _ _ h, rfl⟩
 
 theorem runExport_vm_error (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store)
     (request : Request) (args : Array Wasm.Value) (initial : State) (trap : Trap)

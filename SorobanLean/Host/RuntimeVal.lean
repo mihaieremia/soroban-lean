@@ -37,6 +37,7 @@ inductive RuntimeVal where
   | contractAddress (contractId : BitVec 256)
   | muxedAccount (key : BitVec 256) (id : BitVec 64)
   | muxedContract (hash : BitVec 256) (id : BitVec 64)
+  | executableTag (bytes : ByteArray)
   deriving Repr
 
 namespace RuntimeVal

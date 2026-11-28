@@ -36,7 +36,8 @@ mutual
     | .u64 bits | .i64 bits | .timepoint bits | .duration bits => buffer ++ writeBE 8 bits.toNat
     | .int128 _ bits => buffer ++ writeBE 16 bits.toNat
     | .int256 _ bits => buffer ++ writeBE 32 bits.toNat
-    | .bytes bytes | .string bytes | .symbol bytes => buffer ++ encodeOpaque bytes
+    | .bytes bytes | .string bytes | .symbol bytes | .executableTag bytes =>
+        buffer ++ encodeOpaque bytes
     | .vector items => appendVector items (buffer ++ presentArrayHeader items.length)
     | .map entries => appendMap entries (buffer ++ presentArrayHeader entries.length)
     | .address account => buffer ++ writeU32 0 ++ writeU32 0 ++ writeBE 32 account.toNat
@@ -248,6 +249,10 @@ theorem encode_i32 (bits : BitVec 32) :
 
 theorem encode_bytes (bytes : ByteArray) :
     encode (.bytes bytes) = writeU32 13 ++ encodeOpaque bytes := by
+  simp [encode, appendValue, ValueOrder.typeRank]
+
+theorem encode_executableTag (bytes : ByteArray) :
+    encode (.executableTag bytes) = writeU32 22 ++ encodeOpaque bytes := by
   simp [encode, appendValue, ValueOrder.typeRank]
 
 theorem encode_string (bytes : ByteArray) :

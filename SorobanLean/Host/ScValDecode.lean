@@ -173,9 +173,7 @@ mutual
       | 21 =>
         let _ ← readBE 8
         return .error .unexpectedType
-      | 22 =>
-        let _ ← readOpaque depth
-        return .error .unsupportedType
+      | 22 => return .ok (.executableTag (← readOpaque depth))
       | _ => throw .invalidInput
   termination_by depth => (depth, 0)
   decreasing_by all_goals (apply Prod.Lex.left; omega)
@@ -261,6 +259,18 @@ theorem readBoolean_payload (depth : Nat) (cursor payload next : Cursor) (word :
   change readU32 payload = .ok (word, next) at body
   rw [readValue]
   simp [requireDepth, depthFits, StateT.run, StateT.bind, StateT.pure, tag, body,
+    Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+theorem readExecutableTag_payload (depth : Nat) (cursor payload next : Cursor)
+    (bytes : ByteArray) (depthFits : 3 ≤ depth)
+    (tagRead : readU32.run cursor = .ok (22, payload))
+    (bodyRead : (readOpaque depth).run payload = .ok (bytes, next)) :
+    (readValue (depth + 1)).run cursor = .ok (.ok (.executableTag bytes), next) := by
+  change readU32 cursor = .ok (22, payload) at tagRead
+  change readOpaque depth (2^32 - 1) payload = .ok (bytes, next) at bodyRead
+  have tagDepth : 2 ≤ depth := by omega
+  rw [readValue]
+  simp [requireDepth, tagDepth, StateT.run, StateT.bind, StateT.pure, tagRead, bodyRead,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
 
 theorem readMuxedAccount_payload (depth : Nat) (cursor address idField keyField next : Cursor)
