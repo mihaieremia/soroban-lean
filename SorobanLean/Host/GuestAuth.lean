@@ -55,6 +55,20 @@ private def authorize (state : State) (account : GuestObjects.Account)
   ((SourceAccountAuth.authorize state.auth account args).mapError authTrap).map fun next =>
     (Value.fromVoid, { state with auth := next })
 
+/-- Soroban considers the immediate calling contract to have authorized its direct calls.
+    The model's credentials consist of the transaction source and the direct invoker. -/
+private def authorizeAddress (state : State) (args : Auth.Args SourceAccountAuth.Value) :
+    RuntimeVal → Except Trap (Word × State)
+  | .address account => authorize state account args
+  | .contractAddress contractId =>
+    match state.auth.frames with
+    | [] => .error (.hostError 9 7)
+    | _ :: invoker :: _ =>
+      if invoker.contract = contractId then .ok (Value.fromVoid, state)
+      else .error (authTrap .invalidAction)
+    | [_] => .error (authTrap .invalidAction)
+  | _ => .error GuestObjects.invalidValue
+
 private def newObject (state : State) (object : GuestObjects.Object) : Except Trap (Word × State) :=
   (GuestObjects.alloc state.objects object).map fun (wire, objects) =>
     (wire, { state with objects })
@@ -77,11 +91,11 @@ private def execute (state : State) (memory : Option MemoryState) :
     (GuestObjects.readU64 state.objects ref).map (·, state)
   | .makeU64, [.i64 raw] => newObject state (.scalar (.u64 raw))
   | .require, [.i64 who] => do
-    authorize state (← GuestObjects.readAccount state.objects who) .current
+    authorizeAddress state .current (← GuestObjects.readAddress state.objects who)
   | .requireFor, [.i64 who, .i64 vector] => do
-    let account ← GuestObjects.readAccount state.objects who
+    let address ← GuestObjects.readAddress state.objects who
     let values ← GuestObjects.readVector state.objects vector
-    authorize state account (.explicit values)
+    authorizeAddress state (.explicit values) address
   | .vecFromMemory, [.i64 rawPosition, .i64 rawCount] => do
     let position ← GuestStorage.decodeU32 rawPosition
     let count ← GuestStorage.decodeU32 rawCount
@@ -117,6 +131,19 @@ def runExport (wasm : Module) (source : SourceAccountAuth.Account)
   let .u64 value ← GuestObjects.decode next.objects wire | throw .typeMismatch
   return value
 
+private theorem readAddress_of_readAccount (objects : GuestObjects.Table) (wire : Word)
+    (account : GuestObjects.Account) (decoded : GuestObjects.readAccount objects wire = .ok account) :
+    GuestObjects.readAddress objects wire = .ok (.address account) := by
+  cases entry : GuestObjects.lookup objects wire with
+  | error => simp [GuestObjects.readAccount, entry, Bind.bind, Except.bind] at decoded
+  | ok object =>
+    unfold GuestObjects.readAccount at decoded
+    simp only [entry, Bind.bind, Except.bind] at decoded
+    split at decoded
+    · cases decoded
+      simp [GuestObjects.readAddress, entry, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    · contradiction
+
 theorem require_auth_wire (state : State) (memory : Option MemoryState) (rawAccount : Word)
     (account : GuestObjects.Account)
     (decoded : GuestObjects.readAccount state.objects rawAccount = .ok account) :
@@ -128,7 +155,8 @@ theorem require_auth_wire (state : State) (memory : Option MemoryState) (rawAcco
           memory
           state := { state with auth := next } } := by
   cases auth : SourceAccountAuth.authorize state.auth account .current <;>
-    simp [invoke, operation, execute, decoded, authorize, auth, wrap,
+    simp [invoke, operation, execute, readAddress_of_readAccount _ _ _ decoded,
+      authorizeAddress, authorize, auth, wrap,
       Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem require_auth_for_args_wire (state : State) (memory : Option MemoryState)
@@ -143,8 +171,48 @@ theorem require_auth_for_args_wire (state : State) (memory : Option MemoryState)
           memory
           state := { state with auth := next } } := by
   cases auth : SourceAccountAuth.authorize state.auth account (.explicit values) <;>
-    simp [invoke, operation, execute, accountDecoded, vectorDecoded, authorize, auth, wrap,
+    simp [invoke, operation, execute, readAddress_of_readAccount _ _ _ accountDecoded,
+      vectorDecoded, authorizeAddress, authorize, auth, wrap,
       Bind.bind, Except.bind, Except.map, Except.mapError]
+
+theorem require_auth_direct_invoker_wire (state : State) (memory : Option MemoryState)
+    (rawAddress : Word) (current invoker : Auth.Invocation RuntimeVal)
+    (ancestors : List (Auth.Invocation RuntimeVal))
+    (frames : state.auth.frames = current :: invoker :: ancestors)
+    (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress invoker.contract)) :
+    invoke ⟨"a", "0", 0⟩ #[.i64 rawAddress] memory state =
+      { result := .ok (some (.i64 Value.fromVoid)), memory, state } := by
+  simp [invoke, operation, execute, decoded, authorizeAddress, frames, wrap, Bind.bind, Except.bind]
+
+theorem require_auth_for_args_direct_invoker_wire (state : State) (memory : Option MemoryState)
+    (rawAddress rawVector : Word) (current invoker : Auth.Invocation RuntimeVal)
+    (ancestors : List (Auth.Invocation RuntimeVal)) (values : List RuntimeVal)
+    (frames : state.auth.frames = current :: invoker :: ancestors)
+    (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress invoker.contract))
+    (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok values) :
+    invoke ⟨"a", "_", 0⟩ #[.i64 rawAddress, .i64 rawVector] memory state =
+      { result := .ok (some (.i64 Value.fromVoid)), memory, state } := by
+  simp [invoke, operation, execute, decoded, vectorDecoded, authorizeAddress, frames, wrap,
+    Bind.bind, Except.bind]
+
+theorem require_auth_for_args_invalid_vector (state : State) (memory : Option MemoryState)
+    (rawAddress rawVector : Word) (address : RuntimeVal) (trap : Trap)
+    (decoded : GuestObjects.readAddress state.objects rawAddress = .ok address)
+    (vectorRejected : GuestObjects.readVector state.objects rawVector = .error trap) :
+    invoke ⟨"a", "_", 0⟩ #[.i64 rawAddress, .i64 rawVector] memory state =
+      { result := .error trap, memory, state } := by
+  simp [invoke, operation, execute, decoded, vectorRejected, wrap, Bind.bind, Except.bind]
+
+theorem require_auth_contract_noninvoker_wire (state : State) (memory : Option MemoryState)
+    (rawAddress : Word) (contractId : Auth.ContractId)
+    (current invoker : Auth.Invocation RuntimeVal) (ancestors : List (Auth.Invocation RuntimeVal))
+    (frames : state.auth.frames = current :: invoker :: ancestors)
+    (decoded : GuestObjects.readAddress state.objects rawAddress = .ok (.contractAddress contractId))
+    (different : invoker.contract ≠ contractId) :
+    invoke ⟨"a", "0", 0⟩ #[.i64 rawAddress] memory state =
+      { result := .error (authTrap .invalidAction), memory, state } := by
+  simp [invoke, operation, execute, decoded, authorizeAddress, frames, different, wrap,
+    Bind.bind, Except.bind]
 
 theorem vec_from_memory_wire (state : State) (memory : MemoryState)
     (position count : UInt32) (entries : List GuestObjects.VectorEntry)

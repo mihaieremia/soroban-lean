@@ -21,6 +21,7 @@ use std::{
 
 const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --events <wasm> <export>:<u64>,... ...\n\
+                    or: soroban-host-oracle --linked <caller-wasm> <callee-wasm> <export>@<args> ...\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
@@ -537,9 +538,17 @@ fn parse_ledger_step(address: &ScAddress, step: &OsStr) -> Result<LedgerStep, Bo
 }
 
 fn register(host: &Host, wasm_path: &OsStr) -> Result<ScAddress, Box<dyn Error>> {
+    register_with_salt(host, wasm_path, [0; 32])
+}
+
+fn register_with_salt(
+    host: &Host,
+    wasm_path: &OsStr,
+    salt: [u8; 32],
+) -> Result<ScAddress, Box<dyn Error>> {
     let wasm = fs::read(wasm_path)?;
     let deployer = fixture_account(1);
-    let address = host.register_test_contract_wasm_from_source_account(&wasm, deployer, [0; 32])?;
+    let address = host.register_test_contract_wasm_from_source_account(&wasm, deployer, salt)?;
     let address = ScVal::try_from_val(host, &Val::from(address))
         .map_err(|error| format!("could not read the registered contract address: {error:?}"))?;
     let ScVal::Address(contract_address @ ScAddress::Contract(_)) = address else {
@@ -685,6 +694,49 @@ fn run_events(
         .collect::<Result<Vec<_>, _>>()?;
     host.enable_debug()?;
     let address = register(host, &wasm_path)?;
+    print_event_results(host, address, steps)
+}
+
+fn run_linked(
+    host: &Host,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    let caller_wasm = args.next().ok_or(USAGE)?;
+    let callee_wasm = args.next().ok_or(USAGE)?;
+    if args.len() == 0 {
+        return Err(USAGE.into());
+    }
+    host.enable_debug()?;
+    let caller = register(host, &caller_wasm)?;
+    let callee = register_with_salt(host, &callee_wasm, [1; 32])?;
+    let steps = args
+        .map(|step| {
+            let (export, args) = step
+                .to_str()
+                .and_then(|step| step.split_once('@'))
+                .ok_or("expected a linked step in the form <export>@<args>")?;
+            if args.is_empty() {
+                return contract_call(export, Vec::new());
+            }
+            let values = args
+                .split(',')
+                .map(|arg| match arg {
+                    "self" => Ok(ScVal::Address(caller.clone())),
+                    "callee" => Ok(ScVal::Address(callee.clone())),
+                    _ => parse_ledger_arg(arg),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            contract_call(export, values)
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    print_event_results(host, caller, steps)
+}
+
+fn print_event_results(
+    host: &Host,
+    address: ScAddress,
+    steps: Vec<Step>,
+) -> Result<(), Box<dyn Error>> {
     let mut first_event = host.get_events()?.0.len();
     let mut results = Vec::with_capacity(steps.len());
     for step in steps {
@@ -1038,6 +1090,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if first == "--ledger" {
         return run_ledger(&host, args);
+    }
+    if first == "--linked" {
+        return run_linked(&host, args);
     }
     if first == "--events" {
         return run_events(&host, args);

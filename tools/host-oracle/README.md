@@ -76,3 +76,9 @@ Use `--ledger-context <sequence> <timestamp> <max-entry-ttl> <network-id-hex> <c
 Use `'@ttl@persistent@symbol:KEY'` or `'@ttl@temporary@u128:123'` as a `--ledger` step to report a typed `u32` live-until ledger. The final field takes one complete typed key.
 
 Use `--contract-ttl <wasm> '@ttl' 'instance@u32:4095,u32:5000' '@ttl'` with the contract TTL fixture. Each `@ttl` step reports the inclusive live-until ledger of the registered contract instance and its Wasm code. Invocation steps return the usual typed result.
+
+## Invoke two linked Wasm contracts
+
+Use `--linked <caller-wasm> <callee-wasm> <export>@<args> ...` to register two contracts and run successive invocations against the caller. Each invocation takes comma-delimited typed arguments. The aliases `self` and `callee` pass the two registered contract addresses. Registration uses the synthetic Ed25519 account with a repeated `0x01` public key and salts of 32 zero bytes for the caller and 32 `0x01` bytes for the callee.
+
+The runner returns each typed result and its committed public events. Use `scripts/test_linked_contracts.py` with the compiled WAT modules in `examples/wasm-linked-contracts` to compare contract calls, object transfers, persistent writes, events, rollback, and reentry checks against Lean.

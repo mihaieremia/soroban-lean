@@ -250,15 +250,19 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
-def prepare (ctx : Context) (store : Store) (request : Request)
-    (contractTtl : ContractTtl.State := fun _ => none) :
-    Except Trap (Array Wasm.Value × State) := do
+def encodeArgs (args : List RuntimeVal) : Except Trap (Array Wasm.Value × GuestObjects.Table) := do
   let mut argv := #[]
   let mut objects := #[]
-  for arg in request.args do
+  for arg in args do
     let (wire, next) ← GuestInt256.encode objects arg
     objects := next
     argv := argv.push (.i64 wire)
+  return (argv, objects)
+
+def prepare (ctx : Context) (store : Store) (request : Request)
+    (contractTtl : ContractTtl.State := fun _ => none) :
+    Except Trap (Array Wasm.Value × State) := do
+  let (argv, objects) ← encodeArgs request.args
   let auth := SourceAccountAuth.State.start ctx.source
     ⟨ctx.contractId, request.functionName, request.args⟩ request.grants
   return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none, []⟩)

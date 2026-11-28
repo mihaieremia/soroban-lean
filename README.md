@@ -339,6 +339,21 @@ The example verifies the balance and share effects of a one-to-one vault linked 
 
 The example treats exact token transfers, the host authorization decision, and the transaction boundary as explicit dependencies. A deployment proof would establish those dependencies for the exact vault and token Wasm hashes, or the native Stellar Asset Contract implementation at the pinned protocol, and connect their composed execution to the host. The example uses unbounded accounting values and does not model production metering.
 
+## Run linked Wasm contracts
+
+```sh
+lake build soroban-vm
+wat2wasm --enable-annotations examples/wasm-linked-contracts/caller.wat -o /tmp/linked-caller.wasm
+wat2wasm --enable-annotations examples/wasm-linked-contracts/callee.wat -o /tmp/linked-callee.wasm
+python3 scripts/test_linked_contracts.py \
+  --caller /tmp/linked-caller.wasm --callee /tmp/linked-callee.wasm \
+  --oracle tools/host-oracle/target/debug/soroban-host-oracle --lean .lake/build/bin/soroban-vm
+```
+
+`LinkedLedger` resolves each invocation through its ledger instance and loads the matching validated Wasm bytes from a hash-indexed registry. Nested frames exchange decoded values using separate object tables. The fixture compares direct invoker authorization, event order, isolated persistent storage, rollback of a caught child error, and rollback of both contracts when a parent traps after a successful child call. The `--linked` fixture command registers two Wasm files in a deterministic test ledger.
+
+This runner provides model evidence for Wasm-to-Wasm dispatch. Native Stellar Asset Contract dispatch, delegated and custom-account credentials, and production resource accounting are open. In particular, the model rolls back the child PRNG state with the other frame state. Stellar can retain advances to its base PRNG after a failed child.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.

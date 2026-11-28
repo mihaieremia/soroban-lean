@@ -3,6 +3,7 @@ import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.GuestStorage
+import SorobanLean.Host.LinkedLedger
 import SorobanLean.Host.Transaction
 import SorobanLean.Wasm.Contract
 
@@ -297,15 +298,18 @@ private def typedLedgerContext : GuestLedger.Context :=
     ttlContext := testStorageContext () }
 
 private def wasmCodeHash (bytes : ByteArray) : ContractTtl.Hash :=
-  BitVec.ofNat 256 (Int256Codec.bigEndianNat (Sha256.digest bytes))
+  LinkedLedger.codeHash bytes
+
+private def addFixtureContract (ctx : GuestLedger.Context) (state : ContractTtl.State)
+    (id : Auth.ContractId) (hash : ContractTtl.Hash) : ContractTtl.State :=
+  let deadline := some ctx.ttlContext.persistentMinLiveUntil
+  let state := Storage.updateSlot state (ContractTtl.slot (.instance id))
+    (some ⟨ContractTtl.Payload.instance (.wasm hash), deadline⟩)
+  Storage.updateSlot state (ContractTtl.slot (.code hash))
+    (some ⟨ContractTtl.Payload.wasmCode, deadline⟩)
 
 private def fixtureLedger (ctx : GuestLedger.Context) (hash : ContractTtl.Hash) : GuestLedger.LedgerState :=
-  let deadline := some ctx.ttlContext.persistentMinLiveUntil
-  let state := Storage.updateSlot (fun _ => none) (ContractTtl.slot (.instance ctx.contractId))
-    (some ⟨ContractTtl.Payload.instance (.wasm hash), deadline⟩)
-  let state := Storage.updateSlot state (ContractTtl.slot (.code hash))
-    (some ⟨ContractTtl.Payload.wasmCode, deadline⟩)
-  ⟨fun _ => none, state⟩
+  ⟨fun _ => none, addFixtureContract ctx (fun _ => none) ctx.contractId hash⟩
 
 private def runExecutables (core : SorobanLean.Wasm.Module) (bytes : ByteArray)
     (specs : List String) : Except String Json := do
@@ -381,6 +385,26 @@ private def runEvents (core : SorobanLean.Wasm.Module) (hash : ContractTtl.Hash)
   let (results, _) := GuestLedger.runOnLedgerWithEvents core typedLedgerContext
     (fixtureLedger typedLedgerContext hash) requests
   .arr (results.map eventResultJson).toArray
+
+private def runLinked (caller callee : LinkedLedger.Artifact SorobanMeta.supportedLedgerProtocol)
+    (specs : List String) : Except String Json := do
+  let ctx := typedLedgerContext
+  let salt : BitVec 256 := 0x0101010101010101010101010101010101010101010101010101010101010101
+  let calleeId := ContractId.derive (Vector.replicate 32 0)
+    (.fromAddress (.account sourceAccount) salt)
+  let parseArgument : String → Except String RuntimeVal
+    | "self" => .ok (.contractAddress ctx.contractId)
+    | "callee" => .ok (.contractAddress calleeId)
+    | input => parseLedgerValue input
+  let requests ← specs.mapM fun spec => do
+    let [name, rawArgs] := spec.splitOn "@" | throw spec
+    if name.isEmpty then throw spec
+    let args ← (if rawArgs.isEmpty then [] else rawArgs.splitOn ",").mapM parseArgument
+    return (⟨name, args, []⟩ : GuestLedger.Request)
+  let ledger := fixtureLedger ctx caller.hash
+  let state := addFixtureContract ctx ledger.contractTtl calleeId callee.hash
+  let (results, _) := LinkedLedger.run [caller, callee] ctx { ledger with contractTtl := state } requests
+  return .arr (results.map eventResultJson).toArray
 
 private def executeLedgerStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedger.Context)
     (ledger : GuestLedger.LedgerState) : LedgerStep → Except Trap (RuntimeVal × GuestLedger.LedgerState)
@@ -492,6 +516,21 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded => printJson (inspect loaded); return 0
+  | "--linked" :: callerPath :: calleePath :: first :: rest => do
+    let callerBytes ← IO.FS.readBinFile callerPath
+    let calleeBytes ← IO.FS.readBinFile calleePath
+    let caller ← match Contract.load callerBytes with
+      | .error error => printJson (loadError error); return 2
+      | .ok loaded => pure (LinkedLedger.Artifact.ofLoaded loaded)
+    let callee ← match Contract.load calleeBytes with
+      | .error error => printJson (loadError error); return 2
+      | .ok loaded => pure (LinkedLedger.Artifact.ofLoaded loaded)
+    match runLinked caller callee (first :: rest) with
+    | .error input => printJson (errorJson "invalidLinkedRequest" input); return 2
+    | .ok output => printJson output; return 0
+  | "--linked" :: _ => do
+    IO.eprintln "usage: soroban-vm --linked <caller.wasm> <callee.wasm> <export>@<args> ..."
+    return 2
   | "--events" :: path :: first :: rest => do
     let requests ← match (first :: rest).mapM parseEventRequest with
       | .ok requests => pure requests
