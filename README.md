@@ -564,6 +564,19 @@ The `BudgetImpl::charge` proof starts with the budget already mutably borrowed. 
 
 The extracted `Budget::bulk_charge` returns `Context/InternalError` on borrow contention and otherwise returns the inner charge result. Its Aeneas translation projects away shared-cell updates and guard destruction. A separate model of one live `RefCell` exposes the borrow counter and publishes the proved inner budget state when the guard releases, including when a charge returns an error.
 
+## Check the pinned RefCell borrow and drop paths
+
+```sh
+python3 scripts/test_native_refcell_effects.py \
+	--host /path/to/rs-soroban-env \
+	--output .soroban-lean/native-refcell-effects \
+	--charon /path/to/release/charon \
+	--aeneas /path/to/release/aeneas \
+	--aeneas-library /path/to/release/backends/lean
+```
+
+The checker also requires the pinned Rust toolchain's `rust-src` component. Charon extracts the exact host call, standard-library acquisition, mutable dereference, and guard destruction. The checker verifies their reviewed LLBC bodies and reads the counter operations from the extraction. Lean checks that the interpreted payload has the exact proved charge state while the guard still holds the borrow and that destruction restores the idle counter. The interpretation uses the Rust pointer and `UnsafeCell` projection laws for a live `Rc` referent on normal return paths. The report includes the direct Aeneas diagnostic for these standard-library bodies.
+
 ## Prove the pinned Wasmi fuel refill
 
 ```sh
