@@ -1,8 +1,10 @@
 import SorobanLean.Host.MapModel
+import SorobanLean.SDK.Vector
 
 namespace SorobanLean.SDK.Map
 
 open SorobanLean.Host.MapModel (Entries KeyCompare)
+open SorobanLean.Host (RuntimeVal)
 
 /-!
 Decoded semantics for the Soroban SDK 29.0.1 ordered map. Keys passed into
@@ -27,6 +29,15 @@ private def unwrapConversion : Except δ α → Result ε α
   | .error _ => .error .conversionPanic
 
 abbrev new : Entries κ ν := Host.MapModel.new
+
+/-- `Map<K, V>::try_from_val` checks the outer map before reading any entry. -/
+def try_from_val : RuntimeVal → Except Unit (Entries RuntimeVal RuntimeVal)
+  | .map entries => .ok entries
+  | _ => .error ()
+
+theorem try_from_val_spec (value : RuntimeVal) (entries : Entries RuntimeVal RuntimeVal) :
+    try_from_val value = .ok entries ↔ value = .map entries := by
+  cases value <;> simp [try_from_val]
 
 def contains_key (cmp : KeyCompare κ ε) (entries : Entries κ ν) (key : κ) : Result ε Bool :=
   liftHost (Host.MapModel.has cmp entries key)
@@ -92,6 +103,19 @@ theorem try_get_present (cmp : KeyCompare κ ε) (decode : ν → Except δ α)
   simp [try_get, contains_key, try_get_unchecked, liftHost, contains, found, Except.mapError,
     Bind.bind, Except.bind, Except.map]
 
+theorem try_get_after_set {cmp : KeyCompare κ ε} {entries next : Entries κ ν} {key : κ}
+    {value : ν} (decode : ν → Except δ α)
+    (transitive : ∀ a b c, cmp a b = .ok .lt → cmp b c = .ok .lt → cmp a c = .ok .lt)
+    (reflexive : ∀ k, cmp k k = .ok .eq)
+    (reverse : ∀ a b, cmp a b = .ok .lt → cmp b a = .ok .gt)
+    (updated : set cmp entries key value = .ok next) :
+    try_get cmp decode next key = .ok ((decode value).map some) := by
+  have put : Host.MapModel.put cmp entries key value = .ok next := by
+    cases result : Host.MapModel.put cmp entries key value <;>
+      simp_all [set, liftHost, Except.mapError]
+  exact try_get_present cmp decode next key value
+    (Host.MapModel.get_put_same transitive reflexive reverse put)
+
 theorem get_conversion_panics (cmp : KeyCompare κ ε) (decode : ν → Except δ α)
     (entries : Entries κ ν) (key : κ) (value : ν) (error : δ)
     (found : Host.MapModel.get cmp entries key = .ok value) (invalid : decode value = .error error) :
@@ -141,6 +165,26 @@ theorem is_empty_spec (entries : Entries κ ν) (fits : entries.length < 2^32) :
   rw [beq_iff_eq, List.isEmpty_iff_length_eq_zero, ← UInt32.toNat_inj,
     UInt32.toNat_ofNat_of_lt' fits]
   rfl
+
+theorem try_get_key_at (decode : κ → Except δ α) (entries : Entries κ ν) (index : UInt32)
+    (fits : entries.length < 2^32) :
+    Vector.try_get decode (keys entries) index = .ok
+      (match entries[index.toNat]? with
+       | none => .ok none
+       | some (key, _) => (decode key).map some) := by
+  rw [Vector.try_get_spec _ _ _ (by simpa [Host.MapModel.keys] using fits)]
+  simp only [Host.MapModel.keys, List.getElem?_map]
+  cases entries[index.toNat]? <;> rfl
+
+theorem try_get_value_at (decode : ν → Except δ α) (entries : Entries κ ν) (index : UInt32)
+    (fits : entries.length < 2^32) :
+    Vector.try_get decode (values entries) index = .ok
+      (match entries[index.toNat]? with
+       | none => .ok none
+       | some (_, value) => (decode value).map some) := by
+  rw [Vector.try_get_spec _ _ _ (by simpa [Host.MapModel.values] using fits)]
+  simp only [Host.MapModel.values, List.getElem?_map]
+  cases entries[index.toNat]? <;> rfl
 
 /-- The snapshot holds the ordered entries traversed from either end. -/
 structure TryIter (κ : Type u) (ν : Type v) where
