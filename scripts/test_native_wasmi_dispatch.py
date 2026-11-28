@@ -83,6 +83,8 @@ CONST_POOL_THEOREMS = ["allocate_hit", "allocate_miss", "allocate_full", "alloca
 
 BRANCH_THEOREMS = ["offset_destination", "word32_zero", "adjustOne_sound", "drop_count", "branch_to_block"]
 
+BRANCH_TABLE_THEOREMS = ["arm_words", "select_default", "dispatch_lowered", "adjust_sound", "to_block"]
+
 
 def stripped(text):
     """Ignore Rust line comments and formatting in the small audited snippets."""
@@ -648,6 +650,103 @@ def audit_sources(args, inventory):
        let drop = u16::try_from(drop).map_err(|_| DropKeepError::KeepOutOfBounds)?;
        Ok(Self { drop, keep })
        """)
+
+    at(EXECUTOR,
+       "Instr::BrTable(targets) => self.visit_br_table(targets),",
+       "Instr::BrAdjust(offset) => self.visit_br_adjust(offset),",
+       """
+       fn visit_br_table(&mut self, targets: BranchTableTargets) {
+           let index: u32 = self.sp.pop_as();
+           let max_index = targets.to_usize() - 1;
+           let normalized_index = cmp::min(index as usize, max_index);
+           self.ip.add(2 * normalized_index + 1);
+       }
+       """,
+       """
+       fn visit_br_adjust(&mut self, offset: BranchOffset) {
+           let drop_keep = self.fetch_drop_keep(1);
+           self.branch_to_and_adjust(offset, drop_keep)
+       }
+       """)
+    at(STACK,
+       """
+       fn drop_keep_impl(this: ValueStackPtr, drop_keep: DropKeep) {
+           let keep = drop_keep.keep();
+           if keep == 0 { return; }
+       """)
+    at(UNTYPED_SOURCE,
+       """
+       impl From<UntypedValue> for $int {
+           fn from(untyped: UntypedValue) -> Self { untyped.to_bits() as _ }
+       }
+       """,
+       "impl_from_untyped_for_int!(i8, i16, i32, i64, u8, u16, u32, u64);")
+    at(TRANSLATOR,
+       """
+       fn offset_instr(base: Instr, offset: usize) -> Instr {
+           Instr::from_u32(base.into_u32() + offset as u32)
+       }
+       """,
+       """
+       let base = builder.alloc.inst_builder.current_pc();
+       let instr = offset_instr(base, 2 * n + 1);
+       let offset = builder.alloc.inst_builder.try_resolve_label_for(label, instr)?;
+       Ok(BrTableTarget::Br(offset, drop_keep))
+       """,
+       """
+       fn encode_br_table_target(stream: &mut Vec<Instruction>, target: BrTableTarget) {
+           match target {
+               BrTableTarget::Br(offset, drop_keep) => {
+                   stream.push(Instruction::BrAdjust(offset));
+                   stream.push(Instruction::Return(drop_keep));
+               }
+               BrTableTarget::Return(drop_keep) => {
+                   stream.push(Instruction::Return(drop_keep));
+                   stream.push(Instruction::Return(drop_keep));
+               }
+           }
+       }
+       """,
+       "let default = RelativeDepth::from_u32(table.default());",
+       ".map(RelativeDepth::from_u32);",
+       """
+       builder.stack_height.pop1();
+       builder.alloc.br_table_branches.clear();
+       for (n, depth) in targets.into_iter().enumerate() {
+           let target = compute_instr(builder, n, depth, &mut max_drop_keep_fuel)?;
+           encode_br_table_target(&mut builder.alloc.br_table_branches, target)
+       }
+       """,
+       """
+       let len_branches = builder.alloc.br_table_branches.len() / 2;
+       let default_branch = compute_instr(builder, len_branches, default, &mut max_drop_keep_fuel)?;
+       let len_targets = BranchTableTargets::try_from(len_branches + 1)?;
+       builder.alloc.inst_builder.push_inst(Instruction::BrTable(len_targets));
+       encode_br_table_target(&mut builder.alloc.br_table_branches, default_branch);
+       for branch in builder.alloc.br_table_branches.drain(..) {
+           builder.alloc.inst_builder.push_inst(branch);
+       }
+       builder.bump_fuel_consumption(max_drop_keep_fuel)?;
+       builder.reachable = false;
+       """)
+    at(INST_BUILDER,
+       "fn current_pc(&self) -> Instr { Instr::from_usize(self.insts.len()) }")
+    at(BRANCH_TYPES,
+       "pub struct BranchTableTargets(u32);",
+       """
+       impl TryFrom<usize> for BranchTableTargets {
+           type Error = TranslationError;
+           fn try_from(index: usize) -> Result<Self, Self::Error> {
+               match u32::try_from(index) {
+                   Ok(index) => Ok(Self(index)),
+                   Err(_) => Err(TranslationError::new(
+                       TranslationErrorInner::BranchTableTargetsOutOfBounds,
+                   )),
+               }
+           }
+       }
+       """,
+       "impl BranchTableTargets { pub fn to_usize(self) -> usize { self.0 as usize } }")
     return {path: sha256 for path, (_, sha256) in files.items()}, spans
 
 
@@ -670,17 +769,20 @@ def check(args):
     shutil.copyfile(EXAMPLE / "ConstPool.lean", const_pool)
     branch = proof / "NativeWasmi/Branch.lean"
     shutil.copyfile(EXAMPLE / "Branch.lean", branch)
+    branch_table = proof / "NativeWasmi/BranchTable.lean"
+    shutil.copyfile(EXAMPLE / "BranchTable.lean", branch_table)
     theorems = [f"NativeWasmi.Dispatch.{name}" for name in THEOREMS]
     theorems.extend(f"NativeWasmi.Lowering.{name}" for name in LOWERING_THEOREMS)
     theorems.extend(f"NativeWasmi.Comparison.{name}" for name in COMPARISON_THEOREMS)
     theorems.extend(f"NativeWasmi.Mixed.{name}" for name in MIXED_THEOREMS)
     theorems.extend(f"NativeWasmi.ConstPool.{name}" for name in CONST_POOL_THEOREMS)
     theorems.extend(f"NativeWasmi.Branch.{name}" for name in BRANCH_THEOREMS)
+    theorems.extend(f"NativeWasmi.BranchTable.{name}" for name in BRANCH_TABLE_THEOREMS)
     audit = proof / "NativeWasmi.lean"
     with audit.open("r+") as package:
         original = package.read()
         package.seek(0)
-        package.write("import NativeWasmi.Mixed\nimport NativeWasmi.Branch\n" + original)
+        package.write("import NativeWasmi.Mixed\nimport NativeWasmi.BranchTable\n" + original)
         for theorem in theorems:
             package.write(f"\n#audit_soroban_theorem {theorem}")
         package.write("\n")
@@ -699,6 +801,7 @@ def check(args):
         "mixed_model_sha256": digest(mixed.read_bytes()),
         "const_pool_model_sha256": digest(const_pool.read_bytes()),
         "branch_model_sha256": digest(branch.read_bytes()),
+        "branch_table_model_sha256": digest(branch_table.read_bytes()),
         "kernel_report": "native-wasmi-integer.json",
         "checked_theorems": theorems,
         "source_model_boundary": (
@@ -752,6 +855,14 @@ def check(args):
             "spare slots. The proof takes the compiled instruction words, the encoded height difference and the "
             "mapping from native instruction indices to VM continuations as premises. Translation "
             "of structured bodies, raw pointer safety and fuel accounting require separate proofs."
+        ),
+        "branch_table_source_model_boundary": (
+            "Modeled encoding and selection of BrTable arms, including the default and the "
+            "two-word layout for block branches and root returns. The VM-step proof covers a "
+            "selected non-root block, zero or one retained value, and any admitted drop count. "
+            "It assumes the resolved offset, decoded block/arm matching, typed stack layout, "
+            "code bounds, and continuation mapping. Execution of selected loop and return arms, "
+            "whole-function lowering, raw pointers and metering require separate proofs."
         ),
     }
     path = args.output / "native-wasmi-dispatch.json"
