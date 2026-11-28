@@ -316,6 +316,17 @@ python3 scripts/test_contract_ids.py \
 
 `SorobanLean.Host.ContractId` encodes the network-specific XDR preimages for account and contract deployers and for all three Stellar asset variants. The proof library checks canonical asset encoding and decoding and that the derived ID preserves all 32 SHA-256 digest bytes. The fixture supplies four networks through `--ledger-context` and compares IDs and malformed asset inputs with the pinned host. Deployment, ledger writes, and production resource charges are separate from address derivation.
 
+## Check a vault proof composed with a token specification
+
+```sh
+lake build
+lake env lean examples/cross-contract-transfer/Proof.lean
+```
+
+The example verifies the balance and share effects of a one-to-one vault linked to a token that implements exact transfers. A successful deposit moves the requested amount from the owner to the vault and credits the owner's shares. A successful withdrawal moves the amount back and debits those shares. Unrelated balances are preserved. If the token call succeeds and the vault then rejects the deposit because it exceeds the cap, the modeled transaction rolls back both contracts' changes.
+
+The example treats exact token transfers, the host authorization decision, and the transaction boundary as explicit dependencies. A deployment proof would establish those dependencies for the exact vault and token Wasm hashes, or the native Stellar Asset Contract implementation at the pinned protocol, and connect their composed execution to the host. The example uses unbounded accounting values and does not model production metering.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.
