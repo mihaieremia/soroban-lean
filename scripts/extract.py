@@ -16,6 +16,7 @@ from lean_reuse import validate_reuse_path
 from lift_effects import lift_effects
 from prove_wasm import linked_wasm_argument
 from wasm_lean import DECLARATION, MODULE_NAME, install_wasm_proof
+from wasm_inspect import annotate_imports, inspect_wasm
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,36 +85,10 @@ def wasm_evidence(wasm, inspector):
     if not inspector:
         return wasm_hash, None
 
-    with tempfile.TemporaryDirectory(prefix="soroban-lean-inspect-") as directory:
-        artifact = Path(directory) / "contract.wasm"
-        artifact.write_bytes(wasm)
-        result = subprocess.run(
-            [str(inspector.resolve()), "--inspect", str(artifact)],
-            check=False, capture_output=True, text=True,
-        )
-    if result.returncode != 0:
-        raise ValueError(f"Wasm inspection failed: {result.stdout.strip() or result.stderr.strip()}")
-    report = json.loads(result.stdout)
-    if not isinstance(report, dict) or report.get("status") != "ok":
-        raise ValueError(f"invalid Wasm inspection report: {report!r}")
-
+    report = inspect_wasm(wasm, inspector)
     inventory = json.loads((ROOT / "coverage" / "protocol-30.json").read_text())
     proofs = json.loads((ROOT / "coverage" / "proofs.json").read_text())
-    known = {
-        tuple(target["import"]): target
-        for target in inventory["targets"]
-        if "import" in target
-    }
-    for entry in report["imports"]:
-        target = known.get((entry["module"], entry["field"]))
-        entry["target"] = target["id"] if target else None
-        entry["proof_scope"] = proofs.get(entry["target"], {}).get("scope")
-        entry["protocol_eligible"] = bool(target and all(
-            (target["min_protocol"] is None or target["min_protocol"] <= version)
-            and (target["max_protocol"] is None or version <= target["max_protocol"])
-            for version in (report["ledger_protocol"], report["interface_protocol"])
-        ))
-    report["host_revision"] = inventory["host_revision"]
+    annotate_imports(report, inventory, proofs)
     return wasm_hash, report
 
 

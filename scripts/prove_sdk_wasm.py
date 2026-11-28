@@ -13,6 +13,7 @@ import tempfile
 from lean_reuse import validate_reuse_path
 from prove_wasm import linked_wasm_argument
 from wasm_lean import DECLARATION, MODULE_NAME
+from wasm_inspect import write_host_obligations
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -268,6 +269,7 @@ def prove(args: argparse.Namespace) -> None:
         ],
         "proof_source": {"file": checked["proof_file"], "sha256": proof_hash},
         "artifacts": artifacts,
+        "host_obligations": write_host_obligations(output, artifacts),
         "lean_proof_report": {"file": report_path.name, "sha256": sha256(proof_report).hexdigest()},
     }
     if bridge_report is not None:

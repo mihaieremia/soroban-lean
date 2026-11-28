@@ -10,6 +10,8 @@ The command builds both contracts in two temporary workspaces with separate Carg
 
 After the audit passes, the output contains the exact source snapshot under `source/`. The `source-reproduction.json` report links the source hashes, compiler versions, and Wasm hashes to `wasm-proof.json`. This records build reproducibility in the local environment. Compiler correctness and production execution correspondence remain separate proof obligations.
 
+The audit also writes `host-obligations.json`. It lists the host imports declared by each exact Wasm file, the matching protocol ABI entries, and the registered Lean theorems with their scopes. The report includes imports from all supplied linked contracts. It records protocol eligibility per artifact and lists unmapped imports. The source reproduction report binds the manifest by SHA-256.
+
 The proof uses the Protocol 30 Lean linked execution model. The donor starts with 100 tokens, the vault starts with 10, and the donor's receipt starts at 7. An authorized deposit of 25 produces balances of 75 and 35 and updates the receipt to 32.
 
 `SdkTokenVault.deposit_amounts` checks every authorized amount from 0 through 100. For an amount `a`, the donor balance is `100 - a`, the vault balance is `10 + a`, and the receipt is `7 + a`.
