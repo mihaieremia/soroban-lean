@@ -1,7 +1,7 @@
 import SorobanLean
 import NativeFuelSettlement.Bridge
 import NativeWasmiFuel.Bridge
-import NativeBudget.Bridge
+import NativeBudget.RefCellEffects
 
 namespace NativeFuelSettlement.Linked
 
@@ -12,6 +12,7 @@ open Code.budget (Budget)
 open NativeWasmiFuel.Code.store (Store FuelError)
 open NativeBudget.Code.budget (BudgetImpl)
 open NativeBudget.Code.stellar_xdr.generated.contract_cost_type (ContractCostType)
+open NativeBudget.RefCellEffects (Cell)
 open NativeWasmiFuel.Bridge (budgetCounters meteringEnabled withFuel)
 open SorobanLean.Host.Budget
 
@@ -235,6 +236,125 @@ theorem settleWithNativeBudget_enabled {T : Type} (state : Store T) (budget : Bu
         Result (core.result.Result Unit HostError × Store T)) _ = _
       rw [bind_ok]
 
+private def refCellBoundary (cell : Cell) : Budget := {
+  charge := fun kind count input =>
+    if kind = 0#i32 then
+      Aeneas.Std.bind
+        (NativeBudget.Code.budget.Budget.bulk_charge cell ContractCostType.WasmInsnExec count input)
+        (fun status => .ok (wrapResult nativeError status))
+    else .fail .undef
+  available := .fail .undef
+}
+
+/-- The checked RefCell receipt supplies the charge result and budget state.
+An accepted charge runs the extracted Wasmi reset. -/
+def settleWithRefCell {T : Type} (state : Store T) (cell : Cell)
+    (wrapStore : FuelError → HostError) :
+    Result (core.result.Result Unit HostError × Store T × Cell) :=
+  Aeneas.Std.bind ((storeOps wrapStore).fuel_consumed state) fun
+  | .Err error => .ok (.Err error, state, cell)
+  | .Ok count =>
+    let receipt := NativeBudget.RefCellEffects.run cell ContractCostType.WasmInsnExec count none
+    match receipt.result with
+    | .Err error => .ok (.Err (nativeError error), state, receipt.cell)
+    | .Ok () =>
+      Aeneas.Std.bind ((storeOps wrapStore).reset_fuel state)
+        (fun (result, nextStore) => .ok (result, nextStore, receipt.cell))
+
+theorem settleWithRefCell_disabled {T : Type} (state : Store T) (cell : Cell)
+    (wrapStore : FuelError → HostError) (disabled : ¬ meteringEnabled state) :
+    settleWithRefCell state cell wrapStore =
+      .ok (.Err (wrapStore .FuelMeteringDisabled), state, cell) := by
+  rw [settleWithRefCell, disabled_read state wrapStore disabled, bind_ok]
+
+theorem settleWithRefCell_enabled {T : Type} (state : Store T) (cell : Cell)
+    (wrapStore : FuelError → HostError) (enabled : meteringEnabled state) :
+    let count := fromWord (budgetCounters state.inner.fuel).consumed
+    let receipt := NativeBudget.RefCellEffects.run cell ContractCostType.WasmInsnExec count none
+    settleWithRefCell state cell wrapStore =
+      .ok (match receipt.result with
+        | .Err error => (.Err (nativeError error), state, receipt.cell)
+        | .Ok () => (.Ok (), withFuel state { remaining := 0#u64, total := 0#u64 }, receipt.cell)) := by
+  simp only [settleWithRefCell, enabled_read state wrapStore enabled, bind_ok]
+  cases result : (NativeBudget.RefCellEffects.run cell ContractCostType.WasmInsnExec
+    (fromWord (budgetCounters state.inner.fuel).consumed) none).result with
+  | Err error => rfl
+  | Ok success =>
+    cases success
+    change Aeneas.Std.bind (Aeneas.Std.bind (Store.reset_fuel state) _) _ = _
+    rw [NativeWasmiFuel.Bridge.store_reset_fuel_matches, ite_eq_left enabled, bind_ok]
+    change Aeneas.Std.bind (.ok (.Ok (), withFuel state { remaining := 0#u64, total := 0#u64 }) :
+      Result (core.result.Result Unit HostError × Store T)) _ = _
+    rw [bind_ok]
+
+/-- The result and store projection agrees with the extracted settlement
+default using the original extracted outer budget method. -/
+theorem settleWithRefCell_refines {T : Type} (state : Store T) (cell : Cell)
+    (wrapStore : FuelError → HostError) :
+    Aeneas.Std.bind (settleWithRefCell state cell wrapStore)
+      (fun (status, nextStore, _) => .ok (status, nextStore)) =
+    FuelRefillable.return_fuel_to_host.default (storeOps wrapStore) state (refCellBoundary cell) := by
+  by_cases enabled : meteringEnabled state
+  · let count := fromWord (budgetCounters state.inner.fuel).consumed
+    have measured : fromWord (budgetCounters state.inner.fuel).consumed = count := rfl
+    have read := enabled_read state wrapStore enabled
+    have charged : (refCellBoundary cell).charge 0#i32 count none =
+        .ok (wrapResult nativeError (NativeBudget.RefCellEffects.run cell
+          ContractCostType.WasmInsnExec count none).result) := by
+      simp only [refCellBoundary, ite_true, NativeBudget.RefCellEffects.run_matches_native_result, bind_ok]
+    cases result : (NativeBudget.RefCellEffects.run cell ContractCostType.WasmInsnExec count none).result with
+    | Err error =>
+      rw [result] at charged
+      change (refCellBoundary cell).charge 0#i32 count none = .ok (.Err (nativeError error)) at charged
+      rw [Bridge.charge_error_keeps_store _ _ _ _ _ read charged]
+      simp only [settleWithRefCell_enabled _ _ _ enabled, measured, result, bind_ok]
+    | Ok success =>
+      cases success
+      rw [result] at charged
+      change (refCellBoundary cell).charge 0#i32 count none = .ok (.Ok ()) at charged
+      rw [Bridge.successful_charge_resets_store _ _ _ _ read charged]
+      simp only [settleWithRefCell_enabled _ _ _ enabled, measured, result, bind_ok]
+      change _ = Aeneas.Std.bind (Store.reset_fuel state) _
+      rw [NativeWasmiFuel.Bridge.store_reset_fuel_matches, ite_eq_left enabled, bind_ok]
+      rfl
+  · rw [settleWithRefCell_disabled _ _ _ enabled, bind_ok,
+      disabled_metering_keeps_store _ _ _ enabled]
+
+/-- Contention returns the borrow error with both inputs retained. -/
+theorem settleWithRefCell_contended {T : Type} (state : Store T) (cell : Cell)
+    (wrapStore : FuelError → HostError) (enabled : meteringEnabled state)
+    (busy : cell.borrowCount ≠ 0) :
+    let count := fromWord (budgetCounters state.inner.fuel).consumed
+    let receipt := NativeBudget.RefCellEffects.run cell ContractCostType.WasmInsnExec count none
+    receipt.beforeDrop = none ∧ settleWithRefCell state cell wrapStore =
+      .ok (.Err (nativeError NativeBudget.Bridge.failedBorrow), state, cell) := by
+  have contended := NativeBudget.RefCellEffects.contention_skips_charge_and_drop
+    cell ContractCostType.WasmInsnExec (fromWord (budgetCounters state.inner.fuel).consumed) none busy
+  constructor
+  · rw [contended]
+  · rw [settleWithRefCell_enabled state cell wrapStore enabled, contended]
+
+/-- A rejected resource charge retains the written payload, restores the idle
+borrow counter, and returns the original Wasmi store. -/
+theorem settleWithRefCell_rejected {T : Type} (state : Store T) (cell : Cell)
+    (wrapStore : FuelError → HostError) (enabled : meteringEnabled state) (free : cell.borrowCount = 0)
+    (error : NativeBudget.Code.host.error.HostError)
+    (rejected : (NativeBudget.RefCellEffects.run cell ContractCostType.WasmInsnExec
+      (fromWord (budgetCounters state.inner.fuel).consumed) none).result = .Err error) :
+    let count := fromWord (budgetCounters state.inner.fuel).consumed
+    let receipt := NativeBudget.RefCellEffects.run cell ContractCostType.WasmInsnExec count none
+    ∃ held, receipt.beforeDrop = some held ∧ held.borrowCount = -1 ∧
+      BudgetImpl.charge cell.contents ContractCostType.WasmInsnExec count none =
+        .ok (.Err error, held.contents) ∧
+      receipt.cell.borrowCount = 0 ∧ receipt.cell.contents = held.contents ∧
+      settleWithRefCell state cell wrapStore = .ok (.Err (nativeError error), state, receipt.cell) := by
+  obtain ⟨held, before, active, charge, released, written⟩ :=
+    NativeBudget.RefCellEffects.charge_writes_payload_before_guard_drop
+      cell ContractCostType.WasmInsnExec (fromWord (budgetCounters state.inner.fuel).consumed) none free
+  rw [rejected] at charge
+  refine ⟨held, before, active, charge, released, written, ?_⟩
+  rw [settleWithRefCell_enabled state cell wrapStore enabled, rejected]
+
 end NativeFuelSettlement.Linked
 
 #audit_soroban_theorem NativeFuelSettlement.Linked.disabled_metering_keeps_store
@@ -243,3 +363,8 @@ end NativeFuelSettlement.Linked
 #audit_soroban_theorem NativeFuelSettlement.Linked.settleWithNativeBudget_refines
 #audit_soroban_theorem NativeFuelSettlement.Linked.settleWithNativeBudget_disabled
 #audit_soroban_theorem NativeFuelSettlement.Linked.settleWithNativeBudget_enabled
+#audit_soroban_theorem NativeFuelSettlement.Linked.settleWithRefCell_refines
+#audit_soroban_theorem NativeFuelSettlement.Linked.settleWithRefCell_disabled
+#audit_soroban_theorem NativeFuelSettlement.Linked.settleWithRefCell_enabled
+#audit_soroban_theorem NativeFuelSettlement.Linked.settleWithRefCell_contended
+#audit_soroban_theorem NativeFuelSettlement.Linked.settleWithRefCell_rejected

@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from test_native_wasmi_integer import digest
+from test_native_refcell_effects import check_effects as check_refcell_effects
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +46,11 @@ LINKED_THEOREMS = [
     "NativeFuelSettlement.Linked.settleWithNativeBudget_refines",
     "NativeFuelSettlement.Linked.settleWithNativeBudget_disabled",
     "NativeFuelSettlement.Linked.settleWithNativeBudget_enabled",
+    "NativeFuelSettlement.Linked.settleWithRefCell_refines",
+    "NativeFuelSettlement.Linked.settleWithRefCell_disabled",
+    "NativeFuelSettlement.Linked.settleWithRefCell_enabled",
+    "NativeFuelSettlement.Linked.settleWithRefCell_contended",
+    "NativeFuelSettlement.Linked.settleWithRefCell_rejected",
 ]
 WRAPPER = b"""
 
@@ -208,6 +214,7 @@ def check(args):
         "--host", str(args.host.resolve()), "--crate", str(args.crate.resolve()),
         "--output", str(wasmi), *tools,
     ], check=True)
+    check_refcell_effects(args, output / "refcell", wasmi / "budget")
     linked = EXAMPLE / "Linked.lean"
     libraries = [str(path / "proof/.lake/build/lib/lean") for path in (wasmi, wasmi / "budget")]
     lean_path = os.pathsep.join(filter(None, (*libraries, os.environ.get("LEAN_PATH"))))
@@ -218,9 +225,10 @@ def check(args):
 
     wasmi_report = "wasmi/native-wasmi-fuel.json"
     budget_report = "wasmi/budget/native-budget.json"
+    refcell_report = "refcell/refcell-effects.json"
     report = {
-        "scope": "pinned-host-fuel-settlement-with-native-budget-impl",
-        "budget_boundary": "starts after successful mutable host budget access",
+        "scope": "pinned-host-fuel-settlement-with-refcell-receipt",
+        "budget_boundary": "native outer return with reviewed LLBC normal-path cell effects",
         "protocol": inventory["protocol"],
         "host_revision": revision,
         "upstream_source": SOURCE,
@@ -236,9 +244,10 @@ def check(args):
         "linked_proof_sha256": digest(linked.read_bytes()),
         "wasmi_report": wasmi_report,
         "budget_report": budget_report,
+        "refcell_report": refcell_report,
         "supporting_reports_sha256": {
             report: digest((output / report).read_bytes())
-            for report in (wasmi_report, budget_report)
+            for report in (wasmi_report, budget_report, refcell_report)
         },
         "extraction_report": "proof/extraction.json",
     }

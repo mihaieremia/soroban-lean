@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from extract import executable
 from test_native_budget import OPAQUE_ITEMS, check as check_native_budget, digest
 
 
@@ -83,11 +84,9 @@ def read_counter_effects(bodies):
     return effects
 
 
-def check(args):
-    output = args.output.resolve()
-    if output.exists() and (not output.is_dir() or any(output.iterdir())):
-        raise ValueError(f"choose an empty output directory: {output}")
-    charon, aeneas = args.charon.resolve(), args.aeneas.resolve()
+def check_effects(args, output, budget):
+    """Build the RefCell receipt proof on the same freshly audited budget library."""
+    charon, aeneas = executable(args.charon, "charon"), executable(args.aeneas, "aeneas")
     if subprocess.check_output([charon, "version"], text=True).strip() != CHARON_VERSION:
         raise ValueError(f"use Charon {CHARON_VERSION}")
     if subprocess.check_output([charon, "toolchain-version"], text=True).strip() != RUST_TOOLCHAIN:
@@ -97,8 +96,7 @@ def check(args):
         if digest((sysroot / "lib/rustlib/src/rust/library" / source).read_bytes()) != expected:
             raise ValueError(f"unexpected Rust std source hash: {source}")
 
-    budget = output / "native-budget"
-    check_native_budget(argparse.Namespace(**{**vars(args), "output": budget}))
+    output.mkdir(parents=True, exist_ok=True)
     budget_report = json.loads((budget / "native-budget.json").read_text())
     revision = budget_report["host_revision"]
     command = [
@@ -163,11 +161,20 @@ def check(args):
         "generated_lean_sha256": digest(generated.read_bytes()),
         "assumptions": ["live Rc referent", "Rust raw-pointer and UnsafeCell projection laws", "normal return"],
         "checked_theorems": THEOREMS,
-        "budget_report": "native-budget/native-budget.json",
+        "budget_report": os.path.relpath(budget / "native-budget.json", output),
     }
     evidence = output / "refcell-effects.json"
     evidence.write_text(json.dumps(report, indent=2) + "\n")
     print(evidence)
+
+
+def check(args):
+    output = args.output.resolve()
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError(f"choose an empty output directory: {output}")
+    budget = output / "native-budget"
+    check_native_budget(argparse.Namespace(**{**vars(args), "output": budget}))
+    check_effects(args, output, budget)
 
 
 def main():
