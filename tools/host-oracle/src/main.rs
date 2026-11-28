@@ -1,8 +1,8 @@
 use soroban_env_host::xdr::{
-    AccountId, ContractDataDurability, ContractId, Hash, HostFunction, Int256Parts,
-    InvokeContractArgs, PublicKey, ScAddress, ScError, ScString, ScSymbol, ScVal,
+    AccountId, ContractDataDurability, ContractId, Duration, Hash, HostFunction, Int128Parts,
+    Int256Parts, InvokeContractArgs, PublicKey, ScAddress, ScError, ScString, ScSymbol, ScVal,
     SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
-    SorobanCredentials, UInt256Parts, Uint256, VecM,
+    SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts, Uint256, VecM,
 };
 use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
 use std::{
@@ -103,6 +103,22 @@ fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
         "u32" => ScVal::U32(value.parse()?),
         "u64" => ScVal::U64(value.parse()?),
         "i64" => ScVal::I64(value.parse()?),
+        "u128" => {
+            let value: u128 = value.parse()?;
+            ScVal::U128(UInt128Parts {
+                hi: (value >> 64) as u64,
+                lo: value as u64,
+            })
+        }
+        "i128" => {
+            let value: i128 = value.parse()?;
+            ScVal::I128(Int128Parts {
+                hi: (value >> 64) as i64,
+                lo: value as u64,
+            })
+        }
+        "timepoint" => ScVal::Timepoint(TimePoint(value.parse()?)),
+        "duration" => ScVal::Duration(Duration(value.parse()?)),
         "u256" => {
             let [hi_hi, hi_lo, lo_hi, lo_lo] = parse_wide(value)?;
             ScVal::U256(UInt256Parts {
@@ -147,6 +163,14 @@ fn report_typed_result(value: ScVal) -> Result<String, Box<dyn Error>> {
         ScVal::U32(value) => report_typed_ok("u32", value),
         ScVal::U64(value) => report_typed_ok("u64", value),
         ScVal::I64(value) => report_typed_ok("i64", value),
+        ScVal::U128(UInt128Parts { hi, lo }) => {
+            report_typed_ok("u128", (u128::from(hi) << 64) | u128::from(lo))
+        }
+        ScVal::I128(Int128Parts { hi, lo }) => {
+            report_typed_ok("i128", (i128::from(hi) << 64) | i128::from(lo))
+        }
+        ScVal::Timepoint(TimePoint(value)) => report_typed_ok("timepoint", value),
+        ScVal::Duration(Duration(value)) => report_typed_ok("duration", value),
         ScVal::U256(UInt256Parts {
             hi_hi,
             hi_lo,

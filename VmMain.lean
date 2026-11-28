@@ -78,10 +78,20 @@ private def parseTypedArg (arg : String) : Except String RuntimeVal := do
     let some value := input.toInt? | throw arg
     if value < -(2^63 : Int) || value ≥ 2^63 then throw arg
     return .i64 (BitVec.ofInt 64 value)
+  | "u128" =>
+    let some value := input.toNat? | throw arg
+    if value ≥ 2^128 then throw arg
+    return .int128 .unsigned (BitVec.ofNat 128 value)
+  | "i128" =>
+    let some value := input.toInt? | throw arg
+    if value < -(2^127 : Int) || value ≥ 2^127 then throw arg
+    return .int128 .signed (BitVec.ofInt 128 value)
   | "u256" | "i256" =>
     let bits ← (parseHash input).mapError fun _ => arg
     return .int256 (if kind = "u256" then .unsigned else .signed) bits
   | "bytes" => return .bytes (← parseHex input)
+  | "timepoint" => return .timepoint (← parseU64 input)
+  | "duration" => return .duration (← parseU64 input)
   | "string" => return .string (← parseHex input)
   | _ => throw arg
 
@@ -94,8 +104,12 @@ private def typedResultJson : Except Trap RuntimeVal → Json
       | .u32 bits => ("u32", toString bits.toNat)
       | .u64 bits => ("u64", toString bits.toNat)
       | .i64 bits => ("i64", toString bits.toInt)
+      | .int128 .unsigned bits => ("u128", toString bits.toNat)
+      | .int128 .signed bits => ("i128", toString bits.toInt)
       | .int256 .unsigned bits => ("u256", hexBytes (Int256Codec.u256_val_to_be_bytes bits))
       | .int256 .signed bits => ("i256", hexBytes (Int256Codec.i256_val_to_be_bytes bits))
+      | .timepoint bits => ("timepoint", toString bits.toNat)
+      | .duration bits => ("duration", toString bits.toNat)
       | .bytes bytes => ("bytes", hexBytes bytes)
       | .string bytes => ("string", hexBytes bytes)
       | .address account => ("address", hexBytes (Int256Codec.u256_val_to_be_bytes account))

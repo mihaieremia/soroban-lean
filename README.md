@@ -84,9 +84,21 @@ python3 scripts/test_int256.py \
 	--lean .lake/build/bin/soroban-vm
 ```
 
-The SDK 29.0.1 fixture calls all 38 Protocol 30 U256 and I256 imports. The comparisons exercise limb order, big-endian serialization, inline and object tags, overflow, checked results, signed division and remainder, and shifts. The Lean adapter uses the same arithmetic and codec models as the proof library. Production correspondence, metering, and composition with the storage and authorization adapters remain open.
+The SDK 29.0.1 fixture calls all 38 Protocol 30 U256 and I256 imports. The comparisons exercise limb order, big-endian serialization, inline and object tags, overflow, checked results, signed division and remainder, and shifts. The Lean adapter uses the same arithmetic and codec models as the proof library.
 
-Both runners accept `--int256 <wasm> <export> [<type>:<value>...]`. Use decimal for `u32`, `u64`, and `i64`. Use exactly 64 hexadecimal digits for the big-endian bits of `u256` or `i256`, including two's complement for negative values. Use an even number of hexadecimal digits for `bytes`. A checked operation that returns `None` appears as a successful result of type `void`.
+Both runners accept `--int256 <wasm> <export> [<type>:<value>...]`. Use decimal for `u32`, `u64`, `i64`, `u128`, `i128`, `timepoint`, and `duration`. Use exactly 64 hexadecimal digits for the big-endian bits of `u256` or `i256`, including two's complement for negative values. Use an even number of hexadecimal digits for `bytes` and `string`. A checked operation that returns `None` appears as a successful result of type `void`.
+
+## Compare U128, I128, timepoint, and duration
+
+```sh
+(cd examples/numeric-abi && stellar contract build --locked)
+python3 scripts/test_numeric_abi.py \
+	--wasm examples/numeric-abi/target/wasm32v1-none/release/numeric_abi.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+`SorobanLean.Host.ScalarCodec` proves how the signed and unsigned 128-bit values split into two 64-bit limbs. The fixture checks all ten corresponding integer and time imports, including numeric extrema and the exact points where a value switches from inline encoding to a host object. The raw host constructors allocate typed objects even for values that can fit in a small `Val`.
 
 ## Compare byte buffers and memory transfers
 

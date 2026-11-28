@@ -1,5 +1,5 @@
 import SorobanLean.Host.GuestU64
-import SorobanLean.Host.RuntimeVal
+import SorobanLean.Host.ScalarCodec
 
 namespace SorobanLean.Host.GuestObjects
 
@@ -22,7 +22,10 @@ inductive Object where
   | scalar (value : Scalar)
   | vector (values : List RuntimeVal)
   | i64 (bits : Word)
+  | int128 (sign : IntSign) (bits : BitVec 128)
   | int256 (sign : IntSign) (bits : BitVec 256)
+  | timepoint (value : ScalarCodec.TimepointObject)
+  | duration (value : ScalarCodec.DurationObject)
   | bytes (value : ByteArray)
   | string (value : ByteArray)
   | contractAddress (contractId : Account)
@@ -35,8 +38,11 @@ def Object.tag : Object → Value.Tag
   | .scalar (.address _) => 77
   | .vector _ => 75
   | .i64 _ => 65
+  | .int128 sign _ => ScalarCodec.int128ObjectTag sign
   | .int256 .unsigned _ => 70
   | .int256 .signed _ => 71
+  | .timepoint _ => ScalarCodec.timepointObjectTag
+  | .duration _ => ScalarCodec.durationObjectTag
   | .bytes _ => 72
   | .string _ => 73
   | .contractAddress _ => 77

@@ -16,10 +16,7 @@ def intSmallTag : IntSign → Value.Tag
   | .unsigned => 12
   | .signed => 13
 
-def extendSmall (sign : IntSign) (width : Nat) (body : Value.Body) : BitVec width :=
-  match sign with
-  | .unsigned => body.setWidth width
-  | .signed => body.signExtend width
+abbrev extendSmall := ScalarCodec.extendSmall
 
 private def encodeNumeric (table : Table) (sign : IntSign) (bits : BitVec width)
     (tag : Value.Tag) (object : Object) : Except Trap (Word × Table) :=
@@ -33,6 +30,34 @@ def encodeInt256 (table : Table) (sign : IntSign) (bits : Math.Word) :
 
 def encodeI64 (table : Table) (bits : Word) : Except Trap (Word × Table) :=
   encodeNumeric table .signed bits 7 (.i64 bits)
+
+def encodeInt128 (table : Table) (sign : IntSign) (bits : BitVec 128) :
+    Except Trap (Word × Table) :=
+  encodeNumeric table sign bits (ScalarCodec.int128SmallTag sign) (.int128 sign bits)
+
+def encodeTimepoint (table : Table) (bits : Word) : Except Trap (Word × Table) :=
+  encodeNumeric table .unsigned bits ScalarCodec.timepointSmallTag
+    (.timepoint (ScalarCodec.timepoint_obj_from_u64 bits))
+
+def encodeDuration (table : Table) (bits : Word) : Except Trap (Word × Table) :=
+  encodeNumeric table .unsigned bits ScalarCodec.durationSmallTag
+    (.duration (ScalarCodec.duration_obj_from_u64 bits))
+
+def readInt128Object (table : Table) (sign : IntSign) (wire : Word) : Except Trap (BitVec 128) := do
+  if Value.rawTag wire != ScalarCodec.int128ObjectTag sign then throw GuestObjects.invalidValue
+  let .int128 actual bits ← GuestObjects.lookup table wire | throw GuestObjects.invalidValue
+  if actual != sign then throw GuestObjects.invalidValue
+  return bits
+
+def readTimepointObject (table : Table) (wire : Word) : Except Trap Word := do
+  if Value.rawTag wire != ScalarCodec.timepointObjectTag then throw GuestObjects.invalidValue
+  let .timepoint value ← GuestObjects.lookup table wire | throw GuestObjects.invalidValue
+  return ScalarCodec.timepoint_obj_to_u64 value
+
+def readDurationObject (table : Table) (wire : Word) : Except Trap Word := do
+  if Value.rawTag wire != ScalarCodec.durationObjectTag then throw GuestObjects.invalidValue
+  let .duration value ← GuestObjects.lookup table wire | throw GuestObjects.invalidValue
+  return ScalarCodec.duration_obj_to_u64 value
 
 def readInt256Object (table : Table) (sign : IntSign) (wire : Word) : Except Trap Math.Word := do
   if Value.rawTag wire != (Object.int256 sign 0).tag then throw unexpectedType
@@ -63,7 +88,10 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
   | .u32 bits => .ok (Value.fromU32 bits, table)
   | .u64 bits => GuestObjects.encode table (.u64 bits)
   | .i64 bits => encodeI64 table bits
+  | .int128 sign bits => encodeInt128 table sign bits
   | .int256 sign bits => encodeInt256 table sign bits
+  | .timepoint bits => encodeTimepoint table bits
+  | .duration bits => encodeDuration table bits
   | .bytes bytes => GuestObjects.alloc table (.bytes bytes)
   | .string bytes => GuestObjects.alloc table (.string bytes)
   | .address account => GuestObjects.encode table (.address account)
@@ -83,10 +111,18 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 4 => (readU32 wire).map .u32
   | 6 => .ok (.u64 (extendSmall .unsigned 64 (Value.body wire)))
   | 7 => .ok (.i64 (extendSmall .signed 64 (Value.body wire)))
+  | 8 => .ok (.timepoint (extendSmall .unsigned 64 (Value.body wire)))
+  | 9 => .ok (.duration (extendSmall .unsigned 64 (Value.body wire)))
+  | 10 => .ok (.int128 .unsigned (extendSmall .unsigned 128 (Value.body wire)))
+  | 11 => .ok (.int128 .signed (extendSmall .signed 128 (Value.body wire)))
   | 12 | 70 => (readInt256 table .unsigned wire).map (.int256 .unsigned)
   | 13 | 71 => (readInt256 table .signed wire).map (.int256 .signed)
   | 64 => (readU64Object table wire).map .u64
   | 65 => (readI64Object table wire).map .i64
+  | 66 => (readTimepointObject table wire).map .timepoint
+  | 67 => (readDurationObject table wire).map .duration
+  | 68 => (readInt128Object table .unsigned wire).map (.int128 .unsigned)
+  | 69 => (readInt128Object table .signed wire).map (.int128 .signed)
   | 72 => (readBytes table wire).map .bytes
   | 73 => (GuestObjects.readString table wire).map .string
   | 77 => GuestObjects.readAddress table wire
@@ -94,34 +130,45 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
 
 theorem read_uint_small (body : Value.Body) (width : Nat) (fits : 56 ≤ width) :
     (extendSmall .unsigned width body).toNat = body.toNat :=
-  BitVec.toNat_setWidth_of_le fits
+  ScalarCodec.read_uint_small body width fits
 
 theorem read_int_small (body : Value.Body) (width : Nat) (fits : 56 ≤ width) :
     (extendSmall .signed width body).toInt = body.toInt :=
-  BitVec.toInt_signExtend_of_le fits
+  ScalarCodec.read_int_small body width fits
 
 theorem unsigned_fits_small {width : Nat} (bits : BitVec width) (widthBound : 56 ≤ width) :
-    extendSmall .unsigned width (bits.setWidth 56) = bits ↔ bits.toNat < 2^56 := by
-  rw [← BitVec.toNat_inj, read_uint_small _ _ widthBound, BitVec.toNat_setWidth]
-  constructor
-  · intro eq
-    exact eq ▸ Nat.mod_lt _ (by decide)
-  · exact Nat.mod_eq_of_lt
+    extendSmall .unsigned width (bits.setWidth 56) = bits ↔ bits.toNat < 2^56 :=
+  ScalarCodec.unsigned_fits_small bits widthBound
 
 theorem signed_fits_small {width : Nat} (bits : BitVec width) (widthBound : 56 ≤ width) :
     extendSmall .signed width (bits.setWidth 56) = bits ↔
-      -(2^55 : Int) ≤ bits.toInt ∧ bits.toInt < 2^55 := by
-  rw [← BitVec.toInt_inj, read_int_small _ _ widthBound, ← BitVec.signExtend_eq_setWidth_of_le bits widthBound,
-    BitVec.toInt_signExtend_eq_toInt_bmod_of_le bits widthBound]
-  constructor
-  · intro eq
-    have lower : -(2^55 : Int) ≤ Int.bmod bits.toInt (2^56) :=
-      Int.le_bmod (by decide : 0 < (2^56 : Nat))
-    have upper : Int.bmod bits.toInt (2^56) < (2^55 : Int) :=
-      Int.bmod_lt (by decide : 0 < (2^56 : Nat))
-    exact eq ▸ ⟨lower, upper⟩
-  · rintro ⟨lower, upper⟩
-    exact Int.bmod_eq_of_le lower upper
+      -(2^55 : Int) ≤ bits.toInt ∧ bits.toInt < 2^55 :=
+  ScalarCodec.signed_fits_small bits widthBound
+
+theorem encode_uint128_spec (table : Table) (bits : BitVec 128) :
+    encodeInt128 table .unsigned bits =
+      if bits.toNat < 2^56 then .ok (Value.pack (bits.setWidth 56) 10, table)
+      else GuestObjects.alloc table (.int128 .unsigned bits) := by
+  simp only [encodeInt128, encodeNumeric, unsigned_fits_small bits (by decide), ScalarCodec.int128SmallTag]
+
+theorem encode_int128_spec (table : Table) (bits : BitVec 128) :
+    encodeInt128 table .signed bits =
+      if -(2^55 : Int) ≤ bits.toInt ∧ bits.toInt < 2^55 then
+        .ok (Value.pack (bits.setWidth 56) 11, table)
+      else GuestObjects.alloc table (.int128 .signed bits) := by
+  simp only [encodeInt128, encodeNumeric, signed_fits_small bits (by decide), ScalarCodec.int128SmallTag]
+
+theorem encode_timepoint_spec (table : Table) (bits : Word) :
+    encodeTimepoint table bits =
+      if bits.toNat < 2^56 then .ok (Value.pack (bits.setWidth 56) 8, table)
+      else GuestObjects.alloc table (.timepoint (ScalarCodec.timepoint_obj_from_u64 bits)) := by
+  simp only [encodeTimepoint, encodeNumeric, unsigned_fits_small bits (by decide), ScalarCodec.timepointSmallTag]
+
+theorem encode_duration_spec (table : Table) (bits : Word) :
+    encodeDuration table bits =
+      if bits.toNat < 2^56 then .ok (Value.pack (bits.setWidth 56) 9, table)
+      else GuestObjects.alloc table (.duration (ScalarCodec.duration_obj_from_u64 bits)) := by
+  simp only [encodeDuration, encodeNumeric, unsigned_fits_small bits (by decide), ScalarCodec.durationSmallTag]
 
 theorem encode_uint256_spec (table : Table) (bits : Math.Word) :
     encodeInt256 table .unsigned bits =
@@ -169,6 +216,10 @@ private def fromPieces : IntSign → Word → Word → Word → Word → Math.Wo
   | .signed, hh, hl, lh, ll =>
     Int256Codec.obj_from_i256_pieces (.ofBitVec hh) (.ofBitVec hl) (.ofBitVec lh) (.ofBitVec ll)
 
+private def fromPieces128 : IntSign → Word → Word → BitVec 128
+  | .unsigned => ScalarCodec.obj_from_u128_pieces
+  | .signed => ScalarCodec.obj_from_i128_pieces
+
 private def fromBytes (sign : IntSign) (bytes : ByteArray) : Except Trap Math.Word :=
   (match sign with
    | .unsigned => Int256Codec.u256_val_from_be_bytes bytes
@@ -194,6 +245,12 @@ private inductive Operation where
   | readU64
   | makeI64
   | readI64
+  | fromParts128 (sign : IntSign)
+  | part128 (sign : IntSign) (get : BitVec 128 → Word)
+  | makeTimepoint
+  | readTimepoint
+  | makeDuration
+  | readDuration
   | fromParts (sign : IntSign)
   | part (sign : IntSign) (get : Math.Word → Word)
   | fromBE (sign : IntSign)
@@ -207,6 +264,12 @@ private def operation (imported : Import) : Option Operation :=
   | "i", "0" => some .readU64
   | "i", "1" => some .makeI64
   | "i", "2" => some .readI64
+  | "i", "3" => some (.fromParts128 .unsigned)
+  | "i", "4" => some (.part128 .unsigned ScalarCodec.obj_to_u128_lo64)
+  | "i", "5" => some (.part128 .unsigned ScalarCodec.obj_to_u128_hi64)
+  | "i", "6" => some (.fromParts128 .signed)
+  | "i", "7" => some (.part128 .signed ScalarCodec.obj_to_i128_lo64)
+  | "i", "8" => some (.part128 .signed ScalarCodec.obj_to_i128_hi64)
   | "i", "9" => some (.fromParts .unsigned)
   | "i", "a" => some (.fromBE .unsigned)
   | "i", "b" => some (.toBE .unsigned)
@@ -237,6 +300,10 @@ private def operation (imported : Import) : Option Operation :=
   | "i", "A" => some (.counted .signed (trapping Math.i256_pow))
   | "i", "B" => some (.counted .signed (trapping Math.i256_shl))
   | "i", "C" => some (.counted .signed (trapping Math.i256_shr))
+  | "i", "D" => some .makeTimepoint
+  | "i", "E" => some .readTimepoint
+  | "i", "F" => some .makeDuration
+  | "i", "G" => some .readDuration
   | "i", "H" => some (.binary .unsigned (nullable Math.u256_checked_add))
   | "i", "I" => some (.binary .unsigned (nullable Math.u256_checked_sub))
   | "i", "J" => some (.binary .unsigned (nullable Math.u256_checked_mul))
@@ -249,6 +316,7 @@ private def operation (imported : Import) : Option Operation :=
 
 private def Operation.arity : Operation → Nat
   | .fromParts _ => 4
+  | .fromParts128 _ => 2
   | .binary _ _ | .counted _ _ => 2
   | _ => 1
 
@@ -275,6 +343,16 @@ private def execute (table : Table) : Operation → List Wasm.Value → Except T
   | .readU64, [.i64 token] => (readU64Object table token).map (·, table)
   | .makeI64, [.i64 bits] => GuestObjects.alloc table (.i64 bits)
   | .readI64, [.i64 token] => (readI64Object table token).map (·, table)
+  | .fromParts128 sign, [.i64 high, .i64 low] =>
+    GuestObjects.alloc table (.int128 sign (fromPieces128 sign high low))
+  | .part128 sign get, [.i64 token] =>
+    (readInt128Object table sign token).map fun bits => (get bits, table)
+  | .makeTimepoint, [.i64 bits] =>
+    GuestObjects.alloc table (.timepoint (ScalarCodec.timepoint_obj_from_u64 bits))
+  | .readTimepoint, [.i64 token] => (readTimepointObject table token).map (·, table)
+  | .makeDuration, [.i64 bits] =>
+    GuestObjects.alloc table (.duration (ScalarCodec.duration_obj_from_u64 bits))
+  | .readDuration, [.i64 token] => (readDurationObject table token).map (·, table)
   | .fromParts sign, [.i64 hh, .i64 hl, .i64 lh, .i64 ll] =>
     GuestObjects.alloc table (.int256 sign (fromPieces sign hh hl lh ll))
   | .part sign get, [.i64 token] =>
@@ -342,6 +420,57 @@ theorem obj_to_i64_wire (table : Table) (memory : Option MemoryState)
     invoke ⟨"i", "2", 0⟩ #[.i64 (GuestObjects.reference index 65)] memory table =
       { result := .ok (some (.i64 bits)), memory, state := table } := by
   simp [invoke, operation, execute, reply, readI64Object, GuestObjects.lookup_reference _ _ _ capacity,
+    Object.tag, found, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.map]
+
+theorem int128_from_pieces_wire (table : Table) (memory : Option MemoryState)
+    (imported : Import) (sign : IntSign) (high low : Word)
+    (dispatch : operation imported = some (.fromParts128 sign)) :
+    invoke imported #[.i64 high, .i64 low] memory table =
+      reply table memory (GuestObjects.alloc table (.int128 sign (fromPieces128 sign high low))) := by
+  simp [invoke, dispatch, execute]
+
+theorem int128_piece_wire (table : Table) (memory : Option MemoryState)
+    (imported : Import) (sign : IntSign) (get : BitVec 128 → Word) (wire : Word)
+    (dispatch : operation imported = some (.part128 sign get)) :
+    invoke imported #[.i64 wire] memory table =
+      reply table memory ((readInt128Object table sign wire).map fun bits => (get bits, table)) := by
+  simp [invoke, dispatch, execute]
+
+theorem read_int128_object_allocated (table : Table) (sign : IntSign) (bits : BitVec 128)
+    (capacity : table.size < 2^31) :
+    readInt128Object (table.push (.int128 sign bits)) sign
+      (GuestObjects.reference table.size (ScalarCodec.int128ObjectTag sign)) = .ok bits := by
+  have found := GuestObjects.alloc_lookup table (.int128 sign bits) capacity
+  change GuestObjects.lookup (table.push (.int128 sign bits))
+    (GuestObjects.reference table.size (ScalarCodec.int128ObjectTag sign)) = .ok (.int128 sign bits) at found
+  simp [readInt128Object, found, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+theorem timepoint_obj_from_u64_wire (table : Table) (memory : Option MemoryState) (bits : Word) :
+    invoke ⟨"i", "D", 0⟩ #[.i64 bits] memory table =
+      reply table memory (GuestObjects.alloc table (.timepoint (ScalarCodec.timepoint_obj_from_u64 bits))) :=
+  rfl
+
+theorem timepoint_obj_to_u64_wire (table : Table) (memory : Option MemoryState)
+    (index : Nat) (value : ScalarCodec.TimepointObject) (capacity : index < 2^31)
+    (found : table[index]? = some (.timepoint value)) :
+    invoke ⟨"i", "E", 0⟩ #[.i64 (GuestObjects.reference index ScalarCodec.timepointObjectTag)]
+        memory table =
+      { result := .ok (some (.i64 (ScalarCodec.timepoint_obj_to_u64 value))), memory, state := table } := by
+  simp [invoke, operation, execute, reply, readTimepointObject, GuestObjects.lookup_reference _ _ _ capacity,
+    Object.tag, found, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.map]
+
+theorem duration_obj_from_u64_wire (table : Table) (memory : Option MemoryState) (bits : Word) :
+    invoke ⟨"i", "F", 0⟩ #[.i64 bits] memory table =
+      reply table memory (GuestObjects.alloc table (.duration (ScalarCodec.duration_obj_from_u64 bits))) :=
+  rfl
+
+theorem duration_obj_to_u64_wire (table : Table) (memory : Option MemoryState)
+    (index : Nat) (value : ScalarCodec.DurationObject) (capacity : index < 2^31)
+    (found : table[index]? = some (.duration value)) :
+    invoke ⟨"i", "G", 0⟩ #[.i64 (GuestObjects.reference index ScalarCodec.durationObjectTag)]
+        memory table =
+      { result := .ok (some (.i64 (ScalarCodec.duration_obj_to_u64 value))), memory, state := table } := by
+  simp [invoke, operation, execute, reply, readDurationObject, GuestObjects.lookup_reference _ _ _ capacity,
     Object.tag, found, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.map]
 
 theorem invoke_from_parts (table : Table) (memory : Option MemoryState)

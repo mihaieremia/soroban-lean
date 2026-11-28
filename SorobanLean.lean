@@ -15,6 +15,7 @@ import SorobanLean.Host.Int256Codec
 import SorobanLean.Host.LedgerContext
 import SorobanLean.Host.Math
 import SorobanLean.Host.RuntimeVal
+import SorobanLean.Host.ScalarCodec
 import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.Storage
 import SorobanLean.Host.Transaction
