@@ -5,6 +5,11 @@ public import NativeStorageHas.Code.Types
 
 open Aeneas.Std NativeStorageHas.Code
 
+def core.cell.RefMut.Insts.CoreOpsDerefDerefMut.deref_mut {T : Type _}
+    (value : core.cell.RefMut T) :
+    Result (T × (T → core.cell.RefMut T) × (core.cell.RefMut T → core.cell.RefMut T)) :=
+  .ok (value, id, id)
+
 def core.option.Option.Insts.CoreCloneClone.clone {T : Type _}
     (inst : core.clone.Clone T) : Option T → Result (Option T)
   | none => .ok none
@@ -32,6 +37,11 @@ def soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCo
       stellar_xdr.generated.sc_error_code.ScErrorCode) : Result soroban_env_common.error.Error :=
   .ok ⟨UInt32.ofNat (read_discriminant error.1).val.toNat,
        UInt32.ofNat (read_discriminant error.2).val.toNat⟩
+
+def soroban_env_common.error.Error.from_type_and_code
+    (kind : stellar_xdr.generated.sc_error_type.ScErrorType)
+    (code : stellar_xdr.generated.sc_error_code.ScErrorCode) : Result soroban_env_common.error.Error :=
+  soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode.from (kind, code)
 
 namespace NativeStorageHas.Code
 
@@ -157,5 +167,28 @@ def host.frame.Host.with_current_context_mut {F U : Type _}
   | .Ok input => do
     let applied ← applies.call_once f (contextOfInput input)
     .ok applied.1
+
+def storageOfInput (input : DurableStorageInput) : storage.Storage where
+  footprint := do
+    let declared ← input.footprint
+    match declared with
+    | .Err error => .ok (.Err error)
+    | .Ok slot =>
+      .ok (.Ok (slot.map fun write => if write then .ReadWrite else .ReadOnly))
+  mode := .Enforcing
+  map := input.entries
+
+def host.Host.try_borrow_storage_mut (env : host.Host) :
+    Result (core.result.Result (core.cell.RefMut storage.Storage) host.error.HostError ×
+      (core.result.Result (core.cell.RefMut storage.Storage) host.error.HostError → Unit)) := do
+  let acquired ← env.durableStorage
+  let guard := match acquired with
+    | .Err error => .Err error
+    | .Ok input => .Ok (storageOfInput input)
+  .ok (guard, fun _ => ())
+
+def host.native_instance_storage_lookup (values : storage.InstanceStorageMap) (_ : U64)
+    (_ : host.Host) : HostCall (Option U64) :=
+  values.map
 
 end NativeStorageHas.Code

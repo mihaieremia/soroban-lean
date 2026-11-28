@@ -365,31 +365,106 @@ theorem with_instance_storage_matches {F T : Type}
 def presenceFromLookup (lookup : HostCall (Option U64)) : HostCall Bool :=
   bindHost lookup fun value => .ok (.Ok value.isSome)
 
-def instancePresenceCallback : core.ops.function.FnOnce Unit InstanceStorageMap (RustResult Bool) where
-  call_once _ values := Aeneas.Std.bind values.map Code.host.native_instance_presence_result
+abbrev instancePresenceClosure :=
+  Code.host.Host.native_has_contract_data.closure.Insts.CoreOpsFunctionFnOnceTupleShared2InstanceStorageMapResultBoolHostError
 
-theorem instance_presence_kernel_matches (lookup : RustResult (Option U64)) :
-    Code.host.native_instance_presence_result lookup =
-      presenceFromLookup (.ok lookup) := by
+theorem instance_presence_kernel_matches (env : Host) (key : U64) (values : InstanceStorageMap) :
+    instancePresenceClosure.call_once (key, env) values = presenceFromLookup values.map := by
+  unfold instancePresenceClosure
+    Code.host.Host.native_has_contract_data.closure.Insts.CoreOpsFunctionFnOnceTupleShared2InstanceStorageMapResultBoolHostError
+    Code.host.Host.native_has_contract_data.closure.Insts.CoreOpsFunctionFnOnceTupleShared2InstanceStorageMapResultBoolHostError.call_once
+    Code.host.native_instance_storage_lookup presenceFromLookup bindHost
+  change Aeneas.Std.bind values.map _ = _
+  apply congrArg (Aeneas.Std.bind values.map)
+  funext lookup
   cases lookup <;>
-    simp [Code.host.native_instance_presence_result, presenceFromLookup, bindHost, bind_ok,
-      core.option.Option.is_some, core.result.Result.Insts.CoreOpsTry.branch,
+    simp [bind_ok, core.option.Option.is_some, core.result.Result.Insts.CoreOpsTry.branch,
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
 
-theorem instance_presence_matches (env : Host) :
-    Code.host.data_helper.Host.with_instance_storage instancePresenceCallback env () =
-      bindHost env.currentContext (fun input =>
-        Aeneas.Std.bind (readInstance env (Code.contextOfInput input)
-          (fun values => presenceFromLookup values.map)) (fun output => .ok output.1)) := by
-  rw [with_instance_storage_matches]
-  have callback : instancePresenceCallback.call_once () =
+def instancePresence (env : Host) : HostCall Bool :=
+  bindHost env.currentContext fun input =>
+    Aeneas.Std.bind (readInstance env (Code.contextOfInput input)
+      (fun values => presenceFromLookup values.map)) (fun output => .ok output.1)
+
+theorem instance_presence_matches (env : Host) (key : U64) :
+    Code.host.data_helper.Host.with_instance_storage instancePresenceClosure env (key, env) =
+      instancePresence env := by
+  refine (with_instance_storage_matches instancePresenceClosure env (key, env)).trans ?_
+  unfold instancePresence
+  have callback : instancePresenceClosure.call_once (key, env) =
       fun values => presenceFromLookup values.map := by
     funext values
-    unfold instancePresenceCallback presenceFromLookup bindHost
-    apply congrArg (Aeneas.Std.bind values.map)
-    funext found
-    rw [instance_presence_kernel_matches]
-    simp [presenceFromLookup, bindHost, bind_ok]
+    exact instance_presence_kernel_matches env key values
   rw [callback]
+
+open Code.soroban_env_common.storage_type (StorageType)
+
+abbrev Caller := Code.soroban_env_common.vmcaller_env.VmCaller Host
+abbrev PresenceOutput := RustResult U64 × Caller × (Caller → Caller)
+
+def durablePresence (env : Host) (key : U64) (durability : ContractDataDurability) : HostCall Bool :=
+  bindHost (storageKey env key durability) fun ledgerKey =>
+    bindHost env.durableStorage fun input =>
+      has (Code.storageOfInput input) ledgerKey env (some key)
+
+def importPresence (env : Host) (key : U64) : StorageType → HostCall Bool
+  | .Temporary => durablePresence env key .Temporary
+  | .Persistent => durablePresence env key .Persistent
+  | .Instance => instancePresence env
+
+def packPresence (caller : Caller) (verdict : RustResult Bool) : Result PresenceOutput :=
+  match verdict with
+  | .Ok found => .ok (.Ok (if found then 1#u64 else 0#u64), caller, fun value => value)
+  | .Err error => .ok (.Err error, caller, fun value => value)
+
+private theorem shift_zero_tag : (0#u64 <<< 8#usize) = Result.ok 0#u64 := rfl
+
+theorem bool_val_matches (found : Bool) :
+    Code.soroban_env_common.val.Val.from_bool found = .ok (if found then 1#u64 else 0#u64) := by
+  cases found <;>
+    simp only [Code.soroban_env_common.val.Val.from_bool,
+      Code.soroban_env_common.val.Val.from_body_and_tag,
+      Code.soroban_env_common.val.TAG_BITS, shift_zero_tag,
+      Bool.false_eq_true, ite_false, ite_true, bind_ok, lift] <;> rfl
+
+set_option maxHeartbeats 1000000 in
+theorem presence_import_matches (env : Host) (caller : Caller) (key : U64) (target : StorageType) :
+    Code.host.Host.native_has_contract_data env caller key target =
+      Aeneas.Std.bind (importPresence env key target) (packPresence caller) := by
+  cases target
+  case Instance =>
+    simp only [Code.host.Host.native_has_contract_data, importPresence, instance_presence_matches]
+    apply congrArg (Aeneas.Std.bind (instancePresence env))
+    funext presence
+    cases presence <;>
+      simp [core.result.Result.Insts.CoreOpsTry.branch,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+        bool_val_matches, packPresence, bind_ok]
+  case Temporary | Persistent =>
+    simp only [Code.host.Host.native_has_contract_data, importPresence, durablePresence,
+      Code.stellar_xdr.generated.contract_data_durability.ContractDataDurability.Insts.CoreConvertTryFromStorageTypeError.try_from,
+      storage_key_from_val_matches, core.result.Result.Insts.CoreOpsTry.branch,
+      bindHost, bind_ok, Aeneas.Std.bind_assoc]
+    apply congrArg (Aeneas.Std.bind _)
+    funext converted
+    cases converted with
+    | Err error =>
+      simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+        packPresence, bind_ok]
+    | Ok ledgerKey =>
+      simp [Code.host.Host.try_borrow_storage_mut, bind_ok]
+      apply congrArg (Aeneas.Std.bind env.durableStorage)
+      funext acquired
+      cases acquired with
+      | Err error =>
+        simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+          packPresence, bind_ok]
+      | Ok input =>
+        simp [core.cell.RefMut.Insts.CoreOpsDerefDerefMut.deref_mut, has_matches, bind_ok]
+        apply congrArg (Aeneas.Std.bind (has (Code.storageOfInput input) ledgerKey env (some key)))
+        funext presence
+        cases presence <;>
+          simp [core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+            bool_val_matches, packPresence, bind_ok]
 
 end NativeStorageHas.Bridge

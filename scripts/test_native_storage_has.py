@@ -22,6 +22,8 @@ STORAGE = "soroban-env-host/src/storage.rs"
 CONVERSION = "soroban-env-host/src/host/conversion.rs"
 FRAME = "soroban-env-host/src/host/frame.rs"
 DATA_HELPER = "soroban-env-host/src/host/data_helper.rs"
+VAL = "soroban-env-common/src/val.rs"
+STORAGE_TYPE = "soroban-env-common/src/storage_type.rs"
 SOURCES = {
     HOST: "29dab11703256fe8fa58cf1f76556540325a8ca55beec6f75b75539d0d74f44e",
     STORAGE: "03831101eefc0fa9957ec690152f932aec42b3f9b7282e4a60da813dd756e3aa",
@@ -33,12 +35,13 @@ SOURCES = {
     "soroban-env-host/src/budget.rs": "2ce3d7ba5c0c1ad1593a4e76c2ab1b7d88d5aede0501e875dd99902f8346fe80",
     "soroban-env-host/src/host/metered_map.rs": "f81c4b76b8487f4f6d849751cd26353bf8778ecf0916266cf2e5fb09fd2e5b5c",
     "soroban-env-host/src/host/error.rs": "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
-    "soroban-env-common/src/storage_type.rs": "056d61661c117c628f61dbc1307aa76a72254c69be680d9508f9e5598a977bc0",
+    STORAGE_TYPE: "056d61661c117c628f61dbc1307aa76a72254c69be680d9508f9e5598a977bc0",
+    VAL: "c236111a028b7dcde91dfc1e816ed22f5eabe94b95499d03fccf089a73b6ef8e",
     "soroban-env-common/src/error.rs": "efd9f516f411d55dd01a22e33f3418068d82c715290382e98a5cba4f58bdc46e",
     "soroban-env-common/env.json": "1d923c53304031a6d77a5f1a555f6aca75f91a123eb1f82e53f8dbf0d2efe534",
 }
 OPAQUE = (
-    "crate::host", "crate::budget", "crate::storage::_::decorate_storage_error",
+    "core::cell", "crate::host", "crate::budget", "crate::storage::_::decorate_storage_error",
     "stellar_xdr::generated::sc_val::ScVal", "crate::storage::_::from_instance_xdr",
     "stellar_xdr::generated::sc_contract_instance::ScContractInstance",
 )
@@ -55,7 +58,14 @@ KEY_METHODS = (
 INSTANCE_METHODS = {
     "host.frame.Host.maybe_init_instance_storage": (FRAME, "host::frame::{Host}::maybe_init_instance_storage"),
     "host.data_helper.Host.with_instance_storage": (DATA_HELPER, "host::data_helper::{Host}::with_instance_storage"),
-    "host.native_instance_presence_result": (HOST, "host::native_instance_presence_result"),
+    "host.Host.native_has_contract_data": (HOST, "host::{Host}::native_has_contract_data"),
+}
+ABI_METHODS = {
+    "soroban_env_common.val.Val.from_bool": (VAL, "val::{Val}::from_bool"),
+    "soroban_env_common.val.Val.from_body_and_tag": (VAL, "val::{Val}::from_body_and_tag"),
+    "stellar_xdr.generated.contract_data_durability.ContractDataDurability.Insts.CoreConvertTryFromStorageTypeError.try_from": (
+        STORAGE_TYPE, "storage_type::{impl TryFrom<StorageType, Error> for ContractDataDurability}::try_from"
+    ),
 }
 XDR_ENUMS = {
     "sc_error_type": ("ScErrorType", "91693bd388dcb8647f7c15b2005f4b002e918b2401869c44f3ca7dc4a7c03588"),
@@ -68,6 +78,7 @@ THEOREMS = tuple(f"{NAME}.Bridge.{theorem}" for theorem in (
     "storage_key_from_val_matches", "durable_key_then_has_matches",
     "initialize_instance_matches", "instance_read_callback_matches", "with_instance_storage_matches",
     "instance_presence_kernel_matches", "instance_presence_matches",
+    "bool_val_matches", "presence_import_matches",
 ))
 
 
@@ -93,14 +104,22 @@ def archive(host, revision, source):
     lookup = b"s.map.get(&k, self)"
     if callback != b"Ok(" + lookup + b"?.is_some())":
         raise ValueError("has_contract_data instance presence callback drifted")
-    # Project only the metered lookup, which otherwise pulls the Env/VmCallerEnv
-    # trait dictionary cycle into Aeneas. The callback's Rust result propagation
-    # and Option inspection are extracted unchanged.
+    # Move the pinned body to an inherent method and factor its instance lookup
+    # into a typed helper. The helper is opaque to Aeneas because the metered
+    # Val comparator otherwise pulls in the trait dictionary's recursive cycle.
+    projected = body.replace(b"fn has_contract_data(", b"fn native_has_contract_data(", 1).replace(
+        lookup, b"native_instance_storage_lookup(s, &k, self)", 1
+    )
     harness = (
         b"\n#[allow(dead_code)]\n"
-        b"pub(crate) fn native_instance_presence_result(lookup: Result<Option<Val>, HostError>) "
-        b"-> Result<bool, HostError> {\n    "
-        + callback.replace(lookup, b"lookup")
+        b"fn native_instance_storage_lookup<'a>(\n"
+        b"    values: &'a crate::storage::InstanceStorageMap,\n"
+        b"    key: &Val,\n"
+        b"    env: &Host,\n"
+        b") -> Result<Option<&'a Val>, HostError> {\n"
+        b"    values.map.get(key, env)\n"
+        b"}\n\nimpl Host {\n    #[allow(dead_code)]\n"
+        + projected
         + b"\n}\n"
     )
     host_file.write_bytes(original + harness)
@@ -117,11 +136,13 @@ def verify_translation(translation, pretty_llbc):
         f"host.conversion.Host.{method}": (CONVERSION, f"host::conversion::{{Host}}::{method}")
         for method in KEY_METHODS
     } | INSTANCE_METHODS
-    for method, (source, rust_path) in methods.items():
+    for method, (source, rust_path) in (methods | ABI_METHODS).items():
         item = functions.get(f"{NAME}.Code.{method}")
-        if not item or not item["is_local"] or item["is_opaque"] or item["source"]["file"] != source:
+        local = method in methods
+        if not item or item["is_local"] != local or item["is_opaque"] or item["source"]["file"] != source:
             raise ValueError(f"native storage method was not translated: {method}")
-        raw_name = f"soroban_env_host::{rust_path}"
+        crate = "soroban_env_host" if local else "soroban_env_common"
+        raw_name = f"{crate}::{rust_path}"
         marker = f"// Full name: {raw_name}\n"
         body, close, _ = pretty_llbc.partition(marker)[2].partition("\n}\n")
         if not close or pretty_llbc.count(marker) != 1:
@@ -148,7 +169,7 @@ def verify_translation(translation, pretty_llbc):
 
 
 def normalize_generated_functions(path):
-    """Repair namespace shadowing and the omitted mutable callback result field."""
+    """Repair namespace shadowing and mutable-reference result projections."""
     source = path.read_text()
     original = digest(source.encode())
     for method, binder, fresh, count in (
@@ -174,6 +195,17 @@ def normalize_generated_functions(path):
     if source.count(callback) != 1:
         raise ValueError("generated instance-storage FnOnce dictionary shape drifted")
     source = source.replace(callback, callback.replace("HostError)", "HostError × host.frame.Context)"))
+    # The shared Try model projects RefMut to its referent. The generated
+    # branches discard the region writeback, leaving just the ControlFlow.
+    branches = "let (cf2, _) ← core.result.Result.Insts.CoreOpsTry.branch r2"
+    if source.count(branches) != 2:
+        raise ValueError("generated durable storage borrow branches drifted")
+    source = source.replace(branches, branches.replace("(cf2, _)", "cf2"))
+    # Qualify the Rust primitive so it does not resolve to the nearby Val wrapper.
+    bool_input = "def soroban_env_common.val.Val.from_bool\n  (b : Bool)"
+    if source.count(bool_input) != 1:
+        raise ValueError("generated Val.from_bool signature drifted")
+    source = source.replace(bool_input, bool_input.replace("(b : Bool)", "(b : _root_.Bool)"))
     path.write_text(source)
     return {"original_sha256": original, "compiled_sha256": digest(source.encode())}
 
@@ -198,11 +230,9 @@ def check(args):
 
     llbc = output / "storage.llbc"
     command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--inline-anon-consts", "--sysroot", "default",
-               "--dest-file", llbc, "--start-from", "crate::storage::_::has",
-               "--start-from", "crate::host::Host::storage_key_from_val",
-               "--start-from", "crate::host::Host::with_instance_storage",
-               "--start-from", "crate::host::native_instance_presence_result",
-               "--include", "crate::host::native_instance_presence_result"]
+               "--dest-file", llbc, "--start-from", "crate::host::Host::native_has_contract_data",
+               "--include", "crate::host::_::native_has_contract_data",
+               "--include", "soroban_env_common::storage_type", "--include", "soroban_env_common::val"]
     for item in OPAQUE:
         command.extend(("--opaque", item))
     for method in KEY_METHODS:
@@ -246,7 +276,7 @@ def check(args):
     subprocess.run(["lake", "build"], cwd=proof, check=True)
 
     report = {
-        "scope": "extracted-durable-and-projected-instance-storage-presence",
+        "scope": "normalized-host-presence-import-under-projected-inputs",
         "protocol": inventory["protocol"],
         "host_revision": revision,
         "upstream_sources_sha256": SOURCES,
@@ -265,13 +295,15 @@ def check(args):
             "metered map results and budget effects are supplied for the selected key",
             "storage ScVal conversion, current contract ID, and key allocation charge supply their results",
             "the current-context borrow and decoded instance map supply their results",
+            "the durable storage borrow supplies the projected guard and lookup responses",
+            "VmCaller is projected as an unchanged token",
             "live Rc referents, with reference-count effects abstracted",
             "diagnostic callback and non-payload HostError fields are abstracted",
         ],
-        "host_boundary": "Durable l/0 uses the proved key-construction helpers and shared enforcing lookup. "
-        "StorageType dispatch, storage borrow, and final Val packing remain separate. "
-        "Instance l/0 uses the proved lazy accessor and the source-derived presence callback "
-        "after projecting its metered lookup. Final Val packing and outer dispatcher remain separate.",
+        "host_boundary": "The pinned l/0 body is copied to an inherent method in the extraction archive. "
+        "Only the instance map lookup is factored into an opaque typed helper. "
+        "The theorem covers all three storage routes, short-circuiting and the native Bool packing. "
+        "The native VM dispatcher, borrow lifecycles, and dynamic cost schedule remain separate.",
         "expiry_boundary": "The enforcing lookup reads prepared slots without decoding or checking TTL. "
         "Backend XDR admission and recording-mode snapshot hydration remain separate.",
     }

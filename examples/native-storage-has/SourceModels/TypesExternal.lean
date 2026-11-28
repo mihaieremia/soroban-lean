@@ -6,12 +6,17 @@ open Aeneas.Std
 
 /-- The normal-path projection retains the borrowed referent. -/
 abbrev alloc.rc.Rc (T : Type _) := T
+
+@[rust_type "core::cell::RefMut" (mutRegions := #[0])]
+abbrev core.cell.RefMut (T : Type _) := T
+
+abbrev soroban_wasmi.func.caller.Caller (_ : Type _) := U64
+
 structure NativeStorageHas.Code.ErrorPayload where
   kind : UInt32
   code : UInt32
 
 abbrev soroban_env_common.error.Error := NativeStorageHas.Code.ErrorPayload
-abbrev soroban_env_common.val.Val := U64
 
 abbrev stellar_xdr.generated.StringM (_ : U32) := ByteArray
 abbrev stellar_xdr.generated.sc_val.ScVal := ByteArray
@@ -40,6 +45,10 @@ structure InstanceContextInput where
   cached : Option (HostCall (Option U64) × Bool)
   linearMemCharged : U64
 
+structure DurableStorageInput where
+  footprint : HostCall (Option Bool)
+  entries : HostCall (Option (Option (ByteArray × Option U32)))
+
 structure host.Host where
   decorate : host.error.HostError → Option U64 → Result host.error.HostError
   toStorageScVal : U64 → HostCall ByteArray
@@ -47,5 +56,6 @@ structure host.Host where
   budget : budget.Budget
   currentContext : HostCall InstanceContextInput
   decodeInstance : ByteArray → HostCall (HostCall (Option U64))
+  durableStorage : HostCall DurableStorageInput
 
 end NativeStorageHas.Code
