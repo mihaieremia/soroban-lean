@@ -16,6 +16,8 @@ abbrev soroban_env_common.val.Val := U64
 abbrev stellar_xdr.generated.StringM (_ : U32) := ByteArray
 abbrev stellar_xdr.generated.sc_val.ScVal := ByteArray
 
+abbrev stellar_xdr.generated.sc_contract_instance.ScContractInstance := ByteArray
+
 namespace NativeStorageHas.Code
 
 abbrev host.error.HostError := ErrorPayload
@@ -30,10 +32,20 @@ structure budget.Budget where
 abbrev host.metered_map.MeteredOrdMap (_K : Type _) (V : Type) (_Ctx : Type _) :=
   Result (core.result.Result (Option V) host.error.HostError)
 
+abbrev host.prng.Prng := Unit
+abbrev host.frame.Frame := Option ByteArray
+
+structure InstanceContextInput where
+  instanceBytes : Option ByteArray
+  cached : Option (HostCall (Option U64) × Bool)
+  linearMemCharged : U64
+
 structure host.Host where
   decorate : host.error.HostError → Option U64 → Result host.error.HostError
   toStorageScVal : U64 → HostCall ByteArray
   currentContractId : HostCall (Aeneas.Std.Array U8 32#usize)
   budget : budget.Budget
+  currentContext : HostCall InstanceContextInput
+  decodeInstance : ByteArray → HostCall (HostCall (Option U64))
 
 end NativeStorageHas.Code

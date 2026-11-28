@@ -269,4 +269,127 @@ theorem durable_key_then_has_matches (env : Host) (storage : Storage) (value : U
     rw [has_matches, Aeneas.Std.bind_assoc]
     simp [bind_ok, Aeneas.Std.bind_pure]
 
+open Code.host.frame (Context)
+open Code.storage (InstanceStorageMap)
+
+def contextError : HostError := ⟨2, 7⟩
+
+def initializeInstance (env : Host) (ctx : Context) : Result (RustResult Unit × Context) :=
+  match ctx.storage, ctx.frame with
+  | some _, _ => .ok (.Ok (), ctx)
+  | none, none => .ok (.Err contextError, ctx)
+  | none, some instanceBytes => do
+    let decoded ← env.decodeInstance instanceBytes
+    match decoded with
+    | .Ok values => .ok (.Ok (), { ctx with storage := some ⟨values, false⟩ })
+    | .Err error => .ok (.Err error, ctx)
+
+def readInstance {T : Type} (env : Host) (ctx : Context)
+    (read : InstanceStorageMap → HostCall T) : Result (RustResult T × Context) := do
+  let (prepared, updated) ← initializeInstance env ctx
+  match prepared with
+  | .Err error => .ok (.Err error, updated)
+  | .Ok () =>
+    match updated.storage with
+    | none => .ok (.Err contextError, updated)
+    | some values => do
+      let outcome ← read values
+      .ok (outcome, updated)
+
+theorem initialize_instance_matches (env : Host) (ctx : Context) :
+    Code.host.frame.Host.maybe_init_instance_storage env ctx = initializeInstance env ctx := by
+  cases cached : ctx.storage with
+  | some values =>
+    simp [Code.host.frame.Host.maybe_init_instance_storage, initializeInstance, cached,
+      core.option.Option.is_some]
+  | none =>
+    cases frame : ctx.frame with
+    | none =>
+      simp [Code.host.frame.Host.maybe_init_instance_storage, initializeInstance, cached, frame,
+        Code.host.frame.Frame.instance, core.option.Option.is_some, lift,
+        Code.host.error.Host.err, contextError, bind_ok]
+      exact ⟨rfl, rfl⟩
+    | some instanceBytes =>
+      simp [Code.host.frame.Host.maybe_init_instance_storage, initializeInstance, cached, frame,
+        Code.host.frame.Frame.instance, core.option.Option.is_some,
+        Code.storage.InstanceStorageMap.from_instance_xdr]
+      apply congrArg (Aeneas.Std.bind (env.decodeInstance instanceBytes))
+      funext decoded
+      cases decoded <;>
+        simp [core.result.Result.Insts.CoreOpsTry.branch,
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok]
+
+theorem instance_read_callback_matches {F T : Type}
+    (f : core.ops.function.FnOnce F InstanceStorageMap (RustResult T))
+    (env : Host) (payload : F) (ctx : Context) :
+    Code.host.data_helper.Host.with_instance_storage.closure.Insts.CoreOpsFunctionFnOnceTupleMut1ContextResultUHostError.call_once
+        f (env, payload) ctx = readInstance env ctx (f.call_once payload) := by
+  unfold Code.host.data_helper.Host.with_instance_storage.closure.Insts.CoreOpsFunctionFnOnceTupleMut1ContextResultUHostError.call_once
+    readInstance
+  change Aeneas.Std.bind (Code.host.frame.Host.maybe_init_instance_storage env ctx) _ = _
+  rw [initialize_instance_matches]
+  apply congrArg (Aeneas.Std.bind (initializeInstance env ctx))
+  funext initialized
+  rcases initialized with ⟨result, updated⟩
+  cases result with
+  | Err error =>
+    simp [core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual, bind_ok]
+  | Ok prepared =>
+    cases prepared
+    cases cached : updated.storage <;>
+      simp [core.result.Result.Insts.CoreOpsTry.branch, cached, core.option.Option.as_ref,
+        core.option.Option.ok_or_else, lift, Code.host.error.Host.err, contextError, bind_ok,
+        Code.host.data_helper.Host.with_instance_storage.closure.closure.Insts.CoreOpsFunctionFnOnceTupleHostError.call_once,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+    exact ⟨rfl, rfl⟩
+
+theorem with_instance_storage_matches {F T : Type}
+    (f : core.ops.function.FnOnce F InstanceStorageMap (RustResult T)) (env : Host) (payload : F) :
+    Code.host.data_helper.Host.with_instance_storage f env payload =
+      bindHost env.currentContext (fun input =>
+        Aeneas.Std.bind (readInstance env (Code.contextOfInput input) (f.call_once payload))
+          (fun output => .ok output.1)) := by
+  simp only [Code.host.data_helper.Host.with_instance_storage,
+    Code.host.frame.Host.with_current_context_mut, bindHost]
+  apply congrArg (Aeneas.Std.bind env.currentContext)
+  funext acquired
+  cases acquired with
+  | Err _ => rfl
+  | Ok input =>
+    change Aeneas.Std.bind
+      (Code.host.data_helper.Host.with_instance_storage.closure.Insts.CoreOpsFunctionFnOnceTupleMut1ContextResultUHostError.call_once
+        f (env, payload) (Code.contextOfInput input)) _ = _
+    rw [instance_read_callback_matches]
+
+def presenceFromLookup (lookup : HostCall (Option U64)) : HostCall Bool :=
+  bindHost lookup fun value => .ok (.Ok value.isSome)
+
+def instancePresenceCallback : core.ops.function.FnOnce Unit InstanceStorageMap (RustResult Bool) where
+  call_once _ values := Aeneas.Std.bind values.map Code.host.native_instance_presence_result
+
+theorem instance_presence_kernel_matches (lookup : RustResult (Option U64)) :
+    Code.host.native_instance_presence_result lookup =
+      presenceFromLookup (.ok lookup) := by
+  cases lookup <;>
+    simp [Code.host.native_instance_presence_result, presenceFromLookup, bindHost, bind_ok,
+      core.option.Option.is_some, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+
+theorem instance_presence_matches (env : Host) :
+    Code.host.data_helper.Host.with_instance_storage instancePresenceCallback env () =
+      bindHost env.currentContext (fun input =>
+        Aeneas.Std.bind (readInstance env (Code.contextOfInput input)
+          (fun values => presenceFromLookup values.map)) (fun output => .ok output.1)) := by
+  rw [with_instance_storage_matches]
+  have callback : instancePresenceCallback.call_once () =
+      fun values => presenceFromLookup values.map := by
+    funext values
+    unfold instancePresenceCallback presenceFromLookup bindHost
+    apply congrArg (Aeneas.Std.bind values.map)
+    funext found
+    rw [instance_presence_kernel_matches]
+    simp [presenceFromLookup, bindHost, bind_ok]
+  rw [callback]
+
 end NativeStorageHas.Bridge

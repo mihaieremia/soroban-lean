@@ -20,12 +20,14 @@ EXAMPLE = ROOT / "examples/native-storage-has"
 HOST = "soroban-env-host/src/host.rs"
 STORAGE = "soroban-env-host/src/storage.rs"
 CONVERSION = "soroban-env-host/src/host/conversion.rs"
+FRAME = "soroban-env-host/src/host/frame.rs"
+DATA_HELPER = "soroban-env-host/src/host/data_helper.rs"
 SOURCES = {
     HOST: "29dab11703256fe8fa58cf1f76556540325a8ca55beec6f75b75539d0d74f44e",
     STORAGE: "03831101eefc0fa9957ec690152f932aec42b3f9b7282e4a60da813dd756e3aa",
     "soroban-env-host/src/e2e_invoke.rs": "3ae8d07e58e898ec8144c5127bc3435427d45591fd72c04ca6fe747f66ea0de4",
-    "soroban-env-host/src/host/frame.rs": "55fce1dfc160bdff39bb5ea7d9d57b8a7eb0edcc21d94b253544d7f0645e9221",
-    "soroban-env-host/src/host/data_helper.rs": "24f431604013d735654eec72c0fec8e41ff4dd9b3e353dbc0a641450062fa64b",
+    FRAME: "55fce1dfc160bdff39bb5ea7d9d57b8a7eb0edcc21d94b253544d7f0645e9221",
+    DATA_HELPER: "24f431604013d735654eec72c0fec8e41ff4dd9b3e353dbc0a641450062fa64b",
     CONVERSION: "bccb03358f834c0558e7b077de23643c2a5cb2bbf13b427612c63c34a59a93f4",
     "soroban-env-host/src/host/metered_clone.rs": "e987eab2736380414d73d6d353743c42410751fac027630a9172fd6e812c1469",
     "soroban-env-host/src/budget.rs": "2ce3d7ba5c0c1ad1593a4e76c2ab1b7d88d5aede0501e875dd99902f8346fe80",
@@ -37,7 +39,8 @@ SOURCES = {
 }
 OPAQUE = (
     "crate::host", "crate::budget", "crate::storage::_::decorate_storage_error",
-    "stellar_xdr::generated::sc_val::ScVal",
+    "stellar_xdr::generated::sc_val::ScVal", "crate::storage::_::from_instance_xdr",
+    "stellar_xdr::generated::sc_contract_instance::ScContractInstance",
 )
 LOOKUP_METHODS = {
     "storage.Footprint.enforce_access": "Footprint",
@@ -49,6 +52,11 @@ LOOKUP_METHODS = {
 KEY_METHODS = (
     "storage_key_for_address", "storage_key_from_scval", "storage_key_from_val",
 )
+INSTANCE_METHODS = {
+    "host.frame.Host.maybe_init_instance_storage": (FRAME, "host::frame::{Host}::maybe_init_instance_storage"),
+    "host.data_helper.Host.with_instance_storage": (DATA_HELPER, "host::data_helper::{Host}::with_instance_storage"),
+    "host.native_instance_presence_result": (HOST, "host::native_instance_presence_result"),
+}
 XDR_ENUMS = {
     "sc_error_type": ("ScErrorType", "91693bd388dcb8647f7c15b2005f4b002e918b2401869c44f3ca7dc4a7c03588"),
     "sc_error_code": ("ScErrorCode", "18c4a7e43d080464a9c2f87726af3a466a1e43f92fc3bf9a1a2027bc76ed4e0e"),
@@ -58,6 +66,8 @@ THEOREMS = tuple(f"{NAME}.Bridge.{theorem}" for theorem in (
     "has_matches", "denied_before_map", "initialized_slot", "missing_slot_is_internal_error",
     "storage_key_for_address_matches", "storage_key_from_scval_matches",
     "storage_key_from_val_matches", "durable_key_then_has_matches",
+    "initialize_instance_matches", "instance_read_callback_matches", "with_instance_storage_matches",
+    "instance_presence_kernel_matches", "instance_presence_matches",
 ))
 
 
@@ -74,10 +84,27 @@ def archive(host, revision, source):
     for path, expected in SOURCES.items():
         if digest((source / path).read_bytes()) != expected:
             raise ValueError(f"unexpected pinned storage source: {path}")
-    body, = re.findall(rb"(?ms)^    fn has_contract_data\(.*?^    \}", (source / HOST).read_bytes())
+    host_file = source / HOST
+    original = host_file.read_bytes()
+    body, = re.findall(rb"(?ms)^    fn has_contract_data\(.*?^    \}", original)
     if b"self.try_borrow_storage_mut()?.has(&key, self, Some(k))?" not in body or b"with_instance_storage" not in body:
         raise ValueError("has_contract_data no longer dispatches to the pinned storage routes")
-    return digest(body)
+    callback, = re.findall(rb"(?m)^ +self\.with_instance_storage\(\|s\| ([^\r\n]+)\)\?$", body)
+    lookup = b"s.map.get(&k, self)"
+    if callback != b"Ok(" + lookup + b"?.is_some())":
+        raise ValueError("has_contract_data instance presence callback drifted")
+    # Project only the metered lookup, which otherwise pulls the Env/VmCallerEnv
+    # trait dictionary cycle into Aeneas. The callback's Rust result propagation
+    # and Option inspection are extracted unchanged.
+    harness = (
+        b"\n#[allow(dead_code)]\n"
+        b"pub(crate) fn native_instance_presence_result(lookup: Result<Option<Val>, HostError>) "
+        b"-> Result<bool, HostError> {\n    "
+        + callback.replace(lookup, b"lookup")
+        + b"\n}\n"
+    )
+    host_file.write_bytes(original + harness)
+    return digest(body), {"callback_sha256": digest(callback), "projection_sha256": digest(harness)}
 
 
 def verify_translation(translation, pretty_llbc):
@@ -89,7 +116,7 @@ def verify_translation(translation, pretty_llbc):
     } | {
         f"host.conversion.Host.{method}": (CONVERSION, f"host::conversion::{{Host}}::{method}")
         for method in KEY_METHODS
-    }
+    } | INSTANCE_METHODS
     for method, (source, rust_path) in methods.items():
         item = functions.get(f"{NAME}.Code.{method}")
         if not item or not item["is_local"] or item["is_opaque"] or item["source"]["file"] != source:
@@ -120,8 +147,8 @@ def verify_translation(translation, pretty_llbc):
     return bodies, xdr_sources
 
 
-def unshadow_bindings(path):
-    """Rename the generated binders that shadow Lean namespaces in these functions."""
+def normalize_generated_functions(path):
+    """Repair namespace shadowing and the omitted mutable callback result field."""
     source = path.read_text()
     original = digest(source.encode())
     for method, binder, fresh, count in (
@@ -138,6 +165,15 @@ def unshadow_bindings(path):
         if replaced != count:
             raise ValueError(f"generated binder references drifted: {method}")
         source = source[:block.start(1)] + body + source[block.end(1):]
+    # The translated call_once already returns its mutated Context. Preserve
+    # that pair in the corresponding FnOnce dictionary's result type.
+    callback = (
+        "(host.data_helper.Host.with_instance_storage.closure F U) host.frame.Context\n"
+        "  (core.result.Result U host.error.HostError) := {"
+    )
+    if source.count(callback) != 1:
+        raise ValueError("generated instance-storage FnOnce dictionary shape drifted")
+    source = source.replace(callback, callback.replace("HostError)", "HostError × host.frame.Context)"))
     path.write_text(source)
     return {"original_sha256": original, "compiled_sha256": digest(source.encode())}
 
@@ -152,7 +188,7 @@ def check(args):
         raise ValueError("the protocol-30 l/0 ABI changed")
     revision = inventory["host_revision"]
     source = output / "source"
-    host_dispatch_digest = archive(args.host, revision, source)
+    host_dispatch_digest, instance_callback = archive(args.host, revision, source)
     charon = executable(args.charon, "charon")
     aeneas = executable(args.aeneas, "aeneas")
     if subprocess.check_output([charon, "version"], text=True).strip() != CHARON_VERSION:
@@ -161,13 +197,18 @@ def check(args):
         raise ValueError(f"use Rust {RUST_TOOLCHAIN}")
 
     llbc = output / "storage.llbc"
-    command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--sysroot", "default",
+    command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--inline-anon-consts", "--sysroot", "default",
                "--dest-file", llbc, "--start-from", "crate::storage::_::has",
-               "--start-from", "crate::host::Host::storage_key_from_val"]
+               "--start-from", "crate::host::Host::storage_key_from_val",
+               "--start-from", "crate::host::Host::with_instance_storage",
+               "--start-from", "crate::host::native_instance_presence_result",
+               "--include", "crate::host::native_instance_presence_result"]
     for item in OPAQUE:
         command.extend(("--opaque", item))
     for method in KEY_METHODS:
         command.extend(("--include", f"crate::host::conversion::_::{method}"))
+    for method in ("data_helper::_::with_instance_storage", "frame::_::maybe_init_instance_storage", "frame::Context"):
+        command.extend(("--include", f"crate::host::{method}"))
     command.extend(("--", "-p", "soroban-env-host", "--lib", "--locked"))
     with (output / "charon.log").open("w") as log:
         subprocess.run(command, cwd=source, check=True, env={**os.environ, "GIT_REVISION": revision},
@@ -189,7 +230,7 @@ def check(args):
     translation_file = proof / "translation.json"
     translation = json.loads(translation_file.read_bytes())
     bodies, xdr_sources = verify_translation(translation, pretty)
-    qualification = unshadow_bindings(code / "Funs.lean")
+    normalization = normalize_generated_functions(code / "Funs.lean")
     missing, models = install_external_models(code, EXAMPLE / "SourceModels")
     if missing:
         raise ValueError(f"unmodeled storage extraction interfaces: {missing}")
@@ -205,16 +246,17 @@ def check(args):
     subprocess.run(["lake", "build"], cwd=proof, check=True)
 
     report = {
-        "scope": "extracted-storage-key-construction-enforcing-presence-result-and-storage-writeback",
+        "scope": "extracted-durable-and-projected-instance-storage-presence",
         "protocol": inventory["protocol"],
         "host_revision": revision,
         "upstream_sources_sha256": SOURCES,
         "host_dispatch_body_sha256": host_dispatch_digest,
+        "instance_presence_callback_projection": instance_callback,
         "pinned_xdr_sources_sha256": xdr_sources,
         "native_bodies_sha256": bodies,
         "opaque_items": OPAQUE,
         "external_models_sha256": models,
-        "generated_binder_normalization": qualification,
+        "generated_lean_normalization": normalization,
         "llbc_sha256": digest(llbc.read_bytes()),
         "translation_sha256": digest(translation_file.read_bytes()),
         "bridge_sha256": digest(bridge.read_bytes()),
@@ -222,12 +264,14 @@ def check(args):
         "assumptions": [
             "metered map results and budget effects are supplied for the selected key",
             "storage ScVal conversion, current contract ID, and key allocation charge supply their results",
+            "the current-context borrow and decoded instance map supply their results",
             "live Rc referents, with reference-count effects abstracted",
             "diagnostic callback and non-payload HostError fields are abstracted",
         ],
         "host_boundary": "Durable l/0 uses the proved key-construction helpers and shared enforcing lookup. "
         "StorageType dispatch, storage borrow, and final Val packing remain separate. "
-        "Instance l/0 uses lazy current-frame storage and is outside this proof.",
+        "Instance l/0 uses the proved lazy accessor and the source-derived presence callback "
+        "after projecting its metered lookup. Final Val packing and outer dispatcher remain separate.",
         "expiry_boundary": "The enforcing lookup reads prepared slots without decoding or checking TTL. "
         "Backend XDR admission and recording-mode snapshot hydration remain separate.",
     }

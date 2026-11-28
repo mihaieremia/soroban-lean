@@ -112,3 +112,50 @@ def Pair.Insts.Soroban_env_hostHostMetered_cloneMeteredClone.IS_SHALLOW
 
 def core.option.Option.Insts.Soroban_env_hostHostMetered_cloneMeteredClone.IS_SHALLOW
     {C : Type _} (_ : host.metered_clone.MeteredClone C) : Result Bool := .fail .undef
+
+def core.option.Option.as_ref {T : Type _} (value : Option T) : Result (Option T) := .ok value
+
+def core.option.Option.ok_or_else {T E F : Type _} (produce : core.ops.function.FnOnce F Unit E)
+    (value : Option T) (data : F) : Result (core.result.Result T E) :=
+  match value with
+  | some item => .ok (.Ok item)
+  | none => do
+    let error ← produce.call_once data ()
+    .ok (.Err error)
+
+namespace NativeStorageHas.Code
+
+def host.frame.Frame.instance (frame : host.frame.Frame) :
+    Result (Option stellar_xdr.generated.sc_contract_instance.ScContractInstance) := .ok frame
+
+def storage.InstanceStorageMap.from_instance_xdr
+    (instanceBytes : stellar_xdr.generated.sc_contract_instance.ScContractInstance)
+    (env : host.Host) : HostCall storage.InstanceStorageMap := do
+  let decoded ← env.decodeInstance instanceBytes
+  match decoded with
+  | .Ok values => .ok (.Ok ⟨values, false⟩)
+  | .Err error => .ok (.Err error)
+
+def host.error.Host.err (_ : host.Host) (kind : stellar_xdr.generated.sc_error_type.ScErrorType)
+    (code : stellar_xdr.generated.sc_error_code.ScErrorCode) (_ : Str) (_ : Slice U64) :
+    Result host.error.HostError :=
+  .ok ⟨UInt32.ofNat (read_discriminant kind).val.toNat, UInt32.ofNat (read_discriminant code).val.toNat⟩
+
+def contextOfInput (input : InstanceContextInput) : host.frame.Context :=
+  ⟨input.instanceBytes, none, input.cached.map (fun (values, modified) => ⟨values, modified⟩),
+   input.linearMemCharged⟩
+
+/-- The projected borrow supplies the top context or its HostError. The callback still
+    computes the exact updated context, even though the accessor's return is a Rust Result. -/
+def host.frame.Host.with_current_context_mut {F U : Type _}
+    (applies : core.ops.function.FnOnce F host.frame.Context
+      (core.result.Result U host.error.HostError × host.frame.Context))
+    (env : host.Host) (f : F) : HostCall U := do
+  let acquired ← env.currentContext
+  match acquired with
+  | .Err error => .ok (.Err error)
+  | .Ok input => do
+    let applied ← applies.call_once f (contextOfInput input)
+    .ok applied.1
+
+end NativeStorageHas.Code
