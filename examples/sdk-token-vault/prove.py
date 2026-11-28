@@ -14,8 +14,9 @@ ROOT = FIXTURE.parents[1]
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--aeneas-home", type=Path, help="check the Rust receipt against both Wasm artifacts")
     args = parser.parse_args()
-    return subprocess.run([
+    command = [
         sys.executable, str(ROOT / "scripts/prove_sdk_wasm.py"),
         "--workspace", str(FIXTURE), "--rust-toolchain", "1.95.0",
         "--source", "token/Cargo.toml", "--source", "token/src",
@@ -26,7 +27,16 @@ def main() -> int:
         "--proof", str(FIXTURE / "WasmProof.lean"),
         "--theorem", "SdkTokenVault.deposit_and_rollback",
         "--theorem", "SdkTokenVault.deposit_amounts",
-    ]).returncode
+    ]
+    if args.aeneas_home:
+        command.extend([
+            "--aeneas-home", str(args.aeneas_home),
+            "--extract-manifest", "vault/Cargo.toml",
+            "--rust-root", "proof_sdk_vault::receipt_total",
+            "--wasm-bridge", str(FIXTURE / "WasmBridge.lean"),
+            "--wasm-bridge-theorem", "SdkTokenVault.WasmBridge.deposit_receipt_matches_source",
+        ])
+    return subprocess.run(command).returncode
 
 
 if __name__ == "__main__":

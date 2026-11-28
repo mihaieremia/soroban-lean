@@ -20,4 +20,4 @@ The command compares two clean Wasm builds byte for byte. Charon and Aeneas tran
 
 The output contains the archived source, exact Wasm, generated Lean code, and `extraction.json`. The `source-reproduction.json` report records the source hashes, Wasm hash, and checked bridge theorem. It also records the hash of `extraction.json`. Compiler correctness and production execution correspondence remain separate proof obligations.
 
-The source-to-Wasm audit takes one Wasm artifact. Use `--extract-manifest` when the selected Rust root lives in a captured workspace member with its own `Cargo.toml`.
+Use `--extract-manifest` when the selected Rust root lives in a captured workspace member with its own `Cargo.toml`. For an example with multiple Wasm files, see the [linked vault and token proof](../sdk-token-vault/README.md#check-the-rust-receipt-calculation-against-the-linked-wasm).

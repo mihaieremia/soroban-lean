@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 
 from lift_effects import lift_effects
+from prove_wasm import linked_wasm_argument
 from wasm_lean import DECLARATION, MODULE_NAME, install_wasm_proof
 
 
@@ -149,15 +150,19 @@ def install_external_models(code, models):
     return missing, installed
 
 
-def translated_source_hashes(crate, translation):
-    paths = set()
+def translated_source_hashes(crate, workspace, translation):
+    sources, files = set(), {}
     for function in translation["functions"]:
         span = function.get("source")
         if function.get("is_local") and span and span.get("file"):
-            path = (crate / span["file"]).resolve()
-            if path.is_relative_to(crate) and path.is_file():
-                paths.add(path)
-    return {str(path.relative_to(crate)): digest(path) for path in sorted(paths)}
+            paths = {(base / span["file"]).resolve() for base in (workspace, crate)}
+            matches = [path for path in paths if path.is_relative_to(workspace) and path.is_file()]
+            if len(matches) == 1:
+                filename = matches[0].relative_to(workspace).as_posix()
+                sources.add(filename)
+                if function.get("rust_name"):
+                    files[function["rust_name"]] = filename
+    return {name: digest(workspace / name) for name in sorted(sources)}, files
 
 
 def source_wasm_roots(translation, requested):
@@ -278,6 +283,9 @@ def extract(args):
     if not manifest.is_file() or manifest.name != "Cargo.toml":
         raise ValueError("--manifest must point to a Cargo.toml")
     crate = manifest.parent
+    source_workspace = args.source_workspace.resolve() if args.source_workspace else crate
+    if not crate.is_relative_to(source_workspace) or not (source_workspace / "Cargo.toml").is_file():
+        raise ValueError("--source-workspace must contain the crate and a Cargo.toml")
     output = args.output.resolve()
     if output == crate or output in crate.parents:
         raise ValueError("the output must be separate from the Rust crate")
@@ -330,6 +338,7 @@ def extract(args):
     translation = json.loads(translation_path.read_text())
     if not isinstance(translation, dict) or not isinstance(translation.get("functions"), list):
         raise ValueError("Aeneas did not emit a function translation manifest")
+    source_hashes, source_files = translated_source_hashes(crate, source_workspace, translation)
     effects = None
     generated_theorems = []
     if args.effect_root:
@@ -351,7 +360,8 @@ def extract(args):
     wasm_proof = None
     if args.wasm_proof:
         wasm_proof, proof_imports, proof_audits = install_wasm_proof(
-            wasm, output, args.name, args.wasm_proof, args.wasm_theorem
+            wasm, output, args.name, args.wasm_proof, args.wasm_theorem,
+            linked_wasm=[(module, path.read_bytes()) for module, path in args.linked_wasm],
         )
         imports.extend(proof_imports)
         audits.extend(proof_audits)
@@ -362,21 +372,33 @@ def extract(args):
         bridge_file = output / args.name / "WasmBridge.lean"
         shutil.copyfile(args.wasm_bridge, bridge_file)
         imports.append(f"import {bridge_module}")
-        artifact_name = wasm_proof["artifact"]["definition"]
+        artifacts = [
+            entry["definition"] for entry in [wasm_proof["artifact"], *wasm_proof.get("linked_artifacts", [])]
+        ]
         source_names = ", ".join(dict.fromkeys(roots.values()))
-        audits.extend(
-            f"#audit_soroban_source_wasm_theorem {name} for {artifact_name} from [{source_names}]"
-            for name in args.wasm_bridge_theorem
-        )
+        if args.linked_wasm:
+            audit = "#audit_soroban_linked_source_wasm_theorem"
+            target = f"[{', '.join(artifacts)}]"
+        else:
+            audit = "#audit_soroban_source_wasm_theorem"
+            target = artifacts[0]
+        audits.extend(f"{audit} {name} for {target} from [{source_names}]" for name in args.wasm_bridge_theorem)
         wasm_bridge_proof = {
             "scope": "rust-source-and-lean-wasm-model",
             "file": bridge_file.relative_to(output).as_posix(),
             "sha256": digest(bridge_file),
             "source_roots": roots,
-            "artifact": artifact_name,
+            "artifact": artifacts[0],
             "requested_theorems": args.wasm_bridge_theorem,
             "checked_theorems": [],
         }
+        if args.linked_wasm:
+            wasm_bridge_proof["artifacts"] = artifacts
+        if args.source_workspace:
+            for root in roots:
+                if root not in source_files:
+                    raise ValueError(f"could not locate the source file for translated Rust root: {root}")
+            wasm_bridge_proof["source_files"] = {root: source_files[root] for root in roots}
     (output / f"{args.name}.lean").write_text("\n".join([*imports, "", *audits, ""]))
 
     report = {
@@ -385,8 +407,9 @@ def extract(args):
         "rust_roots": args.root,
         "opaque_items": args.opaque,
         "cargo_arguments": args.cargo_arg,
-        "cargo_lock_sha256": digest(crate / "Cargo.lock") if (crate / "Cargo.lock").is_file() else None,
-        "translated_local_sources_sha256": translated_source_hashes(crate, translation),
+        "cargo_lock_sha256": digest(source_workspace / "Cargo.lock")
+        if (source_workspace / "Cargo.lock").is_file() else None,
+        "translated_local_sources_sha256": source_hashes,
         "llbc_sha256": digest(llbc),
         "translation_sha256": digest(translation_path),
         "generated_functions_sha256": digest(functions_path),
@@ -437,6 +460,7 @@ def extract(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--source-workspace", type=Path, help="workspace root for source and lockfile hashes")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--root", action="append", default=[], help="Charon item filter")
@@ -470,13 +494,15 @@ def main():
     wasm_input.add_argument("--build-wasm", action="store_true",
                             help="build and retain a locked Stellar CLI release Wasm")
     parser.add_argument("--wasm-toolchain", help="Rustup toolchain for the release Wasm build")
+    parser.add_argument("--linked-wasm", type=linked_wasm_argument, action="append", default=[],
+                        metavar="MODULE=PATH", help="additional artifact, repeatable in proof order")
     parser.add_argument("--wasm-inspector", type=Path, help="use the built soroban-vm to inspect Wasm")
     parser.add_argument("--wasm-proof", type=Path, help="Lean file certifying the embedded Wasm bytes")
     parser.add_argument("--wasm-theorem", action="append", default=[],
-                        help="fully qualified Artifact.Satisfies theorem")
+                        help="fully qualified artifact theorem")
     parser.add_argument("--wasm-bridge", type=Path, help="Lean file relating extracted Rust and exact Wasm")
     parser.add_argument("--wasm-bridge-theorem", action="append", default=[],
-                        help="fully qualified Artifact.Satisfies theorem mentioning an extracted source root")
+                        help="fully qualified artifact theorem mentioning an extracted source root")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not MODULE_NAME.fullmatch(args.name):
@@ -514,10 +540,17 @@ def main():
         args.aeneas_library = args.aeneas_home / "backends" / "lean"
     if args.wasm_toolchain and not args.build_wasm:
         parser.error("--wasm-toolchain requires --build-wasm")
+    reserved_modules = {"code"}
+    if args.bridge:
+        reserved_modules.add("bridge")
+    if args.wasm_bridge:
+        reserved_modules.add("wasmbridge")
+    if any(module.casefold() in reserved_modules for module, _ in args.linked_wasm):
+        parser.error("--linked-wasm module names must differ from generated extraction and proof modules")
     has_wasm = args.wasm or args.build_wasm
     if args.wasm_inspector and not has_wasm:
         parser.error("--wasm-inspector requires --wasm or --build-wasm")
-    if (args.wasm_proof or args.wasm_theorem) and not (
+    if (args.wasm_proof or args.wasm_theorem or args.linked_wasm) and not (
         args.wasm_proof and args.wasm_theorem and has_wasm and args.check
     ):
         parser.error("artifact proofs require --wasm or --build-wasm, plus --wasm-proof, --wasm-theorem, and --check")

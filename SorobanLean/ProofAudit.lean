@@ -42,19 +42,23 @@ private def auditArtifactTheorem (name artifact : Syntax) : CommandElabM Expr :=
 elab "#audit_soroban_artifact_theorem " name:ident " for " artifact:ident : command => do
   let _ ← auditArtifactTheorem name artifact
 
+private def auditSourceRoots (name : Syntax) (property : Expr) (roots : List Syntax) :
+    CommandElabM Unit := do
+  let env ← getEnv
+  let constants := property.getUsedConstantsAsSet
+  let sources ← roots.mapM fun root => do
+    let source := root.getId
+    let some (.defnInfo _) := env.find? source
+      | throwErrorAt root "{source} must be an extracted definition"
+    return source
+  unless sources.any constants.contains do
+    throwErrorAt name "{name.getId} must mention a generated source root in its artifact property"
+
 /-- A source-to-Wasm theorem names the exact artifact and an extracted source root in its property. -/
 elab "#audit_soroban_source_wasm_theorem " name:ident " for " artifact:ident
     " from " "[" roots:ident,* "]" : command => do
   let property ← auditArtifactTheorem name artifact
-  let env ← getEnv
-  let constants := property.getUsedConstantsAsSet
-  let sources ← roots.getElems.toList.mapM fun root => do
-    let source := root.getId
-    let some (.defnInfo _) := env.find? source
-      | throwErrorAt root.raw "{source} must be an extracted definition"
-    return source
-  unless sources.any constants.contains do
-    throwErrorAt name "{name.getId} must mention a generated source root in its artifact property"
+  auditSourceRoots name property (roots.getElems.toList.map (·.raw))
 
 private def matchesArtifacts (expr : Expr) : List Name → Bool
   | [] => expr.isAppOfArity ``List.nil 1
@@ -64,18 +68,26 @@ private def matchesArtifacts (expr : Expr) : List Name → Bool
       expr.getAppFn.isConstOf ``List.cons && head.isConstOf name && matchesArtifacts tail rest
     | _ => false
 
-/-- A linked theorem must directly certify every input in the report's declared order. -/
-elab "#audit_soroban_linked_artifact_theorem " name:ident " for " "[" artifacts:ident,* "]" :
-    command => do
+private def auditLinkedArtifactTheorem (name : Syntax) (artifacts : List Syntax) :
+    CommandElabM Expr := do
   let theoremInfo ← auditTheorem name
-  let artifactNames ← artifacts.getElems.toList.mapM (fun artifact => auditArtifact artifact.raw)
+  let artifactNames ← artifacts.mapM auditArtifact
   if artifactNames.length < 2 || artifactNames.eraseDups.length != artifactNames.length then
     throwErrorAt name "expected at least two distinct linked artifact definitions"
   let type := theoremInfo.type
-  let hasExpectedType := match type.getAppArgs.toList with
-    | [targets, _, _] =>
-      type.getAppFn.isConstOf ``SorobanLean.Host.LinkedArtifact.Satisfies &&
-        matchesArtifacts targets artifactNames
-    | _ => false
-  unless hasExpectedType do
-    throwErrorAt name "{name.getId} must prove LinkedArtifact.Satisfies for {artifactNames}"
+  if let [targets, _, property] := type.getAppArgs.toList then
+    if type.getAppFn.isConstOf ``SorobanLean.Host.LinkedArtifact.Satisfies &&
+        matchesArtifacts targets artifactNames then
+      return property
+  throwErrorAt name "{name.getId} must prove LinkedArtifact.Satisfies for {artifactNames}"
+
+/-- A linked theorem must directly certify every input in the report's declared order. -/
+elab "#audit_soroban_linked_artifact_theorem " name:ident " for " "[" artifacts:ident,* "]" :
+    command => do
+  let _ ← auditLinkedArtifactTheorem name (artifacts.getElems.toList.map (·.raw))
+
+/-- A linked source theorem certifies the ordered artifacts and names an extracted source root. -/
+elab "#audit_soroban_linked_source_wasm_theorem " name:ident " for " "[" artifacts:ident,* "]"
+    " from " "[" roots:ident,* "]" : command => do
+  let property ← auditLinkedArtifactTheorem name (artifacts.getElems.toList.map (·.raw))
+  auditSourceRoots name property (roots.getElems.toList.map (·.raw))

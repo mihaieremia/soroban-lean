@@ -2,6 +2,10 @@
 
 use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, Error, IntoVal, Val, Vec};
 
+pub fn receipt_total(previous: u32, amount: u32) -> u32 {
+    previous + amount
+}
+
 #[contract]
 pub struct Vault;
 
@@ -18,7 +22,7 @@ impl Vault {
 
         let receipts = env.storage().persistent();
         let old: u32 = receipts.get(&from).unwrap_or(0);
-        receipts.set(&from, &old.checked_add(amount).unwrap());
+        receipts.set(&from, &receipt_total(old, amount));
 
         if abort {
             Error::from_contract_error(43).into_val(&env)

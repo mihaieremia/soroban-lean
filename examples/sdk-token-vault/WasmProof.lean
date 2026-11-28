@@ -90,13 +90,16 @@ def depositChecks (registry : LinkedLedger.Registry 30) : Prop :=
       (.error (.hostError 0 43), ledger)
   | _ => False
 
-def depositBalances (registry : LinkedLedger.Registry 30) (amount : BitVec 32) : Prop :=
+def depositAccounting (registry : LinkedLedger.Registry 30) (amount receipt : BitVec 32) : Prop :=
   match registry with
   | [vaultCode, tokenCode] =>
     let ledger := initial vaultCode.hash tokenCode.hash
     observe registry ledger (request amount false true) =
-      observed (.returned .void) (100 - amount) (10 + amount) (7 + amount)
+      observed (.returned .void) (100 - amount) (10 + amount) receipt
   | _ => False
+
+def depositBalances (registry : LinkedLedger.Registry 30) (amount : BitVec 32) : Prop :=
+  depositAccounting registry amount (7 + amount)
 
 section Replay
 
@@ -115,7 +118,7 @@ private theorem vaultCompatible : SorobanMeta.check vaultCore 30 = .ok ⟨29, 0�
 private theorem tokenCompatible : SorobanMeta.check tokenCore 30 = .ok ⟨29, 0⟩ := by cbv
 
 private theorem vaultHash : LinkedLedger.codeHash SdkTokenVault.Artifact.bytes =
-    0x0dd6314d4e3a1c6521f7eb3aadf227331be981b7276b402a7979e1cd05d70c98 := by decide +kernel
+    0x4d072835f4852068da0bbc560c085a417c0b2314ced784ce0e8d8e48128f8575 := by decide +kernel
 
 private theorem tokenHash : LinkedLedger.codeHash SdkTokenVault.Token.bytes =
     0x888bbc469a92b506bde60908262f28bcf4b52569928085fe671ffc5c9bc63855 := by decide +kernel
@@ -152,7 +155,7 @@ theorem deposit_and_rollback :
 
 private instance (registry : LinkedLedger.Registry 30) (amount : BitVec 32) :
     Decidable (depositBalances registry amount) := by
-  unfold depositBalances
+  unfold depositBalances depositAccounting
   split <;> infer_instance
 
 private theorem allDepositsChecked :

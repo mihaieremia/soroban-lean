@@ -14,6 +14,19 @@ The theorem checks two exact SDK-built binaries against the protocol 30 Lean lin
 
 The second theorem covers every deposit amount from 0 through 100 with matching root and child grants. For amount `a`, the donor balance is `100 - a`, the vault balance is `10 + a`, and the receipt is `7 + a`. Lean checks all 101 amounts for the specified starting ledger.
 
+## Check the Rust receipt calculation against the linked Wasm
+
+Set `AENEAS_HOME` to the pinned Charon and Aeneas release directory. Follow the [extraction toolchain setup](../../README.md#extract-rust-code-to-lean).
+
+```sh
+python3 examples/sdk-token-vault/prove.py \
+  --aeneas-home "$AENEAS_HOME" --output .soroban-lean/sdk-token-vault-source
+```
+
+The command extracts `proof_sdk_vault::receipt_total` from the captured vault source and checks a theorem about the ordered vault and token Wasm binaries. For every authorized amount from 0 through 100, the modeled deposit returns successfully, updates both token balances, and stores the receipt returned by the extracted Rust function. The initial ledger and authorization grants are the same as in the Wasm-only proof.
+
+The audit records the extracted root, both linked artifacts, and the checked theorem in `extraction.json`. The bridge covers the vault receipt calculation and execution of both binaries in the Lean model. It assumes the fixture's initial ledger. Production execution correspondence remains a separate proof obligation.
+
 ## Build and prove another SDK contract
 
 Use `scripts/prove_sdk_wasm.py` with your Cargo workspace and Lean proof. The command captures `Cargo.toml` and `Cargo.lock` from the workspace root. Repeat `--source` for the Rust files, directories, and build inputs the workspace needs.
