@@ -547,6 +547,44 @@ def runExport (m : Module) (host : Host σ) (initial : σ) (name : String)
     let (result, updated) := run m host limits fuel state
     return (← result, updated.host)
 
+/-- A defined export starts its body with the decoded arguments and zeroed
+    locals in the instantiated module. -/
+theorem runExport_defined (m : Module) (host : Host σ) (initial : σ) (name : String)
+    (args : Array Value) (fuel : Nat) (limits : LimitsConfig)
+    (entry : Export) (ty : FuncType) (fn : Function) (inst : Instance)
+    (foundExport : (m.exports.find? fun item => item.name = name && item.kind = .func) = some entry)
+    (foundType : functionType m entry.index = .ok ty)
+    (argumentTypes : args.map Value.type = ty.params)
+    (defined : m.imports.size ≤ entry.index)
+    (foundFunction : m.functions[entry.index - m.imports.size]? = some fn)
+    (initialized : instantiate m limits = .ok inst)
+    (capacity : fn.locals.foldl (fun n (count, _) => n + count) args.size ≤ limits.locals) :
+    let locals := fn.locals.foldl (fun acc (count, kind) => acc ++ Array.replicate count kind.zero) args
+    let start : State σ :=
+      { frame := { result := ty.result, locals, code := fn.body }
+        callers := [{ result := ty.result }]
+        inst
+        host := initial }
+    let (result, updated) := run m host limits fuel start
+    runExport m host initial name args fuel limits = result.map (·, updated.host) := by
+  have length : ty.params.size = args.size := by
+    simpa using (congrArg Array.size argumentTypes).symm
+  have taken : takeArguments ty.params args.toList.reverse = .ok (args, []) := by
+    have bound : args.toList.reverse.length ≤ args.size := by simp
+    simp [takeArguments, length, List.take_of_length_le bound, List.drop_of_length_le bound,
+      argumentTypes, Pure.pure, Except.pure]
+  have indexed : index m.functions (entry.index - m.imports.size) = .ok fn := by
+    simp [index, foundFunction]
+  have frame : newFrame fn ty args limits =
+      .ok ⟨ty.result, [],
+        fn.locals.foldl (fun acc (count, kind) => acc ++ Array.replicate count kind.zero) args,
+        fn.body, []⟩ := by
+    simp only [newFrame, ite_eq_right (Nat.not_lt.mpr capacity)]
+    rfl
+  simp [runExport, foundExport, foundType, argumentTypes, initialized, call, taken, indexed,
+    Nat.not_lt.mpr defined, frame, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  split <;> simp_all [Except.map]
+
 theorem i64_add_step (m : Module) (host : Host σ) (limits : LimitsConfig)
     (state : State σ) (rest : List Instr) (lhs rhs : BitVec 64) :
     step m host limits { state with frame := { state.frame with

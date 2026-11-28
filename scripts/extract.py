@@ -5,18 +5,16 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
 
 from lift_effects import lift_effects
+from wasm_lean import DECLARATION, MODULE_NAME, install_wasm_proof
 
 
 ROOT = Path(__file__).resolve().parents[1]
 AENEAS_TAG = "nightly-2026.11.12-0d21a9e"
-MODULE_NAME = re.compile(r"[A-Z][A-Za-z_0-9]*")
-DECLARATION = re.compile(r"[A-Za-z_][A-Za-z_0-9']*(?:\.[A-Za-z_][A-Za-z_0-9']*)+")
 EXTERNAL_SUFFIX = "_Template.lean"
 
 
@@ -35,10 +33,9 @@ def run(command, cwd):
     subprocess.run([str(item) for item in command], cwd=cwd, check=True)
 
 
-def wasm_evidence(path, inspector):
-    if not path:
+def wasm_evidence(wasm, inspector):
+    if wasm is None:
         return None, None
-    wasm = path.read_bytes()
     wasm_hash = hashlib.sha256(wasm).hexdigest()
     if not inspector:
         return wasm_hash, None
@@ -134,7 +131,8 @@ def extract(args):
         raise ValueError(f"choose an empty output directory: {output}")
     charon = executable(args.charon, "charon")
     aeneas = executable(args.aeneas, "aeneas")
-    wasm_hash, inspection = wasm_evidence(args.wasm, args.wasm_inspector)
+    wasm = args.wasm.read_bytes() if args.wasm else None
+    wasm_hash, inspection = wasm_evidence(wasm, args.wasm_inspector)
     output.mkdir(parents=True, exist_ok=True)
     code = output / args.name / "Code"
     code.mkdir(parents=True)
@@ -173,6 +171,13 @@ def extract(args):
         imports.append(f"import {args.name}.Bridge")
     theorems = list(dict.fromkeys([*generated_theorems, *args.theorem]))
     audits = [f"#audit_soroban_theorem {name}" for name in theorems]
+    wasm_proof = None
+    if args.wasm_proof:
+        wasm_proof, proof_imports, proof_audits = install_wasm_proof(
+            wasm, output, args.name, args.wasm_proof, args.wasm_theorem
+        )
+        imports.extend(proof_imports)
+        audits.extend(proof_audits)
     (output / f"{args.name}.lean").write_text("\n".join([*imports, "", *audits, ""]))
 
     report = {
@@ -190,6 +195,7 @@ def extract(args):
         "charon_sha256": digest(Path(charon)),
         "wasm_sha256": wasm_hash,
         "wasm_inspection": inspection,
+        "wasm_proof": wasm_proof,
         "bridge_sha256": digest(bridge) if args.bridge else None,
         "scope": "rust-source-model",
         "effect_lift": effects,
@@ -207,6 +213,8 @@ def extract(args):
         run(["lake", "build"], output)
         report["lean_build_checked"] = True
         report["checked_theorems"] = theorems
+        if wasm_proof:
+            wasm_proof["checked_theorems"] = args.wasm_theorem
         report_path.write_text(json.dumps(report, indent=2) + "\n")
     print(report_path)
 
@@ -231,12 +239,17 @@ def main():
     parser.add_argument("--theorem", action="append", default=[], help="fully qualified theorem")
     parser.add_argument("--wasm", type=Path, help="record an independently built Wasm hash")
     parser.add_argument("--wasm-inspector", type=Path, help="use the built soroban-vm to inspect Wasm")
+    parser.add_argument("--wasm-proof", type=Path, help="Lean file certifying the embedded Wasm bytes")
+    parser.add_argument("--wasm-theorem", action="append", default=[],
+                        help="fully qualified Artifact.Satisfies theorem")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not MODULE_NAME.fullmatch(args.name):
         parser.error("--name must be a single capitalized Lean module name")
     if not all(DECLARATION.fullmatch(name) for name in args.theorem):
         parser.error("--theorem requires fully qualified Lean identifiers")
+    if not all(DECLARATION.fullmatch(name) for name in args.wasm_theorem):
+        parser.error("--wasm-theorem requires fully qualified Lean identifiers")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
     if args.effect_external and not args.effect_root:
@@ -245,6 +258,10 @@ def main():
         parser.error("--effect-root requires an --effect-external")
     if args.wasm_inspector and not args.wasm:
         parser.error("--wasm-inspector requires --wasm")
+    if (args.wasm_proof or args.wasm_theorem) and not (
+        args.wasm_proof and args.wasm_theorem and args.wasm and args.check
+    ):
+        parser.error("artifact proofs require --wasm, --wasm-proof, --wasm-theorem, and --check")
     try:
         extract(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

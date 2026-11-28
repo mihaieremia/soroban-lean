@@ -20,6 +20,7 @@ import SorobanLean.SDK.Storage
 import SorobanLean.Wasm.Integer
 import SorobanLean.Wasm.Memory
 import SorobanLean.Wasm.Binary
+import SorobanLean.Wasm.Artifact
 import SorobanLean.Wasm.Contract
 import SorobanLean.Wasm.Operands
 import SorobanLean.Wasm.SorobanMeta

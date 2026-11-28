@@ -131,6 +131,22 @@ Extraction builds Rust inputs. Run it on a checkout you trust or inside an isola
 
 The extraction report records source and tool inputs and distinguishes generation from a successful Lean build. Use `--wasm` to record a release artifact's hash. Add `--wasm-inspector` to validate those same bytes and record their protocol version, function exports, and host import proof scopes. A source-model theorem has source-model scope until an execution correspondence proof connects it to that artifact.
 
+### Check a proof of compiled Wasm
+
+```sh
+wat2wasm --enable-annotations examples/wasm-inline-credit/contract.wat -o inline-credit.wasm
+python3 scripts/prove_wasm.py \
+	--wasm inline-credit.wasm \
+	--output .soroban-lean/credit-wasm \
+	--name SmallCredit \
+	--proof examples/wasm-inline-credit/WasmProof.lean \
+	--theorem SmallCredit.credit
+```
+
+The command embeds the exact Wasm bytes in the Lean package and builds the requested theorem. The theorem uses `Artifact.Satisfies`, which ties its property to the decoded module after validation and the Soroban interface check. The example proves that the compiled `credit` export returns 42 for inputs 19 and 23 within 30 VM steps.
+
+The report records the Wasm and proof hashes and lists theorems after Lean has checked them. For a combined source and Wasm build, pass `--wasm-proof` and `--wasm-theorem` to `scripts/extract.py` with `--wasm` and `--check`. The artifact theorem describes execution in the Lean VM model. Production correspondence to Stellar Core remains a separate proof obligation.
+
 ### Check a stateful source proof
 
 ```sh

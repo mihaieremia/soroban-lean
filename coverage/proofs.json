@@ -56,7 +56,7 @@
   "wasm:Br": {"scope":"model","theorems":["SorobanLean.Wasm.VM.branch_to_loop","SorobanLean.Wasm.VM.branch_to_block","SorobanLean.Wasm.VM.branch_to_function","SorobanLean.Wasm.VM.branch_bad_depth"]},
   "wasm:BrIf": {"scope":"model","theorems":["SorobanLean.Wasm.VM.branch_if_step"]},
   "wasm:BrTable": {"scope":"model","theorems":["SorobanLean.Wasm.VM.branch_table_step"]},
-  "wasm:Call": {"scope":"model","theorems":["SorobanLean.Wasm.VM.call_import_step","SorobanLean.Wasm.VM.call_defined_step","SorobanLean.Wasm.VM.call_missing_type_step"]},
+  "wasm:Call": {"scope":"model","theorems":["SorobanLean.Wasm.VM.call_import_step","SorobanLean.Wasm.VM.call_defined_step","SorobanLean.Wasm.VM.call_missing_type_step","SorobanLean.Wasm.VM.runExport_defined"]},
   "wasm:CallIndirect": {"scope":"model","theorems":["SorobanLean.Wasm.VM.call_indirect_step"]},
   "wasm:DataDrop": {"scope":"model","theorems":["SorobanLean.Wasm.VM.data_drop_step"]},
   "wasm:Drop": {"scope":"model","theorems":["SorobanLean.Wasm.VM.drop_step"]},
