@@ -611,6 +611,27 @@ theorem runExport_defined (m : Module) (host : Host σ) (initial : σ) (name : S
     argumentTypes, initialized, call, taken, indexed,
     Nat.not_lt.mpr defined, frame, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+theorem i32_binary_step (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
+    (state : VM.State σ) (op : Integer.BinOp) (lhs rhs : BitVec 32)
+    (tail : List Value) (rest : List SorobanLean.Wasm.Instr) :
+    let before := { state with frame := { state.frame with
+      stack := .i32 rhs :: .i32 lhs :: tail, code := .numeric (.bin .i32 op) :: rest } }
+    VM.step m host limits before =
+      match Integer.evalBin op lhs rhs with
+      | .ok value => .next { state with frame := { state.frame with
+          code := rest, stack := .i32 value :: tail } }
+      | .error trap => .done (.error (.integer trap)) before := by
+  have evaluated : Operands.evalNumeric (.bin .i32 op) (.i32 rhs :: .i32 lhs :: tail) =
+      (Integer.evalBin op lhs rhs |>.mapError Trap.integer
+        |>.map (fun value => .i32 value :: tail)) := by
+    cases result : Integer.evalBin op lhs rhs <;>
+      simp [Operands.evalNumeric, Operands.pop, Operands.unpack, Operands.pack, result, Bind.bind, Except.bind,
+        Pure.pure, Except.pure, Except.mapError, Except.map]
+
+  cases result : Integer.evalBin op lhs rhs <;>
+    simp [step, instruction, outputStack, evaluated, result, Bind.bind, Except.bind,
+      Pure.pure, Except.pure, Except.mapError, Except.map] <;> rfl
+
 theorem i64_add_step (m : Module) (host : Host σ) (limits : LimitsConfig)
     (state : State σ) (rest : List Instr) (lhs rhs : BitVec 64) :
     step m host limits { state with frame := { state.frame with
