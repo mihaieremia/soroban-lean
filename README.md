@@ -22,7 +22,25 @@ python3 scripts/coverage.py --missing
 python3 scripts/coverage.py --require-complete
 ```
 
-Register model-level evidence in `coverage/proofs.json`. Each entry names the target and the Lean theorems that cover it. The checker builds the Lean library, finds each registered theorem and checks its axiom dependencies. The full-coverage gate requires execution evidence for every eligible target. The current proofs cover projections of individual operations. Bytecode decoding, the integrated VM and host transition, and correspondence to Stellar's Rust implementation are open.
+Register model-level evidence in `coverage/proofs.json`. Each entry names the target and the Lean theorems that cover it. The checker builds the Lean library, finds each registered theorem, and checks its axiom dependencies. The full-coverage gate requires execution evidence for every eligible target. Model evidence covers decoded operations and selected VM transitions. Protocol correspondence to Stellar's Rust implementation remains open.
+
+## Run the checked-credit Wasm
+
+Build the fixture, Lean runner, and pinned host oracle.
+
+```sh
+(cd examples/checked-credit && stellar contract build --locked)
+lake build soroban-vm
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+python3 scripts/test_vm.py \
+	--wasm examples/checked-credit/target/wasm32v1-none/release/checked_credit.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The Lean runner loads the binary, checks Wasm types and the Soroban interface version, links the supported imports, and executes the named export. It implements the Soroban U64 ABI and the two U64 object imports used by the fixture. The script compares result values and overflow traps against the exact host revision in the coverage inventory.
+
+The Lean runner uses a step limit and configured allocation caps. Stellar CPU and memory accounting and the remaining host imports need their own execution and correspondence proofs.
 
 ## Extract Rust code to Lean
 

@@ -4,3 +4,7 @@ defaultTargets = ["SorobanLean"]
 
 [[lean_lib]]
 name = "SorobanLean"
+
+[[lean_exe]]
+name = "soroban-vm"
+root = "VmMain"

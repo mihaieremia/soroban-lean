@@ -1,9 +1,16 @@
 import SorobanLean.ProofAudit
 import SorobanLean.Host.Auth
 import SorobanLean.Host.Budget
+import SorobanLean.Host.GuestU64
 import SorobanLean.Host.Math
 import SorobanLean.Host.Storage
+import SorobanLean.Host.Value
 import SorobanLean.SDK.Math
 import SorobanLean.SDK.Storage
 import SorobanLean.Wasm.Integer
 import SorobanLean.Wasm.Memory
+import SorobanLean.Wasm.Binary
+import SorobanLean.Wasm.Operands
+import SorobanLean.Wasm.SorobanMeta
+import SorobanLean.Wasm.Validate
+import SorobanLean.Wasm.VM
