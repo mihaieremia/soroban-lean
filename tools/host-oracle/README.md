@@ -40,3 +40,17 @@ tools/host-oracle/target/debug/soroban-host-oracle --auth \
 ```
 
 Pass `-` for an empty grant list. Pass `function:arg1,arg2` for one source-account grant rooted at the registered contract. Quote multiple grants and separate them with `|`. Grant arguments accept decimal U64 values and the two account aliases. The fixture uses this mode to check exact function and argument matching, argument projection, and consumption of a grant on first use. It exercises the host's source-account authorization logic with synthetic transaction inputs.
+
+## Exercise the 256-bit SDK interface
+
+Use `--int256` to invoke an export with typed arguments. For example, this selects the most significant limb from an `I256` constructed by the SDK.
+
+```sh
+tools/host-oracle/target/debug/soroban-host-oracle --int256 \
+	examples/int256-abi/target/wasm32v1-none/release/int256_abi.wasm \
+	i_parts i64:-2 u64:1 u64:2 u64:3 u64:0
+```
+
+Pass decimal strings for `u32`, `u64`, and `i64`. Pass 64 hex digits for `u256` and `i256`, using big-endian two's-complement bits for signed values. Pass an even number of hex digits for `bytes`. The output reports lowercase hex, decimal strings, or an empty string for a `void` result such as a checked operation returning `None`. This example prints `{"status":"ok","type":"i64","value":"-2"}`. Invocation errors use the same XDR classes and codes as the other modes.
+
+Use `scripts/test_int256.py` to compare the pinned host and Lean on the compiled fixture. The script verifies that the fixture imports every eligible U256 and I256 host function in the protocol inventory, plus `bytes_get` and `bytes_len`. Its expected results cover representation boundaries, big-endian conversion, limb extraction, arithmetic, and checked operations.

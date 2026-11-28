@@ -1,5 +1,6 @@
 import Lean
 import SorobanLean.Host.GuestAuth
+import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.Transaction
 import SorobanLean.Wasm.Contract
@@ -35,6 +36,58 @@ private def parseU64 (arg : String) : Except String (BitVec 64) := do
   let some value := arg.toNat? | throw arg
   if value ≥ 2^64 then throw arg
   return BitVec.ofNat 64 value
+
+private def hexDigit (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+private def parseHex (arg : String) : Except String ByteArray := do
+  let rec collect : List Char → ByteArray → Except String ByteArray
+    | [], bytes => .ok bytes
+    | high :: low :: rest, bytes => do
+      let some high := hexDigit high | throw arg
+      let some low := hexDigit low | throw arg
+      collect rest (bytes.push (UInt8.ofNat (16 * high + low)))
+    | [_], _ => .error arg
+  collect arg.toList ByteArray.empty
+
+private def hexBytes (bytes : ByteArray) : String :=
+  let digit := fun n : Nat => Char.ofNat (if n < 10 then 48 + n else 87 + n)
+  String.ofList (bytes.data.toList.flatMap fun byte => [digit (byte.toNat / 16), digit (byte.toNat % 16)])
+
+private def parseInt256Arg (arg : String) : Except String GuestInt256.Val := do
+  let [kind, input] := arg.splitOn ":" | throw arg
+  match kind with
+  | "u32" =>
+    let some value := input.toNat? | throw arg
+    if value ≥ 2^32 then throw arg
+    return .u32 (BitVec.ofNat 32 value)
+  | "u64" => return .u64 (← parseU64 input)
+  | "i64" =>
+    let some value := input.toInt? | throw arg
+    if value < -(2^63 : Int) || value ≥ 2^63 then throw arg
+    return .i64 (BitVec.ofInt 64 value)
+  | "u256" | "i256" =>
+    let bytes ← parseHex input
+    let .ok bits := Int256Codec.u256_val_from_be_bytes bytes | throw arg
+    return .int256 (if kind = "u256" then .unsigned else .signed) bits
+  | "bytes" => return .bytes (← parseHex input)
+  | _ => throw arg
+
+private def int256ResultJson : Except Trap GuestInt256.Val → Json
+  | .error error => resultJson (.error error)
+  | .ok value =>
+    let (kind, text) := match value with
+      | .void => ("void", "")
+      | .u32 bits => ("u32", toString bits.toNat)
+      | .u64 bits => ("u64", toString bits.toNat)
+      | .i64 bits => ("i64", toString bits.toInt)
+      | .int256 .unsigned bits => ("u256", hexBytes (Int256Codec.u256_val_to_be_bytes bits))
+      | .int256 .signed bits => ("i256", hexBytes (Int256Codec.i256_val_to_be_bytes bits))
+      | .bytes bytes => ("bytes", hexBytes bytes)
+    Json.mkObj [("status", toJson "ok"), ("type", toJson kind), ("value", toJson text)]
 
 private def sourceAccount : SourceAccountAuth.Account :=
   0x0101010101010101010101010101010101010101010101010101010101010101
@@ -105,6 +158,19 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded => printJson (inspect loaded); return 0
+  | "--int256" :: path :: name :: values => do
+    let args ← match values.mapM parseInt256Arg with
+      | .ok inputs => pure inputs
+      | .error input => printJson (errorJson "invalidInt256Argument" input); return 2
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded =>
+      printJson (int256ResultJson (GuestInt256.runExport loaded.core name args))
+      return 0
+  | "--int256" :: _ => do
+    IO.eprintln "usage: soroban-vm --int256 <wasm> <export> [<type>:<value>...]"
+    return 2
   | "--auth" :: path :: name :: who :: grant :: values => do
     let contractId : Auth.ContractId := 0
     let parsed : Except String
@@ -150,4 +216,5 @@ def main : List String → IO UInt32
     IO.eprintln "       soroban-vm --sequence <wasm> <export>:<args> ..."
     IO.eprintln "       soroban-vm --inspect <wasm>"
     IO.eprintln "       soroban-vm --auth <wasm> <export> <source|other> <grant-or-> [<u64>...]"
+    IO.eprintln "       soroban-vm --int256 <wasm> <export> [<type>:<value>...]"
     return 2

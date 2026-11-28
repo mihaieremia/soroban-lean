@@ -1,13 +1,14 @@
 use soroban_env_host::xdr::{
-    AccountId, ContractDataDurability, HostFunction, InvokeContractArgs, PublicKey, ScAddress,
-    ScError, ScSymbol, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
-    SorobanAuthorizedInvocation, SorobanCredentials, Uint256, VecM,
+    AccountId, ContractDataDurability, HostFunction, Int256Parts, InvokeContractArgs, PublicKey,
+    ScAddress, ScError, ScSymbol, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+    SorobanAuthorizedInvocation, SorobanCredentials, UInt256Parts, Uint256, VecM,
 };
 use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
 use std::{
     env,
     error::Error,
     ffi::{OsStr, OsString},
+    fmt::Display,
     fs,
     process::ExitCode,
 };
@@ -15,6 +16,7 @@ use std::{
 const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
+                    or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
                     or: soroban-host-oracle --storage-context\n\
                     or: soroban-host-oracle --version";
 
@@ -50,6 +52,113 @@ fn parse_u64(arg: &OsStr) -> Result<u64, String> {
     arg.to_str()
         .and_then(|value| value.parse().ok())
         .ok_or_else(|| format!("expected a u64 argument, got {arg:?}"))
+}
+
+fn decode_hex(encoded: &str) -> Result<Vec<u8>, &'static str> {
+    let pairs = encoded.as_bytes().chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err("hex values must contain an even number of digits");
+    }
+    pairs
+        .map(|pair| {
+            let hi = char::from(pair[0])
+                .to_digit(16)
+                .ok_or("invalid hex digit")?;
+            let lo = char::from(pair[1])
+                .to_digit(16)
+                .ok_or("invalid hex digit")?;
+            Ok(((hi << 4) | lo) as u8)
+        })
+        .collect()
+}
+
+fn parse_wide(encoded: &str) -> Result<[u64; 4], &'static str> {
+    if encoded.len() != 64 {
+        return Err("256-bit values must contain exactly 64 hex digits");
+    }
+    let bytes = decode_hex(encoded)?;
+    let mut parts = [0; 4];
+    for (part, bytes) in parts.iter_mut().zip(bytes.chunks_exact(8)) {
+        let mut word = [0; 8];
+        word.copy_from_slice(bytes);
+        *part = u64::from_be_bytes(word);
+    }
+    Ok(parts)
+}
+
+fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
+    let (kind, value) = arg
+        .to_str()
+        .and_then(|arg| arg.split_once(':'))
+        .ok_or("expected a typed argument in the form <type>:<value>")?;
+    Ok(match kind {
+        "u32" => ScVal::U32(value.parse()?),
+        "u64" => ScVal::U64(value.parse()?),
+        "i64" => ScVal::I64(value.parse()?),
+        "u256" => {
+            let [hi_hi, hi_lo, lo_hi, lo_lo] = parse_wide(value)?;
+            ScVal::U256(UInt256Parts {
+                hi_hi,
+                hi_lo,
+                lo_hi,
+                lo_lo,
+            })
+        }
+        "i256" => {
+            let [hi_hi, hi_lo, lo_hi, lo_lo] = parse_wide(value)?;
+            ScVal::I256(Int256Parts {
+                hi_hi: hi_hi as i64,
+                hi_lo,
+                lo_hi,
+                lo_lo,
+            })
+        }
+        "bytes" => ScVal::Bytes(decode_hex(value)?.try_into()?),
+        _ => return Err(format!("unsupported argument type {kind:?}").into()),
+    })
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        hex.push(char::from(DIGITS[(byte >> 4) as usize]));
+        hex.push(char::from(DIGITS[(byte & 0xf) as usize]));
+    }
+    hex
+}
+
+fn report_typed_ok(kind: &str, value: impl Display) -> String {
+    format!(r#"{{"status":"ok","type":"{kind}","value":"{value}"}}"#)
+}
+
+fn report_typed_result(value: ScVal) -> Result<String, Box<dyn Error>> {
+    Ok(match value {
+        ScVal::Void => report_typed_ok("void", ""),
+        ScVal::U32(value) => report_typed_ok("u32", value),
+        ScVal::U64(value) => report_typed_ok("u64", value),
+        ScVal::I64(value) => report_typed_ok("i64", value),
+        ScVal::U256(UInt256Parts {
+            hi_hi,
+            hi_lo,
+            lo_hi,
+            lo_lo,
+        }) => report_typed_ok(
+            "u256",
+            format_args!("{hi_hi:016x}{hi_lo:016x}{lo_hi:016x}{lo_lo:016x}"),
+        ),
+        ScVal::I256(Int256Parts {
+            hi_hi,
+            hi_lo,
+            lo_hi,
+            lo_lo,
+        }) => report_typed_ok(
+            "i256",
+            format_args!("{hi_hi:016x}{hi_lo:016x}{lo_hi:016x}{lo_lo:016x}"),
+        ),
+        ScVal::Bytes(bytes) => report_typed_ok("bytes", encode_hex(bytes.as_ref())),
+        _ => return Err(format!("unsupported typed result {value:?}").into()),
+    })
 }
 
 fn function_name(name: &str) -> Result<ScSymbol, Box<dyn Error>> {
@@ -256,6 +365,28 @@ fn run_auth(host: &Host, mut args: impl Iterator<Item = OsString>) -> Result<(),
     Ok(())
 }
 
+fn run_int256(host: &Host, mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let wasm_path = args.next().ok_or(USAGE)?;
+    let export = args.next().ok_or(USAGE)?;
+    let export = export.to_str().ok_or("export name must be UTF-8")?;
+    let args = args
+        .map(|arg| parse_typed_arg(&arg))
+        .collect::<Result<Vec<_>, _>>()?;
+    let function_name = function_name(export)?;
+    let contract_address = register(host, &wasm_path)?;
+    let invocation = HostFunction::InvokeContract(InvokeContractArgs {
+        contract_address,
+        function_name,
+        args: args.try_into()?,
+    });
+    let report = match host.invoke_function(invocation) {
+        Ok(value) => report_typed_result(value)?,
+        Err(error) => report_error(error.error.try_into()?),
+    };
+    println!("{report}");
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let first = args.next().ok_or(USAGE)?;
@@ -272,6 +403,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if first == "--auth" {
         return run_auth(&host, args);
+    }
+    if first == "--int256" {
+        return run_int256(&host, args);
     }
     if first == "--sequence" {
         let wasm_path = args.next().ok_or(USAGE)?;

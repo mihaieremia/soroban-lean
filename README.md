@@ -11,7 +11,7 @@ lake build
 python3 scripts/coverage.py --check
 ```
 
-Import `SorobanLean` for the full library or import individual modules. `SorobanLean.SDK.Math` and `SorobanLean.SDK.Storage` reuse the host math and storage models. `SorobanLean.Host.Auth` models invocation matching for one selected authorization tracker. `SorobanLean.Wasm.Integer` and `SorobanLean.Wasm.Memory` provide theorems on decoded operands.
+Import `SorobanLean` for the full library or import individual modules. `SorobanLean.SDK.Math`, `SorobanLean.SDK.Int256`, and `SorobanLean.SDK.Storage` reuse the host arithmetic, codec, and storage models. `SorobanLean.Host.Auth` models invocation matching for one selected authorization tracker. `SorobanLean.Wasm.Integer` and `SorobanLean.Wasm.Memory` provide theorems on decoded operands.
 
 ## Track coverage
 
@@ -73,6 +73,20 @@ python3 scripts/test_auth.py \
 Both runners accept `--auth <wasm> <export> <source|other> <grants> [<u64>...]`. The selected account is the first contract argument. Use `-` for no grants or quote a list such as `'check_twice:source,41|check_twice:source,41'`. Each grant specifies a root function and ordered arguments. Grant arguments accept either account alias or a decimal U64.
 
 The fixture compares exact and projected argument matching and consumption of matching source-account grants. It assumes an authenticated transaction source and uses a single contract frame. Signature and nonce handling, nested cross-contract execution, and production correspondence remain open.
+
+## Compare U256 and I256 behavior
+
+```sh
+(cd examples/int256-abi && stellar contract build --locked)
+python3 scripts/test_int256.py \
+	--wasm examples/int256-abi/target/wasm32v1-none/release/int256_abi.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The SDK 29.0.1 fixture calls all 38 Protocol 30 U256 and I256 imports. The comparisons exercise limb order, big-endian serialization, inline and object tags, overflow, checked results, signed division and remainder, and shifts. The Lean adapter uses the same arithmetic and codec models as the proof library. Production correspondence, metering, and composition with the storage and authorization adapters remain open.
+
+Both runners accept `--int256 <wasm> <export> [<type>:<value>...]`. Use decimal for `u32`, `u64`, and `i64`. Use exactly 64 hexadecimal digits for the big-endian bits of `u256` or `i256`, including two's complement for negative values. Use an even number of hexadecimal digits for `bytes`. A checked operation that returns `None` appears as a successful result of type `void`.
 
 ## Extract Rust code to Lean
 

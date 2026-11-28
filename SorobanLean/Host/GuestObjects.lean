@@ -12,9 +12,20 @@ inductive Scalar where
   | address (account : Account)
   deriving DecidableEq, Repr
 
+inductive IntSign where
+  | unsigned
+  | signed
+  deriving DecidableEq, Repr
+
+local instance : Repr ByteArray where
+  reprPrec bytes prec := reprPrec bytes.data prec
+
 inductive Object where
   | scalar (value : Scalar)
   | vector (values : List Scalar)
+  | i64 (bits : Word)
+  | int256 (sign : IntSign) (bits : BitVec 256)
+  | bytes (value : ByteArray)
   deriving DecidableEq, Repr
 
 abbrev Table := Array Object
@@ -23,11 +34,19 @@ def Object.tag : Object → Value.Tag
   | .scalar (.u64 _) => 64
   | .scalar (.address _) => 77
   | .vector _ => 75
+  | .i64 _ => 65
+  | .int256 .unsigned _ => 70
+  | .int256 .signed _ => 71
+  | .bytes _ => 72
 
 def invalidValue : Trap := .hostError 8 2
 
 def reference (index : Nat) (tag : Value.Tag) : Word :=
   Value.packFields (BitVec.ofNat 32 (2 * index)) 0 tag
+
+@[simp] theorem rawTag_reference (index : Nat) (tag : Value.Tag) :
+    Value.rawTag (reference index tag) = tag := by
+  simp [reference]
 
 /-- All object kinds share one invocation-local table of relative handles. -/
 def lookup (table : Table) (wire : Word) : Except Trap Object := do
