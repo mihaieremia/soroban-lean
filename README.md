@@ -15,6 +15,8 @@ Import `SorobanLean` for the full library or import individual modules. `Soroban
 
 Import `SorobanLean.SDK.Address` for the `Address::require_auth` and `Address::require_auth_for_args` wrappers. The source-account theorems identify the matching tracker and the fresh node each call consumes. The explicit-argument wrapper preserves the current contract and function while matching the supplied arguments.
 
+Import `SorobanLean.SDK.Storage` for the `update` and `try_update` wrappers. With pure callbacks and codecs, the theorems cover the read, callback, and write order. Successful writes preserve existing persistent or temporary TTLs and assign the minimum TTL to new slots of those durability classes. A callback rejection leaves storage in its original state.
+
 ## Track coverage
 
 `coverage/protocol-30.json` records the upstream source hashes and the targets derived from those sources. It tracks the guest host imports, native Stellar Asset Contract handlers, top-level host operations, and operator kinds in the accepted Wasm feature profile. Regenerate it with `scripts/generate_inventory.py` and the four upstream inputs listed in the manifest.
@@ -570,7 +572,21 @@ python3 scripts/test_native_wasmi_fuel.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-The checker extracts the budget method and Wasmi's fuel and store methods. Lean proves that refilling a clean, metered store with the amount from the native budget sets both fuel counters and preserves the rest of the projected store. Other theorems cover disabled metering, reset, and counter overflow. The Soroban host's dirty-state check, dispatch, and post-execution settlement require separate proofs.
+The checker extracts the budget method and Wasmi's fuel and store methods. Lean proves that refilling a clean, metered store with the amount from the native budget sets both fuel counters and preserves the rest of the projected store. Other theorems cover disabled metering, reset, and counter overflow. The refill proof assumes a clean store. The Soroban host's dirty-state check and full dispatch require separate proofs.
+
+## Prove the pinned Wasmi fuel settlement
+
+```sh
+python3 scripts/test_native_fuel_settlement.py \
+	--host /path/to/rs-soroban-env \
+	--crate /path/to/soroban-wasmi-0.31.1-soroban.29.0.0.crate \
+	--output .soroban-lean/native-fuel-settlement \
+	--charon /path/to/release/charon \
+	--aeneas /path/to/release/aeneas \
+	--aeneas-library /path/to/release/backends/lean
+```
+
+The checker extracts Soroban's `return_fuel_to_host` and links it to the extracted Wasmi store methods. Lean proves that settlement reads consumed fuel, charges `WasmInsnExec` with that count and no input, and resets fuel after a successful charge. Read and charge errors preserve the projected Wasmi store. The linked theorem uses the Lean `bulkCharge` result for the charge interface. Native budget mutation and numeric host error encoding require their own correspondence proofs.
 
 ## Prove the pinned Rust value ABI
 
@@ -596,7 +612,7 @@ python3 scripts/test_native_wasmi_integer.py \
 
 The script verifies the Wasmi engine and kernel checksums in the pinned host lockfile and extracts the original Rust integer implementations. Lean proves agreement with `Wasm.Integer.evalBin` for i32 and i64 addition, subtraction, multiplication, signed and unsigned division, and signed and unsigned remainder. The four Rust wrapping-remainder primitives use explicit definitions built from Aeneas's bitvector remainder operations. The certificate covers the integer kernels, including division errors. Engine lowering, stack dispatch, and fuel scheduling remain separate proof obligations.
 
-## Prove the Wasmi integer binary dispatch fragment
+## Prove Wasmi integer lowering and dispatch
 
 ```sh
 python3 scripts/test_native_wasmi_dispatch.py \
@@ -609,7 +625,7 @@ python3 scripts/test_native_wasmi_dispatch.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-The checker verifies the Wasmi archive and the source excerpts used by the Lean dispatch model. The model uses the extracted arithmetic kernels for seven operators each on i32 and i64. Lean relates its two-operand stack transitions and traps to the Lean VM and proves terminating example runs. Bytecode lowering, raw pointer behavior, fuel charging, and Soroban host dispatch require separate proofs.
+The checker verifies the Wasmi archive and the source excerpts used by the lowering and dispatch models. Lean shows that lowering an admitted, decoded straight-line body establishes the state relation used in the dispatch proof. The fragment covers seven operators each on i32 and i64, inline constants, and a single root result. The i64 literals must fit in a signed i32 immediate. Constant-pool lowering, raw pointer behavior, fuel charging, and Soroban host dispatch require separate proofs.
 
 ### Check a proof of compiled Wasm
 
