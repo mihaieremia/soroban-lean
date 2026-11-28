@@ -24,13 +24,18 @@ def cases : List (BitVec 64 × BitVec 64 × Except Trap (BitVec 64)) :=
    (firstObject, 0, .ok firstObject),
    (0, firstObject, .ok firstObject),
    (firstObject, firstObject, .ok (firstObject + firstObject)),
-   (maxU64, 0, .ok maxU64)]
+   (maxU64, 0, .ok maxU64),
+   (maxU64, 1, .error .unreachable),
+   (maxU64, maxU64, .error .unreachable)]
 
 -- These executions may write linear memory but do not read its bytes.
 -- Preserve its representation and compute sizes without allocating a list of bytes.
+private theorem replicateExists (count : Nat) (byte : BitVec 8) :
+    ∃ memory : Array (BitVec 8), memory = Array.replicate count byte := ⟨_, rfl⟩
+
 @[local cbv_opaque]
-private def repeatedBytes (count : Nat) (byte : BitVec 8) : Array (BitVec 8) :=
-  Array.replicate count byte
+private noncomputable def repeatedBytes (count : Nat) (byte : BitVec 8) : Array (BitVec 8) :=
+  Classical.choose (replicateExists count byte)
 
 @[local cbv_opaque]
 private def setByte (bytes : Array (BitVec 8)) (index : Nat) (byte : BitVec 8) :
@@ -39,7 +44,7 @@ private def setByte (bytes : Array (BitVec 8)) (index : Nat) (byte : BitVec 8) :
 
 @[local cbv_eval]
 private theorem reduceReplicate (count : Nat) (byte : BitVec 8) :
-    Array.replicate count byte = repeatedBytes count byte := rfl
+    Array.replicate count byte = repeatedBytes count byte := (Classical.choose_spec (replicateExists count byte)).symm
 
 @[local cbv_eval]
 private theorem reduceSet (bytes : Array (BitVec 8)) (index : Nat) (byte : BitVec 8) :
@@ -47,7 +52,7 @@ private theorem reduceSet (bytes : Array (BitVec 8)) (index : Nat) (byte : BitVe
 
 @[local cbv_eval]
 private theorem repeatedBytesSize (count : Nat) (byte : BitVec 8) :
-    (repeatedBytes count byte).size = count := Array.size_replicate
+    (repeatedBytes count byte).size = count := by rw [← reduceReplicate]; exact Array.size_replicate
 
 @[local cbv_eval]
 private theorem setByteSize (bytes : Array (BitVec 8)) (index : Nat) (byte : BitVec 8) :
