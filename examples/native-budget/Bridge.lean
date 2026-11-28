@@ -172,6 +172,8 @@ theorem refund_spec (dimension : BudgetDimension) (amount : U64) :
 
 open Code.budget (BudgetImpl)
 open Code.stellar_xdr.generated.contract_cost_type (ContractCostType)
+open Code.stellar_xdr.generated.sc_error_type (ScErrorType)
+open Code.stellar_xdr.generated.sc_error_code (ScErrorCode)
 
 private def costIndex (kind : ContractCostType) : Usize :=
   IScalar.hcast .Usize (read_discriminant kind)
@@ -258,25 +260,211 @@ private theorem lt_matches (x y : U64) : x < y ↔ toWord x < toWord y := by
   rw [UInt64.lt_iff_toNat_lt]
   rfl
 
-private def exceededLimit : Code.host.error.HostError := {
-  error := (read_discriminant Code.stellar_xdr.generated.sc_error_type.ScErrorType.Budget,
-    read_discriminant Code.stellar_xdr.generated.sc_error_code.ScErrorCode.ExceededLimit)
+private def budgetError (code : ScErrorCode) : Code.host.error.HostError := {
+  error := (read_discriminant ScErrorType.Budget, read_discriminant code)
   info := none
 }
+
+private theorem budgetError_matches (code : ScErrorCode) :
+    Code.host.error.HostError.Insts.CoreConvertFrom.from
+      Code.soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode
+      (ScErrorType.Budget, code) = .ok (budgetError code) := by
+  simp only [Code.host.error.HostError.Insts.CoreConvertFrom.from, core.convert.IntoFrom.into,
+    soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode.from,
+    soroban_env_common.error.Error.from_type_and_code, budgetError, bind_ok]
 
 /-- The separate limit check rejects usage strictly above the selected limit. -/
 theorem check_budget_limit_spec (dimension : BudgetDimension) (isShadow : Bool) :
     let limit := if isShadow then dimension.shadow_limit else dimension.limit
     let consumed := if isShadow then dimension.shadow_net_count else dimension.net_count
     BudgetDimension.check_budget_limit dimension isShadow =
-      .ok (if toWord limit < toWord consumed then .Err exceededLimit else .Ok ()) := by
+      .ok (if toWord limit < toWord consumed then .Err (budgetError .ExceededLimit) else .Ok ()) := by
   cases isShadow <;>
     simp only [BudgetDimension.check_budget_limit, Bool.false_eq_true, ite_false, ite_true,
-      bind_ok, decide_eq_true_eq, lt_matches, core.convert.IntoFrom.into,
-      Code.host.error.HostError.Insts.CoreConvertFrom.from,
-      soroban_env_common.error.Error.Insts.CoreConvertFromPairScErrorTypeScErrorCode.from,
-      soroban_env_common.error.Error.from_type_and_code, exceededLimit] <;>
+      bind_ok, decide_eq_true_eq, lt_matches, core.convert.IntoFrom.into, budgetError_matches] <;>
     split <;> rfl
+
+private def nativeAdd (x y : U64) : U64 :=
+  fromWord (satAdd (toWord x) (toWord y))
+
+private def chargedDimension (dimension : BudgetDimension) (isShadow : Bool)
+    (amount : UInt64) : BudgetDimension :=
+  if isShadow then
+    { dimension with shadow_net_count := fromWord (satAdd (toWord dimension.shadow_net_count) amount) }
+  else
+    let next := (normalDimension dimension).charge amount
+    { dimension with net_count := fromWord next.consumed, peak_count := fromWord next.peak }
+
+private theorem charge_dimension_matches (dimension : BudgetDimension) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) (isCpu : IsCpu) (isShadow : Bool) :
+    let amount := chargeAmount dimension kind iterations input
+    BudgetDimension.charge dimension kind iterations input isCpu isShadow =
+      .ok (.Ok (fromWord amount), chargedDimension dimension isShadow amount) := by
+  cases isShadow <;> first
+    | exact charge_normal_spec dimension kind iterations input isCpu
+    | exact charge_shadow_spec dimension kind iterations input isCpu
+
+private def overLimit (dimension : BudgetDimension) (isShadow : Bool) : Bool :=
+  let limit := if isShadow then dimension.shadow_limit else dimension.limit
+  let consumed := if isShadow then dimension.shadow_net_count else dimension.net_count
+  decide (toWord limit < toWord consumed)
+
+private def limitResult (dimension : BudgetDimension) (isShadow : Bool) :
+    core.result.Result Unit Code.host.error.HostError :=
+  if overLimit dimension isShadow then .Err (budgetError .ExceededLimit) else .Ok ()
+
+private theorem check_limit_matches (dimension : BudgetDimension) (isShadow : Bool) :
+    BudgetDimension.check_budget_limit dimension isShadow = .ok (limitResult dimension isShadow) := by
+  simpa only [limitResult, overLimit, decide_eq_true_eq] using check_budget_limit_spec dimension isShadow
+
+def trackerAt (budget : BudgetImpl) (kind : ContractCostType) : Code.budget.CostTracker :=
+  budget.tracker.cost_trackers.val[(costIndex kind).val]'(by
+    rw [Array.property]
+    exact costIndex_bound kind)
+
+private theorem lookup_tracker (budget : BudgetImpl) (kind : ContractCostType) :
+    core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice Code.budget.CostTracker)
+      (Array.to_slice budget.tracker.cost_trackers) (costIndex kind) =
+      .ok (some (trackerAt budget kind), (Array.to_slice budget.tracker.cost_trackers).set_opt (costIndex kind)) := by
+  simp only [core.slice.Slice.get_mut, core.slice.index.Usize.get_mut,
+    Slice.getElem?_Usize_eq, Array.to_slice, Slice.from_val]
+  rw [List.getElem?_eq_getElem (i := (costIndex kind).val) (l := budget.tracker.cost_trackers.val)
+    (by rw [Array.property]; exact costIndex_bound kind)]
+  rfl
+
+private def trackerWriteback (budget : BudgetImpl) (kind : ContractCostType)
+    (entry : Code.budget.CostTracker) : Array Code.budget.CostTracker 95#usize :=
+  let entries := budget.tracker.cost_trackers
+  Array.from_slice entries ((Array.to_slice entries).set_opt (costIndex kind) (some entry))
+
+private theorem set_opt_some {α : Type} (entries : List α) (index : Nat) (value : α) :
+    entries.set_opt index (some value) = entries.set index value := by
+  induction entries generalizing index with
+  | nil => rfl
+  | cons _ _ ih =>
+    cases index <;> simp [List.set_opt, List.set, ih]
+
+private theorem trackerWriteback_self (budget : BudgetImpl) (kind : ContractCostType) :
+    trackerWriteback budget kind (trackerAt budget kind) = budget.tracker.cost_trackers := by
+  apply Aeneas.Std.Array.ext
+  have bound : (costIndex kind).val < budget.tracker.cost_trackers.val.length := by
+    rw [Array.property]
+    exact costIndex_bound kind
+  unfold trackerWriteback
+  simp only [Array.from_slice, Slice.set_opt_val_eq, Array.to_slice, Slice.from_val,
+    set_opt_some, List.length_set, Array.property, ↓reduceDIte, Array.from_val]
+  exact List.set_getElem_self bound
+
+private def putTracker (budget : BudgetImpl) (kind : ContractCostType) (count : U32)
+    (entry : Option Code.budget.CostTracker) : BudgetImpl :=
+  match entry with
+  | none => budget
+  | some tracked =>
+    { budget with tracker := { budget.tracker with
+        meter_count := count, cost_trackers := trackerWriteback budget kind tracked } }
+
+private def chargeResources (budget : BudgetImpl) (kind : ContractCostType) (iterations : U64)
+    (input : Option U64) (count : U32) (tracked : Option Code.budget.CostTracker) :
+    core.result.Result Unit Code.host.error.HostError × BudgetImpl :=
+  let shadow := budget.is_in_shadow_mode
+  let cpuAmount := chargeAmount budget.cpu_insns kind iterations input
+  let cpu := chargedDimension budget.cpu_insns shadow cpuAmount
+  let cpuTracker := tracked.map fun entry => { entry with cpu := nativeAdd entry.cpu (fromWord cpuAmount) }
+  if overLimit cpu shadow then
+    (.Err (budgetError .ExceededLimit), putTracker { budget with cpu_insns := cpu } kind count cpuTracker)
+  else
+    let memAmount := chargeAmount budget.mem_bytes kind iterations input
+    let mem := chargedDimension budget.mem_bytes shadow memAmount
+    let memTracker := cpuTracker.map fun entry => { entry with mem := nativeAdd entry.mem (fromWord memAmount) }
+    (limitResult mem shadow, putTracker { budget with cpu_insns := cpu, mem_bytes := mem } kind count memTracker)
+
+/-- Exact budget and reporting state after charging CPU and then memory.
+The CPU limit is checked before any memory charge. A limit error retains the
+resource and reporting updates already performed. -/
+def implCharge (budget : BudgetImpl) (kind : ContractCostType) (iterations : U64)
+    (input : Option U64) : core.result.Result Unit Code.host.error.HostError × BudgetImpl :=
+  if budget.is_in_shadow_mode then
+    chargeResources budget kind iterations input budget.tracker.meter_count none
+  else
+    let count := core.num.U32.saturating_add budget.tracker.meter_count 1#u32
+    let original := trackerAt budget kind
+    let started := { original with iterations := nativeAdd original.iterations iterations }
+    match original.inputs, input with
+    | none, none => chargeResources budget kind iterations input count (some started)
+    | some total, some size =>
+      let measured := nativeAdd total (fromWord (satMul (toWord size) (toWord iterations)))
+      chargeResources budget kind iterations input count (some { started with inputs := some measured })
+    | _, _ => (.Err (budgetError .InternalError), putTracker budget kind count (some started))
+
+set_option maxHeartbeats 1000000 in
+/-- The pinned implementation preserves both the ordered resource charges and
+the reporting state, including on an input-shape failure or a limit error. -/
+theorem impl_charge_spec (budget : BudgetImpl) (kind : ContractCostType) (iterations : U64)
+    (input : Option U64) :
+    BudgetImpl.charge budget kind iterations input = .ok (implCharge budget kind iterations input) := by
+  unfold BudgetImpl.charge
+  simp only [Array.to_slice_mut, lift, bind_ok]
+  change Aeneas.Std.bind (core.slice.Slice.get_mut
+      (core.slice.index.SliceIndexUsizeSlice Code.budget.CostTracker)
+      (Array.to_slice budget.tracker.cost_trackers) (costIndex kind)) _ = _
+  rw [lookup_tracker]
+  simp only [bind_ok, core.option.Option.ok_or_else_mut, core.option.Option.ok_or_else,
+    core.result.Result.Insts.CoreOpsTry.branch_mut, core.result.Result.Insts.CoreOpsTry.branch,
+    uncurry_apply_pair]
+  cases shadow : budget.is_in_shadow_mode <;>
+    simp only [shadow, implCharge, chargeResources, limitResult, Bool.false_eq_true, ite_false, ite_true,
+      charge_dimension_matches, check_limit_matches,
+      bind_ok, uncurry_apply_pair, add_matches, mul_matches, nativeAdd, Option.map_none, Option.map_some]
+  · cases cpuExceeded : overLimit
+      (chargedDimension budget.cpu_insns false (chargeAmount budget.cpu_insns kind iterations input)) false <;>
+      cases tracked : (trackerAt budget kind).inputs <;> cases input <;>
+      simp_all [budgetError_matches, putTracker, trackerWriteback,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+        core.convert.FromSame.from]
+  · have unchanged := trackerWriteback_self budget kind
+    unfold trackerWriteback at unchanged
+    cases cpuExceeded : overLimit
+      (chargedDimension budget.cpu_insns true (chargeAmount budget.cpu_insns kind iterations input)) true <;>
+      simp_all [putTracker,
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+        core.convert.FromSame.from]
+
+def normalBudget (budget : BudgetImpl) : State :=
+  ⟨normalDimension budget.cpu_insns, normalDimension budget.mem_bytes⟩
+
+private theorem normal_chargedDimension (dimension : BudgetDimension) (amount : UInt64) :
+    normalDimension (chargedDimension dimension false amount) =
+      (normalDimension dimension).charge amount := by
+  simp [chargedDimension, normalDimension, Dimension.charge, toWord_fromWord]
+
+private theorem normal_overLimit (dimension : BudgetDimension) :
+    overLimit dimension false = true ↔
+      (normalDimension dimension).limit < (normalDimension dimension).consumed := by
+  simp [overLimit, normalDimension]
+
+/-- A well-shaped normal charge agrees with the two-dimensional Lean budget
+transition, including the resource state and exceeded-limit result. -/
+theorem impl_charge_normal_projection (budget : BudgetImpl) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) (normal : budget.is_in_shadow_mode = false)
+    (shape : (trackerAt budget kind).inputs.isSome = input.isSome) :
+    let expected := charge (normalBudget budget)
+      (chargeAmount budget.cpu_insns kind iterations input)
+      (chargeAmount budget.mem_bytes kind iterations input)
+    ∃ next, BudgetImpl.charge budget kind iterations input =
+      .ok ((match expected.1 with
+        | .ok () => .Ok ()
+        | .error .exceededLimit => .Err (budgetError .ExceededLimit)), next) ∧
+      normalBudget next = expected.2 := by
+  rw [impl_charge_spec]
+  refine ⟨(implCharge budget kind iterations input).2, ?_, ?_⟩
+  all_goals
+    cases tracked : (trackerAt budget kind).inputs <;> cases input <;>
+      simp_all [implCharge, chargeResources, putTracker, normalBudget, limitResult, charge,
+        normal_overLimit, normal_chargedDimension]
+  all_goals
+    split <;> simp_all [-UInt64.not_lt, normal_chargedDimension]
+  all_goals
+    split <;> simp_all [-UInt64.not_lt]
 
 /-- The native CPU budget-to-fuel conversion uses the Wasm instruction rate
 and a denominator of at least one. -/

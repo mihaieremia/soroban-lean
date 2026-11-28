@@ -39,6 +39,7 @@ EVALUATE_METHOD = (
     "Soroban_env_hostBudgetModelHostCostModel.evaluate"
 )
 LIMIT_METHOD = "budget.dimension.BudgetDimension.check_budget_limit"
+IMPL_CHARGE_METHOD = "budget.BudgetImpl.charge"
 METHODS = {
     EVALUATE_METHOD: (("evaluate_matches_host",), MODEL_SOURCE),
     "NativeBudget.Code.budget.dimension.BudgetDimension.get_cost_model": (
@@ -49,6 +50,9 @@ METHODS = {
     ),
     f"NativeBudget.Code.{LIMIT_METHOD}": (
         ("check_budget_limit_spec",), DIMENSION_SOURCE
+    ),
+    f"NativeBudget.Code.{IMPL_CHARGE_METHOD}": (
+        ("impl_charge_spec", "impl_charge_normal_projection"), ENTRY
     ),
     "NativeBudget.Code.budget.BudgetImpl.get_wasmi_fuel_remaining": (
         ("get_wasmi_fuel_remaining_spec", "available_wasmi_fuel_matches_host"), ENTRY
@@ -107,6 +111,16 @@ pub(crate) fn native_budget_check_limit(
 }
 
 #[allow(dead_code)]
+pub(crate) fn native_budget_impl_charge(
+    implementation: &mut BudgetImpl,
+    ty: ContractCostType,
+    iterations: u64,
+    input: Option<u64>,
+) -> Result<(), HostError> {
+    implementation.charge(ty, iterations, input)
+}
+
+#[allow(dead_code)]
 pub(crate) fn native_budget_fuel(implementation: &BudgetImpl) -> Result<u64, HostError> {
     implementation.get_wasmi_fuel_remaining()
 }
@@ -156,6 +170,7 @@ def check(args):
         "--root", "crate::budget::native_budget_refund",
         "--root", "crate::budget::native_budget_charge",
         "--root", "crate::budget::native_budget_check_limit",
+        "--root", "crate::budget::native_budget_impl_charge",
         "--root", "crate::budget::native_budget_fuel",
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib",
         "--cargo-arg=--locked",
@@ -163,6 +178,7 @@ def check(args):
         "--opaque", OPAQUE_DEBUG_INFO,
         "--external-models", str(ROOT / "examples/native-budget/SourceModels"),
         "--annotate-lean-bool-binding", LIMIT_METHOD, "over_limit",
+        "--specialize-lean-mut-borrows", IMPL_CHARGE_METHOD,
         "--check",
     ]
     theorems = [
@@ -212,6 +228,22 @@ def check(args):
         raise ValueError("the extraction dependencies differ from the budget proof boundary")
     annotation = evidence["lean_bool_binding_annotation"]
     functions = (extraction / "NativeBudget/Code/Funs.lean").read_bytes()
+    specialization = evidence["lean_mut_borrow_specialization"]
+    callees = ["core.option.Option.ok_or_else", "core.result.Result.Insts.CoreOpsTry.branch"]
+    if (
+        specialization["function"] != IMPL_CHARGE_METHOD
+        or specialization["callees"] != callees
+        or digest(functions) != specialization["specialized_functions_sha256"]
+    ):
+        raise ValueError("expected two mutable call-site specializations in the generated charge")
+    for callee in callees:
+        function = callee.encode()
+        specialized = function + b"_mut"
+        if functions.count(specialized) != 1:
+            raise ValueError(f"expected one mutable call to {callee}")
+        functions = functions.replace(specialized, function)
+    if digest(functions) != specialization["input_functions_sha256"]:
+        raise ValueError("mutable borrow specialization changed unexpected generated code")
     annotated = "\n  let over_limit : _root_.Bool ←\n".encode()
     original = "\n  let over_limit ←\n".encode()
     if (
@@ -235,6 +267,7 @@ def check(args):
         "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
         "lean_bool_binding_annotation": annotation,
+        "lean_mut_borrow_specialization": specialization,
         "extraction_report": "proof/extraction.json",
     }
     report_path = output / "native-budget.json"

@@ -560,6 +560,8 @@ python3 scripts/test_native_budget.py \
 
 Lean checks the translated cost evaluator, fixed-point helpers, remaining budget, and refunds. The dimension charge proof covers all 95 Protocol 30 cost types in normal and shadow mode. The limit check proves that usage at or below the selected limit succeeds and usage above it returns `Budget/ExceededLimit`. The fuel query agrees with `BudgetFuel.availableWasmiFuel` under the CPU limit, net usage, and fuel-rate projection. The report records the pinned source hashes, the Lean models for external Rust definitions, and the single Boolean type annotation applied to the generated limit check.
 
+The `BudgetImpl::charge` proof starts with the budget already mutably borrowed. A CPU limit error returns after recording CPU usage and before charging memory. A memory limit error retains both charges. In normal mode, invalid input shape retains the meter count and iteration updates. Shadow charges update shadow usage counters. Well-shaped normal charges agree with the Lean CPU and memory budget transition. The extraction audit records the two generated call sites that use mutable Option and Result models for tracker writeback.
+
 ## Prove the pinned Wasmi fuel refill
 
 ```sh

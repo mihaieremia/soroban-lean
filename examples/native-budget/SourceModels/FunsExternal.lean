@@ -22,6 +22,28 @@ def core.option.Option.ok_or_else
     let error ← call.call_once onError ()
     .ok (.Err error)
 
+/-- The mutable instantiation forwards the current payload and writes the
+updated payload back into the original `some` slot. -/
+def core.option.Option.ok_or_else_mut
+    {T E F : Type _} (call : core.ops.function.FnOnce F Unit E)
+    (value : Option T) (onError : F) :
+    Result (core.result.Result T E × (core.result.Result T E → Option T)) := do
+  let result ← core.option.Option.ok_or_else call value onError
+  .ok (result, fun updated => match value, updated with
+    | some _, .Ok payload => some payload
+    | _, _ => value)
+
+/-- The mutable success payload of `Result::branch` can be updated by the
+caller. The constructor and original error stay fixed on writeback. -/
+def core.result.Result.Insts.CoreOpsTry.branch_mut
+    {T E : Type _} (value : core.result.Result T E) :
+    Result (core.ops.control_flow.ControlFlow (core.result.Result Never E) T ×
+      (core.ops.control_flow.ControlFlow (core.result.Result Never E) T → core.result.Result T E)) := do
+  let flow ← core.result.Result.Insts.CoreOpsTry.branch value
+  .ok (flow, fun updated => match value, updated with
+    | .Ok _, .Continue payload => .Ok payload
+    | _, _ => value)
+
 open NativeBudget.Code.stellar_xdr.generated
 
 /-- Project a host error value to its type and code discriminants. -/

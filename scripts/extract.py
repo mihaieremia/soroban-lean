@@ -222,6 +222,32 @@ def annotate_generated_bool_binding(path, function, binding):
     }
 
 
+def specialize_generated_mut_borrows(path, function):
+    text = path.read_text()
+    input_sha256 = digest(path)
+    before, declaration, rest = text.partition(f"\ndef {function}\n")
+    body, separator, after = rest.partition("\n\n")
+    if not declaration:
+        raise ValueError(f"expected a generated definition of {function}")
+    sites = (
+        ("ok_or_else_back", "core.option.Option.ok_or_else"),
+        ("branch_back", "core.result.Result.Insts.CoreOpsTry.branch"),
+    )
+    for writeback, callee in sites:
+        # The mutable form is identified by its forward/backward pair binding.
+        pattern = rf"(?m)^(  let \([\w]+, {writeback}\) ←\s+){re.escape(callee)}(?=\s)"
+        body, count = re.subn(pattern, rf"\g<1>{callee}_mut", body)
+        if count != 1:
+            raise ValueError(f"expected one borrow writeback from {callee} in {function}")
+    path.write_text(before + declaration + body + separator + after)
+    return {
+        "input_functions_sha256": input_sha256,
+        "specialized_functions_sha256": digest(path),
+        "function": function,
+        "callees": [callee for _, callee in sites],
+    }
+
+
 def extract(args):
     manifest = args.manifest.resolve()
     if not manifest.is_file() or manifest.name != "Cargo.toml":
@@ -269,6 +295,9 @@ def extract(args):
     bool_binding = None
     if args.annotate_lean_bool_binding:
         bool_binding = annotate_generated_bool_binding(functions_path, *args.annotate_lean_bool_binding)
+    mutable_borrows = None
+    if args.specialize_lean_mut_borrows:
+        mutable_borrows = specialize_generated_mut_borrows(functions_path, args.specialize_lean_mut_borrows)
     translation_path = output / "translation.json"
     translation = json.loads(translation_path.read_text())
     if not isinstance(translation, dict) or not isinstance(translation.get("functions"), list):
@@ -357,6 +386,8 @@ def extract(args):
         report["lean_reference_qualification"] = reference_qualification
     if bool_binding is not None:
         report["lean_bool_binding_annotation"] = bool_binding
+    if mutable_borrows is not None:
+        report["lean_mut_borrow_specialization"] = mutable_borrows
     report_path = output / "extraction.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     if args.check:
@@ -394,6 +425,8 @@ def main():
                         help="qualify a generated function name immediately after a monadic binding")
     parser.add_argument("--annotate-lean-bool-binding", nargs=2, metavar=("FUNCTION", "BINDING"),
                         help="annotate one generated monadic binding as Bool")
+    parser.add_argument("--specialize-lean-mut-borrows", metavar="FUNCTION",
+                        help="select mutable Option and Result models for writebacks in one generated function")
     parser.add_argument("--effect-root", action="append", default=[],
                         help="lift an extracted Lean root over an explicit effect monad")
     parser.add_argument("--effect-external", action="append", default=[],
@@ -428,6 +461,8 @@ def main():
         function, binding = args.annotate_lean_bool_binding
         if not DECLARATION.fullmatch(function) or not re.fullmatch(r"[a-zA-Z_]\w*", binding):
             parser.error("--annotate-lean-bool-binding requires a function under Code and a local name")
+    if args.specialize_lean_mut_borrows and not DECLARATION.fullmatch(args.specialize_lean_mut_borrows):
+        parser.error("--specialize-lean-mut-borrows requires a qualified function under Code")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
     if args.effect_external and not args.effect_root:
