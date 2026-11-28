@@ -15,6 +15,7 @@ from test_native_wasmi_integer import (
     BIT_OPERATIONS,
     BOOL_ENCODING,
     COMPARISONS,
+    CONVERSIONS,
     ENGINE_SHA256,
     EXAMPLE,
     ROOT,
@@ -25,6 +26,7 @@ from test_native_wasmi_integer import (
     bit_kernels,
     check as check_kernels,
     comparison_kernels,
+    conversion_kernels,
     digest,
     unary_kernels,
     verify_lock,
@@ -49,6 +51,7 @@ THEOREMS = [
     "i64_division_overflow_observation",
     "i64_samples",
     "unary_step",
+    "conversion_step",
 ]
 
 
@@ -223,7 +226,8 @@ def audit_sources(args, inventory):
        BIT_OPERATOR_MACRO,
        *(kernel.upstream_dispatch for kernel in bit_kernels(files[UNTYPED_SOURCE][0])),
        *(kernel.upstream_dispatch for kernel in comparison_kernels(files[UNTYPED_SOURCE][0])),
-       *(kernel.upstream_dispatch for kernel in unary_kernels(files[UNTYPED_SOURCE][0])))
+       *(kernel.upstream_dispatch for kernel in unary_kernels(files[UNTYPED_SOURCE][0])),
+       *(kernel.upstream_dispatch for kernel in conversion_kernels(files[UNTYPED_SOURCE][0])))
     at(TRANSLATOR,
        """
        fn visit_i32_const(&mut self, value: i32) -> Result<(), TranslationError> {
@@ -293,6 +297,16 @@ def audit_sources(args, inventory):
        }
        """,
        """
+       fn translate_conversion(&mut self, _input_type: ValueType, _output_type: ValueType,
+           inst: Instruction,) -> Result<(), TranslationError> {
+           self.translate_if_reachable(|builder| {
+               builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+               builder.alloc.inst_builder.push_inst(inst);
+               Ok(())
+           })
+       }
+       """,
+       """
        fn translate_if_reachable<F>(&mut self, translator: F) -> Result<(), TranslationError>
        where F: FnOnce(&mut Self) -> Result<(), TranslationError>,
        {
@@ -342,13 +356,14 @@ def audit_sources(args, inventory):
            }}
         """)
 
-    def at_unary(width, variant, operation, translation):
+    def at_unary(variant, operation, translation, *types):
+        arguments = ", ".join([*(f"ValueType::{ty}" for ty in types), f"Instruction::{variant}"])
         at(EXECUTOR,
-           f"Instr::I{width}{variant} => self.visit_i{width}_{operation}(),",
-           f"fn visit_i{width}_{operation}(i{width}_{operation});")
+           f"Instr::{variant} => self.visit_{operation}(),",
+           f"fn visit_{operation}({operation});")
         at(TRANSLATOR, f"""
-           fn visit_i{width}_{operation}(&mut self) -> Result<(), TranslationError> {{
-               self.{translation}(ValueType::I{width}, Instruction::I{width}{variant})
+           fn visit_{operation}(&mut self) -> Result<(), TranslationError> {{
+               self.{translation}({arguments})
            }}
         """)
 
@@ -368,9 +383,15 @@ def audit_sources(args, inventory):
             at_binary(width, variant, operation, False)
         for variant, operation in COMPARISONS:
             at_binary(width, variant, operation, False, "translate_binary_cmp")
-        at_unary(width, "Eqz", "eqz", "translate_unary_cmp")
+        at_unary(f"I{width}Eqz", f"i{width}_eqz", "translate_unary_cmp", f"I{width}")
         for variant, operation, _ in UNARY_OPERATIONS:
-            at_unary(width, variant, operation, "translate_unary_operation")
+            at_unary(f"I{width}{variant}", f"i{width}_{operation}", "translate_unary_operation", f"I{width}")
+    for spec in CONVERSIONS:
+        source_type = f"I{spec.operand[1:]}"
+        if spec.trait == "SignExtendFrom":
+            at_unary(spec.variant, spec.operation, "translate_unary_operation", source_type)
+        else:
+            at_unary(spec.variant, spec.operation, "translate_conversion", source_type, spec.result.upper())
     return {path: sha256 for path, (_, sha256) in files.items()}, spans
 
 
@@ -434,6 +455,11 @@ def check(args):
             "decoded instruction. The transition preserves operand width, the remaining stack "
             "and spare backing slots. The source audit records the cursor increment and "
             "translation-time base fuel charge."
+        ),
+        "conversion_source_model_boundary": (
+            "Audited Rust integer conversion visitors and one Lean stack/VM transition per "
+            "matched decoded instruction. The type indices track operand and result widths. "
+            "The transition preserves the stack tail and spare backing slots."
         ),
     }
     path = args.output / "native-wasmi-dispatch.json"

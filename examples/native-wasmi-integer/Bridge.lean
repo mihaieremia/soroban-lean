@@ -490,4 +490,61 @@ theorem i64_popcnt (x : I64) :
   simp only [Code.I64.Insts.Wasmi_coreValueIntegerI64.count_ones, core.num.I64.count_ones, bind_ok, evalUn]
   rw [countCast (ty := .I64) x.bv.cpop (Nat.lt_of_le_of_lt (BitVec.toNat_cpop_le x.bv) (by decide))]
 
+private theorem narrowSignedCast {source : IScalarTy} (value : IScalar source) (target : IScalarTy)
+    (fits : target.numBits ≤ source.numBits) :
+    IScalar.cast target value = ⟨value.bv.setWidth target.numBits⟩ := by
+  apply (IScalar.eq_equiv_bv_eq _ _).mpr
+  rw [IScalar.cast_bv_eq]
+  exact BitVec.signExtend_eq_setWidth_of_le _ fits
+
+private theorem extendLowSignedCast {ty : IScalarTy} (value : IScalar ty) (low : IScalarTy)
+    (fits : low.numBits ≤ ty.numBits) :
+    IScalar.cast ty (IScalar.cast low value) = ⟨signExtendLow low.numBits value.bv⟩ := by
+  rw [narrowSignedCast value low fits]
+  rfl
+
+theorem i32_wrap_i64 (value : I64) :
+    Code.I64.Insts.Wasmi_coreValueWrapIntoI32.wrap_into value = .ok ⟨wrapI64 value.bv⟩ := by
+  exact congrArg Result.ok (narrowSignedCast value .I32 (by decide))
+
+theorem i64_extend_i32_s (value : I32) :
+    Code.I32.Insts.Wasmi_coreValueExtendIntoI64.extend_into value =
+      .ok ⟨extendI32S value.bv⟩ := by
+  rfl
+
+theorem i64_extend_i32_u (value : U32) :
+    Code.U32.Insts.Wasmi_coreValueExtendIntoI64.extend_into value =
+      .ok ⟨extendI32U value.bv⟩ := by
+  rfl
+
+theorem i32_extend8_s (value : I32) :
+    Code.I32.Insts.Wasmi_coreValueSignExtendFromI8.sign_extend_from value =
+      .ok ⟨signExtendLow 8 value.bv⟩ := by
+  simp only [Code.I32.Insts.Wasmi_coreValueSignExtendFromI8.sign_extend_from, lift, bind_ok]
+  exact congrArg Result.ok (extendLowSignedCast value .I8 (by decide))
+
+theorem i32_extend16_s (value : I32) :
+    Code.I32.Insts.Wasmi_coreValueSignExtendFromI16.sign_extend_from value =
+      .ok ⟨signExtendLow 16 value.bv⟩ := by
+  simp only [Code.I32.Insts.Wasmi_coreValueSignExtendFromI16.sign_extend_from, lift, bind_ok]
+  exact congrArg Result.ok (extendLowSignedCast value .I16 (by decide))
+
+theorem i64_extend8_s (value : I64) :
+    Code.I64.Insts.Wasmi_coreValueSignExtendFromI8.sign_extend_from value =
+      .ok ⟨signExtendLow 8 value.bv⟩ := by
+  simp only [Code.I64.Insts.Wasmi_coreValueSignExtendFromI8.sign_extend_from, lift, bind_ok]
+  exact congrArg Result.ok (extendLowSignedCast value .I8 (by decide))
+
+theorem i64_extend16_s (value : I64) :
+    Code.I64.Insts.Wasmi_coreValueSignExtendFromI16.sign_extend_from value =
+      .ok ⟨signExtendLow 16 value.bv⟩ := by
+  simp only [Code.I64.Insts.Wasmi_coreValueSignExtendFromI16.sign_extend_from, lift, bind_ok]
+  exact congrArg Result.ok (extendLowSignedCast value .I16 (by decide))
+
+theorem i64_extend32_s (value : I64) :
+    Code.I64.Insts.Wasmi_coreValueSignExtendFromI32.sign_extend_from value =
+      .ok ⟨signExtendLow 32 value.bv⟩ := by
+  simp only [Code.I64.Insts.Wasmi_coreValueSignExtendFromI32.sign_extend_from, lift, bind_ok]
+  exact congrArg Result.ok (extendLowSignedCast value .I32 (by decide))
+
 end NativeWasmi.Bridge

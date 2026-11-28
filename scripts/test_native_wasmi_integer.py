@@ -46,6 +46,28 @@ UNARY_OPERATIONS = (
 )
 
 
+class Conversion(NamedTuple):
+    variant: str
+    operation: str
+    operand: str
+    result: str
+    trait: str
+    parameter: str
+    method: str
+
+
+CONVERSIONS = (
+    Conversion("I32WrapI64", "i32_wrap_i64", "i64", "i32", "WrapInto", "i32", "wrap_into"),
+    Conversion("I64ExtendI32S", "i64_extend_i32_s", "i32", "i64", "ExtendInto", "i64", "extend_into"),
+    Conversion("I64ExtendI32U", "i64_extend_i32_u", "u32", "i64", "ExtendInto", "i64", "extend_into"),
+    Conversion("I32Extend8S", "i32_extend8_s", "i32", "i32", "SignExtendFrom", "i8", "sign_extend_from"),
+    Conversion("I32Extend16S", "i32_extend16_s", "i32", "i32", "SignExtendFrom", "i16", "sign_extend_from"),
+    Conversion("I64Extend8S", "i64_extend8_s", "i64", "i64", "SignExtendFrom", "i8", "sign_extend_from"),
+    Conversion("I64Extend16S", "i64_extend16_s", "i64", "i64", "SignExtendFrom", "i16", "sign_extend_from"),
+    Conversion("I64Extend32S", "i64_extend32_s", "i64", "i64", "SignExtendFrom", "i32", "sign_extend_from"),
+)
+
+
 class Kernel(NamedTuple):
     root: str
     theorem: str
@@ -188,6 +210,23 @@ def unary_kernels(untyped):
             yield Kernel(root, f"NativeWasmi.Bridge.{name}", native, wrapper, source)
 
 
+def conversion_kernels(untyped):
+    compact = re.sub(r"\s+", "", untyped)
+    for spec in CONVERSIONS:
+        trait = f"{spec.trait}<{spec.parameter}>"
+        path = f"<{spec.operand} as {trait}>::{spec.method}"
+        source = f"pub fn {spec.operation}(self) -> Self {{ self.execute_unary({path}) }}"
+        if compact.count(re.sub(r"\s+", "", source)) != 1:
+            raise ValueError(f"expected one Wasmi integer conversion callback: {spec.operation}")
+        root = f"proof_{spec.operation}"
+        wrapper = (
+            f"pub fn {root}(value: {spec.operand}) -> {spec.result} "
+            f"{{ <{spec.operand} as value::{trait}>::{spec.method}(value) }}\n"
+        )
+        native = f"{PACKAGE}::value::{{impl {PACKAGE}::value::{trait} for {spec.operand}}}::{spec.method}"
+        yield Kernel(root, f"NativeWasmi.Bridge.{spec.operation}", native, wrapper, source)
+
+
 def check(args):
     inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
     lock = verify_lock(args.host, inventory)
@@ -208,7 +247,10 @@ def check(args):
     # First-order roots forward trait calls or specialize the pinned callbacks.
     (source / "Cargo.lock").write_bytes(lock)
     untyped = (source / UNTYPED_SOURCE).read_text()
-    operations = (*kernels(), *bit_kernels(untyped), *comparison_kernels(untyped), *unary_kernels(untyped))
+    operations = (
+        *kernels(), *bit_kernels(untyped), *comparison_kernels(untyped),
+        *unary_kernels(untyped), *conversion_kernels(untyped),
+    )
     with (source / ENTRY).open("ab") as entry:
         entry.write(("\n" + "".join(kernel.wrapper for kernel in operations)).encode())
 
@@ -307,6 +349,10 @@ def check(args):
             "Unary roots call the original Wasmi Integer trait methods. Leading zeros uses "
             "Aeneas's Rust primitive model. Trailing zeros and population count use explicit "
             "models of the respective Rust standard library primitives."
+        ),
+        "conversion_source_boundary": (
+            "Conversion roots call the original Wasmi WrapInto, ExtendInto and SignExtendFrom "
+            "implementations with Aeneas's primitive Rust integer cast semantics."
         ),
         "kernels": results,
         "extraction_report": "proof/extraction.json",

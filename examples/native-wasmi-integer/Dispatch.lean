@@ -244,11 +244,16 @@ private theorem unaryKernel_eq (width : ValType) (op : Integer.UnOp) (value : Bi
     Bridge.i32_popcnt, Bridge.i64_clz, Bridge.i64_ctz, Bridge.i64_popcnt,
     map_eq_pure_bind, bind_tc_ok, pure_tc_eq]
 
-def evalUnary (width : ValType) (op : Integer.UnOp) (stack : Stack) : Option Stack :=
+private def evalScalarTop (source target : ValType)
+    (kernel : BitVec (Operands.bits source) → Result (BitVec (Operands.bits target)))
+    (stack : Stack) : Option Stack :=
   stack.evalTop fun word =>
-    match (unaryKernel width op (decodeWord width word)).match with
-    | .ok result => some (encodeWord width result)
+    match (kernel (decodeWord source word)).match with
+    | .ok result => some (encodeWord target result)
     | _ => none
+
+def evalUnary (width : ValType) (op : Integer.UnOp) (stack : Stack) : Option Stack :=
+  evalScalarTop width width (unaryKernel width op) stack
 
 /-- The unary count visitor updates the same top operand as the typed VM
 step, preserving the operand width, stack height and spare slots. -/
@@ -263,9 +268,102 @@ theorem unary_step (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
       .next { state with frame := { state.frame with code := rest, stack := Operands.pack width result :: tail } } := by
   dsimp
   constructor
-  · simp only [evalUnary, Stack.evalTop, unaryKernel_eq]
+  · simp only [evalUnary, evalScalarTop, Stack.evalTop, unaryKernel_eq]
     rfl
   · exact VM.numeric_step m host limits state _ _ _ rest (Operands.unary_step width op _ tail)
+
+/-- Each pinned conversion specifies the operand and result widths. -/
+inductive Conversion : ValType → ValType → Type where
+  | i32WrapI64 : Conversion .i64 .i32
+  | i64ExtendI32S : Conversion .i32 .i64
+  | i64ExtendI32U : Conversion .i32 .i64
+  | i32Extend8S : Conversion .i32 .i32
+  | i32Extend16S : Conversion .i32 .i32
+  | i64Extend8S : Conversion .i64 .i64
+  | i64Extend16S : Conversion .i64 .i64
+  | i64Extend32S : Conversion .i64 .i64
+
+section
+
+variable {source target : ValType}
+
+def Conversion.wasm : Conversion source target → Numeric
+  | .i32WrapI64 => .wrapI64
+  | .i64ExtendI32S => .extendI32 true
+  | .i64ExtendI32U => .extendI32 false
+  | .i32Extend8S => .signExtend .i32 8
+  | .i32Extend16S => .signExtend .i32 16
+  | .i64Extend8S => .signExtend .i64 8
+  | .i64Extend16S => .signExtend .i64 16
+  | .i64Extend32S => .signExtend .i64 32
+
+def Conversion.result : Conversion source target →
+    BitVec (Operands.bits source) → BitVec (Operands.bits target)
+  | .i32WrapI64 => Integer.wrapI64
+  | .i64ExtendI32S => Integer.extendI32S
+  | .i64ExtendI32U => Integer.extendI32U
+  | .i32Extend8S => Integer.signExtendLow 8
+  | .i32Extend16S => Integer.signExtendLow 16
+  | .i64Extend8S => Integer.signExtendLow 8
+  | .i64Extend16S => Integer.signExtendLow 16
+  | .i64Extend32S => Integer.signExtendLow 32
+
+private def Conversion.kernel : Conversion source target →
+    BitVec (Operands.bits source) → Result (BitVec (Operands.bits target))
+  | .i32WrapI64, value =>
+    (·.bv) <$> Code.I64.Insts.Wasmi_coreValueWrapIntoI32.wrap_into ⟨value⟩
+  | .i64ExtendI32S, value =>
+    (·.bv) <$> Code.I32.Insts.Wasmi_coreValueExtendIntoI64.extend_into ⟨value⟩
+  | .i64ExtendI32U, value =>
+    (·.bv) <$> Code.U32.Insts.Wasmi_coreValueExtendIntoI64.extend_into ⟨value⟩
+  | .i32Extend8S, value =>
+    (·.bv) <$> Code.I32.Insts.Wasmi_coreValueSignExtendFromI8.sign_extend_from ⟨value⟩
+  | .i32Extend16S, value =>
+    (·.bv) <$> Code.I32.Insts.Wasmi_coreValueSignExtendFromI16.sign_extend_from ⟨value⟩
+  | .i64Extend8S, value =>
+    (·.bv) <$> Code.I64.Insts.Wasmi_coreValueSignExtendFromI8.sign_extend_from ⟨value⟩
+  | .i64Extend16S, value =>
+    (·.bv) <$> Code.I64.Insts.Wasmi_coreValueSignExtendFromI16.sign_extend_from ⟨value⟩
+  | .i64Extend32S, value =>
+    (·.bv) <$> Code.I64.Insts.Wasmi_coreValueSignExtendFromI32.sign_extend_from ⟨value⟩
+
+private theorem Conversion.kernel_eq (op : Conversion source target) (value : BitVec (Operands.bits source)) :
+    op.kernel value = .ok (op.result value) := by
+  cases op <;> simp only [Conversion.kernel, Conversion.result,
+    Bridge.i32_wrap_i64, Bridge.i64_extend_i32_s, Bridge.i64_extend_i32_u,
+    Bridge.i32_extend8_s, Bridge.i32_extend16_s, Bridge.i64_extend8_s, Bridge.i64_extend16_s,
+    Bridge.i64_extend32_s, map_eq_pure_bind, bind_tc_ok, pure_tc_eq]
+
+private theorem Conversion.operand_step (op : Conversion source target)
+    (value : BitVec (Operands.bits source)) (tail : List Value) :
+    Operands.evalNumeric op.wasm (Operands.pack source value :: tail) =
+      .ok (Operands.pack target (op.result value) :: tail) := by
+  cases op <;> first
+    | exact Operands.wrap_step value tail
+    | exact Operands.extend_step _ value tail
+    | exact Operands.sign_extend_step _ _ value tail (by decide)
+
+def evalConversion (op : Conversion source target) (stack : Stack) : Option Stack :=
+  evalScalarTop source target op.kernel stack
+
+/-- A native unary conversion replaces the stack word. The matching Wasm
+step records the resulting width and preserves the rest of the frame. -/
+theorem conversion_step (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
+    (state : VM.State σ) (op : Conversion source target) (word : BitVec 64)
+    (live spare : List (BitVec 64)) (tail : List Value) (rest : List SorobanLean.Wasm.Instr) :
+    let value := decodeWord source word
+    let result := op.result value
+    evalConversion op ⟨word :: live, spare⟩ = some ⟨encodeWord target result :: live, spare⟩ ∧
+    VM.step m host limits { state with frame := { state.frame with
+      code := .numeric op.wasm :: rest, stack := Operands.pack source value :: tail } } =
+      .next { state with frame := { state.frame with code := rest, stack := Operands.pack target result :: tail } } := by
+  dsimp
+  constructor
+  · simp only [evalConversion, evalScalarTop, Stack.evalTop, Conversion.kernel_eq]
+    rfl
+  · exact VM.numeric_step m host limits state _ _ _ rest (op.operand_step _ _)
+
+end
 
 /-- The fragment uses a single operand width throughout. The width selects the
     actual Wasmi visitor for immediate and binary instructions. -/
