@@ -260,6 +260,23 @@ The fixture exercises all four PRNG imports. The model uses the pinned ChaCha20 
 
 Use `--prng <64-hex-digit base seed> <wasm> <export> [<type>:<value>...]` for an invocation with a deterministic transaction seed. Each invocation starts with the supplied base stream. The executable model bounds sample retries and byte allocations. Production CPU and memory charges and nested-frame execution remain open.
 
+## Compare a U256 vault quote with SDK structs
+
+```sh
+(cd examples/vault-quote && stellar contract build --locked)
+lake build soroban-vm
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+python3 scripts/test_vault_quote.py \
+	--wasm examples/vault-quote/target/wasm32v1-none/release/vault_quote.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+lake env lean examples/vault-quote/QuoteProof.lean
+```
+
+The SDK contract receives `Market` and `Position` structs and returns a `Quote` struct. It computes the asset numerator in U256, rounds the gross redemption down, rounds the basis-point fee up, and subtracts the fee. The comparisons exercise the compiled Wasm with independent integer expectations, including a 256-bit product, inline and object values, and rejected inputs.
+
+The Lean proof uses the host U256 model to verify the exact formula for valid inputs, the gross and fee bounds, and conservation. Use `soroban-vm --inspect <wasm>` to list the host imports and guest exports of another compiled contract.
+
 ## Extract Rust code to Lean
 
 Install a matching Charon and Aeneas pair. The tested release pin for both tools is [nightly-2026.11.12-0d21a9e](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e). Use the Rust toolchain in the release bundle.
