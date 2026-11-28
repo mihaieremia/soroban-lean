@@ -15,7 +15,8 @@ private def byteLitElems? (expr : Expr) : Option (Array Expr) := do
   getListLitElems list
 
 cbv_simproc cbv_eval literalByteGet (@GetElem.getElem ByteArray Nat _ _ _ _ _ _) := fun expr => do
-  let_expr GetElem.getElem _ _ _ _ _ bytes index _ := expr | return .rfl
+  let_expr GetElem.getElem _ _ _ _ instanceName bytes index _ := expr | return .rfl
+  unless instanceName.isConstOf ``ByteArray.instGetElemNatUInt8LtSize do return .rfl
   let some data := byteLitElems? bytes | return .rfl
   let some index := Sym.getNatValue? index | return .rfl
   let some result := data[index]? | return .rfl
