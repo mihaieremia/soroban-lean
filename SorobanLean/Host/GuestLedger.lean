@@ -32,11 +32,13 @@ inductive ImportGroup where
   | integer
   | authorization
   | context
+  | vector
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
   if (GuestStorage.arity imported).isSome then some .storage
   else if GuestInt256.supports imported then some .integer
+  else if GuestVector.supports imported then some .vector
   else if GuestAuth.supports imported then some .authorization
   else if GuestContext.supports imported then some .context
   else none
@@ -49,6 +51,7 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .integer => GuestInt256.link single
     | some .authorization => GuestAuth.link single
     | some .context => GuestContext.linkImport wasm imported
+    | some .vector => GuestVector.linkImport wasm imported
     | none => throw .unsupportedImport
 
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
@@ -67,6 +70,9 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
       state := { state with auth := reply.state.auth, objects := reply.state.objects } }
   | some .context =>
     let reply := GuestContext.invoke ctx.ledgerInfo (some ctx.contractId) imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .vector =>
+    let reply := GuestVector.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
@@ -113,6 +119,12 @@ theorem authorization_preserves_store (ctx : Context) (imported : Import) (args 
 
 theorem context_preserves_store_and_auth (ctx : Context) (imported : Import) (args : Array Wasm.Value)
     (memory : Option MemoryState) (state : State) (routed : route imported = some .context) :
+    let next := (invoke ctx imported args memory state).state
+    next.store = state.store ∧ next.auth = state.auth := by
+  simp [invoke, routed]
+
+theorem vector_preserves_store_and_auth (ctx : Context) (imported : Import) (args : Array Wasm.Value)
+    (memory : Option MemoryState) (state : State) (routed : route imported = some .vector) :
     let next := (invoke ctx imported args memory state).state
     next.store = state.store ∧ next.auth = state.auth := by
   simp [invoke, routed]

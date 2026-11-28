@@ -68,53 +68,82 @@ private def parseHash (arg : String) : Except String (BitVec 256) := do
   let .ok bits := Int256Codec.u256_val_from_be_bytes bytes | throw arg
   return bits
 
-private def parseTypedArg (arg : String) : Except String RuntimeVal := do
-  let [kind, input] := arg.splitOn ":" | throw arg
-  match kind with
-  | "u32" =>
-    return .u32 (← (parseU32 input).mapError fun _ => arg)
-  | "u64" => return .u64 (← parseU64 input)
-  | "i64" =>
-    let some value := input.toInt? | throw arg
-    if value < -(2^63 : Int) || value ≥ 2^63 then throw arg
-    return .i64 (BitVec.ofInt 64 value)
-  | "u128" =>
-    let some value := input.toNat? | throw arg
-    if value ≥ 2^128 then throw arg
-    return .int128 .unsigned (BitVec.ofNat 128 value)
-  | "i128" =>
-    let some value := input.toInt? | throw arg
-    if value < -(2^127 : Int) || value ≥ 2^127 then throw arg
-    return .int128 .signed (BitVec.ofInt 128 value)
-  | "u256" | "i256" =>
-    let bits ← (parseHash input).mapError fun _ => arg
-    return .int256 (if kind = "u256" then .unsigned else .signed) bits
-  | "bytes" => return .bytes (← parseHex input)
-  | "timepoint" => return .timepoint (← parseU64 input)
-  | "duration" => return .duration (← parseU64 input)
-  | "string" => return .string (← parseHex input)
-  | _ => throw arg
+private def parseTypedArgDepth : Nat → String → Except String RuntimeVal
+  | 0, arg => .error arg
+  | depth + 1, arg => do
+    let kind :: first :: rest := arg.splitOn ":" | throw arg
+    let input := String.intercalate ":" (first :: rest)
+    match kind with
+    | "void" => if input.isEmpty then return .void else throw arg
+    | "bool" =>
+      if input = "true" then return .bool true
+      else if input = "false" then return .bool false
+      else throw arg
+    | "u32" =>
+      return .u32 (← (parseU32 input).mapError fun _ => arg)
+    | "u64" => return .u64 (← parseU64 input)
+    | "i64" =>
+      let some value := input.toInt? | throw arg
+      if value < -(2^63 : Int) || value ≥ 2^63 then throw arg
+      return .i64 (BitVec.ofInt 64 value)
+    | "u128" =>
+      let some value := input.toNat? | throw arg
+      if value ≥ 2^128 then throw arg
+      return .int128 .unsigned (BitVec.ofNat 128 value)
+    | "i128" =>
+      let some value := input.toInt? | throw arg
+      if value < -(2^127 : Int) || value ≥ 2^127 then throw arg
+      return .int128 .signed (BitVec.ofInt 128 value)
+    | "u256" | "i256" =>
+      let bits ← (parseHash input).mapError fun _ => arg
+      return .int256 (if kind = "u256" then .unsigned else .signed) bits
+    | "bytes" => return .bytes (← parseHex input)
+    | "timepoint" => return .timepoint (← parseU64 input)
+    | "duration" => return .duration (← parseU64 input)
+    | "string" => return .string (← parseHex input)
+    | "vec" =>
+      let .ok json := Json.parse input | throw arg
+      let .ok items := json.getArr? | throw arg
+      let values ← items.toList.mapM fun item => do
+        let .ok typed := item.getStr? | throw arg
+        parseTypedArgDepth depth typed
+      return .vector values
+    | _ => throw arg
+
+private def parseTypedArg (arg : String) : Except String RuntimeVal :=
+  parseTypedArgDepth (arg.length + 1) arg
+
+mutual
+  private def typedValueFields : RuntimeVal → String × Json
+    | .void => ("void", toJson (""))
+    | .bool value => ("bool", toJson (toString value))
+    | .u32 bits => ("u32", toJson (toString bits.toNat))
+    | .u64 bits => ("u64", toJson (toString bits.toNat))
+    | .i64 bits => ("i64", toJson (toString bits.toInt))
+    | .int128 .unsigned bits => ("u128", toJson (toString bits.toNat))
+    | .int128 .signed bits => ("i128", toJson (toString bits.toInt))
+    | .int256 .unsigned bits => ("u256", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes bits)))
+    | .int256 .signed bits => ("i256", toJson (hexBytes (Int256Codec.i256_val_to_be_bytes bits)))
+    | .timepoint bits => ("timepoint", toJson (toString bits.toNat))
+    | .duration bits => ("duration", toJson (toString bits.toNat))
+    | .bytes bytes => ("bytes", toJson (hexBytes bytes))
+    | .string bytes => ("string", toJson (hexBytes bytes))
+    | .address account => ("address", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes account)))
+    | .contractAddress id => ("contract-address", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes id)))
+    | .vector items => ("vec", Json.arr (typedVectorItems items).toArray)
+
+  private def typedVectorItems : List RuntimeVal → List Json
+    | [] => []
+    | item :: rest =>
+      let (kind, value) := typedValueFields item
+      Json.mkObj [("type", toJson kind), ("value", value)] :: typedVectorItems rest
+end
 
 private def typedResultJson : Except Trap RuntimeVal → Json
   | .error error => resultJson (.error error)
   | .ok value =>
-    let (kind, text) := match value with
-      | .void => ("void", "")
-      | .bool value => ("bool", toString value)
-      | .u32 bits => ("u32", toString bits.toNat)
-      | .u64 bits => ("u64", toString bits.toNat)
-      | .i64 bits => ("i64", toString bits.toInt)
-      | .int128 .unsigned bits => ("u128", toString bits.toNat)
-      | .int128 .signed bits => ("i128", toString bits.toInt)
-      | .int256 .unsigned bits => ("u256", hexBytes (Int256Codec.u256_val_to_be_bytes bits))
-      | .int256 .signed bits => ("i256", hexBytes (Int256Codec.i256_val_to_be_bytes bits))
-      | .timepoint bits => ("timepoint", toString bits.toNat)
-      | .duration bits => ("duration", toString bits.toNat)
-      | .bytes bytes => ("bytes", hexBytes bytes)
-      | .string bytes => ("string", hexBytes bytes)
-      | .address account => ("address", hexBytes (Int256Codec.u256_val_to_be_bytes account))
-      | .contractAddress id => ("contract-address", hexBytes (Int256Codec.u256_val_to_be_bytes id))
-    Json.mkObj [("status", toJson "ok"), ("type", toJson kind), ("value", toJson text)]
+    let (kind, json) := typedValueFields value
+    Json.mkObj [("status", toJson "ok"), ("type", toJson kind), ("value", json)]
 
 private def sourceAccount : SourceAccountAuth.Account :=
   0x0101010101010101010101010101010101010101010101010101010101010101
@@ -287,7 +316,10 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded =>
-      printJson (typedResultJson (GuestInt256.runExport loaded.core name args))
+      let ctx : GuestLedger.Context :=
+        { storage := storageContext, source := sourceAccount, contractId := 0 }
+      let result := GuestLedger.runExport loaded.core ctx 10000 (fun _ => none) ⟨name, args, []⟩
+      printJson (typedResultJson (result.map Prod.fst))
       return 0
   | "--int256" :: _ => do
     IO.eprintln "usage: soroban-vm --int256 <wasm> <export> [<type>:<value>...]"

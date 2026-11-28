@@ -11,6 +11,8 @@ import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.GuestObjects
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.GuestU64
+import SorobanLean.Host.GuestValueMemory
+import SorobanLean.Host.GuestVector
 import SorobanLean.Host.Int256Codec
 import SorobanLean.Host.LedgerContext
 import SorobanLean.Host.Math
@@ -20,11 +22,14 @@ import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.Storage
 import SorobanLean.Host.Transaction
 import SorobanLean.Host.Value
+import SorobanLean.Host.ValueOrder
+import SorobanLean.Host.VectorModel
 import SorobanLean.SDK.Bytes
 import SorobanLean.SDK.Int256
 import SorobanLean.SDK.Ledger
 import SorobanLean.SDK.Math
 import SorobanLean.SDK.Storage
+import SorobanLean.SDK.Vector
 import SorobanLean.Wasm.Integer
 import SorobanLean.Wasm.Memory
 import SorobanLean.Wasm.Binary

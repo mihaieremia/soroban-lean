@@ -114,6 +114,22 @@ The SDK fixture covers 17 host imports for byte-buffer access and updates, memor
 
 `SorobanLean.SDK.Bytes` provides proofs for decoded `Bytes` and `BytesN` operations. The checked wrappers distinguish an ordinary `None` return from a failed SDK call. `BytesN` carries its expected length in the type.
 
+## Compare vectors and object ordering
+
+```sh
+(cd examples/vector-abi && stellar contract build --locked)
+python3 scripts/test_vector_abi.py \
+	--wasm examples/vector-abi/target/wasm32v1-none/release/vector_abi.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The fixture calls all 19 vector imports and `obj_cmp`. It checks immutable updates, nested values, bounds, little-endian guest memory transfers, and the pinned binary search's choice among duplicates. Object values returned to the guest get fresh relative handles while keeping their original tag.
+
+`SorobanLean.SDK.Vector` provides checked and unchecked access proofs, including typed conversion and preservation of the input vector when a pop cannot convert an element.
+
+Pass vectors to the typed command as `vec:["u32:7","bytes:00ff","vec:[]"]`. The result uses a JSON array of typed values. The model supports the value variants declared in `RuntimeVal`. Metering and additional XDR value variants remain open.
+
 ## Compare ledger context getters
 
 ```sh

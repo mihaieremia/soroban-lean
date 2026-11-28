@@ -1119,6 +1119,7 @@ dependencies = [
 name = "soroban-host-oracle"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "soroban-env-host",
 ]
 

@@ -23,8 +23,47 @@ inductive RuntimeVal where
   | duration (bits : BitVec 64)
   | bytes (value : ByteArray)
   | string (value : ByteArray)
+  | vector (items : List RuntimeVal)
   | address (account : BitVec 256)
   | contractAddress (contractId : BitVec 256)
-  deriving DecidableEq, Repr
+  deriving Repr
+
+namespace RuntimeVal
+
+mutual
+  private def decEqValue (a b : RuntimeVal) : Decidable (a = b) := by
+    cases a <;> cases b
+    all_goals try exact isTrue rfl
+    all_goals first
+      | (apply isFalse; simp; done)
+      | skip
+    case vector.vector a b =>
+      letI := decEqValues a b
+      exact decidable_of_iff (a = b) (by simp)
+    case int128.int128 sa a sb b =>
+      exact decidable_of_iff (sa = sb ∧ a = b) (by simp)
+    case int256.int256 sa a sb b =>
+      exact decidable_of_iff (sa = sb ∧ a = b) (by simp)
+    all_goals
+      rename_i a b
+      exact decidable_of_iff (a = b) (by simp)
+  termination_by sizeOf a
+  decreasing_by all_goals (simp_wf <;> omega)
+
+  private def decEqValues (a b : List RuntimeVal) : Decidable (a = b) :=
+    match a, b with
+    | [], [] => isTrue rfl
+    | [], _ :: _ | _ :: _, [] => isFalse (by intro h; cases h)
+    | x :: xs, y :: ys =>
+      letI := decEqValue x y
+      letI := decEqValues xs ys
+      decidable_of_iff (x = y ∧ xs = ys) (by simp)
+  termination_by sizeOf a
+  decreasing_by all_goals (simp_wf <;> omega)
+end
+
+instance : DecidableEq RuntimeVal := decEqValue
+
+end RuntimeVal
 
 end SorobanLean.Host

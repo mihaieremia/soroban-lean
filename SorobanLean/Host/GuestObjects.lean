@@ -18,9 +18,16 @@ abbrev IntSign := SorobanLean.Host.IntSign
 local instance : Repr ByteArray where
   reprPrec bytes prec := reprPrec bytes.data prec
 
+/-- Preserve the wire representation of a value received from this guest frame.
+    A decoded value supplied by the caller has no existing guest reference. -/
+structure VectorEntry where
+  value : RuntimeVal
+  source : Option Word := none
+  deriving DecidableEq, Repr
+
 inductive Object where
   | scalar (value : Scalar)
-  | vector (values : List RuntimeVal)
+  | vector (values : List VectorEntry)
   | i64 (bits : Word)
   | int128 (sign : IntSign) (bits : BitVec 128)
   | int256 (sign : IntSign) (bits : BitVec 256)
@@ -97,9 +104,12 @@ def readAddress (table : Table) (wire : Word) : Except Trap RuntimeVal := do
   | .contractAddress contractId => return .contractAddress contractId
   | _ => throw invalidValue
 
-def readVector (table : Table) (wire : Word) : Except Trap (List RuntimeVal) := do
-  let .vector values ← lookup table wire | throw invalidValue
-  return values
+def vectorEntries (table : Table) (wire : Word) : Except Trap (List VectorEntry) := do
+  let .vector entries ← lookup table wire | throw invalidValue
+  return entries
+
+def readVector (table : Table) (wire : Word) : Except Trap (List RuntimeVal) :=
+  (vectorEntries table wire).map (List.map VectorEntry.value)
 
 def readBytes (table : Table) (wire : Word) : Except Trap ByteArray := do
   if Value.rawTag wire != 72 then throw unexpectedType

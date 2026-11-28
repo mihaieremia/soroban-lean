@@ -1,5 +1,5 @@
 import SorobanLean.Host.GuestObjects
-import SorobanLean.Host.GuestInt256
+import SorobanLean.Host.GuestVector
 import SorobanLean.Host.GuestStorage
 import SorobanLean.Host.SourceAccountAuth
 
@@ -60,16 +60,16 @@ private def newObject (state : State) (object : GuestObjects.Object) : Except Tr
     (wire, { state with objects })
 
 def readVectorMemory (table : GuestObjects.Table) (memory : MemoryState) (position count : UInt32) :
-    Except Trap (List RuntimeVal) := do
-  if position.toNat + count.toNat * 8 > memory.bytes.size then throw (.memory .outOfBounds)
-  (List.range count.toNat).mapM fun i =>
-    let start := position.toNat + 8 * i
-    GuestInt256.decode table (BitVec.ofNat 64 (Memory.assembleLE (Memory.readBytes memory.bytes start 8)))
+    Except Trap (List RuntimeVal) :=
+  (GuestVector.readFromMemory table (some memory) position.toNat count.toNat).map
+    (List.map GuestObjects.VectorEntry.value)
 
 theorem read_vector_memory_out_of_bounds (table : GuestObjects.Table) (memory : MemoryState)
-    (position count : UInt32) (outside : position.toNat + count.toNat * 8 > memory.bytes.size) :
-    readVectorMemory table memory position count = .error (.memory .outOfBounds) := by
-  simp [readVectorMemory, outside, Bind.bind, Except.bind] <;> rfl
+    (position count : UInt32) (fits : position.toNat + 8 * count.toNat < 2^32)
+    (outside : memory.bytes.size < position.toNat + 8 * count.toNat) :
+    readVectorMemory table memory position count = .error BytesMemory.memoryIndexBounds := by
+  simp [readVectorMemory, GuestVector.readFromMemory, GuestValueMemory.readWords,
+    GuestValueMemory.range_out_of_bounds _ _ _ fits outside, Bind.bind, Except.bind, Except.map]
 
 private def execute (state : State) (memory : Option MemoryState) :
     Op → List Wasm.Value → Except Trap (Word × State)
@@ -85,9 +85,8 @@ private def execute (state : State) (memory : Option MemoryState) :
   | .vecFromMemory, [.i64 rawPosition, .i64 rawCount] => do
     let position ← GuestStorage.decodeU32 rawPosition
     let count ← GuestStorage.decodeU32 rawCount
-    let some memory := memory | throw .noMemory
-    let values ← readVectorMemory state.objects memory position count
-    newObject state (.vector values)
+    let entries ← GuestVector.readFromMemory state.objects memory position.toNat count.toNat
+    newObject state (.vector entries)
   | _, _ => .error .typeMismatch
 
 private def wrap (memory : Option MemoryState) (state : State) :
@@ -113,7 +112,7 @@ def runExport (wasm : Module) (source : SourceAccountAuth.Account)
     objects := next
     argv := argv.push (.i64 wire)
   let auth := SourceAccountAuth.State.start source ⟨contractId, name, args.map toAuthValue⟩ grants
-  let (result, next) ← VM.runExport wasm invoke { auth, objects } name argv fuel
+  let (result, next) ← VM.runExport wasm (GuestBytes.withVisibleMemory wasm invoke) { auth, objects } name argv fuel
   let some (.i64 wire) := result | throw .typeMismatch
   let .u64 value ← GuestObjects.decode next.objects wire | throw .typeMismatch
   return value
@@ -148,13 +147,14 @@ theorem require_auth_for_args_wire (state : State) (memory : Option MemoryState)
       Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem vec_from_memory_wire (state : State) (memory : MemoryState)
-    (position count : UInt32) (values : List RuntimeVal)
-    (read : readVectorMemory state.objects memory position count = .ok values)
+    (position count : UInt32) (entries : List GuestObjects.VectorEntry)
+    (read : GuestVector.readFromMemory state.objects (some memory)
+      position.toNat count.toNat = .ok entries)
     (capacity : state.objects.size < 2^31) :
     invoke ⟨"v", "g", 0⟩ #[.i64 (Value.fromU32 position.toBitVec),
       .i64 (Value.fromU32 count.toBitVec)] (some memory) state =
       { result := .ok (some (.i64 (GuestObjects.reference state.objects.size 75))),
-        memory := some memory, state := { state with objects := state.objects.push (.vector values) } } := by
+        memory := some memory, state := { state with objects := state.objects.push (.vector entries) } } := by
   simp [invoke, operation, execute, read, newObject, GuestObjects.alloc, GuestObjects.Object.tag,
     capacity, wrap, Bind.bind, Except.bind, Except.map]
 

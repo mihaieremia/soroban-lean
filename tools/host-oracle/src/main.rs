@@ -1,7 +1,8 @@
+use serde_json::{json, Value as JsonValue};
 use soroban_env_host::xdr::{
     AccountId, ContractDataDurability, ContractId, Duration, Hash, HostFunction, Int128Parts,
     Int256Parts, InvokeContractArgs, PublicKey, ScAddress, ScError, ScString, ScSymbol, ScVal,
-    SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+    ScVec, SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
     SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts, Uint256, VecM,
 };
 use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
@@ -100,6 +101,16 @@ fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
         .and_then(|arg| arg.split_once(':'))
         .ok_or("expected a typed argument in the form <type>:<value>")?;
     Ok(match kind {
+        "void" if value.is_empty() => ScVal::Void,
+        "bool" => ScVal::Bool(value.parse()?),
+        "vec" => {
+            let items: Vec<String> = serde_json::from_str(value)?;
+            let items = items
+                .iter()
+                .map(|item| parse_typed_arg(OsStr::new(item)))
+                .collect::<Result<Vec<_>, _>>()?;
+            ScVal::Vec(Some(ScVec(items.try_into()?)))
+        }
         "u32" => ScVal::U32(value.parse()?),
         "u64" => ScVal::U64(value.parse()?),
         "i64" => ScVal::I64(value.parse()?),
@@ -153,30 +164,38 @@ fn encode_hex(bytes: &[u8]) -> String {
     hex
 }
 
-fn report_typed_ok(kind: &str, value: impl Display) -> String {
-    format!(r#"{{"status":"ok","type":"{kind}","value":"{value}"}}"#)
+fn typed_scalar(kind: &str, value: impl Display) -> JsonValue {
+    json!({"type": kind, "value": value.to_string()})
 }
 
-fn report_typed_result(value: ScVal) -> Result<String, Box<dyn Error>> {
+fn typed_value(value: ScVal) -> Result<JsonValue, Box<dyn Error>> {
     Ok(match value {
-        ScVal::Void => report_typed_ok("void", ""),
-        ScVal::U32(value) => report_typed_ok("u32", value),
-        ScVal::U64(value) => report_typed_ok("u64", value),
-        ScVal::I64(value) => report_typed_ok("i64", value),
+        ScVal::Void => typed_scalar("void", ""),
+        ScVal::Bool(value) => typed_scalar("bool", value),
+        ScVal::Vec(Some(ScVec(items))) => {
+            let values = items
+                .into_iter()
+                .map(typed_value)
+                .collect::<Result<Vec<_>, _>>()?;
+            json!({"type": "vec", "value": values})
+        }
+        ScVal::U32(value) => typed_scalar("u32", value),
+        ScVal::U64(value) => typed_scalar("u64", value),
+        ScVal::I64(value) => typed_scalar("i64", value),
         ScVal::U128(UInt128Parts { hi, lo }) => {
-            report_typed_ok("u128", (u128::from(hi) << 64) | u128::from(lo))
+            typed_scalar("u128", (u128::from(hi) << 64) | u128::from(lo))
         }
         ScVal::I128(Int128Parts { hi, lo }) => {
-            report_typed_ok("i128", (i128::from(hi) << 64) | i128::from(lo))
+            typed_scalar("i128", (i128::from(hi) << 64) | i128::from(lo))
         }
-        ScVal::Timepoint(TimePoint(value)) => report_typed_ok("timepoint", value),
-        ScVal::Duration(Duration(value)) => report_typed_ok("duration", value),
+        ScVal::Timepoint(TimePoint(value)) => typed_scalar("timepoint", value),
+        ScVal::Duration(Duration(value)) => typed_scalar("duration", value),
         ScVal::U256(UInt256Parts {
             hi_hi,
             hi_lo,
             lo_hi,
             lo_lo,
-        }) => report_typed_ok(
+        }) => typed_scalar(
             "u256",
             format_args!("{hi_hi:016x}{hi_lo:016x}{lo_hi:016x}{lo_lo:016x}"),
         ),
@@ -185,15 +204,15 @@ fn report_typed_result(value: ScVal) -> Result<String, Box<dyn Error>> {
             hi_lo,
             lo_hi,
             lo_lo,
-        }) => report_typed_ok(
+        }) => typed_scalar(
             "i256",
             format_args!("{hi_hi:016x}{hi_lo:016x}{lo_hi:016x}{lo_lo:016x}"),
         ),
         ScVal::Address(ScAddress::Contract(ContractId(Hash(id)))) => {
-            report_typed_ok("contract-address", encode_hex(&id))
+            typed_scalar("contract-address", encode_hex(&id))
         }
-        ScVal::Bytes(bytes) => report_typed_ok("bytes", encode_hex(bytes.as_ref())),
-        ScVal::String(string) => report_typed_ok("string", encode_hex(string.as_slice())),
+        ScVal::Bytes(bytes) => typed_scalar("bytes", encode_hex(bytes.as_ref())),
+        ScVal::String(string) => typed_scalar("string", encode_hex(string.as_slice())),
         _ => return Err(format!("unsupported typed result {value:?}").into()),
     })
 }
@@ -490,7 +509,11 @@ fn run_int256(host: &Host, mut args: impl Iterator<Item = OsString>) -> Result<(
 
 fn invoke_typed(host: &Host, invocation: InvokeContractArgs) -> Result<String, Box<dyn Error>> {
     match host.invoke_function(HostFunction::InvokeContract(invocation)) {
-        Ok(value) => report_typed_result(value),
+        Ok(value) => {
+            let mut value = typed_value(value)?;
+            value["status"] = JsonValue::from("ok");
+            Ok(value.to_string())
+        }
         Err(error) => Ok(report_error(error.error.try_into()?)),
     }
 }

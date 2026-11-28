@@ -96,6 +96,7 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
   | .string bytes => GuestObjects.alloc table (.string bytes)
   | .address account => GuestObjects.encode table (.address account)
   | .contractAddress contractId => GuestObjects.alloc table (.contractAddress contractId)
+  | .vector values => GuestObjects.alloc table (.vector (values.map fun value => ⟨value, none⟩))
 
 def readStorageKey (table : Table) (wire : Word) : Except Trap Word := do
   let .u64 key ← GuestObjects.decode table wire | throw unexpectedType
@@ -125,8 +126,29 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 69 => (readInt128Object table .signed wire).map (.int128 .signed)
   | 72 => (readBytes table wire).map .bytes
   | 73 => (GuestObjects.readString table wire).map .string
+  | 75 => (GuestObjects.readVector table wire).map .vector
   | 77 => GuestObjects.readAddress table wire
   | _ => .error unexpectedType
+
+theorem decode_encoded_vector (table : Table) (values : List RuntimeVal)
+    (capacity : table.size < 2^31) :
+    let entries := values.map fun value => (⟨value, none⟩ : GuestObjects.VectorEntry)
+    decode (table.push (.vector entries)) (GuestObjects.reference table.size 75) =
+      .ok (.vector values) := by
+  let entries := values.map fun value => (⟨value, none⟩ : GuestObjects.VectorEntry)
+  have found := GuestObjects.alloc_lookup table (.vector entries) capacity
+  change GuestObjects.lookup (table.push (.vector entries))
+      (GuestObjects.reference table.size 75) = .ok (.vector entries) at found
+  change decode (table.push (.vector entries)) (GuestObjects.reference table.size 75) =
+    .ok (.vector values)
+  unfold decode
+  rw [GuestObjects.rawTag_reference]
+  change (GuestObjects.readVector (table.push (.vector entries))
+    (GuestObjects.reference table.size 75)).map RuntimeVal.vector = Except.ok (RuntimeVal.vector values)
+  unfold GuestObjects.readVector GuestObjects.vectorEntries
+  rw [found]
+  simp [entries, Bind.bind, Except.bind, Pure.pure, Except.pure, Except.map, Function.comp_def]
+
 
 theorem read_uint_small (body : Value.Body) (width : Nat) (fits : 56 ≤ width) :
     (extendSmall .unsigned width body).toNat = body.toNat :=
