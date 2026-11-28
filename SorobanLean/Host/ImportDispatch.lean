@@ -88,6 +88,70 @@ def run (hooks : Hooks σ Args Return HostError) (args : Array (BitVec 64)) :
   let augmented ← ExceptT.lift (hooks.augment result)
   finish hooks augmented
 
+theorem run_nullary_untraced (hooks : Hooks σ Unit Return HostError) (state : σ)
+    (checkProtocol : hooks.checkProtocol = pure ())
+    (traceCall : hooks.traceCall #[] = pure ())
+    (decodeArgs : hooks.decodeArgs #[] = pure ())
+    (traceReturn : ∀ result, hooks.traceReturn result = pure ()) :
+    (run hooks #[]).run state =
+      match hooks.settleFuel.run state with
+      | (.error trap, next) => (.error trap, next)
+      | (.ok (), next) =>
+        match hooks.chargeDispatch.run next with
+        | (.error trap, next) => (.error trap, next)
+        | (.ok (), next) =>
+          let (result, next) := hooks.invoke () next
+          let (augmented, next) := hooks.augment result next
+          match augmented with
+          | .error error =>
+            let (trap, next) := hooks.escalate error next
+            let (refill, next) := hooks.refillFuel.run next
+            (refill.bind (fun _ => .error trap), next)
+          | .ok value =>
+            match (hooks.validateReturn value).run next with
+            | (.error trap, next) => (.error trap, next)
+            | (.ok checked, next) =>
+              match (hooks.marshalReturn checked).run next with
+              | (.error trap, next) => (.error trap, next)
+              | (.ok marshaled, next) =>
+                let (refill, next) := hooks.refillFuel.run next
+                (refill.bind (fun _ => resultWord marshaled), next) := by
+  simp only [run, enter, checkProtocol, traceCall, decodeArgs, traceReturn, run_bind, run_pure]
+  rcases settle : hooks.settleFuel.run state with ⟨settled, settledState⟩
+  cases settled with
+  | error trap => rfl
+  | ok settledUnit =>
+    cases settledUnit
+    rcases charge : hooks.chargeDispatch.run settledState with ⟨charged, chargedState⟩
+    simp only [charge]
+    cases charged with
+    | error trap => rfl
+    | ok chargedUnit =>
+      cases chargedUnit
+      rcases invoke : hooks.invoke () chargedState with ⟨result, invoked⟩
+      rcases augment : hooks.augment result invoked with ⟨augmented, prepared⟩
+      simp only [run_lift, invoke, augment, finish]
+      cases augmented with
+      | error error =>
+        rcases escalate : hooks.escalate error prepared with ⟨trap, escalated⟩
+        rcases refill : hooks.refillFuel.run escalated with ⟨refilled, final⟩
+        cases refilled <;>
+          simp only [run_bind, run_lift, run_pure, run_liftExcept, escalate, refill, Except.bind]
+      | ok value =>
+        rcases validate : (hooks.validateReturn value).run prepared with ⟨validation, validated⟩
+        simp only [run_bind, validate]
+        cases validation with
+        | error trap => rfl
+        | ok checked =>
+          rcases marshal : (hooks.marshalReturn checked).run validated with ⟨marshaling, marshaled⟩
+          simp only [marshal]
+          cases marshaling with
+          | error trap => rfl
+          | ok word =>
+            rcases refill : hooks.refillFuel.run marshaled with ⟨refilled, final⟩
+            cases refilled <;>
+              simp only [run_pure, run_liftExcept, refill, Except.bind]
+
 theorem run_enter_trap (hooks : Hooks σ Args Return HostError) (args : Array (BitVec 64))
     (state next : σ) (trap : Trap) (failed : (enter hooks args).run state = (.error trap, next)) :
     (run hooks args).run state = (.error trap, next) := by

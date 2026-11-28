@@ -560,7 +560,7 @@ python3 scripts/test_native_metered_ledger.py \
 
 The checker links the pinned getters for protocol version, ledger sequence, and maximum live-until ledger to the Lean import dispatcher. The specialization starts at an admitted protocol with tracing disabled and uses the Lean resource meter. It returns the native getter's wire result after the modeled settlement, dispatch charge, and refill. The generic dispatcher also distinguishes validation and marshaling traps, which stop before refill, from returned host errors, which go through refill.
 
-Run `scripts/extract_native_dispatch.py` with the same options and a fresh output directory to generate the three native wrapper projections. The extraction disables tracing and moves caller access and refill into an explicit external interface. The generated wrappers still require a Lean correspondence proof.
+Run `scripts/test_native_dispatch_control.py` with the same options and a fresh output directory to audit the extracted dispatcher for `x/2`, `x/3`, and `x/8`. The checker specializes the pinned Rust macro to those three nullary U32 imports with tracing disabled. Lean proves that the translated wrappers and `ImportDispatch.run` agree on the return word or trap and the projected caller state, including when a refill failure replaces a pending return or host error. Shared `Host` writeback and diagnostic effects remain modeled interfaces. `scripts/extract_native_dispatch.py` still produces the raw, unproved wrapper extraction.
 
 ## Prove the pinned Rust budget calculations
 
