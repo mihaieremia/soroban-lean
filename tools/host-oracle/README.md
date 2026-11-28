@@ -65,6 +65,8 @@ For `--linked`, an optional grant array between the export and the arguments sup
 
 After the caller and callee Wasm paths, repeat `--dependency <wasm>` to register contracts with aliases `dep2`, `dep3`, and so on. Pass `--seed <32-byte hex>` to reset the base PRNG before each top-level step. Both options go before the first step.
 
+Use `--linked-sac <caller-wasm> <native|credit> <steps>` to use the native Stellar Asset Contract as the `asset` alias. The `native` mode seeds synthetic XLM accounts. The `credit` mode seeds DEMO trustlines and makes its synthetic issuer available as `issuer`. Both modes accept the same invocation and grant syntax as `--linked`.
+
 ```sh
 amount=0000000000000000000000000000000000000000000000010000000000000000
 args="address:source,u64:17,u256:$amount"

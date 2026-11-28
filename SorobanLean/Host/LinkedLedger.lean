@@ -1,5 +1,6 @@
 import SorobanLean.Host.GuestCall
 import SorobanLean.Host.GuestLedger
+import SorobanLean.Host.StellarAsset
 import SorobanLean.Wasm.Contract
 
 namespace SorobanLean.Host.LinkedLedger
@@ -27,21 +28,27 @@ def link (wasm : Wasm.Module) : Except Trap Unit := do
     if GuestCall.supports imported then GuestCall.linkImport wasm imported
     else GuestLedger.link { wasm with imports := #[imported] }
 
+inductive Executable (α : Type) where
+  | wasm (value : α)
+  | stellarAsset
+
 def resolve (registry : Registry protocol) (ctx : GuestLedger.Context)
-    (state : GuestLedger.State) : Except Trap (Artifact protocol) := do
+    (state : GuestLedger.State) : Except Trap (Executable (Artifact protocol)) := do
   let references := GuestExecutableStorage.effectiveReferences state.store state.contractTtl
   let executable ← (ContractTtl.loadInstance ctx.ttlContext references ctx.contractId)
     |>.mapError GuestContractTtl.errorTrap
-  let hash ← match executable with
-    | .wasm hash => pure hash
-    | .externalRef reference =>
-      (ContractTtl.resolveReference ctx.ttlContext references reference)
-        |>.mapError GuestContractTtl.errorTrap
-    | .stellarAsset => throw .unsupportedImport
-  let .wasmCode ← (Storage.getContractData ctx.ttlContext references .persistent (.code hash))
-    |>.mapError GuestStorage.errorTrap | throw (.hostError 3 7)
-  let some artifact := registry.find? (·.hash == hash) | throw .unsupportedImport
-  return artifact
+  let wasm := fun hash => do
+    let .wasmCode ← (Storage.getContractData ctx.ttlContext references .persistent (.code hash))
+      |>.mapError GuestStorage.errorTrap | throw (.hostError 3 7)
+    let some artifact := registry.find? (·.hash == hash) | throw .unsupportedImport
+    return Executable.wasm artifact
+  match executable with
+  | .stellarAsset => return .stellarAsset
+  | .wasm hash => wasm hash
+  | .externalRef reference => do
+    let hash ← (ContractTtl.resolveReference ctx.ttlContext references reference)
+      |>.mapError GuestContractTtl.errorTrap
+    wasm hash
 
 def enterChild (parent : GuestLedger.State) (request : GuestCall.Request)
     (objects : GuestObjects.Table) : GuestLedger.State :=
@@ -81,14 +88,16 @@ private def checkExport (wasm : Wasm.Module) (name : String) (arity : Nat) : Exc
     throw (.hostError 1 8)
 
 private def ready (registry : Registry protocol) (ctx : GuestLedger.Context)
-    (initial : GuestLedger.State) : Except Trap (Wasm.Module × VM.Instance) := do
-  let artifact ← resolve registry ctx initial
-  let wasm := artifact.loaded.core
-  link wasm
-  let inst ← (VM.instantiate wasm).mapError vmTrap
-  return (wasm, inst)
+    (initial : GuestLedger.State) : Except Trap (Executable (Wasm.Module × VM.Instance)) := do
+  match ← resolve registry ctx initial with
+  | .stellarAsset => return .stellarAsset
+  | .wasm artifact =>
+    let wasm := artifact.loaded.core
+    link wasm
+    let inst ← (VM.instantiate wasm).mapError vmTrap
+    return .wasm (wasm, inst)
 
-private def runFrame (wasm : Wasm.Module) (inst : VM.Instance) (ctx : GuestLedger.Context)
+private def runWasmFrame (wasm : Wasm.Module) (inst : VM.Instance) (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (argv : Array Wasm.Value) (initial : GuestLedger.State)
     (runChild : GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State) :
     Except Trap RuntimeVal × GuestLedger.State :=
@@ -106,6 +115,18 @@ private def runFrame (wasm : Wasm.Module) (inst : VM.Instance) (ctx : GuestLedge
       (GuestLedger.finishInvocation returned next).map fun (invocation, _) => invocation.value
     (value, next)
 
+private def runFrame (executable : Executable (Wasm.Module × VM.Instance)) (ctx : GuestLedger.Context)
+    (fuel : Nat) (name : String) (args : List RuntimeVal) (argv : Array Wasm.Value)
+    (initial : GuestLedger.State)
+    (runChild : GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State) :
+    Except Trap RuntimeVal × GuestLedger.State :=
+  match executable with
+  | .wasm (wasm, inst) => runWasmFrame wasm inst ctx fuel name argv initial runChild
+  | .stellarAsset =>
+    match StellarAsset.invoke ctx initial name args with
+    | .ok (value, next) => (.ok value, next)
+    | .error trap => (.error trap, initial)
+
 /-- Preserve the shared random stream and expire pending invoker grants when the child exits. -/
 def rollbackChild (parent child : GuestLedger.State) : GuestLedger.State :=
   { parent with auth := parent.auth.afterFailedChild, prngBase := child.prngBase }
@@ -118,14 +139,15 @@ def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel : 
       (.error GuestCall.invalidAction, parent)
     else
       let childContext := { ctx with storage := { ctx.storage with currentContract := request.contractId } }
-      let prepared : Except Trap (Wasm.Module × VM.Instance × Array Wasm.Value × GuestObjects.Table) := do
-        let (wasm, inst) ← ready registry childContext parent
+      let prepared : Except Trap (Executable (Wasm.Module × VM.Instance) × Array Wasm.Value ×
+          GuestObjects.Table) := do
+        let executable ← ready registry childContext parent
         let (argv, objects) ← GuestLedger.encodeArgs request.args
-        return (wasm, inst, argv, objects)
+        return (executable, argv, objects)
       match prepared with
       | .error trap => (.error trap, parent)
-      | .ok (wasm, inst, argv, objects) =>
-        let (value, child) := runFrame wasm inst childContext fuel request.functionName argv
+      | .ok (executable, argv, objects) =>
+        let (value, child) := runFrame executable childContext fuel request.functionName request.args argv
           (enterChild parent request objects) (runChild registry childContext fuel depth)
         match value with
         | .error trap => (.error trap, rollbackChild parent child)
@@ -135,12 +157,12 @@ def runExport (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel m
     (ledger : GuestLedger.LedgerState) (request : GuestLedger.Request) :
     Except Trap (GuestLedger.Invocation × GuestLedger.LedgerState) := do
   if request.functionName.startsWith "__" then throw GuestCall.invalidAction
-  let (argv, initial) ← GuestLedger.prepare ctx ledger.store request ledger.contractTtl
-  let (wasm, inst) ← ready registry ctx initial
-  let (result, next) := runFrame wasm inst ctx fuel request.functionName argv initial
+  let (argv, initial) ← GuestLedger.prepare ctx ledger.store request ledger.contractTtl ledger.classic
+  let executable ← ready registry ctx initial
+  let (result, next) := runFrame executable ctx fuel request.functionName request.args argv initial
     (runChild registry ctx fuel maxChildDepth)
   let value ← result
-  return (⟨value, next.events⟩, ⟨GuestLedger.commitStorageFrame next.store, next.contractTtl⟩)
+  return (⟨value, next.events⟩, ⟨GuestLedger.commitStorageFrame next.store, next.contractTtl, next.classic⟩)
 
 def run (registry : Registry protocol) (ctx : GuestLedger.Context) (ledger : GuestLedger.LedgerState)
     (requests : List GuestLedger.Request) (fuel : Nat := 10000) (maxChildDepth : Nat := 32) :
@@ -162,6 +184,12 @@ theorem rollbackChild_preserves_caller (parent child : GuestLedger.State) :
     (rollbackChild parent child).prngBase = child.prngBase ∧
     (rollbackChild parent child).auth = parent.auth.afterFailedChild :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem rollbackChild_preserves_classic (parent child : GuestLedger.State) :
+    (rollbackChild parent child).classic = parent.classic := rfl
+
+theorem leaveChild_commits_classic (parent child : GuestLedger.State) (id : Auth.ContractId) :
+    (leaveChild parent child id).classic = child.classic := rfl
 
 theorem leaveChild_restores_frame (parent child : GuestLedger.State) (id : Auth.ContractId) :
     (leaveChild parent child id).objects = parent.objects ∧

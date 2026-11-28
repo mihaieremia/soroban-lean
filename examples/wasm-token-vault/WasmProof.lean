@@ -42,7 +42,7 @@ private def initial (vaultCode tokenCode : ContractTtl.Hash) : GuestLedger.Ledge
   let store := Storage.updateSlot (fun _ => none) (balanceSlot owner) (some ⟨.u32 100, some 4095⟩)
   let store := Storage.updateSlot store (balanceSlot vault) (some ⟨.u32 10, some 4095⟩)
   let store := Storage.updateSlot store sharesSlot (some ⟨.u32 10, some 4095⟩)
-  ⟨store, lifecycle⟩
+  { store, contractTtl := lifecycle }
 
 private def request (name : String) (amount : BitVec 32) (withTransferGrant : Bool) :
     GuestLedger.Request :=

@@ -40,6 +40,9 @@ import SorobanLean.Host.MapModel
 import SorobanLean.Host.Math
 import SorobanLean.Host.MuxedStrKey
 import SorobanLean.Host.RuntimeVal
+import SorobanLean.Host.SacClassic
+import SorobanLean.Host.SacContractBalance
+import SorobanLean.Host.SacMetadata
 import SorobanLean.Host.ScValDecode
 import SorobanLean.Host.ScValEncode
 import SorobanLean.Host.ScValRoundtrip
@@ -47,6 +50,7 @@ import SorobanLean.Host.ScalarCodec
 import SorobanLean.Host.ScalarField
 import SorobanLean.Host.Sha256
 import SorobanLean.Host.SourceAccountAuth
+import SorobanLean.Host.StellarAsset
 import SorobanLean.Host.Storage
 import SorobanLean.Host.StrKey
 import SorobanLean.Host.SymbolCodec

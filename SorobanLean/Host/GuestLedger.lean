@@ -13,6 +13,7 @@ import SorobanLean.Host.GuestScalarField
 import SorobanLean.Host.GuestStrKey
 import SorobanLean.Host.GuestSymbol
 import SorobanLean.Host.GuestXdr
+import SorobanLean.Host.SacClassic
 import SorobanLean.Host.Transaction
 
 namespace SorobanLean.Host.GuestLedger
@@ -60,6 +61,7 @@ theorem reopened_storage_has_no_guest_reference (store : FrameStore)
 structure LedgerState where
   store : Store
   contractTtl : ContractTtl.State := fun _ => none
+  classic : SacClassic.State := {}
 
 structure Context where
   storage : StorageContext
@@ -76,6 +78,7 @@ structure Context where
   /-- Base stream supplied by the embedder for each top-level invocation. -/
   initialPrng : Option ChaCha20.Rng := none
   executableAccounts : AddressExecutable.Accounts := fun _ => .ok false
+  classic : Option SacClassic.Context := none
 
 def Context.contractId (ctx : Context) : Auth.ContractId := ctx.storage.currentContract
 
@@ -88,6 +91,7 @@ structure State where
   prngBase : Option ChaCha20.Rng
   prngFrame : Option ChaCha20.Rng
   inadmissibleInstanceKeys : List RuntimeVal := []
+  classic : SacClassic.State := {}
 
 structure Invocation where
   value : RuntimeVal
@@ -253,7 +257,13 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | some .executable =>
     let ledger := GuestExecutableStorage.effectiveReferences state.store state.contractTtl
-    let reply := GuestExecutable.invoke ctx.executableAccounts ctx.ttlContext ledger
+    let accounts := match ctx.classic with
+      | none => ctx.executableAccounts
+      | some classic => fun who =>
+        if Storage.Access.permits .readOnly (classic.footprint (.account who)) then
+          .ok (state.classic.accounts who).isSome
+        else .error .exceededLimit
+    let reply := GuestExecutable.invoke accounts ctx.ttlContext ledger
       imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | some .executableUpdate =>
@@ -281,12 +291,12 @@ def encodeArgs (args : List RuntimeVal) : Except Trap (Array Wasm.Value × Guest
   return (argv, objects)
 
 def prepare (ctx : Context) (store : Store) (request : Request)
-    (contractTtl : ContractTtl.State := fun _ => none) :
+    (contractTtl : ContractTtl.State := fun _ => none) (classic : SacClassic.State := {}) :
     Except Trap (Array Wasm.Value × State) := do
   let (argv, objects) ← encodeArgs request.args
   let auth := SourceAccountAuth.State.start ctx.source
     ⟨ctx.contractId, request.functionName, request.args⟩ request.grants
-  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none, []⟩)
+  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none, [], classic⟩)
 
 def finishInvocation (result : Option Wasm.Value) (state : State) :
     Except Trap (Invocation × LedgerState) := do
@@ -295,12 +305,12 @@ def finishInvocation (result : Option Wasm.Value) (state : State) :
   let value ← GuestError.checkReturn value
   unless state.inadmissibleInstanceKeys.isEmpty do
     throw (GuestStorage.errorTrap .invalidInput)
-  return (⟨value, state.events⟩, ⟨commitStorageFrame state.store, state.contractTtl⟩)
+  return (⟨value, state.events⟩, ⟨commitStorageFrame state.store, state.contractTtl, state.classic⟩)
 
 def runExportWithEvents (wasm : Module) (ctx : Context) (fuel : Nat) (ledger : LedgerState)
     (request : Request) : Except Trap (Invocation × LedgerState) := do
   link wasm
-  let (argv, initial) ← prepare ctx ledger.store request ledger.contractTtl
+  let (argv, initial) ← prepare ctx ledger.store request ledger.contractTtl ledger.classic
   let (result, next) ← VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
     initial request.functionName argv fuel
   finishInvocation result next
@@ -312,7 +322,7 @@ def runExportOnLedger (wasm : Module) (ctx : Context) (fuel : Nat) (ledger : Led
 
 def runExport (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store) (request : Request) :
     Except Trap (RuntimeVal × Store) :=
-  (runExportOnLedger wasm ctx fuel ⟨store, fun _ => none⟩ request).map fun (value, ledger) =>
+  (runExportOnLedger wasm ctx fuel { store } request).map fun (value, ledger) =>
     (value, ledger.store)
 
 def run (wasm : Module) (ctx : Context) (store : Store) (requests : List Request)
@@ -377,7 +387,7 @@ theorem run_with_events_rejected_instance_key (wasm : Module) (ctx : Context) (f
     (ledger : LedgerState) (request : Request) (rest : List Request)
     (args : Array Wasm.Value) (initial frame : State) (wire : Word) (value returned : RuntimeVal)
     (linked : link wasm = .ok ())
-    (prepared : prepare ctx ledger.store request ledger.contractTtl = .ok (args, initial))
+    (prepared : prepare ctx ledger.store request ledger.contractTtl ledger.classic = .ok (args, initial))
     (executed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
       initial request.functionName args fuel = .ok (some (.i64 wire), frame))
     (decoded : GuestInt256.decode frame.objects wire = .ok value)
@@ -395,7 +405,7 @@ theorem run_with_events_vm_trap (wasm : Module) (ctx : Context) (fuel : Nat)
     (ledger : LedgerState) (request : Request) (rest : List Request)
     (args : Array Wasm.Value) (initial : State) (trap : Trap)
     (linked : link wasm = .ok ())
-    (prepared : prepare ctx ledger.store request ledger.contractTtl = .ok (args, initial))
+    (prepared : prepare ctx ledger.store request ledger.contractTtl ledger.classic = .ok (args, initial))
     (failed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
       initial request.functionName args fuel = .error trap) :
     runOnLedgerWithEvents wasm ctx ledger (request :: rest) fuel =
@@ -408,7 +418,7 @@ theorem run_with_events_rejected_return (wasm : Module) (ctx : Context) (fuel : 
     (ledger : LedgerState) (request : Request) (rest : List Request)
     (args : Array Wasm.Value) (initial frame : State) (wire : Word) (error : ScError) (trap : Trap)
     (linked : link wasm = .ok ())
-    (prepared : prepare ctx ledger.store request ledger.contractTtl = .ok (args, initial))
+    (prepared : prepare ctx ledger.store request ledger.contractTtl ledger.classic = .ok (args, initial))
     (executed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
       initial request.functionName args fuel = .ok (some (.i64 wire), frame))
     (decoded : GuestInt256.decode frame.objects wire = .ok (.error error))

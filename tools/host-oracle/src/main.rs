@@ -22,6 +22,7 @@ use std::{
 const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --events <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --linked <caller-wasm> <callee-wasm> [--dependency <wasm>] ... [--seed <hex>] <export>@[<grants>@]<args> ...\n\
+                    or: soroban-host-oracle --linked-sac <caller-wasm> <native|credit> <export>@[<grants>@]<args> ...\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
@@ -795,6 +796,16 @@ fn run_linked(
             _ => break,
         }
     }
+    run_linked_steps(host, caller, &addresses, args, seed)
+}
+
+fn run_linked_steps(
+    host: &Host,
+    caller: ScAddress,
+    addresses: &[(String, ScAddress)],
+    args: impl ExactSizeIterator<Item = OsString>,
+    seed: Option<[u8; 32]>,
+) -> Result<(), Box<dyn Error>> {
     if args.len() == 0 {
         return Err(USAGE.into());
     }
@@ -814,7 +825,7 @@ fn run_linked(
                         .map(|grant| {
                             Ok(SorobanAuthorizationEntry {
                                 credentials: SorobanCredentials::SourceAccount,
-                                root_invocation: parse_linked_grant(grant, &addresses, 64)?,
+                                root_invocation: parse_linked_grant(grant, addresses, 64)?,
                             })
                         })
                         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
@@ -826,13 +837,125 @@ fn run_linked(
                 Vec::new()
             } else {
                 args.split(',')
-                    .map(|arg| parse_linked_arg(arg, &addresses))
+                    .map(|arg| parse_linked_arg(arg, addresses))
                     .collect::<Result<Vec<_>, _>>()?
             };
             Ok((contract_call(export, values)?, Some(grants)))
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
     print_event_results(host, caller, steps.into_iter(), seed)
+}
+
+fn run_linked_sac(
+    host: &Host,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    use soroban_env_host::xdr::{AlphaNum4, Asset, AssetCode4, WriteXdr};
+
+    let caller_wasm = args.next().ok_or(USAGE)?;
+    let asset_mode = args.next().ok_or(USAGE)?;
+    let issuer = fixture_account(3);
+    let asset = match asset_mode.to_str() {
+        Some("native") => Asset::Native,
+        Some("credit") => Asset::CreditAlphanum4(AlphaNum4 {
+            asset_code: AssetCode4(*b"DEMO"),
+            issuer: issuer.clone(),
+        }),
+        _ => return Err("expected native or credit as asset mode".into()),
+    };
+    let mut ledger = host.with_ledger_info(|info| Ok(info.clone()))?;
+    ledger.base_reserve = 10;
+    host.set_ledger_info(ledger)?;
+    seed_sac_classic_ledger(host, &asset)?;
+
+    host.enable_debug()?;
+    let caller = register(host, &caller_wasm)?;
+    let asset_was_created = host.create_asset_contract(
+        host.bytes_new_from_slice(&asset.to_xdr(soroban_env_host::DEFAULT_XDR_RW_LIMITS)?)?,
+    )?;
+    let ScVal::Address(asset_address @ ScAddress::Contract(_)) =
+        ScVal::try_from_val(host, &asset_was_created.to_val())
+            .map_err(|_| "invalid fixture asset address")?
+    else {
+        return Err("expected a contract address for the fixture asset".into());
+    };
+    let mut addresses = vec![
+        ("self".into(), caller.clone()),
+        ("asset".into(), asset_address),
+    ];
+    if matches!(asset, Asset::CreditAlphanum4(_)) {
+        addresses.push(("issuer".into(), ScAddress::Account(issuer)));
+    }
+    run_linked_steps(host, caller, &addresses, args, None)
+}
+
+fn seed_sac_classic_ledger(
+    host: &Host,
+    asset: &soroban_env_host::xdr::Asset,
+) -> Result<(), HostError> {
+    use soroban_env_host::xdr::{
+        AccountEntry, AccountEntryExt, Asset, LedgerEntry, LedgerEntryData, LedgerEntryExt,
+        LedgerKey, LedgerKeyAccount, LedgerKeyTrustLine, SequenceNumber, Thresholds,
+        TrustLineAsset, TrustLineEntry, TrustLineEntryExt,
+    };
+    use std::rc::Rc;
+
+    let add_entry = |key, data| {
+        host.add_ledger_entry(
+            &Rc::new(key),
+            &Rc::new(LedgerEntry {
+                last_modified_ledger_seq: 0,
+                data,
+                ext: LedgerEntryExt::V0,
+            }),
+            None,
+        )
+    };
+    let credit = matches!(asset, Asset::CreditAlphanum4(_));
+    for (id, balance) in [(1, 1000), (2, 200), (3, 1000), (4, 100)] {
+        if !credit && id >= 3 {
+            break;
+        }
+        let account_id = fixture_account(id);
+        add_entry(
+            LedgerKey::Account(LedgerKeyAccount {
+                account_id: account_id.clone(),
+            }),
+            LedgerEntryData::Account(AccountEntry {
+                account_id,
+                balance,
+                seq_num: SequenceNumber(0),
+                num_sub_entries: 0,
+                inflation_dest: None,
+                flags: 0,
+                home_domain: Default::default(),
+                thresholds: Thresholds([1, 0, 0, 0]),
+                signers: Default::default(),
+                ext: AccountEntryExt::V0,
+            }),
+        )?;
+    }
+    if let Asset::CreditAlphanum4(credit) = asset {
+        let asset = TrustLineAsset::CreditAlphanum4(credit.clone());
+        for (id, balance, limit, flags) in [(1, 500, 1000, 1), (2, 200, 220, 1), (4, 5, 100, 0)] {
+            let account_id = fixture_account(id);
+            add_entry(
+                LedgerKey::Trustline(LedgerKeyTrustLine {
+                    account_id: account_id.clone(),
+                    asset: asset.clone(),
+                }),
+                LedgerEntryData::Trustline(TrustLineEntry {
+                    account_id,
+                    asset: asset.clone(),
+                    balance,
+                    limit,
+                    flags,
+                    ext: TrustLineEntryExt::V0,
+                }),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn print_event_results(
@@ -1203,6 +1326,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if first == "--linked" {
         return run_linked(&host, args);
+    }
+    if first == "--linked-sac" {
+        return run_linked_sac(&host, args);
     }
     if first == "--events" {
         return run_events(&host, args);

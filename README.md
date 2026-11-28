@@ -354,7 +354,7 @@ python3 scripts/test_linked_contracts.py \
 
 The runner can register additional linked contracts with repeatable `--dependency <wasm>` options before the invocation steps. These contracts use the aliases `dep2`, `dep3`, and so on. Supply `--seed <hex>` to initialize the base PRNG separately for each top-level invocation.
 
-The invoker-auth adapter decodes `Contract` grant entries from `authorize_as_curr_contract` and matches descendant invocations against their exact arguments or their projected arguments. Entering and leaving a child expires grants scoped to that child, including when its failure is caught. Rollback restores the caller's storage, events, and frame PRNG while retaining advances to the shared base PRNG. Contract-creation grant entries, delegated account signers, custom account authentication, native Stellar Asset Contract dispatch, and production resource accounting remain open.
+The invoker-auth adapter decodes `Contract` grant entries from `authorize_as_curr_contract` and matches descendant invocations against their exact arguments or their projected arguments. Entering and leaving a child expires grants scoped to that child, including when its failure is caught. Rollback restores the caller's storage, events, and frame PRNG while retaining advances to the shared base PRNG. Contract-creation grant entries, delegated account signers, custom account authentication, and production resource accounting remain open.
 
 ## Check scalar fields, executable upgrades, and nested frame behavior
 
@@ -382,6 +382,26 @@ python3 scripts/test_linked_prng.py --wasm /tmp/linked-prng.wasm --oracle "$orac
 ```
 
 The scalar-field model reduces U256 inputs modulo the BLS12-381 or BN254 scalar modulus. Its theorems cover modular arithmetic, exponentiation, inverse correctness on success, and rejection of zero residues. The inverse success theorem assumes coprimality. The executable-upgrade fixture checks typed system events, storage preservation, rollback, and dispatch through a reference whose target changes between calls.
+
+## Check Wasm calls to a native Stellar Asset Contract
+
+```sh
+lake build soroban-vm
+cargo build --locked --manifest-path tools/host-oracle/Cargo.toml
+wat2wasm --enable-annotations examples/linked-sac/caller.wat -o /tmp/linked-sac.wasm
+python3 scripts/test_linked_sac.py --wasm /tmp/linked-sac.wasm \
+  --oracle tools/host-oracle/target/debug/soroban-host-oracle --lean .lake/build/bin/soroban-vm
+```
+
+The linked runner recognizes the built-in executable and executes `transfer`, `balance`, `authorized`, `admin`, `decimals`, `name`, `symbol`, and `init_asset` in the Lean model. Classic-ledger state tracks the account and trustline fields these operations use. The 75-case Protocol 30 comparison checks authorization, reserve limits, account creation, muxed recipients, the burn event for a transfer to the issuer, and rollback across classic and contract state.
+
+```sh
+python3 scripts/prove_wasm.py --wasm /tmp/linked-sac.wasm \
+  --output .soroban-lean/native-sac --name NativeSac \
+  --proof examples/linked-sac/WasmProof.lean --theorem NativeSac.xlm_trace
+```
+
+Lean checks the exact Wasm caller built with WABT 1.0.41 and a concrete XLM sequence. The initial classic balances are 1,000 and 200 stroops. A payment of 30 to the contract and a payout of 7 yield 970 and 207 for the accounts and 23 for the contract. An enclosing rejection after a further payment leaves those balances unchanged and discards the transfer event. The proof uses the native SAC model, with the starting ledger and credentials fixed by the example. Remaining SAC handlers and production correspondence are open.
 
 ## Extract Rust code to Lean
 
