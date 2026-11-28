@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Compose the pinned x/2 fixture from VM invocation charge through final Host writeback."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+from test_native_dispatch_x2_shared_host import check_rc, check_x2, verify_hash
+from test_native_x2_vm_execution import EXAMPLE as VM_PROBE, SOURCES as VM_SOURCES, VM, check_observations
+from test_native_x2_final_settlement import (
+    EXPORT_EXAMPLE, EXPORT_MODULES, PROOF_DEPENDENCIES, ROOT, digest, require_report, verify_inputs,
+)
+
+
+EXAMPLES = ROOT / "examples"
+FIXTURE = EXAMPLES / "native-dispatch-x2"
+INVOCATION_MODULES = (
+    "Invocation", "FixtureInvocation", "FixtureInvocationModel", "InvocationEntry", "FixtureInvocationEntry",
+)
+EXACT_THEOREMS = (
+    "NativeDispatchX2.FixtureInvocationModel.exact_fixture_model",
+    "NativeDispatchX2.FixtureInvocationEntry.exact_fixture_from_entry",
+)
+
+
+def check_address(path, prefix_report, wasm, inventory):
+    path = path.resolve()
+    report = path / "native-dispatch-x2-wasmi-address.json"
+    address = require_report(report, inventory, {
+        "NativeDispatchX2.WasmiAddress.fixture_ready", "NativeDispatchX2.WasmiAddress.exact_fixture_shape",
+    })
+    verify_hash(prefix_report, address["prefix_report_sha256"])
+    verify_hash(wasm, address["artifact_sha256"])
+    verify_hash(FIXTURE / "WasmiAddress.lean", address["proof_source_sha256"])
+    machine_report = path / "wasmi-call/native-wasmi-host-call.json"
+    verify_hash(machine_report, address["machine_report_sha256"])
+    machine = require_report(machine_report, inventory, {"NativeWasmiHostCall.linked_call"})
+    source = EXAMPLES / "native-wasmi-host-call/Call.lean"
+    verify_hash(source, machine["model_sha256"])
+    return source, {report.name: digest(report), machine_report.name: digest(machine_report)}
+
+
+def check_runtime(path, prefix, inventory):
+    report = path / "native-x2-vm-execution.json"
+    data = json.loads(report.read_text())
+    if (data["host_revision"], data["protocol"]) != (inventory["host_revision"], inventory["protocol"]):
+        raise ValueError("the native Soroban probe differs from the pinned host")
+    if data["host_sources_sha256"] != VM_SOURCES:
+        raise ValueError("the native Soroban probe differs from the pinned source files")
+    prefix_report = prefix / "native-dispatch-x2.json"
+    verify_hash(prefix_report, data["compiled_prefix_report_sha256"])
+    verify_hash(prefix / "contract.wasm", data["artifact"]["sha256"])
+    verify_hash(path / "contract.wasm", data["artifact"]["sha256"])
+    probe = data["native_probe"]
+    for source in ("budget.rs", "probe.rs"):
+        verify_hash(VM_PROBE / source, probe["probe_sources_sha256"][source])
+    observations = path / "native-observations.txt"
+    verify_hash(observations, probe["observations_sha256"])
+    if check_observations(observations) != probe["observations"]:
+        raise ValueError("the native Soroban probe report differs from its recorded output")
+    return {report.name: digest(report)}
+
+
+def check_vm_source(export):
+    vm = (export / "source" / VM).read_bytes()
+    harness = b"".join(b"\n\n" + (EXPORT_EXAMPLE / name).read_bytes()
+                       for name in ("projection.rs", "probe.rs"))
+    if not vm.endswith(harness) or hashlib.sha256(vm[:-len(harness)]).hexdigest() != VM_SOURCES[VM]:
+        raise ValueError("the VM invocation source differs from the pinned host")
+
+
+def check(args):
+    output = args.output.resolve()
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError(f"choose an empty output directory: {output}")
+    inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
+    revision = inventory["host_revision"]
+    prefix, export, reports = verify_inputs(
+        argparse.Namespace(dispatch_evidence=args.prefix, export_evidence=args.export), inventory,
+    )
+    check_vm_source(export)
+    if args.runtime is not None:
+        reports.update(check_runtime(args.runtime.resolve(), prefix, inventory))
+    sources_arg = argparse.Namespace(x2=prefix, rc=args.rc.resolve())
+    rc_report, rc_sources = check_rc(sources_arg, revision)
+    proof = output / "proof"
+    prefix_report, wasm, artifact = check_x2(sources_arg, revision, proof)
+    machine, address_reports = check_address(args.address, prefix_report, wasm, inventory)
+    reports.update(address_reports)
+    reports[rc_report.name] = digest(rc_report)
+
+    modules = {
+        **rc_sources,
+        "NativeWasmiHostCall/Call.lean": machine,
+        "NativeDispatchX2/SharedHost.lean": FIXTURE / "SharedHost.lean",
+        "NativeDispatchX2/WasmiCall.lean": FIXTURE / "WasmiCall.lean",
+        "NativeDispatchX2/WasmiAddress.lean": FIXTURE / "WasmiAddress.lean",
+        **{f"NativeWasmiExport/Code/{name}.lean": export / "proof/NativeWasmiExport/Code" / f"{name}.lean"
+           for name in EXPORT_MODULES},
+        "NativeWasmiExport.lean": EXPORT_EXAMPLE / "Bridge.lean",
+        **{f"NativeDispatchX2/{name}.lean": FIXTURE / f"{name}.lean"
+           for name in ("FinalSettlement", "FinalSettlementModel", "SharedHostReady", *INVOCATION_MODULES)},
+    }
+    dependencies = [prefix / folder / ".lake/build/lib/lean" for folder in (*PROOF_DEPENDENCIES, "linker/proof")]
+    env = {**os.environ, "LEAN_PATH": os.pathsep.join(map(str, (proof, *dependencies)))}
+    checked = []
+    for relative, source in modules.items():
+        target = proof / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        subprocess.run(
+            ["lake", "env", "lean", f"--root={proof}", "-o", target.with_suffix(".olean"), target],
+            cwd=prefix / "ledger/ledger/proof", env=env, check=True,
+        )
+        if target.stem in INVOCATION_MODULES:
+            checked.extend(line.split()[1] for line in target.read_text().splitlines()
+                           if line.startswith("#audit_soroban_"))
+    if not set(EXACT_THEOREMS) <= set(checked):
+        raise ValueError("the exact fixture invocation and metered entry were not both audited")
+
+    shutil.copyfile(wasm, output / "contract.wasm")
+    report = {
+        "scope": "exact-x/2-fixture-projected-metered-invocation-through-Host-writeback",
+        "protocol": inventory["protocol"],
+        "host_revision": revision,
+        "component_reports_sha256": reports,
+        "metered_invocation_host_source_sha256": {VM: VM_SOURCES[VM]},
+        "checked_proof_sources_sha256": {relative: digest(proof / relative) for relative in modules},
+        "checked_theorems": checked,
+        "artifact": {**artifact, "file": f"proof/{artifact['file']}", "wasm_file": "contract.wasm",
+                     "theorem": EXACT_THEOREMS[-1], "theorems": list(EXACT_THEOREMS)},
+        "boundaries": [
+            "The initial store is metering-enabled with cleared fuel counters. InvokeVmFunction charges the original budget before any refill.",
+            "The theorem takes the encoded outcomes of export preflight and the initial mutable store borrow as inputs. The no-op-on-missing path is outside scope.",
+            "The supplied arena and CodeMap prefixes project valid initialized Wasmi allocations; raw Rust pointer and Arc behavior remain interpretation boundaries.",
+            "The typed nullary root frame has stack capacity and uses the observed zero-drop, one-keep Return.",
+            "The shared Host has a live allocation and clone room. The initial budget cell is idle.",
+            "The dispatcher projection uses canonical U32 integrity and diagnostics-disabled error handling.",
+            "Later Wasmi store borrows and engine pre-entry checks are represented by the admitted execution path. Outer Stellar transaction admission and commit remain outside this artifact theorem.",
+        ],
+    }
+    destination = output / "native-x2-invocation.json"
+    destination.write_text(json.dumps(report, indent=2) + "\n")
+    print(destination)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = {
+        "prefix": "checked x/2 dispatcher and compiled fixture",
+        "address": "checked Wasmi linker and address evidence",
+        "rc": "checked native Host clone and drop evidence",
+        "export": "checked native Wasmi export evidence",
+        "output": "empty evidence directory",
+    }
+    for name, description in inputs.items():
+        parser.add_argument(f"--{name}", type=Path, required=True, help=description)
+    parser.add_argument("--runtime", type=Path, help="optional checked native VM probe for the exact fixture")
+    try:
+        check(parser.parse_args())
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"native x/2 invocation audit failed: {error}\n")

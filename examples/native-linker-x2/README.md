@@ -34,3 +34,19 @@ python3 scripts/test_native_dispatch_x2.py \
 ```
 
 The checker passes the bytes used by the native linker probe to Lean and reads the compiled instructions under Soroban's pinned fuel configuration. Lean checks the observed 69-unit block charge and the fixture's decoded `run` export. From the start of that block, the proof compares the return or trap, budget, and Wasmi fuel against the extracted counter and dispatcher. The proof uses a projection of the shared Rust caller state. Its observations precede final invocation settlement. The report records the exact Wasm hash, compiled instructions, and proof boundaries.
+
+## Compose the fixture through final Host settlement
+
+Use the evidence directories from the compiled-prefix, Wasmi address, Host alias, and export audits. The optional native runtime report must use the same Wasm bytes and compiled-prefix report.
+
+```sh
+python3 scripts/test_native_x2_invocation.py \
+  --prefix "$X2_PREFIX_EVIDENCE" \
+  --address "$X2_ADDRESS_EVIDENCE" \
+  --rc "$DISPATCH_RC_EVIDENCE" \
+  --export "$WASMI_EXPORT_EVIDENCE" \
+  --runtime "$X2_VM_EVIDENCE" \
+  --output .soroban-lean/native-x2-invocation
+```
+
+The artifact theorem checks the encoded result, complete meter, and fuel counters from the `InvokeVmFunction` charge through final settlement. It covers a rejected charge and uses the post-charge budget to supply fuel on successful entry. The theorem takes export preflight and the initial mutable store borrow as inputs and uses the admitted Wasmi root frame and the checked arena and shared Host projections. Raw pointer validity, later store borrows, and outer Stellar transaction admission and commit remain separate proof obligations.
