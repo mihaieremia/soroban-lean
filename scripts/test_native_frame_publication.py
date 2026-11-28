@@ -12,6 +12,23 @@ from test_native_dispatch_x2_shared_host import verify_hash
 from wasm_lean import write_artifact_module
 
 
+def check_invoke_entry(path, frame_path, inventory):
+    report_path = path / "native-invoke-frame-entry.json"
+    entry = json.loads(report_path.read_bytes())
+    if (entry["host_revision"], entry["protocol"]) != (inventory["host_revision"], inventory["protocol"]):
+        raise ValueError("invoke entry proof uses a different protocol pin")
+    verify_hash(frame_path, entry["frame_report_sha256"])
+    if "NativeInvokeFrameEntry.wasm_error_routes_to_outer_rollback" not in entry["checked_theorems"]:
+        raise ValueError("invoke entry report is missing the Wasm error routing theorem")
+    example = ROOT / "examples/native-invoke-frame-entry"
+    bridge = example / "InvokeEntry.lean"
+    verify_hash(bridge, entry["proof_source_sha256"])
+    return report_path, {
+        "NativeInvokeFrameEntry.lean": bridge,
+        "NativeInvokeFrameEntry/Publication.lean": example / "Publication.lean",
+    }
+
+
 def check(args):
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
@@ -52,6 +69,17 @@ def check(args):
               if line.startswith("#audit_soroban_theorem ")]
     if "NativeInvokePublication.FramePublication.restored_frame_rejects_without_publication" not in audits:
         raise ValueError("missing joined rollback and publication theorem")
+    components = [frame_path, publication_path]
+    if args.invoke_entry is not None:
+        report, entry_sources = check_invoke_entry(args.invoke_entry, frame_path, inventory)
+        sources.update(entry_sources)
+        components.append(report)
+        entry_theorem = "NativeInvokeFrameEntry.Publication.direct_wasm_error_routes_to_publication"
+        if f"#audit_soroban_theorem {entry_theorem}" not in sources[
+            "NativeInvokeFrameEntry/Publication.lean"
+        ].read_text().splitlines():
+            raise ValueError("missing joined invoke entry publication theorem")
+        audits.append(entry_theorem)
 
     proof = output / "proof"
     wasm = args.publication / "contract.wasm"
@@ -78,13 +106,15 @@ def check(args):
         "scope": "pinned-returned-frame-error-through-InvokeContract-publication",
         "protocol": inventory["protocol"],
         "host_revision": inventory["host_revision"],
-        "components_sha256": {path.name: digest(path) for path in (frame_path, publication_path)},
+        "components_sha256": {path.name: digest(path) for path in components},
         "proof_sources_sha256": {relative: digest(proof / relative) for relative in sources},
         "checked_theorems": audits,
         "fixture_model": {**artifact, "theorem": fixture_theorem},
         "native_probe": {"artifact_sha256": native["artifact_sha256"], "observations": native["observations"]},
         "boundaries": [
             "The frame proof starts with the necessary borrows and lifecycle hooks admitted.",
+            ("Direct Wasm entry joins publication under projected decoding, instance resolution, VM construction, and inner frame effects."
+             if args.invoke_entry is not None else "Failure entering publication is supplied by the outer frame result."),
             "Authorization tracker cleanup, memory refund, and Host finalization use projected results.",
             "The projection compares the error word and publication shape. Per-entry XDR and persistent ledger application are outside scope.",
             "The exact fixture theorem evaluates the guest model under the probe's starting storage projection and does not derive native Wasmi correspondence for these imports.",
@@ -97,6 +127,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("frame", "publication", "lean-env", "output"):
         parser.add_argument(f"--{option}", type=lambda value: Path(value).resolve(), required=True)
+    parser.add_argument("--invoke-entry", type=Path, help="optional checked direct Wasm invocation entry")
     try:
         check(parser.parse_args())
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
