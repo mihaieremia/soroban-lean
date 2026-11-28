@@ -141,4 +141,153 @@ theorem i64_remS (x y : I64) :
       zero, divisorZero, core.num.I64.wrapping_rem, IScalar.rem, signedValZero,
       bind_ok]
 
+private theorem maskedCount {w : Nat} (rhs : BitVec w) (n : Nat)
+    (fits : 2 ^ n - 1 < 2 ^ w) :
+    (rhs &&& BitVec.ofNat w (2 ^ n - 1)).toNat = rhs.toNat % 2 ^ n := by
+  rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, Nat.and_two_pow_sub_one_eq_mod]
+
+private theorem maskedSignedCount {ty : IScalarTy} (rhs mask : IScalar ty)
+    (count : (rhs.bv &&& mask.bv).toNat = shiftAmount rhs.bv)
+    (width : 0 < ty.numBits ∧ 2 * ty.numBits ≤ 2 ^ ty.numBits) :
+    0 ≤ (rhs &&& mask).val ∧ (rhs &&& mask).toNat = shiftAmount rhs.bv := by
+  have bounded : shiftAmount rhs.bv < ty.numBits := Nat.mod_lt _ width.1
+  have small : 2 * (rhs.bv &&& mask.bv).toNat < 2 ^ ty.numBits := by
+    rw [count]
+    omega
+  change 0 ≤ (rhs.bv &&& mask.bv).toInt ∧
+    (rhs.bv &&& mask.bv).toInt.toNat = shiftAmount rhs.bv
+  rw [BitVec.toInt_eq_toNat_of_lt small, count]
+  simp
+
+private theorem rotationCount64 (rhs : BitVec 64) :
+    (rhs.signExtend 32).toNat % 64 = rhs.toNat % 64 := by
+  rw [BitVec.signExtend_eq_setWidth_of_le _ (by decide), BitVec.toNat_setWidth]
+  exact Nat.mod_mod_of_dvd _ (by decide)
+
+theorem i32_and (x y : I32) :
+    Code.proof_i32_and x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .and x.bv y.bv) := by
+  rfl
+
+theorem i32_or (x y : I32) :
+    Code.proof_i32_or x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .or x.bv y.bv) := by
+  rfl
+
+theorem i32_xor (x y : I32) :
+    Code.proof_i32_xor x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .xor x.bv y.bv) := by
+  rfl
+
+theorem i32_shl (x y : I32) :
+    Code.proof_i32_shl x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .shl x.bv y.bv) := by
+  have count := maskedSignedCount y 31#i32 (maskedCount y.bv 5 (by decide)) (by decide)
+  have bounded : shiftAmount y.bv < IScalarTy.I32.numBits := Nat.mod_lt _ (by decide)
+  simp only [Code.proof_i32_shl, lift, bind_ok, evalBin, encodeArithmetic,
+    HShiftLeft.hShiftLeft, IScalar.shiftLeft_IScalar, IScalar.shiftLeft,
+    count.1, count.2, ite_true, ite_eq_left bounded]
+
+theorem i32_shrS (x y : I32) :
+    Code.proof_i32_shr_s x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .shrS x.bv y.bv) := by
+  have count := maskedSignedCount y 31#i32 (maskedCount y.bv 5 (by decide)) (by decide)
+  have bounded : shiftAmount y.bv < IScalarTy.I32.numBits := Nat.mod_lt _ (by decide)
+  simp only [Code.proof_i32_shr_s, lift, bind_ok, evalBin, encodeArithmetic,
+    HShiftRight.hShiftRight, IScalar.shiftRight_IScalar, IScalar.shiftRight,
+    count.1, count.2, ite_true, ite_eq_left bounded]
+
+theorem i32_shrU (x y : U32) :
+    Code.proof_i32_shr_u x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .shrU x.bv y.bv) := by
+  have count : (y &&& 31#u32).val = shiftAmount y.bv :=
+    maskedCount y.bv 5 (by decide)
+  have bounded : shiftAmount y.bv < UScalarTy.U32.numBits := Nat.mod_lt _ (by decide)
+  simp only [Code.proof_i32_shr_u, lift, bind_ok, evalBin, encodeArithmetic,
+    HShiftRight.hShiftRight, UScalar.shiftRight_UScalar, UScalar.shiftRight,
+    count, ite_eq_left bounded]
+
+theorem i32_rotl (x y : I32) :
+    Code.I32.Insts.Wasmi_coreValueIntegerI32.rotl x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .rotl x.bv y.bv) := by
+  simp only [Code.I32.Insts.Wasmi_coreValueIntegerI32.rotl, lift, bind_ok,
+    core.num.I32.rotate_left, IScalar.rotate_left, UScalar.val, IScalar.hcast_bv_eq,
+    evalBin, encodeArithmetic]
+  rw [show y.bv.signExtend UScalarTy.U32.numBits = y.bv from BitVec.signExtend_eq y.bv]
+
+theorem i32_rotr (x y : I32) :
+    Code.I32.Insts.Wasmi_coreValueIntegerI32.rotr x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .rotr x.bv y.bv) := by
+  simp only [Code.I32.Insts.Wasmi_coreValueIntegerI32.rotr, lift, bind_ok,
+    core.num.I32.rotate_right, IScalar.rotate_right, UScalar.val, IScalar.hcast_bv_eq,
+    evalBin, encodeArithmetic]
+  rw [show y.bv.signExtend UScalarTy.U32.numBits = y.bv from BitVec.signExtend_eq y.bv]
+
+theorem i64_and (x y : I64) :
+    Code.proof_i64_and x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .and x.bv y.bv) := by
+  rfl
+
+theorem i64_or (x y : I64) :
+    Code.proof_i64_or x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .or x.bv y.bv) := by
+  rfl
+
+theorem i64_xor (x y : I64) :
+    Code.proof_i64_xor x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .xor x.bv y.bv) := by
+  rfl
+
+theorem i64_shl (x y : I64) :
+    Code.proof_i64_shl x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .shl x.bv y.bv) := by
+  have count := maskedSignedCount y 63#i64 (maskedCount y.bv 6 (by decide)) (by decide)
+  have bounded : shiftAmount y.bv < IScalarTy.I64.numBits := Nat.mod_lt _ (by decide)
+  simp only [Code.proof_i64_shl, lift, bind_ok, evalBin, encodeArithmetic,
+    HShiftLeft.hShiftLeft, IScalar.shiftLeft_IScalar, IScalar.shiftLeft,
+    count.1, count.2, ite_true, ite_eq_left bounded]
+
+theorem i64_shrS (x y : I64) :
+    Code.proof_i64_shr_s x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .shrS x.bv y.bv) := by
+  have count := maskedSignedCount y 63#i64 (maskedCount y.bv 6 (by decide)) (by decide)
+  have bounded : shiftAmount y.bv < IScalarTy.I64.numBits := Nat.mod_lt _ (by decide)
+  simp only [Code.proof_i64_shr_s, lift, bind_ok, evalBin, encodeArithmetic,
+    HShiftRight.hShiftRight, IScalar.shiftRight_IScalar, IScalar.shiftRight,
+    count.1, count.2, ite_true, ite_eq_left bounded]
+
+theorem i64_shrU (x y : U64) :
+    Code.proof_i64_shr_u x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .shrU x.bv y.bv) := by
+  have count : (y &&& 63#u64).val = shiftAmount y.bv :=
+    maskedCount y.bv 6 (by decide)
+  have bounded : shiftAmount y.bv < UScalarTy.U64.numBits := Nat.mod_lt _ (by decide)
+  simp only [Code.proof_i64_shr_u, lift, bind_ok, evalBin, encodeArithmetic,
+    HShiftRight.hShiftRight, UScalar.shiftRight_UScalar, UScalar.shiftRight,
+    count, ite_eq_left bounded]
+
+theorem i64_rotl (x y : I64) :
+    Code.I64.Insts.Wasmi_coreValueIntegerI64.rotl x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .rotl x.bv y.bv) := by
+  simp only [Code.I64.Insts.Wasmi_coreValueIntegerI64.rotl, lift, bind_ok,
+    core.num.I64.rotate_left, IScalar.rotate_left, UScalar.val, IScalar.hcast_bv_eq,
+    evalBin, encodeArithmetic]
+  have count : (y.bv.signExtend UScalarTy.U32.numBits).toNat % 64 =
+      y.bv.toNat % 64 := rotationCount64 y.bv
+  rw [← BitVec.rotateLeft_mod_eq_rotateLeft (x := x.bv)
+    (r := (y.bv.signExtend UScalarTy.U32.numBits).toNat), count,
+    BitVec.rotateLeft_mod_eq_rotateLeft (x := x.bv) (r := y.bv.toNat)]
+
+theorem i64_rotr (x y : I64) :
+    Code.I64.Insts.Wasmi_coreValueIntegerI64.rotr x y =
+      encodeArithmetic (fun bits => ⟨bits⟩) (evalBin .rotr x.bv y.bv) := by
+  simp only [Code.I64.Insts.Wasmi_coreValueIntegerI64.rotr, lift, bind_ok,
+    core.num.I64.rotate_right, IScalar.rotate_right, UScalar.val, IScalar.hcast_bv_eq,
+    evalBin, encodeArithmetic]
+  have count : (y.bv.signExtend UScalarTy.U32.numBits).toNat % 64 =
+      y.bv.toNat % 64 := rotationCount64 y.bv
+  rw [← BitVec.rotateRight_mod_eq_rotateRight (x := x.bv)
+    (r := (y.bv.signExtend UScalarTy.U32.numBits).toNat), count,
+    BitVec.rotateRight_mod_eq_rotateRight (x := x.bv) (r := y.bv.toNat)]
+
 end NativeWasmi.Bridge

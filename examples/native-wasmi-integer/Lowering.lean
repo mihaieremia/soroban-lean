@@ -5,19 +5,25 @@ namespace NativeWasmi.Lowering
 open SorobanLean.Wasm
 open NativeWasmi.Dispatch (Related Observes)
 
-private def opcode : Integer.BinOp → Option Dispatch.Opcode
-  | .add => some .add
-  | .sub => some .sub
-  | .mul => some .mul
-  | .divS => some .divS
-  | .divU => some .divU
-  | .remS => some .remS
-  | .remU => some .remU
-  | _ => none
+private def opcode : Integer.BinOp → Dispatch.Opcode
+  | .add => .add
+  | .sub => .sub
+  | .mul => .mul
+  | .divS => .divS
+  | .divU => .divU
+  | .remS => .remS
+  | .remU => .remU
+  | .and => .and
+  | .or => .or
+  | .xor => .xor
+  | .shl => .shl
+  | .shrS => .shrS
+  | .shrU => .shrU
+  | .rotl => .rotl
+  | .rotr => .rotr
 
-private theorem opcode_roundtrip {op : Integer.BinOp} {native : Dispatch.Opcode}
-    (translated : opcode op = some native) : native.wasm = op := by
-  cases op <;> simp [opcode] at translated <;> (subst native; rfl)
+private theorem opcode_roundtrip (op : Integer.BinOp) : (opcode op).wasm = op := by
+  cases op <;> rfl
 
 /-- The successful branch of Rust's signed narrowing conversion. Values
 requiring Wasmi's constant pool are outside this fragment. -/
@@ -47,10 +53,8 @@ def visit (width : ValType) (height : Nat) : Instr → Option (Dispatch.Instr ×
     if width ≠ .i64 then none else
       let immediate ← narrowI64 bits
       some (.immediate32 immediate, height + 1)
-  | .numeric (.bin kind op) => do
-    if kind ≠ width ∨ height < 2 then none else
-      let op ← opcode op
-      some (.binary op, height - 1)
+  | .numeric (.bin kind op) =>
+    if kind ≠ width ∨ height < 2 then none else some (.binary (opcode op), height - 1)
   | _ => none
 
 theorem visit_sound {width : ValType} {height nextHeight : Nat}
@@ -80,12 +84,9 @@ theorem visit_sound {width : ValType} {height nextHeight : Nat}
       · subst kind
         by_cases shallow : height < 2
         · simp [visit, shallow] at success
-        · cases encoded : opcode op with
-          | none => simp [visit, shallow, encoded] at success
-          | some native =>
-            simp [visit, shallow, encoded] at success
-            obtain ⟨rfl, _⟩ := success
-            simp [Dispatch.Instr.lower, opcode_roundtrip encoded]
+        · simp [visit, shallow] at success
+          obtain ⟨rfl, _⟩ := success
+          simp [Dispatch.Instr.lower, opcode_roundtrip]
       · simp [visit, same] at success
 
 /-- Code generation for a reachable straight-line body without parameters,

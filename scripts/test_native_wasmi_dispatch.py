@@ -11,11 +11,15 @@ import tarfile
 
 from test_native_wasmi_integer import (
     ARCHIVE_SHA256,
+    BIT_OPERATOR_MACRO,
+    BIT_OPERATIONS,
     ENGINE_SHA256,
     EXAMPLE,
     ROOT,
     SOURCE_HASHES,
+    UNTYPED_SOURCE,
     VERSION,
+    bit_kernels,
     check as check_kernels,
     digest,
     verify_lock,
@@ -27,7 +31,6 @@ STACK = "src/engine/stack/values/sp.rs"
 CODE = "src/engine/code_map.rs"
 TRANSLATOR = "src/engine/func_builder/translator.rs"
 BYTECODE = "src/engine/bytecode/mod.rs"
-CORE = "src/untyped.rs"
 THEOREMS = [
     "i32Kernel_eq",
     "i64Kernel_eq",
@@ -83,8 +86,8 @@ def audit_sources(args, inventory):
         path: read_source(args.engine, engine, path, ENGINE_SHA256)
         for path in (EXECUTOR, STACK, CODE, TRANSLATOR, BYTECODE)
     }
-    files[CORE] = read_source(args.crate, f"wasmi_core-{VERSION}", CORE, ARCHIVE_SHA256)
-    if files[CORE][1] != SOURCE_HASHES[CORE]:
+    files[UNTYPED_SOURCE] = read_source(args.crate, f"wasmi_core-{VERSION}", UNTYPED_SOURCE, ARCHIVE_SHA256)
+    if files[UNTYPED_SOURCE][1] != SOURCE_HASHES[UNTYPED_SOURCE]:
         raise ValueError("untyped value source differs from the kernel extraction")
     spans = []
 
@@ -184,14 +187,16 @@ def audit_sources(args, inventory):
     at(CODE,
        "fn add(&mut self, delta: usize) { self.ptr = unsafe { self.ptr.add(delta) }; }",
        "fn get(&self) -> &Instruction { unsafe { &*self.ptr } }")
-    at(CORE,
+    at(UNTYPED_SOURCE,
        "fn from(untyped: UntypedValue) -> Self { untyped.to_bits() as _ }",
        "fn from(value: $prim) -> Self { Self { bits: value as $base as _ } }",
        "fn from(value: $prim) -> Self { Self { bits: value as _ } }",
        "i32 as u32,",
        "i64 as u64,",
        "op(T::from(self), T::from(rhs)).into()",
-       "op(T::from(self), T::from(rhs)).map(Into::into)")
+       "op(T::from(self), T::from(rhs)).map(Into::into)",
+       BIT_OPERATOR_MACRO,
+       *(kernel.upstream_dispatch for kernel in bit_kernels(files[UNTYPED_SOURCE][0])))
     at(TRANSLATOR,
        """
        fn visit_i32_const(&mut self, value: i32) -> Result<(), TranslationError> {
@@ -266,26 +271,32 @@ def audit_sources(args, inventory):
         ("DivU", "div_u", "u", "Integer"), ("RemS", "rem_s", "i", "Integer"),
         ("RemU", "rem_u", "u", "Integer"),
     ]
+
+    def at_binary(width, variant, operation, fallible):
+        propagation = "?" if fallible else ""
+        at(EXECUTOR,
+           f"Instr::I{width}{variant} => self.visit_i{width}_{operation}(){propagation},",
+           f"fn visit_i{width}_{operation}(i{width}_{operation});")
+        at(TRANSLATOR, f"""
+           fn visit_i{width}_{operation}(&mut self) -> Result<(), TranslationError> {{
+               self.translate_binary_operation(ValueType::I{width}, Instruction::I{width}{variant})
+           }}
+        """)
+
     for width in (32, 64):
         for variant, operation, signedness, trait in operations:
             scalar = f"{signedness}{width}"
             fallible = trait == "Integer"
-            propagation = "?" if fallible else ""
             result = "Result<Self, TrapCode>" if fallible else "Self"
             method = "try_execute_binary" if fallible else "execute_binary"
-            at(EXECUTOR,
-               f"Instr::I{width}{variant} => self.visit_i{width}_{operation}(){propagation},",
-               f"fn visit_i{width}_{operation}(i{width}_{operation});")
-            at(TRANSLATOR, f"""
-               fn visit_i{width}_{operation}(&mut self) -> Result<(), TranslationError> {{
-                   self.translate_binary_operation(ValueType::I{width}, Instruction::I{width}{variant})
-               }}
-            """)
-            at(CORE, f"""
+            at_binary(width, variant, operation, fallible)
+            at(UNTYPED_SOURCE, f"""
                fn i{width}_{operation}(self, rhs: Self) -> {result} {{
                    self.{method}(rhs, <{scalar} as {trait}<{scalar}>>::{operation[:3]})
                }}
             """)
+        for variant, operation in BIT_OPERATIONS:
+            at_binary(width, variant, operation, False)
     return {path: sha256 for path, (_, sha256) in files.items()}, spans
 
 

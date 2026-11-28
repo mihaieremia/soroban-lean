@@ -5,9 +5,11 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
+from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,13 +19,28 @@ VERSION = "0.13.0"
 ARCHIVE_SHA256 = "dcf1a7db34bff95b85c261002720c00c3a6168256dcb93041d3fa2054d19856a"
 ENGINE_SHA256 = "3c596eadd9cbbbef8a33972972bd3c482de5ad44f42a3e8f2c69be21ec8e6d00"
 KERNEL_SOURCE = "src/value.rs"
+UNTYPED_SOURCE = "src/untyped.rs"
 SOURCE_HASHES = {
     KERNEL_SOURCE: "affce52d37546b1b41fe370a2da220179fdf55f05b069eb215ebbe0150f1f88b",
     "src/trap.rs": "1170473fc6c542ae4643df6019994b75023ea63826659f86533c516207f57637",
-    "src/untyped.rs": "991480db448bd06a14206d63b80cf9941205e8fd85cf9a4bbf63469eafc05c7a",
+    UNTYPED_SOURCE: "991480db448bd06a14206d63b80cf9941205e8fd85cf9a4bbf63469eafc05c7a",
 }
 ENTRY = "src/lib.rs"
 EXTERNAL_LEAN = "NativeWasmi/Code/FunsExternal.lean"
+
+BIT_OPERATOR_MACRO = "macro_rules! op { ( $operator:tt ) => {{ |lhs, rhs| lhs $operator rhs }}; }"
+BIT_OPERATIONS = (
+    ("And", "and"), ("Or", "or"), ("Xor", "xor"), ("Shl", "shl"),
+    ("ShrS", "shr_s"), ("ShrU", "shr_u"), ("Rotl", "rotl"), ("Rotr", "rotr"),
+)
+
+
+class Kernel(NamedTuple):
+    root: str
+    theorem: str
+    native: str
+    wrapper: str
+    upstream_dispatch: str | None = None
 
 
 def digest(data):
@@ -70,7 +87,47 @@ def kernels():
                 f"pub fn {root}(lhs: {primitive}, rhs: {primitive})"
                 f" -> {result} {{ <{primitive} as value::{trait}<{primitive}>>::{method}(lhs, rhs) }}\n"
             )
-            yield root, theorem, native, wrapper
+            yield Kernel(root, theorem, native, wrapper)
+
+
+def bit_kernels(untyped):
+    """Specialize each pinned binary callback to its primitive Wasmi operands."""
+    compact = re.sub(r"\s+", "", untyped)
+    if compact.count(re.sub(r"\s+", "", BIT_OPERATOR_MACRO)) != 1:
+        raise ValueError("unexpected Wasmi bitwise operator macro")
+    for width in (32, 64):
+        for variant, operation in BIT_OPERATIONS:
+            method = f"i{width}_{operation}"
+            pattern = rf"pub fn {method}\(self, rhs: Self\) -> Self \{{\s+([^\n]+)\s+\}}"
+            matches = list(re.finditer(pattern, untyped))
+            if len(matches) != 1:
+                raise ValueError(f"expected one Wasmi bitwise method: {method}")
+            match = matches[0]
+            scalar = f"{'u' if operation == 'shr_u' else 'i'}{width}"
+            root = f"proof_{method}"
+            native = f"{PACKAGE}::{root}"
+            callback = match[1].strip()
+            operator = re.fullmatch(rf"self.execute_binary::<{scalar}, _>\(rhs, op!\(([&|^])\)\)", callback)
+            shift = re.fullmatch(
+                rf"self.execute_binary::<{scalar}, _>\(rhs, \|lhs, rhs\| lhs\.(shl|shr)\(rhs & (0x[0-9A-F]+)\)\)",
+                callback,
+            )
+            if operator:
+                expression = f"lhs {operator[1]} rhs"
+            elif shift:
+                # Rust's shift operators invoke the primitive Shl/Shr methods.
+                token = {"shl": "<<", "shr": ">>"}[shift[1]]
+                expression = f"lhs {token} (rhs & {shift[2]})"
+            elif operation in ("rotl", "rotr") and callback == (
+                f"self.execute_binary(rhs, <{scalar} as Integer<{scalar}>>::{operation})"
+            ):
+                expression = f"<{scalar} as value::Integer<{scalar}>>::{operation}(lhs, rhs)"
+                native = f"{PACKAGE}::value::{{impl {PACKAGE}::value::Integer<{scalar}> for {scalar}}}::{operation}"
+            else:
+                raise ValueError(f"unexpected Wasmi bitwise callback: {method}")
+            theorem = variant[:1].lower() + variant[1:]
+            wrapper = f"pub fn {root}(lhs: {scalar}, rhs: {scalar}) -> {scalar} {{ {expression} }}\n"
+            yield Kernel(root, f"NativeWasmi.Bridge.i{width}_{theorem}", native, wrapper, match[0])
 
 
 def check(args):
@@ -90,12 +147,11 @@ def check(args):
         if digest((source / filename).read_bytes()) != sha256:
             raise ValueError(f"unexpected source hash for {filename}")
 
-    # The roots expose concrete instances of the trait methods to Charon.
-    # Their only operation is dispatching to the original method.
+    # First-order roots forward trait calls or specialize the pinned callbacks.
     (source / "Cargo.lock").write_bytes(lock)
-    operations = tuple(kernels())
+    operations = (*kernels(), *bit_kernels((source / UNTYPED_SOURCE).read_text()))
     with (source / ENTRY).open("ab") as entry:
-        entry.write(("\n" + "".join(wrapper for _, _, _, wrapper in operations)).encode())
+        entry.write(("\n" + "".join(kernel.wrapper for kernel in operations)).encode())
 
     extraction = output / "proof"
     command = [
@@ -107,8 +163,8 @@ def check(args):
         "--external-models", str(EXAMPLE),
         "--check",
     ]
-    for root, theorem, _, _ in operations:
-        command.extend(("--root", f"crate::{root}", "--theorem", theorem))
+    for kernel in operations:
+        command.extend(("--root", f"crate::{kernel.root}", "--theorem", kernel.theorem))
     for flag in ("charon", "aeneas", "aeneas_library"):
         value = getattr(args, flag)
         if value is not None:
@@ -119,11 +175,14 @@ def check(args):
 
     evidence = json.loads((extraction / "extraction.json").read_text())
     if not evidence["lean_build_checked"] or set(evidence["checked_theorems"]) != {
-        theorem for _, theorem, _, _ in operations
+        kernel.theorem for kernel in operations
     }:
         raise ValueError("extraction did not audit all requested kernel theorems")
     if evidence["translated_local_sources_sha256"].get(KERNEL_SOURCE) != SOURCE_HASHES[KERNEL_SOURCE]:
         raise ValueError("expected Wasmi kernel source was not translated")
+    entry_sha256 = digest((source / ENTRY).read_bytes())
+    if evidence["translated_local_sources_sha256"].get(ENTRY) != entry_sha256:
+        raise ValueError("expected Wasmi extraction entry source was not translated")
     if evidence["opaque_items"] or evidence["external_models_sha256"] != {
         EXTERNAL_LEAN: digest((EXAMPLE / "FunsExternal.lean").read_bytes())
     }:
@@ -144,13 +203,20 @@ def check(args):
         raise ValueError("the native trap type was not translated")
 
     results = []
-    for _, theorem, native, _ in operations:
-        function = functions.get(native, {})
+    for kernel in operations:
+        function = functions.get(kernel.native, {})
+        scalar_source = ENTRY if kernel.native == f"{PACKAGE}::{kernel.root}" else KERNEL_SOURCE
         if not function.get("is_local") or function.get("is_opaque") or (
-            function.get("source", {}).get("file") != KERNEL_SOURCE
+            function.get("source", {}).get("file") != scalar_source
         ):
-            raise ValueError(f"native kernel was not translated: {native}")
-        results.append({"rust_function": native, "lean_function": function["lean_name"], "theorem": theorem})
+            raise ValueError(f"native kernel was not translated: {kernel.native}")
+        result = {
+            "rust_function": kernel.native, "lean_function": function["lean_name"], "theorem": kernel.theorem,
+        }
+        if kernel.upstream_dispatch is not None:
+            result["upstream_dispatch"] = {"source": UNTYPED_SOURCE, "excerpt": kernel.upstream_dispatch}
+            result["specialized_entry"] = kernel.wrapper.strip()
+        results.append(result)
 
     report = {
         "scope": "pinned-rust-wasmi-scalar-kernels",
@@ -161,8 +227,16 @@ def check(args):
         "wasmi_core_version": VERSION,
         "wasmi_core_archive_sha256": ARCHIVE_SHA256,
         "upstream_sources_sha256": SOURCE_HASHES,
-        "extraction_entry_sha256": digest((source / ENTRY).read_bytes()),
+        "extraction_entry_sha256": entry_sha256,
         "standard_library_models": sorted(expected_external),
+        "bitwise_operator_macro": {"source": UNTYPED_SOURCE, "excerpt": BIT_OPERATOR_MACRO},
+        "bitwise_source_boundary": (
+            "Bitwise and shift roots specialize the pinned UntypedValue callbacks to primitive "
+            "operands. They expand op! and use the primitive shift operators for Shl/Shr. "
+            "Rotation roots call the original Integer trait methods with Aeneas models for "
+            "the Rust rotate primitives. Generic function-pointer dispatch and UntypedValue "
+            "conversions use the source-level dispatch model."
+        ),
         "kernels": results,
         "extraction_report": "proof/extraction.json",
     }

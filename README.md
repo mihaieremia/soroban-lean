@@ -610,7 +610,7 @@ python3 scripts/test_native_wasmi_integer.py \
   --aeneas /path/to/release/aeneas --aeneas-library /path/to/release/backends/lean
 ```
 
-The script verifies the Wasmi engine and kernel checksums in the pinned host lockfile and extracts the original Rust integer implementations. Lean proves agreement with `Wasm.Integer.evalBin` for i32 and i64 addition, subtraction, multiplication, signed and unsigned division, and signed and unsigned remainder. The four Rust wrapping-remainder primitives use explicit definitions built from Aeneas's bitvector remainder operations. The certificate covers the integer kernels, including division errors. Engine lowering, stack dispatch, and fuel scheduling remain separate proof obligations.
+The script verifies the Wasmi engine and kernel checksums in the pinned host lockfile. Lean proves agreement with `Wasm.Integer.evalBin` for all 15 i32 and i64 binary operators, including integer division traps, signed and unsigned shifts, and rotations. For bitwise operations and shifts, the script specializes the callbacks from the pinned `UntypedValue` methods to primitive Rust operands. The extracted rotation methods come from the pinned `Integer` trait implementations. The four Rust wrapping-remainder primitives use explicit definitions built from Aeneas's bitvector remainder operations.
 
 ## Prove Wasmi integer lowering and dispatch
 
@@ -625,7 +625,7 @@ python3 scripts/test_native_wasmi_dispatch.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-The checker verifies the Wasmi archive and the source excerpts used by the lowering and dispatch models. Lean shows that lowering an admitted, decoded straight-line body establishes the state relation used in the dispatch proof. The fragment covers seven operators each on i32 and i64, inline constants, and a single root result. The i64 literals must fit in a signed i32 immediate. Constant-pool lowering, raw pointer behavior, fuel charging, and Soroban host dispatch require separate proofs.
+The checker verifies the Wasmi archive and the source excerpts used by the lowering and dispatch models. Lean shows that lowering an admitted, decoded straight-line body establishes the state relation used in the dispatch proof. The fragment covers 15 binary operators each on i32 and i64, inline constants, and a single root result. The i64 literals must fit in a signed i32 immediate. The source audit covers the generic Wasmi cursor and dispatch routines. The Lean proof starts from their source-level models. Constant-pool lowering, raw pointer behavior, fuel charging, and Soroban host dispatch require separate proofs.
 
 ### Check a proof of compiled Wasm
 

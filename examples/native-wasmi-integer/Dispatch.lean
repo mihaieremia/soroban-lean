@@ -42,6 +42,7 @@ def evalTop2 (stack : Stack)
 
 inductive Opcode where
   | add | sub | mul | divS | divU | remS | remU
+  | and | or | xor | shl | shrS | shrU | rotl | rotr
   deriving DecidableEq
 
 def Opcode.wasm : Opcode → Integer.BinOp
@@ -52,6 +53,14 @@ def Opcode.wasm : Opcode → Integer.BinOp
   | .divU => .divU
   | .remS => .remS
   | .remU => .remU
+  | .and => .and
+  | .or => .or
+  | .xor => .xor
+  | .shl => .shl
+  | .shrS => .shrS
+  | .shrU => .shrU
+  | .rotl => .rotl
+  | .rotr => .rotr
 
 abbrev bits32 (word : BitVec 64) : BitVec 32 := word.truncate 32
 abbrev word32 (bits : BitVec 32) : BitVec 64 := bits.zeroExtend 64
@@ -84,6 +93,14 @@ def i32Kernel (op : Opcode) (lhs rhs : BitVec 64) :
   | .divU => encodeFallible (fun value => word32 value.bv) (Code.U32.Insts.Wasmi_coreValueIntegerU32.div lu ru)
   | .remS => encodeFallible (fun value => word32 value.bv) (Code.I32.Insts.Wasmi_coreValueIntegerI32.rem l r)
   | .remU => encodeFallible (fun value => word32 value.bv) (Code.U32.Insts.Wasmi_coreValueIntegerU32.rem lu ru)
+  | .and => encodeArithmetic (fun value => word32 value.bv) (Code.proof_i32_and l r)
+  | .or => encodeArithmetic (fun value => word32 value.bv) (Code.proof_i32_or l r)
+  | .xor => encodeArithmetic (fun value => word32 value.bv) (Code.proof_i32_xor l r)
+  | .shl => encodeArithmetic (fun value => word32 value.bv) (Code.proof_i32_shl l r)
+  | .shrS => encodeArithmetic (fun value => word32 value.bv) (Code.proof_i32_shr_s l r)
+  | .shrU => encodeArithmetic (fun value => word32 value.bv) (Code.proof_i32_shr_u lu ru)
+  | .rotl => encodeArithmetic (fun value => word32 value.bv) (Code.I32.Insts.Wasmi_coreValueIntegerI32.rotl l r)
+  | .rotr => encodeArithmetic (fun value => word32 value.bv) (Code.I32.Insts.Wasmi_coreValueIntegerI32.rotr l r)
 
 def i64Kernel (op : Opcode) (lhs rhs : BitVec 64) :
     Option (Except Code.trap.TrapCode (BitVec 64)) :=
@@ -99,6 +116,14 @@ def i64Kernel (op : Opcode) (lhs rhs : BitVec 64) :
   | .divU => encodeFallible (·.bv) (Code.U64.Insts.Wasmi_coreValueIntegerU64.div lu ru)
   | .remS => encodeFallible (·.bv) (Code.I64.Insts.Wasmi_coreValueIntegerI64.rem l r)
   | .remU => encodeFallible (·.bv) (Code.U64.Insts.Wasmi_coreValueIntegerU64.rem lu ru)
+  | .and => encodeArithmetic (·.bv) (Code.proof_i64_and l r)
+  | .or => encodeArithmetic (·.bv) (Code.proof_i64_or l r)
+  | .xor => encodeArithmetic (·.bv) (Code.proof_i64_xor l r)
+  | .shl => encodeArithmetic (·.bv) (Code.proof_i64_shl l r)
+  | .shrS => encodeArithmetic (·.bv) (Code.proof_i64_shr_s l r)
+  | .shrU => encodeArithmetic (·.bv) (Code.proof_i64_shr_u lu ru)
+  | .rotl => encodeArithmetic (·.bv) (Code.I64.Insts.Wasmi_coreValueIntegerI64.rotl l r)
+  | .rotr => encodeArithmetic (·.bv) (Code.I64.Insts.Wasmi_coreValueIntegerI64.rotr l r)
 
 def nativeTrap : Integer.Trap → Code.trap.TrapCode
   | .integerDivisionByZero => .IntegerDivisionByZero
@@ -128,6 +153,11 @@ theorem i32Kernel_eq (op : Opcode) (lhs rhs : BitVec 64) :
             cases Integer.evalBin .remU (bits32 lhs) (bits32 rhs) with
             | ok _ => rfl
             | error t => cases t <;> rfl
+  | and | or | xor | shl | shrS | shrU | rotl | rotr =>
+    simp only [i32Kernel, Opcode.wasm,
+      Bridge.i32_and, Bridge.i32_or, Bridge.i32_xor, Bridge.i32_shl,
+      Bridge.i32_shrS, Bridge.i32_shrU, Bridge.i32_rotl, Bridge.i32_rotr]
+    all_goals rfl
 
 theorem i64Kernel_eq (op : Opcode) (lhs rhs : BitVec 64) :
     i64Kernel op lhs rhs =
@@ -153,6 +183,11 @@ theorem i64Kernel_eq (op : Opcode) (lhs rhs : BitVec 64) :
             cases Integer.evalBin .remU lhs rhs with
             | ok _ => rfl
             | error t => cases t <;> rfl
+  | and | or | xor | shl | shrS | shrU | rotl | rotr =>
+    simp only [i64Kernel, Opcode.wasm,
+      Bridge.i64_and, Bridge.i64_or, Bridge.i64_xor, Bridge.i64_shl,
+      Bridge.i64_shrS, Bridge.i64_shrU, Bridge.i64_rotl, Bridge.i64_rotr]
+    all_goals rfl
 
 def decodeWord : (width : ValType) → BitVec 64 → BitVec (Operands.bits width)
   | .i32 => bits32
