@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove selected Val ABI operations extracted from pinned Soroban Rust source."""
+"""Prove Val and object-handle operations extracted from pinned Soroban Rust source."""
 
 import argparse
 import hashlib
@@ -36,6 +36,10 @@ METHODS = {
     "val.Val.has_tag": ("val.rs", "has_u32_tag", "u32_tag_matches"),
 }
 
+HANDLE_SOURCE = "soroban-env-host/src/host_object.rs"
+HANDLE_SOURCES = {HANDLE_SOURCE: "f48df34cfd08f6a06c2b6a7e34e227524832648db1999792ff3f656d308e916e"}
+HANDLE_METHODS = ("is_relative_object_handle", "handle_to_index")
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -50,12 +54,54 @@ def archive_host(checkout, revision, directory):
         )
         archive.seek(0)
         subprocess.run(["tar", "-xf", "-", "-C", str(directory)], stdin=archive, check=True)
-    for source, expected in SOURCES.items():
+    for source, expected in (SOURCES | HANDLE_SOURCES).items():
         if digest(directory / source) != expected:
             raise ValueError(f"unexpected file hash for {revision}:{source}")
 
     with (directory / ENTRY).open("ab") as entry:
         entry.write(b"\n" + (EXAMPLE / "entry.rs").read_bytes())
+
+
+def extract_methods(args, native, output, revision, *, name, crate, bridge, roots,
+                    methods, theorems, sources, options=()):
+    command = [
+        sys.executable, str(ROOT / "scripts/extract.py"),
+        "--manifest", str(native / "Cargo.toml"),
+        "--output", str(output), "--name", name,
+        "--cargo-arg=-p", f"--cargo-arg={crate.replace('_', '-')}", "--cargo-arg=--lib",
+        "--cargo-arg=--locked", "--bridge", str(bridge), "--check", *options,
+    ]
+    for root in roots:
+        command.extend(("--root", f"crate::{root}"))
+    for theorem in theorems:
+        command.extend(("--theorem", theorem))
+    for flag in ("charon", "aeneas", "aeneas_library"):
+        value = getattr(args, flag)
+        if value is not None:
+            command.extend((f"--{flag.replace('_', '-')}", str(value.resolve())))
+    subprocess.run(command, check=True, env={**os.environ, "GIT_REVISION": revision})
+
+    evidence = json.loads((output / "extraction.json").read_text())
+    if evidence["checked_theorems"] != theorems:
+        raise ValueError(f"extraction did not audit every requested theorem for {name}")
+    if evidence["opaque_items"] or evidence["external_models_sha256"]:
+        raise ValueError("extraction used custom replacements for Rust items")
+    hashes = evidence["translated_local_sources_sha256"]
+    for source, expected in sources.items():
+        if hashes.get(source) != expected:
+            raise ValueError(f"extraction did not use pinned native source {source}")
+
+    translation = json.loads((output / "translation.json").read_text())
+    translated = {
+        function["lean_name"]: function["source"]["file"]
+        for function in translation["functions"]
+        if function.get("is_local") and not function.get("is_opaque") and function.get("source")
+    }
+    if translation["crate"] != crate or any(
+        translated.get(method) != source for method, source in methods.items()
+    ):
+        raise ValueError(f"the original Rust methods for {name} were not translated")
+    return evidence
 
 
 def check(args):
@@ -67,51 +113,30 @@ def check(args):
 
     native = output / "source"
     archive_host(args.host, revision, native)
-    proof = output / "proof"
-    command = [
-        sys.executable, str(ROOT / "scripts/extract.py"),
-        "--manifest", str(native / "Cargo.toml"),
-        "--output", str(proof), "--name", "NativeValAbi",
-        "--cargo-arg=-p", "--cargo-arg=soroban-env-common", "--cargo-arg=--lib",
-        "--cargo-arg=--locked", "--qualify-lean-bool",
-        "--bridge", str(EXAMPLE / "Bridge.lean"), "--check",
-    ]
-    roots = [root for _, root, _ in METHODS.values() if root is not None]
-    roots.append("has_i32_tag")
+    roots = [f"abi_{root}" for _, root, _ in METHODS.values() if root is not None]
+    roots.append("abi_has_i32_tag")
     theorems = [f"NativeValAbi.Bridge.{theorem}" for _, _, theorem in METHODS.values()]
     theorems.append("NativeValAbi.Bridge.i32_tag_matches")
-    for root in roots:
-        command.extend(("--root", f"crate::abi_{root}"))
-    for theorem in theorems:
-        command.extend(("--theorem", theorem))
-    for flag in ("charon", "aeneas", "aeneas_library"):
-        value = getattr(args, flag)
-        if value is not None:
-            command.extend((f"--{flag.replace('_', '-')}", str(value.resolve())))
-    subprocess.run(command, check=True, env={**os.environ, "GIT_REVISION": revision})
-
-    evidence = json.loads((proof / "extraction.json").read_text())
-    if evidence["checked_theorems"] != theorems:
-        raise ValueError("extraction did not audit every requested Val ABI theorem")
-    if evidence["opaque_items"] or evidence["external_models_sha256"]:
-        raise ValueError("extraction used custom replacements for Rust items")
-    hashes = evidence["translated_local_sources_sha256"]
-    for source, expected in SOURCES.items():
-        if hashes.get(source) != expected:
-            raise ValueError(f"extraction did not use pinned native source {source}")
-
-    translation = json.loads((proof / "translation.json").read_text())
-    translated = {
-        function["lean_name"]: function["source"]["file"]
-        for function in translation["functions"]
-        if function.get("is_local") and not function.get("is_opaque") and function.get("source")
-    }
     methods = {f"NativeValAbi.Code.{method}": f"{COMMON}/{file}"
                for method, (file, _, _) in METHODS.items()}
-    if translation["crate"] != "soroban_env_common" or any(
-        translated.get(method) != source for method, source in methods.items()
-    ):
-        raise ValueError("the original Val ABI methods were not translated")
+    evidence = extract_methods(
+        args, native, output / "proof", revision,
+        name="NativeValAbi", crate="soroban_env_common", bridge=EXAMPLE / "Bridge.lean",
+        roots=roots, methods=methods, theorems=theorems, sources=SOURCES,
+        options=("--qualify-lean-bool",),
+    )
+
+    handle_methods = {f"NativeHandle.Code.host_object.{method}": HANDLE_SOURCE
+                      for method in HANDLE_METHODS}
+    handle_theorems = [f"NativeHandle.Bridge.{theorem}" for theorem in
+                       ("relative_matches", "index_matches", "guest_reference_matches")]
+    extract_methods(
+        args, native, output / "object-handle", revision,
+        name="NativeHandle", crate="soroban_env_host",
+        bridge=ROOT / "examples/native-object-handle/Bridge.lean",
+        roots=[f"host_object::{method}" for method in HANDLE_METHODS],
+        methods=handle_methods, theorems=handle_theorems, sources=HANDLE_SOURCES,
+    )
 
     report = {
         "scope": "pinned-rust-native-method-model",
@@ -124,6 +149,12 @@ def check(args):
         "lean_bool_qualification": evidence["lean_bool_qualification"],
         "translated_methods": methods,
         "extraction_report": "proof/extraction.json",
+        "object_handle": {
+            "upstream_source_sha256": HANDLE_SOURCES,
+            "checked_theorems": handle_theorems,
+            "translated_methods": handle_methods,
+            "extraction_report": "object-handle/extraction.json",
+        },
     }
     report_path = output / "native-value-abi.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
