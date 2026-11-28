@@ -32,7 +32,13 @@ EXACT_THEOREMS = (
 )
 COMPOSED_PREFLIGHT = "NativeDispatchX2.FixturePreflight.exact_fixture_with_preflight"
 COMPOSED_GUARDS = "NativeDispatchX2.FixtureGuarded.exact_fixture_with_guards"
-PREFLIGHT_MODULES = ("Code/Types", "Code/Funs", "ArtifactBytes", "Bridge")
+COMPOSED_ADMISSION = "NativeDispatchX2.FixtureDynamicAdmission.exact_fixture_admitted_and_guarded"
+ADMISSION_MODULES = ("Code/Types", "Code/Funs", "ArtifactBytes", "Bridge")
+DYNAMIC_EXAMPLE = EXAMPLES / "native-wasmi-dynamic-admission"
+DYNAMIC_THEOREMS = {
+    "NativeWasmiDynamicAdmission.admission_preserves_or_replaces_buffer",
+    "NativeWasmiDynamicAdmission.exact_fixture_initializes_i64",
+}
 ARGUMENT_SOURCES = {
     "soroban-env-host/src/host/declared_size.rs": "d7dba05a3added5b195a2d3985fe7a6261055e30967cb71ccbedcafe54f91e5e",
     "soroban-env-host/src/host/metered_clone.rs": VM_SOURCES["soroban-env-host/src/host/metered_clone.rs"],
@@ -87,24 +93,23 @@ def check_vm_source(export):
         verify_hash(export / "source" / path, expected)
 
 
-def check_preflight(path, prefix_report, wasm, inventory):
-    report = path / "native-x2-export-preflight.json"
+def check_admission(path, prefix_report, wasm, inventory, *, filename, package, example, required):
+    report = path / filename
     evidence = json.loads(report.read_bytes())
     if (evidence["host_revision"], evidence["protocol"]) != (inventory["host_revision"], inventory["protocol"]):
-        raise ValueError("export preflight uses a different protocol pin")
+        raise ValueError(f"admission evidence uses a different protocol pin: {report}")
     verify_hash(prefix_report, evidence["prefix_report_sha256"])
     audit = evidence["lean_audit"]
     verify_hash(wasm, audit["artifact"]["sha256"])
     verify_hash(path / "contract.wasm", audit["artifact"]["sha256"])
-    if not {PREFLIGHT_CONTROL, PREFLIGHT_FIXTURE} <= set(audit["checked_theorems"]):
-        raise ValueError("the export preflight did not check both the extraction and the exact fixture")
+    if not required <= set(audit["checked_theorems"]):
+        raise ValueError(f"missing control or exact fixture audit: {report}")
     modules = {}
-    for name in PREFLIGHT_MODULES:
-        relative = f"NativeX2Preflight/{name}.lean"
-        source = PREFLIGHT_EXAMPLE / "Bridge.lean" if name == "Bridge" else path / "proof" / relative
+    for name in ADMISSION_MODULES:
+        relative = f"{package}/{name}.lean"
+        source = example / "Bridge.lean" if name == "Bridge" else path / "proof" / relative
         verify_hash(source, audit["lean_sources_sha256"][relative])
         modules[relative] = source
-    modules["NativeDispatchX2/FixturePreflight.lean"] = FIXTURE / "FixturePreflight.lean"
     return modules, {report.name: digest(report)}
 
 
@@ -133,6 +138,9 @@ def check(args):
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"choose an empty output directory: {output}")
+    composed_guards = args.preflight is not None and args.store_borrow is not None
+    if args.dynamic_admission is not None and not composed_guards:
+        raise ValueError("dynamic admission composition requires --preflight and --store-borrow")
     inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
     revision = inventory["host_revision"]
     prefix, export, reports = verify_inputs(
@@ -163,10 +171,13 @@ def check(args):
     }
     invocation_modules = INVOCATION_MODULES
     exact_theorems = EXACT_THEOREMS
-    composed_guards = args.preflight is not None and args.store_borrow is not None
     if args.preflight is not None:
-        preflight, preflight_reports = check_preflight(args.preflight.resolve(), prefix_report, wasm, inventory)
+        preflight, preflight_reports = check_admission(
+            args.preflight.resolve(), prefix_report, wasm, inventory, filename="native-x2-export-preflight.json",
+            package="NativeX2Preflight", example=PREFLIGHT_EXAMPLE, required={PREFLIGHT_CONTROL, PREFLIGHT_FIXTURE},
+        )
         modules.update(preflight)
+        modules["NativeDispatchX2/FixturePreflight.lean"] = FIXTURE / "FixturePreflight.lean"
         reports.update(preflight_reports)
         invocation_modules += ("FixturePreflight",)
         exact_theorems += (COMPOSED_PREFLIGHT,)
@@ -179,6 +190,17 @@ def check(args):
         modules["NativeDispatchX2/FixtureGuarded.lean"] = FIXTURE / "FixtureGuarded.lean"
         invocation_modules += ("FixtureGuarded",)
         exact_theorems += (COMPOSED_GUARDS,)
+    if args.dynamic_admission is not None:
+        dynamic, dynamic_reports = check_admission(
+            args.dynamic_admission.resolve(), prefix_report, wasm, inventory,
+            filename="native-wasmi-dynamic-admission.json", package="NativeWasmiDynamicAdmission",
+            example=DYNAMIC_EXAMPLE, required=DYNAMIC_THEOREMS,
+        )
+        modules.update(dynamic)
+        modules["NativeDispatchX2/FixtureDynamicAdmission.lean"] = FIXTURE / "FixtureDynamicAdmission.lean"
+        reports.update(dynamic_reports)
+        invocation_modules += ("FixtureDynamicAdmission",)
+        exact_theorems += (COMPOSED_ADMISSION,)
     dependencies = [prefix / folder / ".lake/build/lib/lean" for folder in (*PROOF_DEPENDENCIES, "linker/proof")]
     env = {**os.environ, "LEAN_PATH": os.pathsep.join(map(str, (proof, *dependencies)))}
     checked = []
@@ -219,7 +241,9 @@ def check(args):
             "The typed nullary root frame has stack capacity and uses the observed zero-drop, one-keep Return.",
             "The shared Host has a live allocation and clone room. The initial budget cell is idle.",
             "The dispatcher projection uses canonical U32 integrity and diagnostics-disabled error handling.",
-            "Wasmi engine pre-entry checks are represented by the admitted execution path. Outer Stellar transaction admission and commit remain outside this artifact theorem.",
+            ("The dynamic call checks the decoded export and initializes a single i64 slot. Live deduplicated signature lookup remains projected."
+             if args.dynamic_admission is not None else "Wasmi engine pre-entry checks are represented by the admitted execution path."),
+            "Outer Stellar transaction admission and commit remain outside this artifact theorem.",
         ],
     }
     destination = output / "native-x2-invocation.json"
@@ -241,6 +265,7 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", type=Path, help="optional checked native VM probe for the exact fixture")
     parser.add_argument("--preflight", type=Path, help="optional checked export preflight for the exact fixture")
     parser.add_argument("--store-borrow", type=Path, help="optional checked Store RefCell evidence")
+    parser.add_argument("--dynamic-admission", type=Path, help="optional checked Wasmi dynamic signature evidence")
     try:
         check(parser.parse_args())
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
