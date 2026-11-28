@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from extract import ROOT, build_package, digest
+from extract import ROOT, build_package, digest, scope_generated_discriminants
 from test_native_wasmi_dispatch import read_source
 from test_native_wasmi_integer import ENGINE_SHA256, verify_lock
 
@@ -107,6 +107,7 @@ def extract_projection(args, source, output, env):
 
 def check_lean(args, output, code):
     proof = output / "proof"
+    discriminants = scope_generated_discriminants(code / "Types.lean", f"{NAME}.Code")
     build_package(argparse.Namespace(name=NAME, aeneas_library=args.aeneas_library), proof)
     external = EXAMPLE / "FunsExternal.lean"
     shutil.copyfile(external, code / external.name)
@@ -118,8 +119,9 @@ def check_lean(args, output, code):
     shutil.copyfile(bridge, proof / f"{NAME}.lean")
     with (output / "lean.log").open("w") as log:
         subprocess.run(["lake", "build"], cwd=proof, stdout=log, stderr=subprocess.STDOUT, check=True)
-    return {path.relative_to(proof).as_posix(): digest(path)
-            for path in sorted(code.rglob("*.lean")) if not path.name.endswith("_Template.lean")}
+    generated = {path.relative_to(proof).as_posix(): digest(path)
+                 for path in sorted(code.rglob("*.lean")) if not path.name.endswith("_Template.lean")}
+    return generated, discriminants
 
 
 def packages(data):
@@ -187,7 +189,7 @@ def check(args):
     append_rust(source, FUNC_INFO, "projection.rs")
     env = {**os.environ, "GIT_REVISION": inventory["host_revision"]}
     llbc, pretty, code = extract_projection(args, source, output, env)
-    lean = check_lean(args, output, code)
+    lean, discriminants = check_lean(args, output, code)
     toolchain = subprocess.check_output([args.charon, "toolchain-version"], text=True).strip()
     native = run_native(args, source, output, lock, env, toolchain)
     evidence = output / "native-linker-x2.json"
@@ -210,6 +212,7 @@ def check(args):
         "aeneas_sha256": digest(args.aeneas),
         "rust_toolchain": toolchain,
         "generated_lean_sha256": lean,
+        "discriminant_scoping": discriminants,
         "bridge_lean_sha256": digest(EXAMPLE / "Bridge.lean"),
         "checked_theorems": THEOREMS,
         "native_probe": native,

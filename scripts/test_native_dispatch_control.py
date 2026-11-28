@@ -12,7 +12,7 @@ import tempfile
 import textwrap
 
 from extract_native_dispatch import DISPATCH_SHA256, DISPATCH_SOURCE, GETTERS, REFILL_HELPER, ROOT, without_tracing
-from extract import digest, executable
+from extract import digest, executable, scope_generated_discriminants
 
 
 NAME = "NativeDispatchControl"
@@ -171,6 +171,7 @@ def check(args):
     if (extraction["missing_external_models"]
             or extraction["translated_local_sources_sha256"].get(DISPATCH_SOURCE) != projected_hash):
         raise ValueError("the extraction did not supply the expected dispatcher proof inputs")
+    discriminants = scope_generated_discriminants(proof / NAME / "Code/Types.lean", f"{NAME}.Code")
     package = proof / f"{NAME}.lean"
     with package.open("a") as imports:
         imports.write("".join(f"#audit_soroban_theorem {theorem}\n" for theorem in THEOREMS))
@@ -179,6 +180,7 @@ def check(args):
         generated_functions_sha256=digest(proof / NAME / "Code/Funs.lean"),
         translation_sha256=digest(translation_path),
         aeneas_use_lean_modules=False,
+        discriminant_scoping=discriminants,
         requested_theorems=list(THEOREMS),
         checked_theorems=list(THEOREMS),
         lean_build_checked=True,
