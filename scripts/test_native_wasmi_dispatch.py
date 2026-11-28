@@ -19,12 +19,14 @@ from test_native_wasmi_integer import (
     EXAMPLE,
     ROOT,
     SOURCE_HASHES,
+    UNARY_OPERATIONS,
     UNTYPED_SOURCE,
     VERSION,
     bit_kernels,
     check as check_kernels,
     comparison_kernels,
     digest,
+    unary_kernels,
     verify_lock,
 )
 
@@ -46,6 +48,7 @@ THEOREMS = [
     "i64_subtraction_observation",
     "i64_division_overflow_observation",
     "i64_samples",
+    "unary_step",
 ]
 
 
@@ -219,7 +222,8 @@ def audit_sources(args, inventory):
        "op(T::from(self), T::from(rhs)).map(Into::into)",
        BIT_OPERATOR_MACRO,
        *(kernel.upstream_dispatch for kernel in bit_kernels(files[UNTYPED_SOURCE][0])),
-       *(kernel.upstream_dispatch for kernel in comparison_kernels(files[UNTYPED_SOURCE][0])))
+       *(kernel.upstream_dispatch for kernel in comparison_kernels(files[UNTYPED_SOURCE][0])),
+       *(kernel.upstream_dispatch for kernel in unary_kernels(files[UNTYPED_SOURCE][0])))
     at(TRANSLATOR,
        """
        fn visit_i32_const(&mut self, value: i32) -> Result<(), TranslationError> {
@@ -279,6 +283,16 @@ def audit_sources(args, inventory):
        }
        """,
        """
+       fn translate_unary_operation(&mut self, _value_type: ValueType, inst: Instruction,)
+           -> Result<(), TranslationError> {
+           self.translate_if_reachable(|builder| {
+               builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+               builder.alloc.inst_builder.push_inst(inst);
+               Ok(())
+           })
+       }
+       """,
+       """
        fn translate_if_reachable<F>(&mut self, translator: F) -> Result<(), TranslationError>
        where F: FnOnce(&mut Self) -> Result<(), TranslationError>,
        {
@@ -328,6 +342,16 @@ def audit_sources(args, inventory):
            }}
         """)
 
+    def at_unary(width, variant, operation, translation):
+        at(EXECUTOR,
+           f"Instr::I{width}{variant} => self.visit_i{width}_{operation}(),",
+           f"fn visit_i{width}_{operation}(i{width}_{operation});")
+        at(TRANSLATOR, f"""
+           fn visit_i{width}_{operation}(&mut self) -> Result<(), TranslationError> {{
+               self.{translation}(ValueType::I{width}, Instruction::I{width}{variant})
+           }}
+        """)
+
     for width in (32, 64):
         for variant, operation, signedness, trait in operations:
             scalar = f"{signedness}{width}"
@@ -344,14 +368,9 @@ def audit_sources(args, inventory):
             at_binary(width, variant, operation, False)
         for variant, operation in COMPARISONS:
             at_binary(width, variant, operation, False, "translate_binary_cmp")
-        at(EXECUTOR,
-           f"Instr::I{width}Eqz => self.visit_i{width}_eqz(),",
-           f"fn visit_i{width}_eqz(i{width}_eqz);")
-        at(TRANSLATOR, f"""
-           fn visit_i{width}_eqz(&mut self) -> Result<(), TranslationError> {{
-               self.translate_unary_cmp(ValueType::I{width}, Instruction::I{width}Eqz)
-           }}
-        """)
+        at_unary(width, "Eqz", "eqz", "translate_unary_cmp")
+        for variant, operation, _ in UNARY_OPERATIONS:
+            at_unary(width, variant, operation, "translate_unary_operation")
     return {path: sha256 for path, (_, sha256) in files.items()}, spans
 
 
@@ -409,6 +428,12 @@ def check(args):
             "result of i64 comparisons. Decoded comparisons start at the matched instruction. "
             "Multi-instruction mixed-width body lowering, native instruction pointers and "
             "fuel accounting are outside these two theorems."
+        ),
+        "unary_source_model_boundary": (
+            "Audited Rust unary count visitors and one Lean stack/VM transition for a matched "
+            "decoded instruction. The transition preserves operand width, the remaining stack "
+            "and spare backing slots. The source audit records the cursor increment and "
+            "translation-time base fuel charge."
         ),
     }
     path = args.output / "native-wasmi-dispatch.json"

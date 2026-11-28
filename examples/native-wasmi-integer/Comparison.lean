@@ -53,11 +53,11 @@ def evalNativeRel (width : ValType) (op : Integer.RelOp) (stack : Dispatch.Stack
       (binaryKernel width op (Dispatch.decodeWord width lhs) (Dispatch.decodeWord width rhs))
 
 /-- Wasmi's unary comparison overwrites the live top slot. -/
-def evalNativeEqz (width : ValType) (stack : Dispatch.Stack) : Option Dispatch.Stack := do
-  let value :: tail := stack.live | none
-  match (zeroKernel width (Dispatch.decodeWord width value)).match with
-  | .ok result => some { stack with live := result.bv :: tail }
-  | _ => none
+def evalNativeEqz (width : ValType) (stack : Dispatch.Stack) : Option Dispatch.Stack :=
+  stack.evalTop fun word =>
+    match (zeroKernel width (Dispatch.decodeWord width word)).match with
+    | .ok result => some result.bv
+    | _ => none
 
 /-- The two-operand visitor pops the right operand, overwrites the left
 slot, and produces the same i32 result as the Wasm instruction. -/
@@ -93,7 +93,7 @@ theorem eqz_step (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
       .next { state with frame := { state.frame with code := rest, stack := .i32 result :: tail } } := by
   dsimp
   constructor
-  · simp only [evalNativeEqz, zeroKernel_eq]
+  · simp only [evalNativeEqz, Dispatch.Stack.evalTop, zeroKernel_eq]
     rfl
   · exact VM.numeric_step m host limits state _ _ _ rest (Operands.eqz_step width _ tail)
 

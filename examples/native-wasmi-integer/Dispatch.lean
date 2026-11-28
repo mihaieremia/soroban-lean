@@ -23,6 +23,12 @@ def Stack.push (s : Stack) (word : BitVec 64) : Option Stack :=
   | _ :: spare => some ⟨word :: s.live, spare⟩
   | [] => none
 
+/-- A unary visitor overwrites the live top slot at the current cursor. -/
+def Stack.evalTop (s : Stack) (kernel : BitVec 64 → Option (BitVec 64)) : Option Stack := do
+  let word :: tail := s.live | none
+  let result ← kernel word
+  some { s with live := result :: tail }
+
 /-- The visitor result includes the native stack cursor on a trap. The
 borrowed pointer to the lhs cell does not move the executor's cursor. -/
 inductive EvalResult where
@@ -222,6 +228,44 @@ theorem kernel_eq (width : ValType) (op : Opcode) (lhs rhs : BitVec 64) :
   cases width
   · exact i32Kernel_eq op lhs rhs
   · exact i64Kernel_eq op lhs rhs
+
+private def unaryKernel :
+    (width : ValType) → Integer.UnOp → BitVec (Operands.bits width) → Result (BitVec (Operands.bits width))
+  | .i32, .clz, value => (·.bv) <$> Code.I32.Insts.Wasmi_coreValueIntegerI32.leading_zeros ⟨value⟩
+  | .i32, .ctz, value => (·.bv) <$> Code.I32.Insts.Wasmi_coreValueIntegerI32.trailing_zeros ⟨value⟩
+  | .i32, .popcnt, value => (·.bv) <$> Code.I32.Insts.Wasmi_coreValueIntegerI32.count_ones ⟨value⟩
+  | .i64, .clz, value => (·.bv) <$> Code.I64.Insts.Wasmi_coreValueIntegerI64.leading_zeros ⟨value⟩
+  | .i64, .ctz, value => (·.bv) <$> Code.I64.Insts.Wasmi_coreValueIntegerI64.trailing_zeros ⟨value⟩
+  | .i64, .popcnt, value => (·.bv) <$> Code.I64.Insts.Wasmi_coreValueIntegerI64.count_ones ⟨value⟩
+
+private theorem unaryKernel_eq (width : ValType) (op : Integer.UnOp) (value : BitVec (Operands.bits width)) :
+    unaryKernel width op value = .ok (Integer.evalUn op value) := by
+  cases width <;> cases op <;> simp only [unaryKernel, Bridge.i32_clz, Bridge.i32_ctz,
+    Bridge.i32_popcnt, Bridge.i64_clz, Bridge.i64_ctz, Bridge.i64_popcnt,
+    map_eq_pure_bind, bind_tc_ok, pure_tc_eq]
+
+def evalUnary (width : ValType) (op : Integer.UnOp) (stack : Stack) : Option Stack :=
+  stack.evalTop fun word =>
+    match (unaryKernel width op (decodeWord width word)).match with
+    | .ok result => some (encodeWord width result)
+    | _ => none
+
+/-- The unary count visitor updates the same top operand as the typed VM
+step, preserving the operand width, stack height and spare slots. -/
+theorem unary_step (m : Module) (host : VM.Host σ) (limits : VM.LimitsConfig)
+    (state : VM.State σ) (width : ValType) (op : Integer.UnOp) (word : BitVec 64)
+    (live spare : List (BitVec 64)) (tail : List Value) (rest : List SorobanLean.Wasm.Instr) :
+    let value := decodeWord width word
+    let result := Integer.evalUn op value
+    evalUnary width op ⟨word :: live, spare⟩ = some ⟨encodeWord width result :: live, spare⟩ ∧
+    VM.step m host limits { state with frame := { state.frame with
+      code := .numeric (.un width op) :: rest, stack := Operands.pack width value :: tail } } =
+      .next { state with frame := { state.frame with code := rest, stack := Operands.pack width result :: tail } } := by
+  dsimp
+  constructor
+  · simp only [evalUnary, Stack.evalTop, unaryKernel_eq]
+    rfl
+  · exact VM.numeric_step m host limits state _ _ _ rest (Operands.unary_step width op _ tail)
 
 /-- The fragment uses a single operand width throughout. The width selects the
     actual Wasmi visitor for immediate and binary instructions. -/

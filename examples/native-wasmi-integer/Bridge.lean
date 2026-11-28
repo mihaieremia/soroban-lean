@@ -431,4 +431,63 @@ theorem i64_eqz (x : I64) :
   simp only [Code.proof_i64_eqz, comparisonWord, evalEqz, signedCompareEq]
   rfl
 
+private theorem clzBound (value : BitVec w) : value.clz.toNat ≤ w := by
+  simpa only [BitVec.le_def, BitVec.natCast_eq_ofNat, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt Nat.lt_two_pow_self] using BitVec.clz_le (x := value)
+
+private theorem leadingZeros_eq (value : BitVec w) (nonempty : 0 < w) :
+    Aeneas.Std.BitVec.leadingZeros value = value.clz.toNat := by
+  by_cases zero : value = 0
+  · rw [Aeneas.Std.BitVec.leadingZeros, ite_eq_left zero, BitVec.clz_eq_iff_eq_zero.mpr zero]
+    simp [Nat.mod_eq_of_lt Nat.lt_two_pow_self]
+  · have count : value.clz.toNat < w := by
+      simpa only [BitVec.lt_def, BitVec.natCast_eq_ofNat, BitVec.toNat_ofNat,
+        Nat.mod_eq_of_lt Nat.lt_two_pow_self] using BitVec.clz_lt_iff_ne_zero.mpr zero
+    have upper := BitVec.toNat_lt_two_pow_sub_clz (x := value)
+    rw [show w - value.clz.toNat = w - 1 - value.clz.toNat + 1 by omega] at upper
+    have index := Nat.log_eq_of_pow_le_of_lt_pow
+      (BitVec.two_pow_sub_clz_le_toNat_of_ne_zero nonempty zero) upper
+    rw [Aeneas.Std.BitVec.leadingZeros, ite_eq_right zero, index]
+    omega
+
+private theorem countCast {ty : IScalarTy} (value : BitVec ty.numBits)
+    (fits : value.toNat < 2 ^ 32) :
+    UScalar.hcast ty (⟨value.toNat⟩ : U32) = ⟨value⟩ := by
+  apply (IScalar.eq_equiv_bv_eq _ _).mpr
+  change (BitVec.ofNat 32 value.toNat).setWidth ty.numBits = value
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, BitVec.toNat_mod_cancel]
+
+theorem i32_clz (x : I32) :
+    Code.I32.Insts.Wasmi_coreValueIntegerI32.leading_zeros x = .ok ⟨evalUn .clz x.bv⟩ := by
+  simp only [Code.I32.Insts.Wasmi_coreValueIntegerI32.leading_zeros, core.num.I32.leading_zeros, lift, bind_ok, evalUn,
+    leadingZeros_eq x.bv (by decide)]
+  rw [countCast (ty := .I32) x.bv.clz (Nat.lt_of_le_of_lt (clzBound x.bv) (by decide))]
+
+theorem i32_ctz (x : I32) :
+    Code.I32.Insts.Wasmi_coreValueIntegerI32.trailing_zeros x = .ok ⟨evalUn .ctz x.bv⟩ := by
+  simp only [Code.I32.Insts.Wasmi_coreValueIntegerI32.trailing_zeros, core.num.I32.trailing_zeros, bind_ok, evalUn]
+  rw [countCast (ty := .I32) x.bv.ctz (Nat.lt_of_le_of_lt (clzBound x.bv.reverse) (by decide))]
+
+theorem i32_popcnt (x : I32) :
+    Code.I32.Insts.Wasmi_coreValueIntegerI32.count_ones x = .ok ⟨evalUn .popcnt x.bv⟩ := by
+  simp only [Code.I32.Insts.Wasmi_coreValueIntegerI32.count_ones, core.num.I32.count_ones, bind_ok, evalUn]
+  rw [countCast (ty := .I32) x.bv.cpop (Nat.lt_of_le_of_lt (BitVec.toNat_cpop_le x.bv) (by decide))]
+
+theorem i64_clz (x : I64) :
+    Code.I64.Insts.Wasmi_coreValueIntegerI64.leading_zeros x = .ok ⟨evalUn .clz x.bv⟩ := by
+  simp only [Code.I64.Insts.Wasmi_coreValueIntegerI64.leading_zeros, core.num.I64.leading_zeros, lift, bind_ok, evalUn,
+    leadingZeros_eq x.bv (by decide)]
+  rw [countCast (ty := .I64) x.bv.clz (Nat.lt_of_le_of_lt (clzBound x.bv) (by decide))]
+
+theorem i64_ctz (x : I64) :
+    Code.I64.Insts.Wasmi_coreValueIntegerI64.trailing_zeros x = .ok ⟨evalUn .ctz x.bv⟩ := by
+  simp only [Code.I64.Insts.Wasmi_coreValueIntegerI64.trailing_zeros, core.num.I64.trailing_zeros, bind_ok, evalUn]
+  rw [countCast (ty := .I64) x.bv.ctz (Nat.lt_of_le_of_lt (clzBound x.bv.reverse) (by decide))]
+
+theorem i64_popcnt (x : I64) :
+    Code.I64.Insts.Wasmi_coreValueIntegerI64.count_ones x = .ok ⟨evalUn .popcnt x.bv⟩ := by
+  simp only [Code.I64.Insts.Wasmi_coreValueIntegerI64.count_ones, core.num.I64.count_ones, bind_ok, evalUn]
+  rw [countCast (ty := .I64) x.bv.cpop (Nat.lt_of_le_of_lt (BitVec.toNat_cpop_le x.bv) (by decide))]
+
 end NativeWasmi.Bridge

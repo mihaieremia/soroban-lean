@@ -39,6 +39,11 @@ COMPARISONS = (
     ("GtS", "gt_s"), ("GtU", "gt_u"), ("GeS", "ge_s"), ("GeU", "ge_u"),
 )
 BOOL_ENCODING = "impl_from_unsigned_prim!(bool, u8, u16, u32, u64,);"
+UNARY_OPERATIONS = (
+    ("Clz", "clz", "leading_zeros"),
+    ("Ctz", "ctz", "trailing_zeros"),
+    ("Popcnt", "popcnt", "count_ones"),
+)
 
 
 class Kernel(NamedTuple):
@@ -164,6 +169,25 @@ def comparison_kernels(untyped):
             yield Kernel(root, theorem, f"{PACKAGE}::{root}", wrapper, matches[0][0])
 
 
+def unary_kernels(untyped):
+    compact = re.sub(r"\s+", "", untyped)
+    for width in (32, 64):
+        scalar = f"i{width}"
+        for _, operation, method in UNARY_OPERATIONS:
+            name = f"i{width}_{operation}"
+            trait = f"<{scalar} as Integer<{scalar}>>::{method}"
+            source = f"pub fn {name}(self) -> Self {{ self.execute_unary({trait}) }}"
+            if compact.count(re.sub(r"\s+", "", source)) != 1:
+                raise ValueError(f"expected one Wasmi unary integer callback: {name}")
+            root = f"proof_{name}"
+            wrapper = (
+                f"pub fn {root}(value: {scalar}) -> {scalar} "
+                f"{{ <{scalar} as value::Integer<{scalar}>>::{method}(value) }}\n"
+            )
+            native = f"{PACKAGE}::value::{{impl {PACKAGE}::value::Integer<{scalar}> for {scalar}}}::{method}"
+            yield Kernel(root, f"NativeWasmi.Bridge.{name}", native, wrapper, source)
+
+
 def check(args):
     inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
     lock = verify_lock(args.host, inventory)
@@ -184,7 +208,7 @@ def check(args):
     # First-order roots forward trait calls or specialize the pinned callbacks.
     (source / "Cargo.lock").write_bytes(lock)
     untyped = (source / UNTYPED_SOURCE).read_text()
-    operations = (*kernels(), *bit_kernels(untyped), *comparison_kernels(untyped))
+    operations = (*kernels(), *bit_kernels(untyped), *comparison_kernels(untyped), *unary_kernels(untyped))
     with (source / ENTRY).open("ab") as entry:
         entry.write(("\n" + "".join(kernel.wrapper for kernel in operations)).encode())
 
@@ -227,11 +251,14 @@ def check(args):
     functions = {function["rust_name"]: function for function in translation["functions"]}
     expected_external = {
         f"core::num::{{{ty}}}::wrapping_rem" for ty in ("i32", "i64", "u32", "u64")
+    } | {
+        f"core::num::{{{ty}}}::{method}"
+        for ty in ("i32", "i64") for method in ("trailing_zeros", "count_ones")
     }
     if translation["crate"] != PACKAGE or {
         name for name, function in functions.items() if function["is_opaque"]
     } != expected_external:
-        raise ValueError("translation opacity differs from the audited remainder primitives")
+        raise ValueError("translation opacity differs from the audited standard library primitives")
 
     trap = next((ty for ty in translation["types"] if ty["rust_name"] == "wasmi_core::trap::TrapCode"), {})
     if not trap.get("is_local") or trap.get("source", {}).get("file") != "src/trap.rs":
@@ -275,6 +302,11 @@ def check(args):
         "comparison_source_boundary": (
             "First-order roots specialize the pinned comparison callbacks to primitive operands "
             "and exercise the native conversion of a Rust bool into a 64-bit stack word."
+        ),
+        "unary_source_boundary": (
+            "Unary roots call the original Wasmi Integer trait methods. Leading zeros uses "
+            "Aeneas's Rust primitive model. Trailing zeros and population count use explicit "
+            "models of the respective Rust standard library primitives."
         ),
         "kernels": results,
         "extraction_report": "proof/extraction.json",
