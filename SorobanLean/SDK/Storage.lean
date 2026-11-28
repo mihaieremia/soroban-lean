@@ -66,7 +66,10 @@ def extendPersistentTtlWithLimits [DecidableEq ContractId] [DecidableEq StorageK
   Host.Storage.extendContractDataTtlV2 ctx state time .persistent (codec.encodeKey key)
     extendTo minExtension maxExtension
 
-/-- Model of `try_update` for callbacks that have no host side effects. -/
+/-- The common `try_update` helper in soroban-sdk 29.0.1 (`src/storage.rs`).
+The typed read precedes the callback. Its error is an ordinary Rust result,
+while host and conversion failures stop execution. Callbacks in this model
+have no host side effects. -/
 def tryUpdate [DecidableEq ContractId] [DecidableEq StorageKey] {UpdateError : Type}
     (ctx : Context ContractId StorageKey) (state : State ContractId StorageKey StorageValue)
     (durability : Durability) (codec : Codec Key StorageKey Value StorageValue DecodeError)
@@ -90,6 +93,117 @@ theorem try_update_callback_error [DecidableEq ContractId] [DecidableEq StorageK
     (hget : get ctx state durability codec key = .ok value) (hcallback : callback value = .error error) :
     tryUpdate ctx state durability codec key callback = .ok (.error error, state) := by
   simp [tryUpdate, hget, hcallback]
+
+/-- The total callback of the SDK's `update` follows the successful
+callback path of `try_update`. -/
+def update [DecidableEq ContractId] [DecidableEq StorageKey]
+    (ctx : Context ContractId StorageKey) (state : State ContractId StorageKey StorageValue)
+    (durability : Durability) (codec : Codec Key StorageKey Value StorageValue DecodeError)
+    (key : Key) (callback : Option Value → Value) :
+    Except (Error DecodeError) (Value × State ContractId StorageKey StorageValue) :=
+  (tryUpdate (UpdateError := Empty) ctx state durability codec key (.ok ∘ callback)).map
+    fun (result, next) =>
+      match result with
+      | .ok value => (value, next)
+      | .error impossible => nomatch impossible
+
+section UpdateLaws
+
+variable [DecidableEq ContractId] [DecidableEq StorageKey] {UpdateError : Type}
+variable {ctx : Context ContractId StorageKey} {state next : State ContractId StorageKey StorageValue}
+variable {durability : Durability} {codec : Codec Key StorageKey Value StorageValue DecodeError}
+variable {key : Key} {callback : Option Value → Except UpdateError Value} {updated : Value}
+
+/-- A successful update reads, transforms, and writes the same encoded key. -/
+theorem try_update_success_iff :
+    tryUpdate ctx state durability codec key callback = .ok (.ok updated, next) ↔
+      ∃ prior, get ctx state durability codec key = .ok prior ∧
+        callback prior = .ok updated ∧ set ctx state durability codec key updated = .ok next := by
+  cases read : get ctx state durability codec key with
+  | error error => simp [tryUpdate, read]
+  | ok prior =>
+    cases transformed : callback prior with
+    | error error => simp [tryUpdate, read, transformed]
+    | ok value =>
+      by_cases same : value = updated
+      · subst updated
+        cases written : set ctx state durability codec key value <;>
+          simp [tryUpdate, read, transformed, written]
+      · cases written : set ctx state durability codec key value <;>
+          simp [tryUpdate, read, transformed, written, same]
+
+/-- A callback error occurs only after reading the old value. It returns the
+    original storage state because the wrapper has yet to call `set`. -/
+theorem try_update_callback_error_iff {error : UpdateError} :
+    tryUpdate ctx state durability codec key callback = .ok (.error error, next) ↔
+      next = state ∧ ∃ prior, get ctx state durability codec key = .ok prior ∧
+        callback prior = .error error := by
+  cases read : get ctx state durability codec key with
+  | error failure => simp [tryUpdate, read]
+  | ok prior =>
+    cases transformed : callback prior with
+    | error failure =>
+      simp [tryUpdate, read, transformed, eq_comm, and_comm]
+    | ok value =>
+      cases written : set ctx state durability codec key value <;>
+        simp [tryUpdate, read, transformed, written]
+
+/-- A read failure stops before the callback. A write failure requires
+    a successful read and callback, and `set` returns no new state. -/
+theorem try_update_failure_iff {error : Error DecodeError} :
+    tryUpdate ctx state durability codec key callback = .error error ↔
+      get ctx state durability codec key = .error error ∨
+        ∃ prior value failure, get ctx state durability codec key = .ok prior ∧
+          callback prior = .ok value ∧ set ctx state durability codec key value = .error failure ∧
+          error = .host failure := by
+  cases read : get ctx state durability codec key with
+  | error failure => simp [tryUpdate, read]
+  | ok prior =>
+    cases transformed : callback prior with
+    | error failure => simp [tryUpdate, read, transformed]
+    | ok value =>
+      cases written : set ctx state durability codec key value <;>
+        simp [tryUpdate, read, transformed, written, eq_comm]
+
+theorem update_success_iff {transform : Option Value → Value} :
+    update ctx state durability codec key transform = .ok (updated, next) ↔
+      ∃ prior, get ctx state durability codec key = .ok prior ∧
+        transform prior = updated ∧ set ctx state durability codec key updated = .ok next := by
+  cases read : get ctx state durability codec key with
+  | error error => simp [update, tryUpdate, read, Except.map]
+  | ok prior =>
+    by_cases same : transform prior = updated
+    · subst updated
+      cases written : set ctx state durability codec key (transform prior) <;>
+        simp [update, tryUpdate, read, written, Except.map]
+    · cases written : set ctx state durability codec key (transform prior) <;>
+        simp [update, tryUpdate, read, written, Except.map, same]
+
+/-- The successful write replaces one value, preserving the TTL of an
+    existing entry or applying the durability's initial TTL on insertion. -/
+theorem try_update_effect
+    (success : tryUpdate ctx state durability codec key callback = .ok (.ok updated, next)) :
+    let slot := ctx.slot durability (codec.encodeKey key)
+    Host.Storage.valueAt next slot = some (codec.encodeValue updated) ∧
+      Host.Storage.ttlAt next slot =
+        (state slot).elim (ctx.ttlForNewEntry durability) Host.Storage.Entry.liveUntilLedger ∧
+      ∀ other, other ≠ slot → next other = state other := by
+  obtain ⟨_, _, _, written⟩ := try_update_success_iff.mp success
+  exact Host.Storage.put_contract_data_effect ctx state next durability
+    (codec.encodeKey key) (codec.encodeValue updated) written
+
+theorem update_effect {transform : Option Value → Value}
+    (success : update ctx state durability codec key transform = .ok (updated, next)) :
+    let slot := ctx.slot durability (codec.encodeKey key)
+    Host.Storage.valueAt next slot = some (codec.encodeValue updated) ∧
+      Host.Storage.ttlAt next slot =
+        (state slot).elim (ctx.ttlForNewEntry durability) Host.Storage.Entry.liveUntilLedger ∧
+      ∀ other, other ≠ slot → next other = state other := by
+  obtain ⟨_, _, _, written⟩ := update_success_iff.mp success
+  exact Host.Storage.put_contract_data_effect ctx state next durability
+    (codec.encodeKey key) (codec.encodeValue updated) written
+
+end UpdateLaws
 
 theorem get_spec (ctx : Context ContractId StorageKey)
     (state : State ContractId StorageKey StorageValue) (durability : Durability)
