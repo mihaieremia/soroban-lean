@@ -33,6 +33,19 @@ A second source theorem checks a one-unit deposit with the receipt already at th
 
 The audit records the extracted root, both linked artifacts, and the checked theorems in `extraction.json`. The bridge covers the vault receipt calculation and execution of both binaries in the Lean model. It assumes the fixture's initial ledger. Production execution correspondence remains a separate proof obligation.
 
+## Replay the same artifacts in the native host
+
+Pass the completed SDK audit directory and a local checkout of the pinned Soroban host.
+
+```sh
+python3 scripts/test_native_sdk_vault.py \
+  --host "$SOROBAN_HOST_CHECKOUT" \
+  --sdk .soroban-lean/sdk-token-vault-source \
+  --output .soroban-lean/native-sdk-token-vault
+```
+
+The replay checks both Wasm hashes and runs the host's enforcing `InvokeContract` XDR entry on the fixture's ledger. It checks the three accounting changes for each amount from 0 through 100. For the same amounts, missing nested authorization and explicit abort return errors without ledger changes or ordinary events. The replay also checks receipt overflow after the token call and an in-invocation CPU budget rejection. The report binds these observations to the model audit. Native execution refinement and Stellar Core ledger application remain open.
+
 ## Reuse an earlier Lean build
 
 Pass `--reuse-lean-from` with the path to a trusted local audit package. Write the next audit to a separate output directory.
