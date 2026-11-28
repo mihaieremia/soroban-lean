@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Audit the joined pinned frame rollback and InvokeContract publication."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+from test_native_invoke_publication import EXAMPLE, ROOT, digest
+from test_native_dispatch_x2_shared_host import verify_hash
+
+
+def check(args):
+    output = args.output.resolve()
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError(f"choose an empty evidence directory: {output}")
+    frame_path = args.frame / "native-frame-rollback.json"
+    publication_path = args.publication / "native-invoke-publication.json"
+    frame = json.loads(frame_path.read_bytes())
+    publication = json.loads(publication_path.read_bytes())
+    inventory = json.loads((ROOT / "coverage/protocol-30.json").read_bytes())
+    for report in (frame, publication):
+        if (report["host_revision"], report["protocol"]) != (inventory["host_revision"], inventory["protocol"]):
+            raise ValueError("component proof uses a different protocol pin")
+    if not {"NativeFrameRollback.restored_snapshot", "NativeFrameRollback.returned_error_routed"} <= set(
+        frame["checked_theorems"]
+    ):
+        raise ValueError("frame report is missing restoration and error routing")
+
+    native = publication["native_probe"]
+    observations = args.publication / "native-observations.txt"
+    verify_hash(observations, native["observations_sha256"])
+    if observations.read_text().splitlines() != native["observations"]:
+        raise ValueError("native publication observations differ from the report")
+    verify_hash(args.publication / "contract.wasm", native["artifact_sha256"])
+    verify_hash(EXAMPLE / "contract.wat", native["wat_sha256"])
+    verify_hash(EXAMPLE / "probe.rs", native["probe_sha256"])
+
+    frame_source = ROOT / "examples/native-frame-rollback/FrameRollback.lean"
+    verify_hash(frame_source, frame["proof_source_sha256"])
+    sources = {"NativeFrameRollback.lean": frame_source}
+    for name in ("Code/Types", "Code/Funs", "Bridge"):
+        relative = f"NativeInvokePublication/{name}.lean"
+        source = EXAMPLE / "Bridge.lean" if name == "Bridge" else args.publication / "proof" / relative
+        verify_hash(source, publication["lean_audit"]["lean_sources_sha256"][relative])
+        sources[relative] = source
+    joined = "NativeInvokePublication/FramePublication.lean"
+    sources[joined] = EXAMPLE / "FramePublication.lean"
+    audits = [line.split()[1] for line in sources[joined].read_text().splitlines()
+              if line.startswith("#audit_soroban_theorem ")]
+    if "NativeInvokePublication.FramePublication.restored_frame_rejects_without_publication" not in audits:
+        raise ValueError("missing joined rollback and publication theorem")
+
+    proof = output / "proof"
+    env = {**os.environ, "LEAN_PATH": str(proof)}
+    for relative, source in sources.items():
+        target = proof / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        subprocess.run(["lake", "env", "lean", f"--root={proof}", "-o", target.with_suffix(".olean"), target],
+                       cwd=args.lean_env, env=env, check=True)
+    report = output / "native-frame-publication.json"
+    report.write_text(json.dumps({
+        "scope": "pinned-returned-frame-error-through-InvokeContract-publication",
+        "protocol": inventory["protocol"],
+        "host_revision": inventory["host_revision"],
+        "components_sha256": {path.name: digest(path) for path in (frame_path, publication_path)},
+        "proof_sources_sha256": {relative: digest(proof / relative) for relative in sources},
+        "checked_theorems": audits,
+        "native_probe": {"artifact_sha256": native["artifact_sha256"], "observations": native["observations"]},
+        "boundaries": [
+            "The frame proof starts with the necessary borrows and lifecycle hooks admitted.",
+            "Authorization tracker cleanup, memory refund, and Host finalization use projected results.",
+            "The projection compares the error word and publication shape. Per-entry XDR and persistent ledger application are outside scope.",
+        ],
+    }, indent=2) + "\n")
+    print(report)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ("frame", "publication", "lean-env", "output"):
+        parser.add_argument(f"--{option}", type=lambda value: Path(value).resolve(), required=True)
+    try:
+        check(parser.parse_args())
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"native frame publication audit failed: {error}\n")
