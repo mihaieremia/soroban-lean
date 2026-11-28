@@ -40,6 +40,9 @@ STACK = "src/engine/stack/values/sp.rs"
 CODE = "src/engine/code_map.rs"
 TRANSLATOR = "src/engine/func_builder/translator.rs"
 BYTECODE = "src/engine/bytecode/mod.rs"
+BRANCH_TYPES = "src/engine/bytecode/utils.rs"
+INST_BUILDER = "src/engine/func_builder/inst_builder.rs"
+LABELS = "src/engine/func_builder/labels.rs"
 THEOREMS = [
     "i32Kernel_eq",
     "i64Kernel_eq",
@@ -78,6 +81,8 @@ MIXED_THEOREMS = [
 ]
 CONST_POOL_THEOREMS = ["allocate_hit", "allocate_miss", "allocate_full", "allocate_room", "Extends.trans"]
 
+BRANCH_THEOREMS = ["offset_destination", "word32_zero", "adjustOne_sound", "drop_count", "branch_to_block"]
+
 
 def stripped(text):
     """Ignore Rust line comments and formatting in the small audited snippets."""
@@ -107,7 +112,8 @@ def audit_sources(args, inventory):
     engine = f"soroban-wasmi-{inventory['wasmi']}"
     files = {
         path: read_source(args.engine, engine, path, ENGINE_SHA256)
-        for path in (EXECUTOR, STACK, CODE, TRANSLATOR, BYTECODE, ENGINE, CONST_POOL)
+        for path in (EXECUTOR, STACK, CODE, TRANSLATOR, BYTECODE, ENGINE, CONST_POOL,
+                     BRANCH_TYPES, INST_BUILDER, LABELS)
     }
     files[UNTYPED_SOURCE] = read_source(args.crate, f"wasmi_core-{VERSION}", UNTYPED_SOURCE, ARCHIVE_SHA256)
     if files[UNTYPED_SOURCE][1] != SOURCE_HASHES[UNTYPED_SOURCE]:
@@ -484,6 +490,164 @@ def audit_sources(args, inventory):
             at_unary(spec.variant, spec.operation, "translate_unary_operation", source_type)
         else:
             at_unary(spec.variant, spec.operation, "translate_conversion", source_type, spec.result.upper())
+
+    at(EXECUTOR,
+       "Instr::BrAdjustIfNez(offset) => self.visit_br_adjust_if_nez(offset),",
+       """
+       fn visit_br_adjust_if_nez(&mut self, offset: BranchOffset) {
+           let condition = self.sp.pop_as();
+           if condition {
+               let drop_keep = self.fetch_drop_keep(1);
+               self.branch_to_and_adjust(offset, drop_keep)
+           } else {
+               self.next_instr_at(2)
+           }
+       }
+       """,
+       """
+       fn fetch_drop_keep(&self, offset: usize) -> DropKeep {
+           let mut addr: InstructionPtr = self.ip;
+           addr.add(offset);
+           match addr.get() {
+               Instruction::Return(drop_keep) => *drop_keep,
+               _ => unreachable!("expected Return instruction word at this point"),
+           }
+       }
+       """,
+       """
+       fn branch_to_and_adjust(&mut self, offset: BranchOffset, drop_keep: DropKeep) {
+           self.sp.drop_keep(drop_keep);
+           self.branch_to(offset)
+       }
+       """,
+       "fn branch_to(&mut self, offset: BranchOffset) { self.ip.offset(offset.to_i32() as isize) }",
+       "fn next_instr_at(&mut self, skip: usize) { self.ip.add(skip) }")
+    at(STACK,
+       "fn pop_as<T>(&mut self) -> T where T: From<UntypedValue>, { T::from(self.pop()) }",
+       """
+       let keep = keep as usize;
+       let src = this.into_sub(keep);
+       let dst = this.into_sub(keep + drop_keep.drop() as usize);
+       if keep == 1 {
+           dst.set(src.get());
+           return;
+       }
+       """,
+       """
+       let drop = drop_keep.drop();
+       if drop == 0 {
+           return;
+       }
+       drop_keep_impl(*self, drop_keep);
+       self.dec_by(drop as usize);
+       """)
+    at(CODE, "self.ptr = unsafe { self.ptr.offset(by) };")
+    at(UNTYPED_SOURCE,
+       """
+       impl From<UntypedValue> for bool {
+           fn from(untyped: UntypedValue) -> Self { untyped.to_bits() != 0 }
+       }
+       """)
+    at(TRANSLATOR,
+       """
+       fn visit_br_if(&mut self, relative_depth: u32) -> Result<(), TranslationError> {
+           self.translate_if_reachable(|builder| {
+               builder.stack_height.pop1();
+               match builder.acquire_target(relative_depth)? {
+                   AcquiredTarget::Branch(end_label, drop_keep) => {
+                       builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+                       let offset = builder.branch_offset(end_label)?;
+                       if drop_keep.is_noop() {
+                           builder.alloc.inst_builder.push_inst(Instruction::BrIfNez(offset));
+                       } else {
+                           builder.bump_fuel_consumption(
+                               builder.fuel_costs().fuel_for_drop_keep(drop_keep),
+                           )?;
+                           builder.alloc.inst_builder.push_br_adjust_nez_instr(offset, drop_keep);
+                       }
+                   }
+                   AcquiredTarget::Return(drop_keep) => {
+                       builder.alloc.inst_builder.push_inst(Instruction::ReturnIfNez(drop_keep));
+                   }
+               }
+               Ok(())
+           })
+       }
+       """,
+       """
+       let label = self.alloc.control_frames.nth_back(relative_depth).branch_destination();
+       let drop_keep = self.compute_drop_keep(relative_depth)?;
+       Ok(AcquiredTarget::Branch(label, drop_keep))
+       """,
+       """
+       let keep = match frame.kind() {
+           ControlFrameKind::Block | ControlFrameKind::If => {
+               frame.block_type().len_results(self.res.engine())
+           }
+           ControlFrameKind::Loop => frame.block_type().len_params(self.res.engine()),
+       };
+       """,
+       """
+       let drop = height_diff - keep;
+       DropKeep::new(drop as usize, keep as usize).map_err(Into::into)
+       """,
+       """
+       fn branch_offset(&mut self, target: LabelRef) -> Result<BranchOffset, TranslationError> {
+           self.alloc.inst_builder.try_resolve_label(target)
+       }
+       """)
+    at(INST_BUILDER,
+       """
+       pub fn push_br_adjust_nez_instr(
+           &mut self,
+           branch_offset: BranchOffset,
+           drop_keep: DropKeep,
+       ) -> Instr {
+           let idx = self.push_inst(Instruction::BrAdjustIfNez(branch_offset));
+           self.push_inst(Instruction::Return(drop_keep));
+           idx
+       }
+       """,
+       """
+       let user = self.current_pc();
+       self.try_resolve_label_for(label, user)
+       """,
+       "self.labels.try_resolve_label(label, instr)",
+       """
+       fn update_branch_offsets(&mut self) -> Result<(), TranslationError> {
+           for (user, offset) in self.labels.resolved_users() {
+               self.insts[user.into_usize()].update_branch_offset(offset?);
+           }
+           Ok(())
+       }
+       """,
+       "| Instruction::BrAdjustIfNez(offset) => offset.init(new_offset),")
+    at(LABELS,
+       """
+       let offset = match *self.get_label(label) {
+           Label::Pinned(target) => BranchOffset::from_src_to_dst(user, target)?,
+           Label::Unpinned => {
+               self.users.push(LabelUser::new(label, user));
+               BranchOffset::uninit()
+           }
+       };
+       """,
+       "let offset = BranchOffset::from_src_to_dst(src, dst); Some((src, offset))")
+    at(BRANCH_TYPES,
+       """
+       let src = i64::from(src.into_u32());
+       let dst = i64::from(dst.into_u32());
+       let offset = dst.checked_sub(src).ok_or_else(make_err)?;
+       let offset = i32::try_from(offset).map_err(|_| make_err())?;
+       Ok(Self(offset))
+       """,
+       "fn to_i32(self) -> i32 { self.0 }",
+       "fn is_noop(self) -> bool { self.drop == 0 }",
+       """
+       let keep = u16::try_from(keep).map_err(|_| DropKeepError::KeepOutOfBounds)?;
+       let drop = u16::try_from(drop).map_err(|_| DropKeepError::KeepOutOfBounds)?;
+       Ok(Self { drop, keep })
+       """)
     return {path: sha256 for path, (_, sha256) in files.items()}, spans
 
 
@@ -504,16 +668,19 @@ def check(args):
     shutil.copyfile(EXAMPLE / "Mixed.lean", mixed)
     const_pool = proof / "NativeWasmi/ConstPool.lean"
     shutil.copyfile(EXAMPLE / "ConstPool.lean", const_pool)
+    branch = proof / "NativeWasmi/Branch.lean"
+    shutil.copyfile(EXAMPLE / "Branch.lean", branch)
     theorems = [f"NativeWasmi.Dispatch.{name}" for name in THEOREMS]
     theorems.extend(f"NativeWasmi.Lowering.{name}" for name in LOWERING_THEOREMS)
     theorems.extend(f"NativeWasmi.Comparison.{name}" for name in COMPARISON_THEOREMS)
     theorems.extend(f"NativeWasmi.Mixed.{name}" for name in MIXED_THEOREMS)
     theorems.extend(f"NativeWasmi.ConstPool.{name}" for name in CONST_POOL_THEOREMS)
+    theorems.extend(f"NativeWasmi.Branch.{name}" for name in BRANCH_THEOREMS)
     audit = proof / "NativeWasmi.lean"
     with audit.open("r+") as package:
         original = package.read()
         package.seek(0)
-        package.write("import NativeWasmi.Mixed\n" + original)
+        package.write("import NativeWasmi.Mixed\nimport NativeWasmi.Branch\n" + original)
         for theorem in theorems:
             package.write(f"\n#audit_soroban_theorem {theorem}")
         package.write("\n")
@@ -531,6 +698,7 @@ def check(args):
         "comparison_model_sha256": digest(comparison.read_bytes()),
         "mixed_model_sha256": digest(mixed.read_bytes()),
         "const_pool_model_sha256": digest(const_pool.read_bytes()),
+        "branch_model_sha256": digest(branch.read_bytes()),
         "kernel_report": "native-wasmi-integer.json",
         "checked_theorems": theorems,
         "source_model_boundary": (
@@ -576,6 +744,14 @@ def check(args):
             "vector. Compilation preserves every prior reference and resolves all references "
             "used by the body in the final pool. Concrete map, vector and lock implementations "
             "remain source-level abstractions."
+        ),
+        "branch_source_model_boundary": (
+            "One decoded br_if targeting a non-root block with a single result and a positive "
+            "drop count. The native model covers the branch instruction and its Return parameter, "
+            "the i32 condition word, the signed label displacement and the stack cursor including "
+            "spare slots. The proof takes the compiled instruction words, the encoded height difference and the "
+            "mapping from native instruction indices to VM continuations as premises. Translation "
+            "of structured bodies, raw pointer safety and fuel accounting require separate proofs."
         ),
     }
     path = args.output / "native-wasmi-dispatch.json"
