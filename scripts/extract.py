@@ -160,6 +160,20 @@ def translated_source_hashes(crate, translation):
     return {str(path.relative_to(crate)): digest(path) for path in sorted(paths)}
 
 
+def source_wasm_roots(translation, requested):
+    roots = {}
+    for entry in translation["functions"]:
+        if entry.get("rust_name") not in requested or not entry.get("is_local") or entry.get("is_opaque"):
+            continue
+        lean_name = entry.get("lean_name")
+        if not isinstance(lean_name, str) or not DECLARATION.fullmatch(lean_name):
+            raise ValueError(f"invalid translated source root for {entry['rust_name']}")
+        roots[entry["rust_name"]] = lean_name
+    if not roots:
+        raise ValueError("a source-to-Wasm proof requires an exact, local translated Rust root")
+    return roots
+
+
 def qualify_generated_bool(path):
     lines = path.read_text().splitlines(keepends=True)
     substitutions = 0
@@ -242,6 +256,28 @@ def extract(args):
         )
         imports.extend(proof_imports)
         audits.extend(proof_audits)
+    wasm_bridge_proof = None
+    if args.wasm_bridge:
+        roots = source_wasm_roots(translation, args.root)
+        bridge_module = f"{args.name}.WasmBridge"
+        bridge_file = output / args.name / "WasmBridge.lean"
+        shutil.copyfile(args.wasm_bridge, bridge_file)
+        imports.append(f"import {bridge_module}")
+        artifact_name = wasm_proof["artifact"]["definition"]
+        source_names = ", ".join(dict.fromkeys(roots.values()))
+        audits.extend(
+            f"#audit_soroban_source_wasm_theorem {name} for {artifact_name} from [{source_names}]"
+            for name in args.wasm_bridge_theorem
+        )
+        wasm_bridge_proof = {
+            "scope": "rust-source-and-lean-wasm-model",
+            "file": bridge_file.relative_to(output).as_posix(),
+            "sha256": digest(bridge_file),
+            "source_roots": roots,
+            "artifact": artifact_name,
+            "requested_theorems": args.wasm_bridge_theorem,
+            "checked_theorems": [],
+        }
     (output / f"{args.name}.lean").write_text("\n".join([*imports, "", *audits, ""]))
 
     report = {
@@ -261,6 +297,7 @@ def extract(args):
         "wasm_build": wasm_build,
         "wasm_inspection": inspection,
         "wasm_proof": wasm_proof,
+        "wasm_bridge_proof": wasm_bridge_proof,
         "bridge_sha256": digest(bridge) if args.bridge else None,
         "scope": "rust-source-model",
         "effect_lift": effects,
@@ -282,6 +319,8 @@ def extract(args):
         report["checked_theorems"] = theorems
         if wasm_proof:
             wasm_proof["checked_theorems"] = args.wasm_theorem
+        if wasm_bridge_proof:
+            wasm_bridge_proof["checked_theorems"] = args.wasm_bridge_theorem
         report_path.write_text(json.dumps(report, indent=2) + "\n")
     print(report_path)
 
@@ -316,6 +355,9 @@ def main():
     parser.add_argument("--wasm-proof", type=Path, help="Lean file certifying the embedded Wasm bytes")
     parser.add_argument("--wasm-theorem", action="append", default=[],
                         help="fully qualified Artifact.Satisfies theorem")
+    parser.add_argument("--wasm-bridge", type=Path, help="Lean file relating extracted Rust and exact Wasm")
+    parser.add_argument("--wasm-bridge-theorem", action="append", default=[],
+                        help="fully qualified Artifact.Satisfies theorem mentioning an extracted source root")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not MODULE_NAME.fullmatch(args.name):
@@ -324,6 +366,8 @@ def main():
         parser.error("--theorem requires fully qualified Lean identifiers")
     if not all(DECLARATION.fullmatch(name) for name in args.wasm_theorem):
         parser.error("--wasm-theorem requires fully qualified Lean identifiers")
+    if not all(DECLARATION.fullmatch(name) for name in args.wasm_bridge_theorem):
+        parser.error("--wasm-bridge-theorem requires fully qualified Lean identifiers")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
     if args.effect_external and not args.effect_root:
@@ -345,6 +389,10 @@ def main():
         args.wasm_proof and args.wasm_theorem and has_wasm and args.check
     ):
         parser.error("artifact proofs require --wasm or --build-wasm, plus --wasm-proof, --wasm-theorem, and --check")
+    if (args.wasm_bridge or args.wasm_bridge_theorem) and not (
+        args.wasm_bridge and args.wasm_bridge_theorem and args.wasm_proof
+    ):
+        parser.error("source-to-Wasm proofs require --wasm-bridge, --wasm-bridge-theorem, and an artifact proof")
     try:
         extract(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

@@ -519,12 +519,14 @@ python3 scripts/extract.py \
 	--wasm-inspector .lake/build/bin/soroban-vm \
 	--wasm-proof examples/checked-credit/WasmProof.lean \
 	--wasm-theorem CreditProof.WasmProof.credit_correct \
+	--wasm-bridge examples/checked-credit/WasmBridge.lean \
+	--wasm-bridge-theorem CreditProof.WasmBridge.credit_amount_matches_wasm \
 	--check
 ```
 
 `--build-wasm` runs a locked Stellar CLI release build with the contract's default features. It stores the emitted bytes as `contract.wasm` and records their SHA-256, the build command, and tool versions in `extraction.json`. Use `--wasm-toolchain` to select a Rust toolchain for that build. For an existing artifact, use `--wasm` to supply its bytes.
 
-The source theorem checks the extracted `credit_amount` on the success domain of U64 addition. The artifact theorem proves that the exact Wasm returns the sum when it fits in U64 and traps on overflow for every pair of U64 inputs in the Lean VM. The report records both results and the artifact's protocol version, exports, and host import proof scopes. An equivalence theorem for the Rust source and the Wasm export remains open.
+The bridge theorem relates the extracted `credit_amount` to the exact Wasm export for every U64 input pair. Successful calls return the same 64-bit value. The extracted integer-overflow result corresponds to an `unreachable` trap in the Lean VM. The `wasm_bridge_proof` entry in `extraction.json` records the checked theorem, the translated Rust root, and the embedded artifact definition. Production correspondence to Stellar Core remains a separate proof obligation.
 
 Run extraction on a checkout you trust or in an isolated worker. Charon produces LLBC and Aeneas generates Lean. The output package imports the generated code and `SorobanLean`. Supply `--external-models` when Aeneas emits templates for foreign definitions.
 

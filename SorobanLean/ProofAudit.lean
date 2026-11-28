@@ -29,17 +29,32 @@ private def auditArtifact (artifact : Syntax) : CommandElabM Name := do
     throwErrorAt artifact "{artifactName} must define a ByteArray"
   return artifactName
 
-/-- An artifact theorem must directly certify the bytes named by the report. -/
-elab "#audit_soroban_artifact_theorem " name:ident " for " artifact:ident : command => do
+private def auditArtifactTheorem (name artifact : Syntax) : CommandElabM Expr := do
   let theoremInfo ← auditTheorem name
   let artifactName ← auditArtifact artifact
   let type := theoremInfo.type
-  match type.getAppArgs.toList with
-  | [target, _, _] =>
-    unless type.getAppFn.isConstOf ``SorobanLean.Wasm.Artifact.Satisfies &&
-        target.isConstOf artifactName do
-      throwErrorAt name "{name.getId} must prove Artifact.Satisfies for {artifactName}"
-  | _ => throwErrorAt name "{name.getId} must prove Artifact.Satisfies for {artifactName}"
+  if let [target, _, property] := type.getAppArgs.toList then
+    if type.getAppFn.isConstOf ``SorobanLean.Wasm.Artifact.Satisfies && target.isConstOf artifactName then
+      return property
+  throwErrorAt name "{name.getId} must prove Artifact.Satisfies for {artifactName}"
+
+/-- An artifact theorem must directly certify the bytes named by the report. -/
+elab "#audit_soroban_artifact_theorem " name:ident " for " artifact:ident : command => do
+  let _ ← auditArtifactTheorem name artifact
+
+/-- A source-to-Wasm theorem names the exact artifact and an extracted source root in its property. -/
+elab "#audit_soroban_source_wasm_theorem " name:ident " for " artifact:ident
+    " from " "[" roots:ident,* "]" : command => do
+  let property ← auditArtifactTheorem name artifact
+  let env ← getEnv
+  let constants := property.getUsedConstantsAsSet
+  let sources ← roots.getElems.toList.mapM fun root => do
+    let source := root.getId
+    let some (.defnInfo _) := env.find? source
+      | throwErrorAt root.raw "{source} must be an extracted definition"
+    return source
+  unless sources.any constants.contains do
+    throwErrorAt name "{name.getId} must mention a generated source root in its artifact property"
 
 private def matchesArtifacts (expr : Expr) : List Name → Bool
   | [] => expr.isAppOfArity ``List.nil 1
