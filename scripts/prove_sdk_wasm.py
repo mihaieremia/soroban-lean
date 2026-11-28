@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+from lean_reuse import validate_reuse_path
 from prove_wasm import linked_wasm_argument
 from wasm_lean import DECLARATION, MODULE_NAME
 
@@ -122,6 +123,8 @@ def run_extraction(
     ]
     for (module, _), path in zip(args.linked_artifact, wasm[1:], strict=True):
         command.extend(["--linked-wasm", f"{module}={path}"])
+    if args.reuse_lean_from:
+        command.extend(["--reuse-lean-from", str(args.reuse_lean_from)])
     if args.aeneas_home:
         command.extend(["--aeneas-home", str(args.aeneas_home)])
     for root in args.rust_root:
@@ -177,6 +180,7 @@ def check_extraction(
 
 def prove(args: argparse.Namespace) -> None:
     output = args.output.resolve()
+    validate_reuse_path(output, args.reuse_lean_from)
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"choose an empty output directory: {output}")
 
@@ -229,12 +233,15 @@ def prove(args: argparse.Namespace) -> None:
                 command.extend(["--linked-wasm", f"{module}={path}"])
             for theorem in args.theorem:
                 command.extend(["--theorem", theorem])
+            if args.reuse_lean_from:
+                command.extend(["--reuse-lean-from", str(args.reuse_lean_from)])
             subprocess.run(command, check=True)
             report_path = output / "wasm-proof.json"
 
     proof_report = report_path.read_bytes()
     checked = json.loads(proof_report)
     bridge_report = None
+    lean_reuse = checked.get("lean_reuse")
     if bridge_source is not None:
         bridge_report = check_extraction(args, checked, output, sources, bridge_source, expected_wasm[0])
         checked = checked["wasm_proof"]
@@ -265,6 +272,15 @@ def prove(args: argparse.Namespace) -> None:
     }
     if bridge_report is not None:
         reproduction["source_wasm_bridge"] = bridge_report
+    if lean_reuse is not None:
+        previous_report = args.reuse_lean_from / "source-reproduction.json"
+        if previous_report.is_file() and "reason" not in lean_reuse:
+            previous = json.loads(previous_report.read_text())
+            old = {entry["file"]: entry["sha256"] for entry in previous["source_files"]}
+            new = {entry["file"]: entry["sha256"] for entry in reproduction["source_files"]}
+            lean_reuse["changed_source_files"] = sorted(name for name in old.keys() | new.keys()
+                                                       if old.get(name) != new.get(name))
+        reproduction["lean_reuse"] = lean_reuse
     reproduction_path = output / "source-reproduction.json"
     reproduction_path.write_text(json.dumps(reproduction, indent=2) + "\n")
     print(reproduction_path)
@@ -280,6 +296,7 @@ def main() -> None:
     parser.add_argument("--linked-artifact", type=linked_filename, action="append", default=[],
                         metavar="MODULE=FILENAME", help="additional Wasm output, repeatable in proof order")
     parser.add_argument("--output", type=Path, required=True, help="empty destination for the proof and reports")
+    parser.add_argument("--reuse-lean-from", type=Path, help="trusted local audit package with compiled Lean modules")
     parser.add_argument("--name", required=True, help="Lean package name")
     parser.add_argument("--proof", type=Path, required=True, help="Lean source to audit")
     parser.add_argument("--theorem", required=True, action="append", help="fully qualified theorem name, repeatable")

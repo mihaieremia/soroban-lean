@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from lean_reuse import build_package, validate_reuse_path
 from wasm_lean import DECLARATION, MODULE_NAME, install_wasm_proof
 
 
@@ -22,6 +23,7 @@ def linked_wasm_argument(value: str) -> tuple[str, Path]:
 
 def prove(args):
     output = args.output.resolve()
+    validate_reuse_path(output, args.reuse_lean_from)
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"choose an empty output directory: {output}")
     wasm = args.wasm.read_bytes()
@@ -41,7 +43,9 @@ def prove(args):
     )
     report_path = output / "wasm-proof.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
-    subprocess.run(["lake", "build"], cwd=output, check=True)
+    lean_reuse = build_package(output, args.name, args.reuse_lean_from)
+    if lean_reuse is not None:
+        report["lean_reuse"] = lean_reuse
     report["checked_theorems"] = args.theorem
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     print(report_path)
@@ -55,6 +59,7 @@ def main():
         metavar="MODULE=PATH", help="additional Wasm artifact, repeatable in proof order",
     )
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reuse-lean-from", type=Path, help="trusted local audit package with compiled Lean modules")
     parser.add_argument("--name", required=True)
     parser.add_argument("--proof", type=Path, required=True)
     parser.add_argument("--theorem", required=True, action="append")

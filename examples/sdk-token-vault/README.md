@@ -27,6 +27,21 @@ The command extracts `proof_sdk_vault::receipt_total` from the captured vault so
 
 The audit records the extracted root, both linked artifacts, and the checked theorem in `extraction.json`. The bridge covers the vault receipt calculation and execution of both binaries in the Lean model. It assumes the fixture's initial ledger. Production execution correspondence remains a separate proof obligation.
 
+## Reuse an earlier Lean build
+
+Pass `--reuse-lean-from` with the path to a trusted local audit package. Write the next audit to a separate output directory.
+
+```sh
+python3 examples/sdk-token-vault/prove.py \
+  --aeneas-home "$AENEAS_HOME" \
+  --reuse-lean-from .soroban-lean/sdk-token-vault-source \
+  --output .soroban-lean/sdk-token-vault-source-rerun
+```
+
+The rerun rebuilds the Wasm and regenerates the Lean inputs. It copies compiled modules whose Lean sources match by SHA-256. Lake recalculates dependency traces and rebuilds affected modules. The audit theorem checks run again for the new package. The prior package stays intact.
+
+The report lists the modules selected for reuse and the Lean files that changed. When the prior package has a source reproduction report, the new report also lists changed Rust workspace inputs. The same option works with `scripts/prove_sdk_wasm.py` for other workspaces.
+
 ## Build and prove another SDK contract
 
 Use `scripts/prove_sdk_wasm.py` with your Cargo workspace and Lean proof. The command captures `Cargo.toml` and `Cargo.lock` from the workspace root. Repeat `--source` for the Rust files, directories, and build inputs the workspace needs.

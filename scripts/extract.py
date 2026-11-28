@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import tempfile
 
+from lean_reuse import build_package as build_lean_audit
+from lean_reuse import validate_reuse_path
 from lift_effects import lift_effects
 from prove_wasm import linked_wasm_argument
 from wasm_lean import DECLARATION, MODULE_NAME, install_wasm_proof
@@ -323,6 +325,7 @@ def extract(args):
     if not crate.is_relative_to(source_workspace) or not (source_workspace / "Cargo.toml").is_file():
         raise ValueError("--source-workspace must contain the crate and a Cargo.toml")
     output = args.output.resolve()
+    validate_reuse_path(output, args.reuse_lean_from)
     if output == crate or output in crate.parents:
         raise ValueError("the output must be separate from the Rust crate")
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
@@ -487,7 +490,9 @@ def extract(args):
     if args.check:
         if missing:
             raise ValueError(f"provide Lean models for: {', '.join(missing)}")
-        run(["lake", "build"], output)
+        lean_reuse = build_lean_audit(output, args.name, args.reuse_lean_from)
+        if lean_reuse is not None:
+            report["lean_reuse"] = lean_reuse
         report["lean_build_checked"] = True
         report["checked_theorems"] = theorems
         if wasm_proof:
@@ -547,6 +552,7 @@ def main():
     parser.add_argument("--wasm-bridge-theorem", action="append", default=[],
                         help="fully qualified artifact theorem mentioning an extracted source root")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--reuse-lean-from", type=Path, help="trusted local audit package with compiled Lean modules")
     args = parser.parse_args()
     if not MODULE_NAME.fullmatch(args.name):
         parser.error("--name must be a single capitalized Lean module name")
@@ -569,6 +575,8 @@ def main():
         or not all(DECLARATION.fullmatch(name) for name in args.specialize_lean_refcell_borrows)
     ):
         parser.error("--specialize-lean-refcell-borrows requires a helper and at least one caller identifier")
+    if args.reuse_lean_from and not args.check:
+        parser.error("--reuse-lean-from requires --check")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
     if args.effect_external and not args.effect_root:
