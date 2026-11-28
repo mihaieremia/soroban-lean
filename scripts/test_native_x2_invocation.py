@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compose the pinned x/2 fixture from VM invocation charge through final Host writeback."""
+"""Compose the pinned x/2 fixture from raw VM entry through final Host writeback."""
 
 import argparse
 import hashlib
@@ -11,6 +11,9 @@ import subprocess
 
 from test_native_dispatch_x2_shared_host import check_rc, check_x2, verify_hash
 from test_native_x2_vm_execution import EXAMPLE as VM_PROBE, SOURCES as VM_SOURCES, VM, check_observations
+from test_native_x2_export_preflight import (
+    EXAMPLE as PREFLIGHT_EXAMPLE, FIXTURE_THEOREM as PREFLIGHT_FIXTURE, THEOREM as PREFLIGHT_CONTROL,
+)
 from test_native_x2_final_settlement import (
     EXPORT_EXAMPLE, EXPORT_MODULES, PROOF_DEPENDENCIES, ROOT, digest, require_report, verify_inputs,
 )
@@ -20,11 +23,19 @@ EXAMPLES = ROOT / "examples"
 FIXTURE = EXAMPLES / "native-dispatch-x2"
 INVOCATION_MODULES = (
     "Invocation", "FixtureInvocation", "FixtureInvocationModel", "InvocationEntry", "FixtureInvocationEntry",
+    "InvocationArguments", "FixtureRawInvocation",
 )
 EXACT_THEOREMS = (
     "NativeDispatchX2.FixtureInvocationModel.exact_fixture_model",
     "NativeDispatchX2.FixtureInvocationEntry.exact_fixture_from_entry",
+    "NativeDispatchX2.FixtureRawInvocation.exact_fixture_raw_invocation",
 )
+COMPOSED_PREFLIGHT = "NativeDispatchX2.FixturePreflight.exact_fixture_with_preflight"
+PREFLIGHT_MODULES = ("Code/Types", "Code/Funs", "ArtifactBytes", "Bridge")
+ARGUMENT_SOURCES = {
+    "soroban-env-host/src/host/declared_size.rs": "d7dba05a3added5b195a2d3985fe7a6261055e30967cb71ccbedcafe54f91e5e",
+    "soroban-env-host/src/host/metered_clone.rs": VM_SOURCES["soroban-env-host/src/host/metered_clone.rs"],
+}
 
 
 def check_address(path, prefix_report, wasm, inventory):
@@ -71,6 +82,29 @@ def check_vm_source(export):
                        for name in ("projection.rs", "probe.rs"))
     if not vm.endswith(harness) or hashlib.sha256(vm[:-len(harness)]).hexdigest() != VM_SOURCES[VM]:
         raise ValueError("the VM invocation source differs from the pinned host")
+    for path, expected in ARGUMENT_SOURCES.items():
+        verify_hash(export / "source" / path, expected)
+
+
+def check_preflight(path, prefix_report, wasm, inventory):
+    report = path / "native-x2-export-preflight.json"
+    evidence = json.loads(report.read_bytes())
+    if (evidence["host_revision"], evidence["protocol"]) != (inventory["host_revision"], inventory["protocol"]):
+        raise ValueError("export preflight uses a different protocol pin")
+    verify_hash(prefix_report, evidence["prefix_report_sha256"])
+    audit = evidence["lean_audit"]
+    verify_hash(wasm, audit["artifact"]["sha256"])
+    verify_hash(path / "contract.wasm", audit["artifact"]["sha256"])
+    if not {PREFLIGHT_CONTROL, PREFLIGHT_FIXTURE} <= set(audit["checked_theorems"]):
+        raise ValueError("the export preflight did not check both the extraction and the exact fixture")
+    modules = {}
+    for name in PREFLIGHT_MODULES:
+        relative = f"NativeX2Preflight/{name}.lean"
+        source = PREFLIGHT_EXAMPLE / "Bridge.lean" if name == "Bridge" else path / "proof" / relative
+        verify_hash(source, audit["lean_sources_sha256"][relative])
+        modules[relative] = source
+    modules["NativeDispatchX2/FixturePreflight.lean"] = FIXTURE / "FixturePreflight.lean"
+    return modules, {report.name: digest(report)}
 
 
 def check(args):
@@ -105,6 +139,14 @@ def check(args):
         **{f"NativeDispatchX2/{name}.lean": FIXTURE / f"{name}.lean"
            for name in ("FinalSettlement", "FinalSettlementModel", "SharedHostReady", *INVOCATION_MODULES)},
     }
+    invocation_modules = INVOCATION_MODULES
+    exact_theorems = EXACT_THEOREMS
+    if args.preflight is not None:
+        preflight, preflight_reports = check_preflight(args.preflight.resolve(), prefix_report, wasm, inventory)
+        modules.update(preflight)
+        reports.update(preflight_reports)
+        invocation_modules += ("FixturePreflight",)
+        exact_theorems += (COMPOSED_PREFLIGHT,)
     dependencies = [prefix / folder / ".lake/build/lib/lean" for folder in (*PROOF_DEPENDENCIES, "linker/proof")]
     env = {**os.environ, "LEAN_PATH": os.pathsep.join(map(str, (proof, *dependencies)))}
     checked = []
@@ -116,26 +158,29 @@ def check(args):
             ["lake", "env", "lean", f"--root={proof}", "-o", target.with_suffix(".olean"), target],
             cwd=prefix / "ledger/ledger/proof", env=env, check=True,
         )
-        if target.stem in INVOCATION_MODULES:
+        if target.stem in invocation_modules:
             checked.extend(line.split()[1] for line in target.read_text().splitlines()
                            if line.startswith("#audit_soroban_"))
-    if not set(EXACT_THEOREMS) <= set(checked):
-        raise ValueError("the exact fixture invocation and metered entry were not both audited")
+    if not set(exact_theorems) <= set(checked):
+        raise ValueError("missing audit for an exact fixture invocation theorem")
 
     shutil.copyfile(wasm, output / "contract.wasm")
     report = {
-        "scope": "exact-x/2-fixture-projected-metered-invocation-through-Host-writeback",
+        "scope": "exact-x/2-fixture-projected-raw-invocation-through-Host-writeback",
         "protocol": inventory["protocol"],
         "host_revision": revision,
         "component_reports_sha256": reports,
-        "metered_invocation_host_source_sha256": {VM: VM_SOURCES[VM]},
+        "invocation_host_sources_sha256": {VM: VM_SOURCES[VM], **ARGUMENT_SOURCES},
         "checked_proof_sources_sha256": {relative: digest(proof / relative) for relative in modules},
         "checked_theorems": checked,
         "artifact": {**artifact, "file": f"proof/{artifact['file']}", "wasm_file": "contract.wasm",
-                     "theorem": EXACT_THEOREMS[-1], "theorems": list(EXACT_THEOREMS)},
+                     "theorem": exact_theorems[-1], "theorems": list(exact_theorems)},
         "boundaries": [
-            "The initial store is metering-enabled with cleared fuel counters. InvokeVmFunction charges the original budget before any refill.",
-            "The theorem takes the encoded outcomes of export preflight and the initial mutable store borrow as inputs. The no-op-on-missing path is outside scope.",
+            "The initial store is metering-enabled with cleared fuel counters.",
+            "The fixture has no arguments. The argument-vector charges precede InvokeVmFunction and guest input conversion has no elements to visit.",
+            ("Extracted preflight resolves the exact nullary export under successful symbol conversion and a shared store borrow."
+             if args.preflight is not None else "The encoded export preflight decision is an input."),
+            "The initial mutable store borrow is an input. The no-op-on-missing path is outside scope.",
             "The supplied arena and CodeMap prefixes project valid initialized Wasmi allocations; raw Rust pointer and Arc behavior remain interpretation boundaries.",
             "The typed nullary root frame has stack capacity and uses the observed zero-drop, one-keep Return.",
             "The shared Host has a live allocation and clone room. The initial budget cell is idle.",
@@ -160,6 +205,7 @@ if __name__ == "__main__":
     for name, description in inputs.items():
         parser.add_argument(f"--{name}", type=Path, required=True, help=description)
     parser.add_argument("--runtime", type=Path, help="optional checked native VM probe for the exact fixture")
+    parser.add_argument("--preflight", type=Path, help="optional checked export preflight for the exact fixture")
     try:
         check(parser.parse_args())
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:

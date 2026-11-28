@@ -45,8 +45,9 @@ python3 scripts/test_native_x2_invocation.py \
   --address "$X2_ADDRESS_EVIDENCE" \
   --rc "$DISPATCH_RC_EVIDENCE" \
   --export "$WASMI_EXPORT_EVIDENCE" \
+  --preflight "$X2_PREFLIGHT_EVIDENCE" \
   --runtime "$X2_VM_EVIDENCE" \
   --output .soroban-lean/native-x2-invocation
 ```
 
-The artifact theorem checks the encoded result, complete meter, and fuel counters from the `InvokeVmFunction` charge through final settlement. It covers a rejected charge and uses the post-charge budget to supply fuel on successful entry. The theorem takes export preflight and the initial mutable store borrow as inputs and uses the admitted Wasmi root frame and the checked arena and shared Host projections. Raw pointer validity, later store borrows, and outer Stellar transaction admission and commit remain separate proof obligations.
+The artifact theorem checks the encoded result, complete meter, and fuel counters from the raw VM entry through final settlement. It covers the three argument-vector charges for the empty argument list, the subsequent `InvokeVmFunction` charge, and refill from the post-charge budget. With optional preflight evidence, Lean also checks that the decoded artifact selects the nullary `run` export, using the native symbol and store-borrow projections. The proof uses the admitted Wasmi root frame and the checked arena and shared Host projections. Raw pointer validity, mutable store borrows, and outer Stellar transaction admission and commit remain separate proof obligations.

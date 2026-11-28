@@ -5,7 +5,8 @@ namespace NativeDispatchX2.InvocationEntry
 
 open Aeneas.Std
 open NativeBudget.RefCellEffects (Cell Receipt readFuel)
-open NativeBudget.Bridge (meter schedule ofMeterResult)
+open NativeBudget.Bridge (costType meter schedule ofMeterResult toWord)
+open NativeBudget.Code.stellar_xdr.generated.contract_cost_type (ContractCostType)
 open NativeFuelSettlement.Code.host.error (HostError)
 open NativeWasmiFuel.Bridge (budgetCounters fromWord meteringEnabled withCallerStore)
 open NativeDispatchX2.SharedHost (Caller budgetCell ledgerCell meteringState writeBudget)
@@ -33,24 +34,33 @@ private theorem costType_invokeVmFunction :
 def charge (cell : Cell) : Receipt :=
   NativeBudget.RefCellEffects.run cell .InvokeVmFunction 1#u64 none
 
-theorem charge_matches (cell : Cell) (idle : cell.borrowCount = 0) :
-    let predicted := bulkCharge (schedule cell.contents) (meter cell.contents) invokeVmFunction 1 none
-    (charge cell).result = ofMeterResult predicted.1 ∧
-      meter (charge cell).cell.contents = predicted.2 ∧
-      schedule (charge cell).cell.contents = schedule cell.contents ∧
-      (charge cell).cell.borrowCount = 0 := by
+theorem single_charge_matches (cell : Cell) (kind : ContractCostType) (input : Option U64)
+    (idle : cell.borrowCount = 0) :
+    let receipt := NativeBudget.RefCellEffects.run cell kind 1#u64 input
+    let predicted := bulkCharge (schedule cell.contents) (meter cell.contents) (costType kind) 1 (input.map toWord)
+    receipt.result = ofMeterResult predicted.1 ∧ meter receipt.cell.contents = predicted.2 ∧
+      schedule receipt.cell.contents = schedule cell.contents ∧ receipt.cell.borrowCount = 0 := by
   obtain ⟨_, native, projected, costs⟩ := NativeBudget.Bridge.impl_charge_meter_projection
-    cell.contents .InvokeVmFunction 1#u64 none
-  have one : NativeBudget.Bridge.toWord 1#u64 = 1 := rfl
-  simp only [costType_invokeVmFunction, one, Option.map_none] at native projected
+    cell.contents kind 1#u64 input
+  have one : toWord 1#u64 = 1 := rfl
+  simp only [one] at native projected
   obtain ⟨held, _, _, written, released, stored⟩ :=
-    NativeBudget.RefCellEffects.charge_writes_payload_before_guard_drop cell .InvokeVmFunction 1#u64 none idle
+    NativeBudget.RefCellEffects.charge_writes_payload_before_guard_drop cell kind 1#u64 input idle
   rw [native] at written
   have same := Result.ok_injective written
   constructor
   · exact (congrArg Prod.fst same).symm
   · exact ⟨(congrArg meter stored).trans ((congrArg meter (congrArg Prod.snd same).symm).trans projected),
       (congrArg schedule stored).trans ((congrArg schedule (congrArg Prod.snd same).symm).trans costs), released⟩
+
+theorem charge_matches (cell : Cell) (idle : cell.borrowCount = 0) :
+    let predicted := bulkCharge (schedule cell.contents) (meter cell.contents) invokeVmFunction 1 none
+    (charge cell).result = ofMeterResult predicted.1 ∧
+      meter (charge cell).cell.contents = predicted.2 ∧
+      schedule (charge cell).cell.contents = schedule cell.contents ∧
+      (charge cell).cell.borrowCount = 0 := by
+  simpa only [charge, costType_invokeVmFunction, Option.map_none] using
+    single_charge_matches cell .InvokeVmFunction none idle
 
 private def errorWord (error : HostError) : Word := (settlementWord error).bv
 
@@ -213,6 +223,7 @@ theorem shared_entry_clean (caller : Caller)
 
 end NativeDispatchX2.InvocationEntry
 
+#audit_soroban_theorem NativeDispatchX2.InvocationEntry.single_charge_matches
 #audit_soroban_theorem NativeDispatchX2.InvocationEntry.charge_matches
 #audit_soroban_theorem NativeDispatchX2.InvocationEntry.enter_charge_failure
 #audit_soroban_theorem NativeDispatchX2.InvocationEntry.enter_preflight_failure
