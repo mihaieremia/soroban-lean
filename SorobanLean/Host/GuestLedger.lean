@@ -80,6 +80,7 @@ structure State where
   events : GuestEvents.Buffer
   prngBase : Option ChaCha20.Rng
   prngFrame : Option ChaCha20.Rng
+  inadmissibleInstanceKeys : List RuntimeVal := []
 
 structure Invocation where
   value : RuntimeVal
@@ -141,13 +142,35 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .prng => GuestPrng.linkImport wasm imported
     | none => throw .unsupportedImport
 
+mutual
+  /-- Every component of a storage key must support conversion to a ledger key. -/
+  def admissibleStorageKey : RuntimeVal → Bool
+    | .muxedAccount .. | .muxedContract .. => false
+    | .vector items => admissibleVectorKey items
+    | .map entries => admissibleMapKey entries
+    | _ => true
+
+  private def admissibleVectorKey : List RuntimeVal → Bool
+    | [] => true
+    | item :: rest => admissibleStorageKey item && admissibleVectorKey rest
+
+  private def admissibleMapKey : List (RuntimeVal × RuntimeVal) → Bool
+    | [] => true
+    | (key, value) :: rest =>
+      admissibleStorageKey key && admissibleStorageKey value && admissibleMapKey rest
+end
+
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
   match route imported with
   | some .storage =>
     let reply := GuestStorage.invokeStorageWithDurability ctx.storage ctx.time GuestInt256.decode
-      GuestVector.readEntry returnStoredValue imported args memory ⟨state.store, state.objects⟩
+      GuestVector.readEntry returnStoredValue admissibleStorageKey imported args memory
+      ⟨state.store, state.objects, state.inadmissibleInstanceKeys⟩
     { result := reply.result, memory := reply.memory,
-      state := { state with store := reply.state.store, objects := reply.state.objects } }
+      state := { state with
+        store := reply.state.store
+        objects := reply.state.objects
+        inadmissibleInstanceKeys := reply.state.inadmissibleInstanceKeys } }
   | some .integer =>
     let reply := GuestInt256.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
@@ -201,13 +224,15 @@ def prepare (ctx : Context) (store : Store) (request : Request)
     argv := argv.push (.i64 wire)
   let auth := SourceAccountAuth.State.start ctx.source
     ⟨ctx.contractId, request.functionName, request.args⟩ request.grants
-  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none⟩)
+  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl, #[], ctx.initialPrng, none, []⟩)
 
 def finishInvocation (result : Option Wasm.Value) (state : State) :
     Except Trap (Invocation × LedgerState) := do
   let some (.i64 wire) := result | throw .typeMismatch
   let value ← GuestInt256.decode state.objects wire
   let value ← GuestError.checkReturn value
+  unless state.inadmissibleInstanceKeys.isEmpty do
+    throw (GuestStorage.errorTrap .invalidInput)
   return (⟨value, state.events⟩, ⟨commitStorageFrame state.store, state.contractTtl⟩)
 
 def runExportWithEvents (wasm : Module) (ctx : Context) (fuel : Nat) (ledger : LedgerState)
@@ -257,8 +282,10 @@ theorem finish_commits_events_and_storage (result : Option Wasm.Value) (state : 
       | error error => simp [decoded, checked, Bind.bind, Except.bind] at finished
       | ok returned =>
         simp [decoded, checked, Bind.bind, Except.bind] at finished
-        obtain ⟨rfl, rfl⟩ := finished
-        exact ⟨rfl, rfl, rfl⟩
+        split at finished
+        · obtain ⟨rfl, rfl⟩ := finished
+          exact ⟨rfl, rfl, rfl⟩
+        · contradiction
   · simp at finished
 
 theorem finish_returned_error_discards_events (state : State) (wire : Word)
@@ -268,6 +295,14 @@ theorem finish_returned_error_discards_events (state : State) (wire : Word)
     finishInvocation (some (.i64 wire)) state = .error trap := by
   simp [finishInvocation, decoded, rejected, Bind.bind, Except.bind]
 
+theorem finish_rejects_inadmissible_instance_key (state : State) (wire : Word)
+    (value returned : RuntimeVal)
+    (decoded : GuestInt256.decode state.objects wire = .ok value)
+    (checked : GuestError.checkReturn value = .ok returned)
+    (pending : state.inadmissibleInstanceKeys.isEmpty = false) :
+    finishInvocation (some (.i64 wire)) state = .error (GuestStorage.errorTrap .invalidInput) := by
+  simp [finishInvocation, decoded, checked, pending, Bind.bind, Except.bind] <;> rfl
+
 theorem run_with_events_failed_head (wasm : Module) (ctx : Context) (fuel : Nat)
     (ledger : LedgerState) (request : Request) (rest : List Request) (trap : Trap)
     (failed : runExportWithEvents wasm ctx fuel ledger request = .error trap) :
@@ -275,6 +310,24 @@ theorem run_with_events_failed_head (wasm : Module) (ctx : Context) (fuel : Nat)
       (.error trap :: (runOnLedgerWithEvents wasm ctx ledger rest fuel).1,
         (runOnLedgerWithEvents wasm ctx ledger rest fuel).2) :=
   Transaction.run_failed_head (runExportWithEvents wasm ctx fuel) ledger request rest trap failed
+
+theorem run_with_events_rejected_instance_key (wasm : Module) (ctx : Context) (fuel : Nat)
+    (ledger : LedgerState) (request : Request) (rest : List Request)
+    (args : Array Wasm.Value) (initial frame : State) (wire : Word) (value returned : RuntimeVal)
+    (linked : link wasm = .ok ())
+    (prepared : prepare ctx ledger.store request ledger.contractTtl = .ok (args, initial))
+    (executed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
+      initial request.functionName args fuel = .ok (some (.i64 wire), frame))
+    (decoded : GuestInt256.decode frame.objects wire = .ok value)
+    (checked : GuestError.checkReturn value = .ok returned)
+    (pending : frame.inadmissibleInstanceKeys.isEmpty = false) :
+    runOnLedgerWithEvents wasm ctx ledger (request :: rest) fuel =
+      (.error (GuestStorage.errorTrap .invalidInput) ::
+        (runOnLedgerWithEvents wasm ctx ledger rest fuel).1,
+        (runOnLedgerWithEvents wasm ctx ledger rest fuel).2) := by
+  apply run_with_events_failed_head
+  simp [runExportWithEvents, linked, prepared, executed, Bind.bind, Except.bind,
+    finish_rejects_inadmissible_instance_key frame wire value returned decoded checked pending]
 
 theorem run_with_events_vm_trap (wasm : Module) (ctx : Context) (fuel : Nat)
     (ledger : LedgerState) (request : Request) (rest : List Request)

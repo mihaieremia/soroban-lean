@@ -2,6 +2,8 @@ import SorobanLean.Host.RuntimeVal
 
 namespace SorobanLean.Host.ValueOrder
 
+attribute [local instance] lexOrd
+
 /-- Stellar XDR `ScValType` discriminants for the values represented by `RuntimeVal`. -/
 def typeRank : RuntimeVal → Nat
   | .bool _ => 0
@@ -22,7 +24,7 @@ def typeRank : RuntimeVal → Nat
   | .symbol _ => 15
   | .vector _ => 16
   | .map _ => 17
-  | .address _ | .contractAddress _ => 18
+  | .address _ | .contractAddress _ | .muxedAccount .. | .muxedContract .. => 18
 
 /-- Lexicographic comparison of pairs compares each key before its value. -/
 def flattenMap : List (RuntimeVal × RuntimeVal) → List RuntimeVal
@@ -80,6 +82,19 @@ mutual
     | .contractAddress a, .contractAddress b => compare a b
     | .address _, .contractAddress _ => .lt
     | .contractAddress _, .address _ => .gt
+    -- The native XDR structs compare the unsigned ID before the key or hash.
+    | .muxedAccount a i, .muxedAccount b j
+    | .muxedContract a i, .muxedContract b j => compare (i, a) (j, b)
+    | .address _, .muxedAccount ..
+    | .address _, .muxedContract ..
+    | .contractAddress _, .muxedAccount ..
+    | .contractAddress _, .muxedContract ..
+    | .muxedAccount .., .muxedContract .. => .lt
+    | .muxedAccount .., .address _
+    | .muxedContract .., .address _
+    | .muxedAccount .., .contractAddress _
+    | .muxedContract .., .contractAddress _
+    | .muxedContract .., .muxedAccount .. => .gt
     | a, b => compare (typeRank a) (typeRank b)
   termination_by sizeOf a
   decreasing_by all_goals (simp_wf <;> omega)
@@ -107,6 +122,10 @@ mutual
     case map.map a b =>
       simpa only [compareValues, RuntimeVal.map.injEq, flattenMap_inj] using
         compareVector_eq_iff (flattenMap a) (flattenMap b)
+    case muxedAccount.muxedAccount a i b j =>
+      simp [compareValues, and_comm]
+    case muxedContract.muxedContract a i b j =>
+      simp [compareValues, and_comm]
     all_goals try cases ‹IntSign›
     all_goals try cases ‹IntSign›
     all_goals
@@ -158,6 +177,14 @@ theorem compareValues_map (a b : List (RuntimeVal × RuntimeVal)) :
 
 theorem compareValues_account_contract (account contract : BitVec 256) :
     compareValues (.address account) (.contractAddress contract) = .lt := by
+  rw [compareValues]
+
+theorem compareValues_muxed_account (a b : BitVec 256) (i j : BitVec 64) :
+    compareValues (.muxedAccount a i) (.muxedAccount b j) = compare (i, a) (j, b) := by
+  rw [compareValues]
+
+theorem compareValues_muxed_contract (a b : BitVec 256) (i j : BitVec 64) :
+    compareValues (.muxedContract a i) (.muxedContract b j) = compare (i, a) (j, b) := by
   rw [compareValues]
 
 mutual

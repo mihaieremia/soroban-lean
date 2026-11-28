@@ -41,6 +41,8 @@ mutual
     | .map entries => appendMap entries (buffer ++ presentArrayHeader entries.length)
     | .address account => buffer ++ writeU32 0 ++ writeU32 0 ++ writeBE 32 account.toNat
     | .contractAddress contract => buffer ++ writeU32 1 ++ writeBE 32 contract.toNat
+    | .muxedAccount key id => buffer ++ writeU32 2 ++ writeBE 8 id.toNat ++ writeBE 32 key.toNat
+    | .muxedContract hash id => buffer ++ writeU32 5 ++ writeBE 8 id.toNat ++ writeBE 32 hash.toNat
   termination_by sizeOf value
   decreasing_by all_goals (simp_wf <;> omega)
 
@@ -271,6 +273,16 @@ theorem encode_account (key : BitVec 256) :
 
 theorem encode_contract_address (hash : BitVec 256) :
     encode (.contractAddress hash) = writeU32 18 ++ writeU32 1 ++ writeBE 32 hash.toNat := by
+  simp [encode, appendValue, ValueOrder.typeRank]
+
+theorem encode_muxed_account (key : BitVec 256) (id : BitVec 64) :
+    encode (.muxedAccount key id) = writeU32 18 ++ writeU32 2 ++ writeBE 8 id.toNat ++
+      writeBE 32 key.toNat := by
+  simp [encode, appendValue, ValueOrder.typeRank]
+
+theorem encode_muxed_contract (hash : BitVec 256) (id : BitVec 64) :
+    encode (.muxedContract hash id) = writeU32 18 ++ writeU32 5 ++ writeBE 8 id.toNat ++
+      writeBE 32 hash.toNat := by
   simp [encode, appendValue, ValueOrder.typeRank]
 
 end SorobanLean.Host.ScValEncode

@@ -26,6 +26,7 @@ import SorobanLean.Host.Int256Codec
 import SorobanLean.Host.LedgerContext
 import SorobanLean.Host.MapModel
 import SorobanLean.Host.Math
+import SorobanLean.Host.MuxedStrKey
 import SorobanLean.Host.RuntimeVal
 import SorobanLean.Host.ScValDecode
 import SorobanLean.Host.ScValEncode

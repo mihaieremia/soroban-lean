@@ -83,15 +83,10 @@ private def readAddress (depth : Nat) : Reader (Parsed RuntimeVal) := do
     requireDepth depth 4
     return .ok (.contractAddress (BitVec.ofNat 256 (← readBE 32)))
   | 2 =>
-    let _ ← readBE 8
+    let id ← readBE 8
     requireDepth depth 4
-    let _ ← takeBytes 32
-    return .error .unsupportedType
-  | 5 =>
-    let _ ← readBE 8
-    requireDepth depth 5
-    let _ ← takeBytes 32
-    return .error .unsupportedType
+    let key ← readBE 32
+    return .ok (.muxedAccount (BitVec.ofNat 256 key) (BitVec.ofNat 64 id))
   | 3 =>
     requireDepth depth 4
     readZero 1
@@ -101,6 +96,11 @@ private def readAddress (depth : Nat) : Reader (Parsed RuntimeVal) := do
     requireDepth depth 4
     let _ ← takeBytes 32
     return .error .unexpectedAddressType
+  | 5 =>
+    let id ← readBE 8
+    requireDepth depth 5
+    let hash ← readBE 32
+    return .ok (.muxedContract (BitVec.ofNat 256 hash) (BitVec.ofNat 64 id))
   | _ => throw .invalidInput
 
 private def readContractExecutable (depth : Nat) : Reader Unit := do
@@ -262,6 +262,44 @@ theorem readBoolean_payload (depth : Nat) (cursor payload next : Cursor) (word :
   rw [readValue]
   simp [requireDepth, depthFits, StateT.run, StateT.bind, StateT.pure, tag, body,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+theorem readMuxedAccount_payload (depth : Nat) (cursor address idField keyField next : Cursor)
+    (id key : Nat) (depthFits : 4 ≤ depth)
+    (tagRead : readU32.run cursor = .ok (18, address))
+    (addressRead : readU32.run address = .ok (2, idField))
+    (idRead : (readBE 8).run idField = .ok (id, keyField))
+    (keyRead : (readBE 32).run keyField = .ok (key, next)) :
+    (readValue (depth + 1)).run cursor =
+      .ok (.ok (.muxedAccount (BitVec.ofNat 256 key) (BitVec.ofNat 64 id)), next) := by
+  change readU32 cursor = .ok (18, address) at tagRead
+  change readU32 address = .ok (2, idField) at addressRead
+  change readBE 8 idField = .ok (id, keyField) at idRead
+  change readBE 32 keyField = .ok (key, next) at keyRead
+  have valueDepth : 2 ≤ depth := by omega
+  have addressDepth : 3 ≤ depth := by omega
+  rw [readValue]
+  simp [readAddress, requireDepth, valueDepth, addressDepth, depthFits, StateT.run, StateT.bind,
+    StateT.pure, tagRead, addressRead, idRead, keyRead, Bind.bind, Except.bind, Pure.pure,
+    Except.pure]
+
+theorem readMuxedContract_payload (depth : Nat) (cursor address idField hashField next : Cursor)
+    (id hash : Nat) (depthFits : 5 ≤ depth)
+    (tagRead : readU32.run cursor = .ok (18, address))
+    (addressRead : readU32.run address = .ok (5, idField))
+    (idRead : (readBE 8).run idField = .ok (id, hashField))
+    (hashRead : (readBE 32).run hashField = .ok (hash, next)) :
+    (readValue (depth + 1)).run cursor =
+      .ok (.ok (.muxedContract (BitVec.ofNat 256 hash) (BitVec.ofNat 64 id)), next) := by
+  change readU32 cursor = .ok (18, address) at tagRead
+  change readU32 address = .ok (5, idField) at addressRead
+  change readBE 8 idField = .ok (id, hashField) at idRead
+  change readBE 32 hashField = .ok (hash, next) at hashRead
+  have valueDepth : 2 ≤ depth := by omega
+  have addressDepth : 3 ≤ depth := by omega
+  rw [readValue]
+  simp [readAddress, requireDepth, valueDepth, addressDepth, depthFits, StateT.run, StateT.bind,
+    StateT.pure, tagRead, addressRead, idRead, hashRead, Bind.bind, Except.bind, Pure.pure,
+    Except.pure]
 
 theorem decode_trailing_input (bytes : ByteArray) (result : Parsed RuntimeVal) (cursor : Cursor)
     (parsed : parsePrefix bytes = .ok (result, cursor)) (trailing : cursor.offset ≠ bytes.size) :

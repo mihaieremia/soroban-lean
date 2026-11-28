@@ -216,7 +216,7 @@ python3 scripts/test_xdr_values.py \
 	--lean .lake/build/bin/soroban-vm
 ```
 
-The fixture compares ScVal serialization and deserialization, three string imports, and explicit contract failure. The codec models the scalar, byte, string, symbol, vector, map, account-address, and contract-address variants represented by the runner. Muxed addresses and executable values require additional guest models. The tests cover malformed XDR, representation limits, and the error returned when a contract invocation fails.
+The fixture compares ScVal serialization and deserialization, three string imports, and explicit contract failure. The codec models the scalar, byte, string, symbol, vector, map, and address variants represented by the runner, including muxed accounts and contracts. Executable values require additional guest models. The tests cover malformed XDR, representation limits, and the error returned when a contract invocation fails.
 
 Use `i32:<signed decimal>` or `error:<kind>/<code>` for typed arguments. Error kind and code are decimal, with kind zero identifying contract errors.
 
@@ -245,6 +245,20 @@ python3 scripts/test_strkey_address.py \
 ```
 
 `SorobanLean.Host.StrKey` proves round-trip and canonical decoding for `G` account and `C` contract addresses. The fixture compares byte and string inputs, canonical formatting, and rejected checksums, lengths, and versions. Muxed addresses use separate host imports and object types.
+
+## Compare muxed addresses
+
+```sh
+wat2wasm --enable-annotations examples/muxed-address/contract.wat -o muxed-address.wasm
+python3 scripts/test_muxed_address.py \
+	--wasm muxed-address.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The fixture exercises all four muxed address imports, the `M` and `W` StrKey formats, ABI tag 78, XDR, and value ordering. For typed arguments use `muxed-account:<64 hex>:<decimal id>` or `muxed-contract:<64 hex>:<decimal id>`. This format also works inside vector and map arguments.
+
+Muxed addresses can be stored as values. A temporary or persistent storage key containing one fails immediately. Instance storage allows the key during the invocation and rejects commit if the key remains. The model checks this boundary for invocations started from valid committed ledger state.
 
 ## Compare Protocol 30 PRNG behavior
 

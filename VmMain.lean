@@ -109,6 +109,13 @@ private def parseTypedArgDepth : Nat → String → Except String RuntimeVal
     | "bytes" => return .bytes (← parseHex input)
     | "timepoint" => return .timepoint (← parseU64 input)
     | "duration" => return .duration (← parseU64 input)
+    | "address" => return .address (← parseHash input)
+    | "contract-address" => return .contractAddress (← parseHash input)
+    | "muxed-account" | "muxed-contract" =>
+      let [rawAddress, rawId] := input.splitOn ":" | throw arg
+      let address ← parseHash rawAddress
+      let id ← parseU64 rawId
+      return if kind = "muxed-account" then .muxedAccount address id else .muxedContract address id
     | "string" => return .string (← parseHex input)
     | "symbol" => return .symbol input.toUTF8
     | "vec" =>
@@ -154,6 +161,10 @@ mutual
     | .string bytes => ("string", toJson (hexBytes bytes))
     | .address account => ("address", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes account)))
     | .contractAddress id => ("contract-address", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes id)))
+    | .muxedAccount key id =>
+      ("muxed-account", toJson s!"{hexBytes (Int256Codec.u256_val_to_be_bytes key)}:{id.toNat}")
+    | .muxedContract hash id =>
+      ("muxed-contract", toJson s!"{hexBytes (Int256Codec.u256_val_to_be_bytes hash)}:{id.toNat}")
     | .symbol bytes => ("symbol", toJson (String.fromUTF8! bytes))
     | .vector items => ("vec", Json.arr (typedVectorItems items).toArray)
     | .map entries => ("map", Json.arr (typedMapItems entries).toArray)
@@ -193,7 +204,8 @@ private def parseAuthValue (value : String) : Except String SourceAccountAuth.Va
 
 private def parseLedgerValue (arg : String) : Except String RuntimeVal :=
   match arg.splitOn ":" with
-  | ["address", name] => (parseAccount name).map .address
+  | ["address", "source"] => .ok (.address sourceAccount)
+  | ["address", "other"] => .ok (.address otherAccount)
   | _ => parseTypedArg arg
 
 private def parseLedgerValues (spec : String) : Except String (List RuntimeVal) :=
@@ -323,6 +335,7 @@ private def executeLedgerStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedge
   | .invoke request => GuestLedger.runExport core ctx 10000 store request
   | .ttl durability key => do
     GuestInt256.validateDecodedValue key
+    unless GuestLedger.admissibleStorageKey key do throw (GuestStorage.errorTrap .invalidInput)
     let some ttl := Storage.ttlAt store (ctx.storage.slot durability key)
       | throw (.hostError 3 3)
     return (.u32 ttl.toBitVec, store)

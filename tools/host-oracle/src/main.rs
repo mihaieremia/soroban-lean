@@ -1,10 +1,11 @@
 use serde_json::{json, Value as JsonValue};
 use soroban_env_host::xdr::{
     AccountId, ContractDataDurability, ContractEventBody, ContractEventType, ContractId, Duration,
-    Hash, HostFunction, Int128Parts, Int256Parts, InvokeContractArgs, PublicKey, ScAddress,
-    ScError, ScErrorCode, ScMap, ScMapEntry, ScString, ScSymbol, ScVal, ScVec,
-    SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
-    SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts, Uint256, VecM,
+    Hash, HostFunction, Int128Parts, Int256Parts, InvokeContractArgs, MuxedContract,
+    MuxedEd25519Account, PublicKey, ScAddress, ScError, ScErrorCode, ScMap, ScMapEntry, ScString,
+    ScSymbol, ScVal, ScVec, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+    SorobanAuthorizedInvocation, SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts,
+    Uint256, VecM,
 };
 use soroban_env_host::{
     AddressObject, Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION,
@@ -226,6 +227,34 @@ fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
                 lo_lo,
             })
         }
+        "address" | "contract-address" => {
+            let bytes = decode_hex(value)?
+                .try_into()
+                .map_err(|_| "expected a 32-byte address")?;
+            ScVal::Address(if kind == "address" {
+                ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(bytes))))
+            } else {
+                ScAddress::Contract(ContractId(Hash(bytes)))
+            })
+        }
+        "muxed-account" | "muxed-contract" => {
+            let (address, id) = value.split_once(':').ok_or("expected <address hex>:<id>")?;
+            let bytes = decode_hex(address)?
+                .try_into()
+                .map_err(|_| "expected a 32-byte address")?;
+            let id = id.parse()?;
+            ScVal::Address(if kind == "muxed-account" {
+                ScAddress::MuxedAccount(MuxedEd25519Account {
+                    id,
+                    ed25519: Uint256(bytes),
+                })
+            } else {
+                ScAddress::MuxedContract(MuxedContract {
+                    id,
+                    contract_id: ContractId(Hash(bytes)),
+                })
+            })
+        }
         "bytes" => ScVal::Bytes(decode_hex(value)?.try_into()?),
         "string" => ScVal::String(ScString(decode_hex(value)?.try_into()?)),
         _ => return Err(format!("unsupported argument type {kind:?}").into()),
@@ -302,6 +331,17 @@ fn typed_value(value: ScVal) -> Result<JsonValue, Box<dyn Error>> {
         ScVal::Address(ScAddress::Contract(ContractId(Hash(id)))) => {
             typed_scalar("contract-address", encode_hex(&id))
         }
+        ScVal::Address(ScAddress::MuxedAccount(MuxedEd25519Account {
+            id,
+            ed25519: Uint256(bytes),
+        })) => typed_scalar("muxed-account", format_args!("{}:{id}", encode_hex(&bytes))),
+        ScVal::Address(ScAddress::MuxedContract(MuxedContract {
+            id,
+            contract_id: ContractId(Hash(bytes)),
+        })) => typed_scalar(
+            "muxed-contract",
+            format_args!("{}:{id}", encode_hex(&bytes)),
+        ),
         ScVal::Bytes(bytes) => typed_scalar("bytes", encode_hex(bytes.as_ref())),
         ScVal::String(string) => typed_scalar("string", encode_hex(string.as_slice())),
         _ => return Err(format!("unsupported typed result {value:?}").into()),
@@ -424,8 +464,8 @@ fn source_account_entry(
 
 fn parse_ledger_arg(arg: &str) -> Result<ScVal, Box<dyn Error>> {
     match arg.strip_prefix("address:") {
-        Some(account) => account_arg(account),
-        None => parse_typed_arg(OsStr::new(arg)),
+        Some(account @ ("source" | "other")) => account_arg(account),
+        _ => parse_typed_arg(OsStr::new(arg)),
     }
 }
 

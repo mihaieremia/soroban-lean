@@ -35,6 +35,8 @@ inductive RuntimeVal where
   | map (entries : List (RuntimeVal × RuntimeVal))
   | address (account : BitVec 256)
   | contractAddress (contractId : BitVec 256)
+  | muxedAccount (key : BitVec 256) (id : BitVec 64)
+  | muxedContract (hash : BitVec 256) (id : BitVec 64)
   deriving Repr
 
 namespace RuntimeVal
@@ -56,6 +58,10 @@ mutual
       exact decidable_of_iff (sa = sb ∧ a = b) (by simp)
     case int256.int256 sa a sb b =>
       exact decidable_of_iff (sa = sb ∧ a = b) (by simp)
+    case muxedAccount.muxedAccount a i b j =>
+      exact decidable_of_iff (a = b ∧ i = j) (by simp)
+    case muxedContract.muxedContract a i b j =>
+      exact decidable_of_iff (a = b ∧ i = j) (by simp)
     all_goals
       rename_i a b
       exact decidable_of_iff (a = b) (by simp)

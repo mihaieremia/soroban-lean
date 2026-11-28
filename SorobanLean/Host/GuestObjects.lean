@@ -39,6 +39,8 @@ inductive Object where
   | string (value : ByteArray)
   | symbol (value : ByteArray)
   | contractAddress (contractId : Account)
+  | muxedAccount (key : BitVec 256) (id : BitVec 64)
+  | muxedContract (hash : BitVec 256) (id : BitVec 64)
   deriving DecidableEq, Repr
 
 abbrev Table := Array Object
@@ -58,6 +60,7 @@ def Object.tag : Object → Value.Tag
   | .string _ => 73
   | .symbol _ => 74
   | .contractAddress _ => 77
+  | .muxedAccount .. | .muxedContract .. => 78
 
 def invalidValue : Trap := .hostError 8 2
 
@@ -124,6 +127,12 @@ def readAddress (table : Table) (wire : Word) : Except Trap RuntimeVal := do
   match ← lookup table wire with
   | .scalar (.address account) => return .address account
   | .contractAddress contractId => return .contractAddress contractId
+  | _ => throw invalidValue
+
+def readMuxedAddress (table : Table) (wire : Word) : Except Trap RuntimeVal := do
+  match ← lookup table wire with
+  | .muxedAccount key id => return .muxedAccount key id
+  | .muxedContract hash id => return .muxedContract hash id
   | _ => throw invalidValue
 
 def vectorEntries (table : Table) (wire : Word) : Except Trap (List VectorEntry) := do

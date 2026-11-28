@@ -31,13 +31,13 @@ private def payloadNat (address : Address) : Nat :=
   address.version * 2^256 + address.payload.toNat
 
 /-- The CRC is appended low byte first. -/
-private def checksumNat (content : Nat) : Nat :=
-  let crc := crc16 (ScValEncode.writeBE 33 content)
+def checksumNat (width content : Nat) : Nat :=
+  let crc := crc16 (ScValEncode.writeBE width content)
   crc.toNat % 256 * 256 + crc.toNat / 256
 
 private def packet (address : Address) : Nat :=
   let content := payloadNat address
-  content * 65536 + checksumNat content
+  content * 65536 + checksumNat 33 content
 
 private def digitByte (digit : Nat) : UInt8 :=
   UInt8.ofNat (if digit < 26 then 65 + digit else 50 + (digit - 26))
@@ -48,11 +48,11 @@ private def byteDigit (byte : UInt8) : Option Nat :=
   else if 50 ≤ code ∧ code ≤ 55 then some (code - 50 + 26)
   else none
 
-private def writeDigits : Nat → Nat → List UInt8
+def writeDigits : Nat → Nat → List UInt8
   | 0, _ => []
   | n + 1, value => digitByte (value / 32^n % 32) :: writeDigits n value
 
-private def readDigits : List UInt8 → Option Nat
+def readDigits : List UInt8 → Option Nat
   | [] => some 0
   | byte :: rest => do
     let digit ← byteDigit byte
@@ -91,13 +91,13 @@ private theorem byte_digit (digit : Nat) (inside : digit < 32) :
     simp [byteDigit, digitByte, lower, UInt8.toNat_ofNat, Nat.mod_eq_of_lt fits, invalid, valid]
     omega
 
-@[simp] private theorem write_digits_length (n value : Nat) :
+@[simp] theorem write_digits_length (n value : Nat) :
     (writeDigits n value).length = n := by
   induction n with
   | zero => rfl
   | succ n ih => simp [writeDigits, ih]
 
-private theorem read_write_digits (n value : Nat) :
+theorem read_write_digits (n value : Nat) :
     readDigits (writeDigits n value) = some (value % 32^n) := by
   induction n with
   | zero => simp [readDigits, writeDigits, Nat.mod_one]
@@ -111,16 +111,16 @@ private theorem read_write_digits (n value : Nat) :
 @[simp] theorem encode_size (address : Address) : (encode address).size = 56 := by
   simp [encode, ← ByteArray.size_data]
 
-private theorem checksum_lt (content : Nat) : checksumNat content < 65536 := by
+theorem checksum_lt (width content : Nat) : checksumNat width content < 65536 := by
   dsimp only [checksumNat]
-  have fits := (crc16 (ScValEncode.writeBE 33 content)).toBitVec.isLt
-  have remainder := Nat.mod_lt (crc16 (ScValEncode.writeBE 33 content)).toNat (by decide : 0 < 256)
-  change (crc16 (ScValEncode.writeBE 33 content)).toNat < 65536 at fits
+  have fits := (crc16 (ScValEncode.writeBE width content)).toBitVec.isLt
+  have remainder := Nat.mod_lt (crc16 (ScValEncode.writeBE width content)).toNat (by decide : 0 < 256)
+  change (crc16 (ScValEncode.writeBE width content)).toNat < 65536 at fits
   omega
 
 private theorem packet_lt (address : Address) : packet address < 32^56 := by
   have payloadFits := address.payload.isLt
-  have checksumFits := checksum_lt (payloadNat address)
+  have checksumFits := checksum_lt 33 (payloadNat address)
   have versionFits : address.version ≤ 48 := by cases address <;> simp [Address.version]
   dsimp only [packet]
   simp only [payloadNat] at *
@@ -128,7 +128,7 @@ private theorem packet_lt (address : Address) : packet address < 32^56 := by
 
 private theorem address_of_packet (address : Address) :
     addressOfPacket (packet address) = some address := by
-  have checksumFits := checksum_lt (payloadNat address)
+  have checksumFits := checksum_lt 33 (payloadNat address)
   have content : packet address / 65536 = payloadNat address := by
     dsimp only [packet]
     omega

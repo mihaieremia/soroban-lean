@@ -139,4 +139,54 @@ theorem decode_encode_error (error : ScError) (valid : GuestError.IsValid error)
     rfl
   · simp [bytes, header]
 
+/-- Canonical muxed account XDR preserves the key and all 64 bits of the muxed ID. -/
+theorem decode_encode_muxed_account (key : BitVec 256) (id : BitVec 64) :
+    decode (encode (.muxedAccount key id)) = .ok (.muxedAccount key id) := by
+  rw [encode_muxed_account]
+  let addressTag := writeU32 2
+  let header := writeU32 18 ++ addressTag
+  let idField := writeBE 8 id.toNat
+  let keyField := writeBE 32 key.toNat
+  let bytes := header ++ idField ++ keyField
+  apply decode_consumed_input bytes (.ok (.muxedAccount key id)) ⟨bytes, 48⟩
+  · have parsed : (readValue (499 + 1)).run ⟨bytes, 0⟩ =
+        .ok (.ok (.muxedAccount (BitVec.ofNat 256 key.toNat) (BitVec.ofNat 64 id.toNat)),
+          ⟨bytes, 48⟩) := by
+      apply readMuxedAccount_payload _ _ ⟨bytes, 4⟩ ⟨bytes, 8⟩ ⟨bytes, 16⟩ _ _ _ (by decide)
+      · simpa [bytes, header, ByteArray.append_assoc] using
+          read_u32_first 18 (addressTag ++ idField ++ keyField) (by decide)
+      · simpa [bytes, header, addressTag, readU32, writeU32, ByteArray.append_assoc] using
+          read_be_written (writeU32 18) (idField ++ keyField) 4 2 (by decide)
+      · simpa [bytes, header, addressTag, idField] using
+          read_be_written header keyField 8 id.toNat id.isLt
+      · simpa [bytes, header, addressTag, idField, keyField] using
+          read_be_last (header ++ idField) 32 key.toNat key.isLt
+    simpa [parsePrefix, xdrDepthLimit] using parsed
+  · simp [bytes, header, addressTag, idField, keyField]
+
+/-- Canonical muxed contract XDR preserves the hash and all 64 bits of the muxed ID. -/
+theorem decode_encode_muxed_contract (hash : BitVec 256) (id : BitVec 64) :
+    decode (encode (.muxedContract hash id)) = .ok (.muxedContract hash id) := by
+  rw [encode_muxed_contract]
+  let addressTag := writeU32 5
+  let header := writeU32 18 ++ addressTag
+  let idField := writeBE 8 id.toNat
+  let hashField := writeBE 32 hash.toNat
+  let bytes := header ++ idField ++ hashField
+  apply decode_consumed_input bytes (.ok (.muxedContract hash id)) ⟨bytes, 48⟩
+  · have parsed : (readValue (499 + 1)).run ⟨bytes, 0⟩ =
+        .ok (.ok (.muxedContract (BitVec.ofNat 256 hash.toNat) (BitVec.ofNat 64 id.toNat)),
+          ⟨bytes, 48⟩) := by
+      apply readMuxedContract_payload _ _ ⟨bytes, 4⟩ ⟨bytes, 8⟩ ⟨bytes, 16⟩ _ _ _ (by decide)
+      · simpa [bytes, header, ByteArray.append_assoc] using
+          read_u32_first 18 (addressTag ++ idField ++ hashField) (by decide)
+      · simpa [bytes, header, addressTag, readU32, writeU32, ByteArray.append_assoc] using
+          read_be_written (writeU32 18) (idField ++ hashField) 4 5 (by decide)
+      · simpa [bytes, header, addressTag, idField] using
+          read_be_written header hashField 8 id.toNat id.isLt
+      · simpa [bytes, header, addressTag, idField, hashField] using
+          read_be_last (header ++ idField) 32 hash.toNat hash.isLt
+    simpa [parsePrefix, xdrDepthLimit] using parsed
+  · simp [bytes, header, addressTag, idField, hashField]
+
 end SorobanLean.Host.ScValRoundtrip

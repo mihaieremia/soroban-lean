@@ -145,6 +145,8 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
   | .string bytes => GuestObjects.alloc table (.string bytes)
   | .address account => GuestObjects.encode table (.address account)
   | .contractAddress contractId => GuestObjects.alloc table (.contractAddress contractId)
+  | .muxedAccount key id => GuestObjects.alloc table (.muxedAccount key id)
+  | .muxedContract hash id => GuestObjects.alloc table (.muxedContract hash id)
   | .symbol bytes => do
     match ← SymbolCodec.encode bytes with
     | .small word => return (word, table)
@@ -193,7 +195,34 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 75 => (GuestObjects.readVector table wire).map .vector
   | 76 => (GuestObjects.readMap table wire).map .map
   | 77 => GuestObjects.readAddress table wire
+  | 78 => GuestObjects.readMuxedAddress table wire
   | _ => .error unexpectedType
+
+theorem decode_encoded_muxed_account (table : Table) (key : BitVec 256) (id : Word)
+    (capacity : table.size < 2^31) :
+    decode (table.push (.muxedAccount key id)) (GuestObjects.reference table.size 78) =
+      .ok (.muxedAccount key id) := by
+  have found := GuestObjects.alloc_lookup table (.muxedAccount key id) capacity
+  unfold decode
+  rw [GuestObjects.rawTag_reference]
+  change GuestObjects.readMuxedAddress (table.push (.muxedAccount key id))
+    (GuestObjects.reference table.size 78) = .ok (.muxedAccount key id)
+  unfold GuestObjects.readMuxedAddress
+  rw [show GuestObjects.lookup (table.push (.muxedAccount key id))
+    (GuestObjects.reference table.size 78) = .ok (.muxedAccount key id) from found] <;> rfl
+
+theorem decode_encoded_muxed_contract (table : Table) (hash : BitVec 256) (id : Word)
+    (capacity : table.size < 2^31) :
+    decode (table.push (.muxedContract hash id)) (GuestObjects.reference table.size 78) =
+      .ok (.muxedContract hash id) := by
+  have found := GuestObjects.alloc_lookup table (.muxedContract hash id) capacity
+  unfold decode
+  rw [GuestObjects.rawTag_reference]
+  change GuestObjects.readMuxedAddress (table.push (.muxedContract hash id))
+    (GuestObjects.reference table.size 78) = .ok (.muxedContract hash id)
+  unfold GuestObjects.readMuxedAddress
+  rw [show GuestObjects.lookup (table.push (.muxedContract hash id))
+    (GuestObjects.reference table.size 78) = .ok (.muxedContract hash id) from found] <;> rfl
 
 theorem decode_encoded_vector (table : Table) (values : List RuntimeVal)
     (capacity : table.size < 2^31) :
