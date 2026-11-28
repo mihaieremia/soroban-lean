@@ -1,9 +1,9 @@
 import NativeBudget.Code.Funs
-import SorobanLean.Host.Budget
+import SorobanLean.Host.BudgetFuel
 
 namespace NativeBudget.Bridge
 
-open Aeneas.Std
+open Aeneas Aeneas.Std
 open Code.budget.model
 open Code.budget.dimension (BudgetDimension)
 open SorobanLean.Host.Budget
@@ -169,5 +169,71 @@ theorem refund_spec (dimension : BudgetDimension) (amount : U64) :
     BudgetDimension.refund dimension amount = .ok {
       dimension with net_count := fromWord (UInt64.ofNat (dimension.net_count.val - amount.val)) } := by
   rw [BudgetDimension.refund, sub_matches, lift, bind_ok]
+
+open Code.budget (BudgetImpl)
+open Code.stellar_xdr.generated.contract_cost_type (ContractCostType)
+
+def wasmInsnCost (dimension : BudgetDimension) : MeteredCostComponent :=
+  dimension.cost_models.val[0]'(by rw [Array.property]; decide)
+
+private theorem wasmInsnCost_lookup (dimension : BudgetDimension) :
+    BudgetDimension.get_cost_model dimension .WasmInsnExec = .ok (.Ok (wasmInsnCost dimension)) := by
+  unfold BudgetDimension.get_cost_model
+  have costIndex : IScalar.hcast .Usize (read_discriminant ContractCostType.WasmInsnExec) =
+      0#usize := by rfl
+  simp only [costIndex, lift, bind_ok, core.slice.Slice.get,
+    core.slice.index.Usize.get, Slice.getElem?_Usize_eq, Array.to_slice, Slice.from_val]
+  change core.option.Option.ok_or_else _ dimension.cost_models.val[0]? () = _
+  rw [List.getElem?_eq_getElem (i := 0) (l := dimension.cost_models.val)
+    (by rw [Array.property]; decide)]
+  rfl
+
+private theorem max_one_matches (x : U64) :
+    core.cmp.impls.OrdU64.max x 1#u64 = fromWord (max (toWord x) 1) := by
+  rw [core.cmp.impls.OrdU64.max, UInt64.max_def]
+  have ordered : (1#u64 : U64) < x ↔ ¬ toWord x ≤ 1 := by
+    rw [UInt64.le_iff_toNat_le]
+    change 1 < x.val ↔ ¬ x.val ≤ 1
+    omega
+  by_cases ge : toWord x ≤ 1
+  · have notLt : ¬ (1#u64 : U64) < x := fun h => ordered.mp h ge
+    rw [ite_eq_right notLt, ite_eq_left ge]
+    rfl
+  · rw [ite_eq_left (ordered.mpr ge), ite_eq_right ge, fromWord_toWord]
+
+/-- The native CPU budget-to-fuel conversion uses the Wasm instruction rate
+and a denominator of at least one. -/
+theorem get_wasmi_fuel_remaining_spec (budget : BudgetImpl) :
+    BudgetImpl.get_wasmi_fuel_remaining budget =
+      .ok (.Ok (fromWord (UInt64.ofNat
+        (budget.cpu_insns.limit.val - budget.cpu_insns.net_count.val) /
+        max (toWord (wasmInsnCost budget.cpu_insns).const_term) 1))) := by
+  rw [BudgetImpl.get_wasmi_fuel_remaining, get_remaining_spec, bind_ok, wasmInsnCost_lookup, bind_ok]
+  simp only [core.result.Result.Insts.CoreOpsTry.branch, bind_ok, max_one_matches, lift]
+  let remaining := fromWord (UInt64.ofNat
+    (budget.cpu_insns.limit.val - budget.cpu_insns.net_count.val))
+  let rate := fromWord (max (toWord (wasmInsnCost budget.cpu_insns).const_term) 1)
+  have divided := safe_div_spec remaining rate
+  change Result.ok (core.result.Result.Ok (E := Code.host.error.HostError)
+    (core.option.Option.unwrap_or (U64.checked_div remaining rate) 0#u64)) =
+    Result.ok (core.result.Result.Ok (E := Code.host.error.HostError)
+      (fromWord (toWord remaining / toWord rate)))
+  rw [ScaledU64.safe_div] at divided
+  cases checked : U64.checked_div remaining rate <;>
+    simp only [checked, lift, bind_ok, core.option.Option.unwrap_or] at divided ⊢ <;>
+    rw [Result.ok_injective divided]
+
+/-- The Lean fuel model reads the translated budget through its CPU limit,
+usage and Wasm instruction rate. -/
+theorem available_wasmi_fuel_matches_host (budget : BudgetImpl)
+    (schedule : Schedule) (meter : Meter)
+    (limit : meter.normal.cpu.limit = toWord budget.cpu_insns.limit)
+    (usage : meter.normal.cpu.consumed = toWord budget.cpu_insns.net_count)
+    (rate : (schedule.cpu CostType.wasmInsnExec).constant =
+      toWord (wasmInsnCost budget.cpu_insns).const_term) :
+    BudgetImpl.get_wasmi_fuel_remaining budget =
+      .ok (.Ok (fromWord (availableWasmiFuel schedule meter))) := by
+  rw [get_wasmi_fuel_remaining_spec, availableWasmiFuel, limit, usage, rate]
+  rfl
 
 end NativeBudget.Bridge

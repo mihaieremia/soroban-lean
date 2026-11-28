@@ -14,30 +14,43 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_SOURCE = "soroban-env-host/src/budget/model.rs"
 DIMENSION_SOURCE = "soroban-env-host/src/budget/dimension.rs"
+ENTRY = "soroban-env-host/src/budget.rs"
 SOURCE_HASHES = {
     MODEL_SOURCE: "70c47d818a27c286180e758280590839971b0cb071f227d33f96f2e935bcc3c7",
     DIMENSION_SOURCE: "14d8a99a08a0844636e62d66a77e15d9a215929a65bc062777730f88ce532bfe",
+    ENTRY: "2ce3d7ba5c0c1ad1593a4e76c2ab1b7d88d5aede0501e875dd99902f8346fe80",
 }
-OPAQUE_ERROR = "crate::host::error::HostError"
-EXTERNAL_MULTIPLY = "core::num::{u64}::saturating_mul"
+OPAQUE_DEBUG_INFO = "crate::host::error::DebugInfo"
+EXTERNAL_FUNCTIONS = {
+    "core::num::{u64}::saturating_mul",
+    "core::option::{core::option::Option<T>}::ok_or_else",
+    "soroban_env_common::error::{soroban_env_common::error::Error}::from_type_and_code",
+}
+EXTERNAL_TYPES = {
+    "soroban_env_common::error::Error",
+    "soroban_env_host::host::error::DebugInfo",
+    "soroban_wasmi::engine::config::FuelCosts",
+}
 EVALUATE_METHOD = (
     "NativeBudget.Code.budget.model.MeteredCostComponent.Insts."
     "Soroban_env_hostBudgetModelHostCostModel.evaluate"
 )
 METHODS = {
-    EVALUATE_METHOD: ("NativeBudget.Bridge.evaluate_matches_host", MODEL_SOURCE),
+    EVALUATE_METHOD: (("evaluate_matches_host",), MODEL_SOURCE),
+    "NativeBudget.Code.budget.BudgetImpl.get_wasmi_fuel_remaining": (
+        ("get_wasmi_fuel_remaining_spec", "available_wasmi_fuel_matches_host"), ENTRY
+    ),
     **{
         f"NativeBudget.Code.budget.model.ScaledU64.{method}":
-            (f"NativeBudget.Bridge.{method}_spec", MODEL_SOURCE)
+            ((f"{method}_spec",), MODEL_SOURCE)
         for method in ("from_unscaled_u64", "unscale", "is_zero", "saturating_mul", "safe_div")
     },
     **{
         f"NativeBudget.Code.budget.dimension.BudgetDimension.{method}":
-            (f"NativeBudget.Bridge.{method}_spec", DIMENSION_SOURCE)
+            ((f"{method}_spec",), DIMENSION_SOURCE)
         for method in ("get_remaining", "refund")
     },
 }
-ENTRY = "soroban-env-host/src/budget.rs"
 WRAPPER = b"""
 pub fn native_budget_evaluate(
     model: &MeteredCostComponent, iterations: u64, input: Option<u64>,
@@ -59,6 +72,11 @@ pub(crate) fn native_budget_remaining(dimension: &BudgetDimension) -> u64 {
 #[allow(dead_code)]
 pub(crate) fn native_budget_refund(dimension: &mut BudgetDimension, amount: u64) {
     dimension.refund(amount);
+}
+
+#[allow(dead_code)]
+pub(crate) fn native_budget_fuel(implementation: &BudgetImpl) -> Result<u64, HostError> {
+    implementation.get_wasmi_fuel_remaining()
 }
 """
 
@@ -104,14 +122,18 @@ def check(args):
         "--root", "crate::budget::native_budget_scale",
         "--root", "crate::budget::native_budget_remaining",
         "--root", "crate::budget::native_budget_refund",
+        "--root", "crate::budget::native_budget_fuel",
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib",
         "--cargo-arg=--locked",
         "--bridge", str(ROOT / "examples/native-budget/Bridge.lean"),
-        "--opaque", OPAQUE_ERROR,
+        "--opaque", OPAQUE_DEBUG_INFO,
         "--external-models", str(ROOT / "examples/native-budget/SourceModels"),
         "--check",
     ]
-    theorems = [theorem for theorem, _ in METHODS.values()]
+    theorems = [
+        f"NativeBudget.Bridge.{theorem}"
+        for names, _ in METHODS.values() for theorem in names
+    ]
     for theorem in theorems:
         command.extend(("--theorem", theorem))
     for flag in ("charon", "aeneas", "aeneas_library"):
@@ -123,7 +145,8 @@ def check(args):
     evidence = json.loads((extraction / "extraction.json").read_text())
     if not set(theorems) <= set(evidence["checked_theorems"]):
         raise ValueError("extraction did not audit all requested budget theorems")
-    for source, expected in SOURCE_HASHES.items():
+    entry_hash = digest((native / ENTRY).read_bytes())
+    for source, expected in {**SOURCE_HASHES, ENTRY: entry_hash}.items():
         if evidence["translated_local_sources_sha256"].get(source) != expected:
             raise ValueError(f"extraction did not use the pinned native source: {source}")
 
@@ -140,9 +163,15 @@ def check(args):
     external_functions = {
         function["rust_name"] for function in translation["functions"] if function["is_opaque"]
     }
-    if external_functions != {EXTERNAL_MULTIPLY}:
+    if external_functions != EXTERNAL_FUNCTIONS:
         raise ValueError(f"unexpected external Rust functions: {external_functions}")
-    if evidence["opaque_items"] != [OPAQUE_ERROR] or set(evidence["external_models_sha256"]) != {
+    external_types = {
+        item["rust_name"] for item in translation["types"]
+        if item["lean_file"] == "NativeBudget/Code/TypesExternal_Template.lean"
+    }
+    if external_types != EXTERNAL_TYPES:
+        raise ValueError(f"unexpected external Rust types: {external_types}")
+    if evidence["opaque_items"] != [OPAQUE_DEBUG_INFO] or set(evidence["external_models_sha256"]) != {
         "NativeBudget/Code/FunsExternal.lean", "NativeBudget/Code/TypesExternal.lean"
     }:
         raise ValueError("the extraction dependencies differ from the budget proof boundary")
@@ -153,11 +182,11 @@ def check(args):
         "host_revision": revision,
         "upstream_sources_sha256": SOURCE_HASHES,
         "extraction_entry": ENTRY,
-        "extraction_entry_sha256": digest((native / ENTRY).read_bytes()),
+        "extraction_entry_sha256": entry_hash,
         "checked_theorems": theorems,
         "translated_methods": list(METHODS),
         "external_functions": sorted(external_functions),
-        "opaque_types": [OPAQUE_ERROR],
+        "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
         "extraction_report": "proof/extraction.json",
     }
