@@ -72,3 +72,7 @@ tools/host-oracle/target/debug/soroban-host-oracle --ledger \
 The runner prints an array of typed results in invocation order. A failed invocation rolls back tentative contract writes, so subsequent reads can check that the previous balance was restored. Use `scripts/test_authorized_ledger.py` for the comparison with Lean.
 
 Use `--ledger-context <sequence> <timestamp> <max-entry-ttl> <network-id-hex> <contract-id-hex> <wasm> <export>...` to invoke zero-argument exports at a supplied test ledger. Both IDs use 64 hexadecimal digits. The native runner checks the supplied contract ID against the address that registration returns for the given network. Use `scripts/test_ledger_context.py` to derive that ID and compare the typed results with Lean.
+
+Use `'@ttl@persistent@symbol:KEY'` or `'@ttl@temporary@u128:123'` as a `--ledger` step to report a typed `u32` live-until ledger. The final field takes one complete typed key.
+
+Use `--contract-ttl <wasm> '@ttl' 'instance@u32:4095,u32:5000' '@ttl'` with the contract TTL fixture. Each `@ttl` step reports the inclusive live-until ledger of the registered contract instance and its Wasm code. Invocation steps return the usual typed result.

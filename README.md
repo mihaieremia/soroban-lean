@@ -176,7 +176,35 @@ The fixture stores U256 balances at U64 persistent keys. It checks exact full-fr
 
 Both runners accept `--ledger <wasm> '<function>@<grants>@<args>' ...`. Each argument list contains comma-separated typed values. Add `address:source` or `address:other` to the scalar types used by `--int256`. Use `-` for no grants or `function=typedArg,typedArg` for a grant. Join multiple grants in a step with `|`. Each result uses the typed JSON format from `--int256`.
 
-The model covers one contract with U64 storage keys and an authenticated transaction source. Production correspondence, metering, ledger restoration, other credential types, and nested contracts remain open.
+The authorization fixture uses one contract and an authenticated transaction source. Production correspondence, metering, ledger restoration, other credential types, and nested contracts remain open.
+
+## Compare typed storage keys and values
+
+```sh
+(cd examples/typed-storage && stellar contract build --locked)
+python3 scripts/test_typed_storage.py \
+	--wasm examples/typed-storage/target/wasm32v1-none/release/typed_storage.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+Storage slots include contract identity, durability, and the decoded key. The fixture checks symbols, numeric type distinctions, addresses, bytes, nested vectors and maps, and SDK-defined struct keys. Equal keys share a slot even when the guest represents them with different object handles. Instance reads preserve a value's object representation within the same invocation and return fresh handles. The committed snapshot contains decoded values, which are encoded afresh in later invocations.
+
+In `--ledger`, use `'@ttl@persistent@symbol:KEY'` or `'@ttl@temporary@u128:123'` to inspect a key's inclusive live-until ledger. The observer accepts one complete typed key, including the vector and map formats.
+
+## Compare contract instance and code TTLs
+
+```sh
+(cd examples/contract-ttl && stellar contract build --locked)
+python3 scripts/test_contract_ttl.py \
+	--wasm examples/contract-ttl/target/wasm32v1-none/release/contract_ttl.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The fixture calls all five instance and code extension imports. It checks scope, thresholds, extension caps, and rollback after a trap. The Lean model also describes how Stellar Asset and external-reference executables resolve code TTLs. The differential fixture registers one Wasm contract and compares its instance and code lifetimes.
+
+Use `--contract-ttl <wasm> '@ttl' 'instance@u32:4095,u32:5000' '@ttl'` with the fixture to inspect the two entries and observe an instance-only extension.
 
 ## Extract Rust code to Lean
 

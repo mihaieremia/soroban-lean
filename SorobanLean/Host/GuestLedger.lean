@@ -1,5 +1,6 @@
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestContext
+import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestMap
 import SorobanLean.Host.GuestSymbol
 import SorobanLean.Host.Transaction
@@ -9,20 +10,67 @@ namespace SorobanLean.Host.GuestLedger
 open SorobanLean.Wasm
 
 abbrev Word := GuestObjects.Word
-abbrev Store := Storage.State Unit Word RuntimeVal
+abbrev Store := Storage.State Auth.ContractId RuntimeVal RuntimeVal
+abbrev StorageContext := Storage.Context Auth.ContractId RuntimeVal
+abbrev FrameStore := Storage.State Auth.ContractId RuntimeVal GuestObjects.VectorEntry
+
+def startStorageFrame (store : Store) : FrameStore :=
+  fun slot => (store slot).map fun entry => ⟨⟨entry.value, none⟩, entry.liveUntilLedger⟩
+
+def commitStorageFrame (store : FrameStore) : Store :=
+  fun slot => (store slot).map fun entry => ⟨entry.value.value, entry.liveUntilLedger⟩
+
+theorem commit_untouched_storage (store : Store) :
+    commitStorageFrame (startStorageFrame store) = store := by
+  funext slot
+  unfold commitStorageFrame startStorageFrame
+  cases store slot <;> rfl
+
+def returnStoredValue (objects : GuestObjects.Table) (durability : Storage.Durability)
+    (entry : GuestObjects.VectorEntry) : Except Trap (Word × GuestObjects.Table) :=
+  if durability = .instance then GuestVector.returnEntry objects entry
+  else GuestInt256.encode objects entry.value
+
+theorem return_instance_value (objects : GuestObjects.Table) (entry : GuestObjects.VectorEntry) :
+    returnStoredValue objects .instance entry = GuestVector.returnEntry objects entry := by
+  simp [returnStoredValue]
+
+theorem return_ledger_value (objects : GuestObjects.Table) (entry : GuestObjects.VectorEntry)
+    (durability : Storage.Durability) (ledger : durability ≠ .instance) :
+    returnStoredValue objects durability entry = GuestInt256.encode objects entry.value := by
+  simp [returnStoredValue, ledger]
+
+theorem reopened_storage_has_no_guest_reference (store : FrameStore)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) :
+    (startStorageFrame (commitStorageFrame store) slot).map (fun entry => entry.value.source) =
+      (store slot).map (fun _ => none) := by
+  unfold startStorageFrame commitStorageFrame
+  cases store slot <;> rfl
+
+structure LedgerState where
+  store : Store
+  contractTtl : ContractTtl.State := fun _ => none
 
 structure Context where
-  storage : GuestStorage.Ctx
+  storage : StorageContext
   time : Storage.LedgerTime := GuestStorage.defaultTime
   source : SourceAccountAuth.Account
-  contractId : Auth.ContractId
+  ttlContext : ContractTtl.Context := {
+    currentContract := ()
+    footprint := fun _ => none
+    temporaryMinLiveUntil := 0
+    persistentMinLiveUntil := 0
+  }
   /-- Ledger metadata for getters. Supply storage time and TTL bounds from the same ledger. -/
   ledgerInfo : Option LedgerContext.Info := none
 
+def Context.contractId (ctx : Context) : Auth.ContractId := ctx.storage.currentContract
+
 structure State where
-  store : Store
+  store : FrameStore
   auth : SourceAccountAuth.State
   objects : GuestObjects.Table
+  contractTtl : ContractTtl.State
 
 structure Request where
   functionName : String
@@ -37,10 +85,12 @@ inductive ImportGroup where
   | vector
   | map
   | symbol
+  | contractTtl
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
   if (GuestStorage.arity imported).isSome then some .storage
+  else if GuestContractTtl.supports imported then some .contractTtl
   else if GuestInt256.supports imported then some .integer
   else if GuestMap.supports imported then some .map
   else if GuestSymbol.supports imported then some .symbol
@@ -60,13 +110,14 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .vector => GuestVector.linkImport wasm imported
     | some .map => GuestMap.linkImport wasm imported
     | some .symbol => GuestSymbol.linkImport wasm imported
+    | some .contractTtl => GuestContractTtl.linkImport wasm imported
     | none => throw .unsupportedImport
 
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
   match route imported with
   | some .storage =>
-    let reply := GuestStorage.invokeStorage ctx.storage ctx.time GuestInt256.readStorageKey
-      GuestInt256.decode GuestInt256.encode imported args memory ⟨state.store, state.objects⟩
+    let reply := GuestStorage.invokeStorageWithDurability ctx.storage ctx.time GuestInt256.decode
+      GuestVector.readEntry returnStoredValue imported args memory ⟨state.store, state.objects⟩
     { result := reply.result, memory := reply.memory,
       state := { state with store := reply.state.store, objects := reply.state.objects } }
   | some .integer =>
@@ -88,9 +139,14 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
   | some .symbol =>
     let reply := GuestSymbol.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .contractTtl =>
+    let reply := GuestContractTtl.invoke ctx.ttlContext ctx.time ctx.contractId state.objects
+      imported args memory state.contractTtl
+    { result := reply.result, memory := reply.memory, state := { state with contractTtl := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
-def prepare (ctx : Context) (store : Store) (request : Request) :
+def prepare (ctx : Context) (store : Store) (request : Request)
+    (contractTtl : ContractTtl.State := fun _ => none) :
     Except Trap (Array Wasm.Value × State) := do
   let mut argv := #[]
   let mut objects := #[]
@@ -100,20 +156,57 @@ def prepare (ctx : Context) (store : Store) (request : Request) :
     argv := argv.push (.i64 wire)
   let auth := SourceAccountAuth.State.start ctx.source
     ⟨ctx.contractId, request.functionName, request.args⟩ request.grants
-  return (argv, ⟨store, auth, objects⟩)
+  return (argv, ⟨startStorageFrame store, auth, objects, contractTtl⟩)
 
-def runExport (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store) (request : Request) :
-    Except Trap (RuntimeVal × Store) := do
+def runExportOnLedger (wasm : Module) (ctx : Context) (fuel : Nat) (ledger : LedgerState)
+    (request : Request) : Except Trap (RuntimeVal × LedgerState) := do
   link wasm
-  let (argv, initial) ← prepare ctx store request
+  let (argv, initial) ← prepare ctx ledger.store request ledger.contractTtl
   let (result, next) ← VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
     initial request.functionName argv fuel
   let some (.i64 wire) := result | throw .typeMismatch
-  return (← GuestInt256.decode next.objects wire, next.store)
+  return (← GuestInt256.decode next.objects wire, ⟨commitStorageFrame next.store, next.contractTtl⟩)
+
+def runExport (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store) (request : Request) :
+    Except Trap (RuntimeVal × Store) :=
+  (runExportOnLedger wasm ctx fuel ⟨store, fun _ => none⟩ request).map fun (value, ledger) =>
+    (value, ledger.store)
 
 def run (wasm : Module) (ctx : Context) (store : Store) (requests : List Request)
     (fuel : Nat := 10000) : List (Except Trap RuntimeVal) × Store :=
   Transaction.run (runExport wasm ctx fuel) store requests
+
+def runOnLedger (wasm : Module) (ctx : Context) (ledger : LedgerState)
+    (requests : List Request) (fuel : Nat := 10000) :
+    List (Except Trap RuntimeVal) × LedgerState :=
+  Transaction.run (runExportOnLedger wasm ctx fuel) ledger requests
+
+theorem equal_decoded_keys_select_same_slot (ctx : Context) (durability : Storage.Durability)
+    (initial later : GuestObjects.Table) (leftWire rightWire : Word) (key : RuntimeVal)
+    (left : GuestInt256.decode initial leftWire = .ok key)
+    (right : GuestInt256.decode later rightWire = .ok key) :
+    (GuestInt256.decode initial leftWire).map (ctx.storage.slot durability) =
+      (GuestInt256.decode later rightWire).map (ctx.storage.slot durability) := by
+  rw [left, right]
+
+theorem distinct_numeric_key_types (ctx : Context) (durability : Storage.Durability)
+    (value : BitVec 64) :
+    ctx.storage.slot durability (.u64 value) ≠
+      ctx.storage.slot durability (.int128 .unsigned (value.setWidth 128)) := by
+  simp [Storage.Context.slot]
+
+theorem distinct_contract_slots (first second : Context) (durability : Storage.Durability)
+    (key : RuntimeVal) (distinct : first.contractId ≠ second.contractId) :
+    first.storage.slot durability key ≠ second.storage.slot durability key := by
+  simpa [Storage.Context.slot, Context.contractId] using distinct
+
+theorem run_on_ledger_failed_head (wasm : Module) (ctx : Context) (fuel : Nat)
+    (ledger : LedgerState) (request : Request) (rest : List Request) (trap : Trap)
+    (failed : runExportOnLedger wasm ctx fuel ledger request = .error trap) :
+    runOnLedger wasm ctx ledger (request :: rest) fuel =
+      (.error trap :: (runOnLedger wasm ctx ledger rest fuel).1,
+        (runOnLedger wasm ctx ledger rest fuel).2) :=
+  Transaction.run_failed_head (runExportOnLedger wasm ctx fuel) ledger request rest trap failed
 
 theorem storage_preserves_auth (ctx : Context) (imported : Import) (args : Array Wasm.Value)
     (memory : Option MemoryState) (state : State) (routed : route imported = some .storage) :
@@ -143,6 +236,13 @@ theorem vector_preserves_store_and_auth (ctx : Context) (imported : Import) (arg
     next.store = state.store ∧ next.auth = state.auth := by
   simp [invoke, routed]
 
+theorem contract_ttl_preserves_data_and_auth (ctx : Context) (imported : Import)
+    (args : Array Wasm.Value) (memory : Option MemoryState) (state : State)
+    (routed : route imported = some .contractTtl) :
+    let next := (invoke ctx imported args memory state).state
+    next.store = state.store ∧ next.auth = state.auth := by
+  simp [invoke, routed]
+
 theorem runExport_vm_error (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store)
     (request : Request) (args : Array Wasm.Value) (initial : State) (trap : Trap)
     (linked : link wasm = .ok ())
@@ -150,7 +250,7 @@ theorem runExport_vm_error (wasm : Module) (ctx : Context) (fuel : Nat) (store :
     (failed : VM.runExport wasm (GuestBytes.withVisibleMemory wasm (invoke ctx))
       initial request.functionName args fuel = .error trap) :
     runExport wasm ctx fuel store request = .error trap := by
-  simp [runExport, linked, prepared, failed, Bind.bind, Except.bind]
+  simp [runExport, runExportOnLedger, linked, prepared, failed, Bind.bind, Except.bind, Except.map]
 
 theorem run_failed_head (wasm : Module) (ctx : Context) (fuel : Nat) (store : Store)
     (request : Request) (rest : List Request) (trap : Trap)

@@ -6,7 +6,9 @@ use soroban_env_host::xdr::{
     SorobanAuthorizedInvocation, SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts,
     Uint256, VecM,
 };
-use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
+use soroban_env_host::{
+    AddressObject, Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION,
+};
 use std::{
     env,
     error::Error,
@@ -22,6 +24,7 @@ const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
                     or: soroban-host-oracle --ledger <wasm> <export>@<grants>@<args> ...\n\
                     or: soroban-host-oracle --ledger-context <sequence> <timestamp> <max-entry-ttl> <network-id-hex> <contract-id-hex> <wasm> <export>...\n\
+                    or: soroban-host-oracle --contract-ttl <wasm> <@ttl|export@args> ...\n\
                     or: soroban-host-oracle --storage-context\n\
                     or: soroban-host-oracle --version";
 
@@ -30,9 +33,15 @@ enum Step {
     InspectTtl { durability: StorageType, key: u64 },
 }
 
-struct LedgerStep {
-    invocation: InvokeContractArgs,
-    grants: Vec<SorobanAuthorizationEntry>,
+enum LedgerStep {
+    Call {
+        invocation: InvokeContractArgs,
+        grants: Vec<SorobanAuthorizationEntry>,
+    },
+    InspectTtl {
+        durability: StorageType,
+        key: ScVal,
+    },
 }
 
 fn report_ok(value: u64) -> String {
@@ -243,6 +252,9 @@ fn typed_value(value: ScVal) -> Result<JsonValue, Box<dyn Error>> {
             "i256",
             format_args!("{hi_hi:016x}{hi_lo:016x}{lo_hi:016x}{lo_lo:016x}"),
         ),
+        ScVal::Address(ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(
+            Uint256(id),
+        )))) => typed_scalar("address", encode_hex(&id)),
         ScVal::Address(ScAddress::Contract(ContractId(Hash(id)))) => {
             typed_scalar("contract-address", encode_hex(&id))
         }
@@ -366,22 +378,40 @@ fn source_account_entry(
     }
 }
 
+fn parse_ledger_arg(arg: &str) -> Result<ScVal, Box<dyn Error>> {
+    match arg.strip_prefix("address:") {
+        Some(account) => account_arg(account),
+        None => parse_typed_arg(OsStr::new(arg)),
+    }
+}
+
 fn parse_ledger_args(args: &str) -> Result<VecM<ScVal>, Box<dyn Error>> {
     if args.is_empty() {
         return Ok(VecM::default());
     }
     let values = args
         .split(',')
-        .map(|arg| match arg.strip_prefix("address:") {
-            Some(account) => account_arg(account),
-            None => parse_typed_arg(OsStr::new(arg)),
-        })
+        .map(parse_ledger_arg)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(values.try_into()?)
 }
 
 fn parse_ledger_step(address: &ScAddress, step: &OsStr) -> Result<LedgerStep, Box<dyn Error>> {
     let step = step.to_str().ok_or("ledger steps must be UTF-8")?;
+    if let Some(probe) = step.strip_prefix("@ttl@") {
+        let (durability, key) = probe
+            .split_once('@')
+            .ok_or("expected @ttl@<durability>@<key>")?;
+        let durability = match durability {
+            "temporary" => StorageType::Temporary,
+            "persistent" => StorageType::Persistent,
+            _ => return Err("TTL observations require temporary or persistent durability".into()),
+        };
+        return Ok(LedgerStep::InspectTtl {
+            durability,
+            key: parse_ledger_arg(key)?,
+        });
+    }
     let mut fields = step.split('@');
     let (Some(name), Some(grants), Some(args), None) =
         (fields.next(), fields.next(), fields.next(), fields.next())
@@ -416,7 +446,7 @@ fn parse_ledger_step(address: &ScAddress, step: &OsStr) -> Result<LedgerStep, Bo
             })
             .collect::<Result<_, Box<dyn Error>>>()?
     };
-    Ok(LedgerStep { invocation, grants })
+    Ok(LedgerStep::Call { invocation, grants })
 }
 
 fn register(host: &Host, wasm_path: &OsStr) -> Result<ScAddress, Box<dyn Error>> {
@@ -435,12 +465,12 @@ fn observe_live_until(
     host: &Host,
     address: &ScAddress,
     durability: StorageType,
-    key: u64,
-) -> Result<Result<u64, HostError>, Box<dyn Error>> {
+    key: &ScVal,
+) -> Result<Result<u32, HostError>, Box<dyn Error>> {
     let ScAddress::Contract(id) = address else {
         return Err("TTL observation requires a contract address".into());
     };
-    let key = Val::try_from_val(host, &ScVal::U64(key))
+    let key = Val::try_from_val(host, key)
         .map_err(|error| format!("could not encode TTL key: {error:?}"))?;
     let name = Symbol::try_from_small_str("ttlprobe")
         .map_err(|error| format!("could not encode TTL probe name: {error:?}"))?;
@@ -449,7 +479,7 @@ fn observe_live_until(
         ttl = host.get_contract_data_live_until_ledger(key, durability)?;
         Ok(Val::VOID.into())
     });
-    Ok(result.map(|_| u64::from(ttl)))
+    Ok(result.map(|_| ttl))
 }
 
 fn execute_step(host: &Host, address: &ScAddress, step: Step) -> Result<String, Box<dyn Error>> {
@@ -468,7 +498,9 @@ fn execute_step(host: &Host, address: &ScAddress, step: Step) -> Result<String, 
                 Err(error) => Err(error),
             }
         }
-        Step::InspectTtl { durability, key } => observe_live_until(host, address, durability, key)?,
+        Step::InspectTtl { durability, key } => {
+            observe_live_until(host, address, durability, &ScVal::U64(key))?.map(u64::from)
+        }
     };
     match result {
         Ok(value) => Ok(report_ok(value)),
@@ -568,8 +600,58 @@ fn run_ledger(
     host.set_source_account(fixture_account(1))?;
     let mut results = Vec::with_capacity(steps.len());
     for step in steps {
-        host.set_authorization_entries(step.grants)?;
-        results.push(invoke_typed(host, step.invocation)?);
+        let result = match step {
+            LedgerStep::Call { invocation, grants } => {
+                host.set_authorization_entries(grants)?;
+                invoke_typed(host, invocation)?
+            }
+            LedgerStep::InspectTtl { durability, key } => {
+                match observe_live_until(host, &address, durability, &key)? {
+                    Ok(value) => {
+                        json!({ "status": "ok", "type": "u32", "value": value.to_string() })
+                            .to_string()
+                    }
+                    Err(error) => report_error(error.error.try_into()?),
+                }
+            }
+        };
+        results.push(result);
+    }
+    println!("[{}]", results.join(","));
+    Ok(())
+}
+
+fn run_contract_ttl(
+    host: &Host,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    let wasm_path = args.next().ok_or(USAGE)?;
+    if args.len() == 0 {
+        return Err(USAGE.into());
+    }
+    let contract_address = register(host, &wasm_path)?;
+    let address_val = Val::try_from_val(host, &ScVal::Address(contract_address.clone()))
+        .map_err(|error| format!("could not encode contract address: {error:?}"))?;
+    let address = AddressObject::try_from_val(host, &address_val)
+        .map_err(|error| format!("could not decode contract address: {error:?}"))?;
+    let mut results = Vec::with_capacity(args.len());
+    for step in args {
+        let step = step.to_str().ok_or("contract TTL steps must be UTF-8")?;
+        if step == "@ttl" {
+            let instance = host.get_contract_instance_live_until_ledger(address)?;
+            let code = host.get_contract_code_live_until_ledger(address)?;
+            results.push(json!({"status": "ok", "instance": instance, "code": code}).to_string());
+        } else {
+            let (name, params) = step.split_once('@').ok_or("expected <export>@<args>")?;
+            results.push(invoke_typed(
+                host,
+                InvokeContractArgs {
+                    contract_address: contract_address.clone(),
+                    function_name: function_name(name)?,
+                    args: parse_ledger_args(params)?,
+                },
+            )?);
+        }
     }
     println!("[{}]", results.join(","));
     Ok(())
@@ -652,6 +734,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if first == "--int256" {
         return run_int256(&host, args);
+    }
+    if first == "--contract-ttl" {
+        return run_contract_ttl(&host, args);
     }
     if first == "--ledger-context" {
         return run_ledger_context(&host, args);

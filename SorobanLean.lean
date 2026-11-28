@@ -3,9 +3,11 @@ import SorobanLean.Host.Auth
 import SorobanLean.Host.Budget
 import SorobanLean.Host.Bytes
 import SorobanLean.Host.BytesMemory
+import SorobanLean.Host.ContractTtl
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestBytes
 import SorobanLean.Host.GuestContext
+import SorobanLean.Host.GuestContractTtl
 import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.GuestMap

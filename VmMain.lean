@@ -159,6 +159,7 @@ mutual
 end
 
 private def typedResultJson : Except Trap RuntimeVal → Json
+  | .error .unreachable => hostErrorJson 1 6
   | .error error => resultJson (.error error)
   | .ok value =>
     let (kind, json) := typedValueFields value
@@ -179,12 +180,14 @@ private def parseAuthValue (value : String) : Except String SourceAccountAuth.Va
   if value = "source" || value = "other" then (parseAccount value).map .address
   else (parseU64 value).map .u64
 
+private def parseLedgerValue (arg : String) : Except String RuntimeVal :=
+  match arg.splitOn ":" with
+  | ["address", name] => (parseAccount name).map .address
+  | _ => parseTypedArg arg
+
 private def parseLedgerValues (spec : String) : Except String (List RuntimeVal) :=
   if spec.isEmpty then .ok []
-  else (spec.splitOn ",").mapM fun arg =>
-    match arg.splitOn ":" with
-    | ["address", name] => (parseAccount name).map .address
-    | _ => parseTypedArg arg
+  else (spec.splitOn ",").mapM parseLedgerValue
 
 private def parseLedgerRequest (contractId : Auth.ContractId) (spec : String) :
     Except String GuestLedger.Request := do
@@ -198,6 +201,33 @@ private def parseLedgerRequest (contractId : Auth.ContractId) (spec : String) :
       let values ← parseLedgerValues rawValues
       return .node ⟨contractId, function, values⟩ []
   return ⟨name, args, grants⟩
+
+private inductive LedgerStep where
+  | invoke (request : GuestLedger.Request)
+  | ttl (durability : Storage.Durability) (key : RuntimeVal)
+
+private def parseLedgerStep (contractId : Auth.ContractId) (spec : String) :
+    Except String LedgerStep :=
+  match spec.splitOn "@" with
+  | ["", "ttl", durability, key] => do
+    let durability ← match durability with
+      | "temporary" => pure Storage.Durability.temporary
+      | "persistent" => pure Storage.Durability.persistent
+      | _ => throw spec
+    return .ttl durability (← parseLedgerValue key)
+  | _ => (parseLedgerRequest contractId spec).map .invoke
+
+private inductive ContractTtlStep where
+  | inspect
+  | invoke (request : GuestLedger.Request)
+
+private def parseContractTtlStep (spec : String) : Except String ContractTtlStep :=
+  match spec.splitOn "@" with
+  | ["", "ttl"] => .ok .inspect
+  | [name, rawArgs] => do
+    if name.isEmpty then throw spec
+    return .invoke ⟨name, ← parseLedgerValues rawArgs, []⟩
+  | _ => .error spec
 
 private def parseGrant (contractId : Auth.ContractId) (spec : String) :
     Except String (List (Auth.Tree SourceAccountAuth.Value)) := do
@@ -222,9 +252,56 @@ private def parseRequest (spec : String) : Except String Request := do
   if durability = 1 then return .ttl .persistent key
   throw spec
 
-private def storageContext : GuestStorage.Ctx :=
-  { currentContract := (), footprint := fun _ => some .readWrite,
+private def testStorageContext (contractId : α) : Storage.Context α κ :=
+  { currentContract := contractId, footprint := fun _ => some .readWrite,
     temporaryMinLiveUntil := 15, persistentMinLiveUntil := 4095 }
+
+private def storageContext : GuestStorage.Ctx := testStorageContext ()
+
+private def typedLedgerContext : GuestLedger.Context := {
+  storage := testStorageContext 0
+  source := sourceAccount
+}
+
+private def executeLedgerStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedger.Context)
+    (store : GuestLedger.Store) : LedgerStep → Except Trap (RuntimeVal × GuestLedger.Store)
+  | .invoke request => GuestLedger.runExport core ctx 10000 store request
+  | .ttl durability key => do
+    GuestInt256.validateDecodedValue key
+    let some ttl := Storage.ttlAt store (ctx.storage.slot durability key)
+      | throw (.hostError 3 3)
+    return (.u32 ttl.toBitVec, store)
+
+private def executeContractTtlStep (core : SorobanLean.Wasm.Module) (ctx : GuestLedger.Context)
+    (hash : ContractTtl.Hash) (ledger : GuestLedger.LedgerState) :
+    ContractTtlStep → Except Trap (Json × GuestLedger.LedgerState)
+  | .invoke request => do
+    let (value, after) ← GuestLedger.runExportOnLedger core ctx 10000 ledger request
+    return (typedResultJson (.ok value), after)
+  | .inspect => do
+    let some instanceTtl := Storage.ttlAt ledger.contractTtl (ContractTtl.slot (.instance ctx.contractId))
+      | throw (.hostError 3 3)
+    let some codeTtl := Storage.ttlAt ledger.contractTtl (ContractTtl.slot (.code hash))
+      | throw (.hostError 3 3)
+    return (Json.mkObj [("status", toJson "ok"), ("instance", toJson instanceTtl.toNat),
+      ("code", toJson codeTtl.toNat)], ledger)
+
+private def runContractTtl (core : SorobanLean.Wasm.Module) (steps : List ContractTtlStep) : Json :=
+  let ctx := { typedLedgerContext with ttlContext := testStorageContext () }
+  let hash : ContractTtl.Hash := 0
+  let initialTtl := some ctx.ttlContext.persistentMinLiveUntil
+  let state := Storage.updateSlot (fun _ => none) (ContractTtl.slot (.instance ctx.contractId))
+    (some ⟨ContractTtl.Payload.instance (.wasm hash), initialTtl⟩)
+  let state := Storage.updateSlot state (ContractTtl.slot (.code hash))
+    (some ⟨ContractTtl.Payload.wasmCode, initialTtl⟩)
+  let (results, _) := Transaction.run (executeContractTtlStep core ctx hash)
+    ⟨fun _ => none, state⟩ steps
+  .arr (results.map (fun
+    | .ok json => json
+    | .error trap => typedResultJson (.error trap))).toArray
+
+private def contractTtlUsage :=
+  "usage: soroban-vm --contract-ttl <wasm> <export>@<args>|@ttl ..."
 
 private def ledgerContextUsage :=
   "usage: soroban-vm --ledger-context <sequence> <timestamp> <max-entry-ttl> " ++
@@ -251,11 +328,12 @@ private def runLedgerContext (core : SorobanLean.Wasm.Module) (info : LedgerCont
     (contractId : Auth.ContractId) (exports : List String) : Except String Json := do
   let deadline := LedgerContext.checkedLiveUntilLedger info.sequence info.maxEntryTtl
   if deadline.isNone && core.imports.any (fun imported =>
-      GuestLedger.route imported == some .storage) then
+      let group := GuestLedger.route imported
+      group == some .storage || group == some .contractTtl) then
     throw "storage imports need a representable maximum live-until ledger"
   let sequence := UInt32.ofNat info.sequence.toNat
   let maxLiveUntil := UInt32.ofNat (deadline.getD info.sequence).toNat
-  let storage := { storageContext with
+  let storage := { testStorageContext contractId with
     temporaryMinLiveUntil := sequence
     persistentMinLiveUntil := sequence
   }
@@ -263,7 +341,6 @@ private def runLedgerContext (core : SorobanLean.Wasm.Module) (info : LedgerCont
     storage := storage
     time := ⟨sequence, maxLiveUntil⟩
     source := sourceAccount
-    contractId := contractId
     ledgerInfo := some info
   }
   let requests := exports.map fun name => (⟨name, [], []⟩ : GuestLedger.Request)
@@ -311,17 +388,27 @@ def main : List String → IO UInt32
   | "--ledger-context" :: _ => do
     IO.eprintln ledgerContextUsage
     return 2
+  | "--contract-ttl" :: path :: first :: rest => do
+    let steps ← match (first :: rest).mapM parseContractTtlStep with
+      | .ok steps => pure steps
+      | .error input => printJson (errorJson "invalidContractTtlStep" input); return 2
+    let bytes ← IO.FS.readBinFile path
+    match Contract.load bytes with
+    | .error error => printJson (loadError error); return 2
+    | .ok loaded => printJson (runContractTtl loaded.core steps); return 0
+  | "--contract-ttl" :: _ => do
+    IO.eprintln contractTtlUsage
+    return 2
   | "--ledger" :: path :: first :: rest => do
-    let ctx : GuestLedger.Context :=
-      { storage := storageContext, source := sourceAccount, contractId := 0 }
-    let requests ← match (first :: rest).mapM (parseLedgerRequest ctx.contractId) with
+    let ctx := typedLedgerContext
+    let requests ← match (first :: rest).mapM (parseLedgerStep ctx.contractId) with
       | .ok inputs => pure inputs
       | .error input => printJson (errorJson "invalidLedgerRequest" input); return 2
     let bytes ← IO.FS.readBinFile path
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded =>
-      let (results, _) := GuestLedger.run loaded.core ctx (fun _ => none) requests
+      let (results, _) := Transaction.run (executeLedgerStep loaded.core ctx) (fun _ => none) requests
       printJson (.arr (results.map typedResultJson).toArray)
       return 0
   | "--ledger" :: _ => do
@@ -335,9 +422,7 @@ def main : List String → IO UInt32
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
     | .ok loaded =>
-      let ctx : GuestLedger.Context :=
-        { storage := storageContext, source := sourceAccount, contractId := 0 }
-      let result := GuestLedger.runExport loaded.core ctx 10000 (fun _ => none) ⟨name, args, []⟩
+      let result := GuestLedger.runExport loaded.core typedLedgerContext 10000 (fun _ => none) ⟨name, args, []⟩
       printJson (typedResultJson (result.map Prod.fst))
       return 0
   | "--int256" :: _ => do
@@ -390,5 +475,6 @@ def main : List String → IO UInt32
     IO.eprintln "       soroban-vm --auth <wasm> <export> <source|other> <grant-or-> [<u64>...]"
     IO.eprintln "       soroban-vm --int256 <wasm> <export> [<type>:<value>...]"
     IO.eprintln "       soroban-vm --ledger <wasm> <export>@<grants>@<args> ..."
+    IO.eprintln contractTtlUsage
     IO.eprintln ledgerContextUsage
     return 2
