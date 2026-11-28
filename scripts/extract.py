@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import tempfile
 
+from lift_effects import lift_effects
+
 
 ROOT = Path(__file__).resolve().parents[1]
 AENEAS_TAG = "nightly-2026.11.12-0d21a9e"
@@ -94,14 +96,30 @@ def build_package(args, output):
 
 def install_external_models(code, models):
     missing = []
+    installed = {}
     for template in sorted(code.glob(f"*{EXTERNAL_SUFFIX}")):
         name = template.name.removesuffix(EXTERNAL_SUFFIX) + ".lean"
         supplied = models / name if models else None
+        installed_path = code / name
+        relative_path = str(installed_path.relative_to(code.parent.parent))
         if supplied and supplied.is_file():
-            shutil.copyfile(supplied, code / name)
-        elif not (code / name).is_file():
-            missing.append(str((code / name).relative_to(code.parent.parent)))
-    return missing
+            shutil.copyfile(supplied, installed_path)
+        if installed_path.is_file():
+            installed[relative_path] = digest(installed_path)
+        else:
+            missing.append(relative_path)
+    return missing, installed
+
+
+def translated_source_hashes(crate, translation):
+    paths = set()
+    for function in translation["functions"]:
+        span = function.get("source")
+        if function.get("is_local") and span and span.get("file"):
+            path = (crate / span["file"]).resolve()
+            if path.is_relative_to(crate) and path.is_file():
+                paths.add(path)
+    return {str(path.relative_to(crate)): digest(path) for path in sorted(paths)}
 
 
 def extract(args):
@@ -125,22 +143,36 @@ def extract(args):
     opaque = [token for name in args.opaque for token in ("--opaque", name)]
     cargo = ["--", *args.cargo_arg] if args.cargo_arg else []
     run([charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *roots, *opaque, *cargo], crate)
+    options = ["-use-lean-modules", "false"] if args.effect_root else []
     run([
         aeneas, "-backend", "lean", "-dest", output,
         "-subdir", f"{args.name}/Code", "-namespace", f"{args.name}.Code",
-        "-split-files", "-abort-on-error", llbc,
+        "-split-files", "-emit-json", "-abort-on-error", *options, llbc,
     ], crate)
     if not (code / "Funs.lean").is_file():
         raise ValueError("Aeneas did not generate the expected Code/Funs.lean")
-    missing = install_external_models(code, args.external_models)
+    translation_path = output / "translation.json"
+    translation = json.loads(translation_path.read_text())
+    if not isinstance(translation, dict) or not isinstance(translation.get("functions"), list):
+        raise ValueError("Aeneas did not emit a function translation manifest")
+    effects = None
+    generated_theorems = []
+    if args.effect_root:
+        effects = lift_effects(output, args.name, args.effect_root, args.effect_external)
+        effects["sha256"] = digest(output / effects["file"])
+        generated_theorems = [function["source_theorem"] for function in effects["functions"]]
+    missing, models = install_external_models(code, args.external_models)
     build_package(args, output)
     bridge = output / args.name / "Bridge.lean"
     if args.bridge:
         shutil.copyfile(args.bridge, bridge)
     imports = ["import SorobanLean", f"import {args.name}.Code.Funs"]
+    if effects:
+        imports.append(f"import {effects['module']}")
     if args.bridge:
         imports.append(f"import {args.name}.Bridge")
-    audits = [f"#audit_soroban_theorem {name}" for name in args.theorem]
+    theorems = list(dict.fromkeys([*generated_theorems, *args.theorem]))
+    audits = [f"#audit_soroban_theorem {name}" for name in theorems]
     (output / f"{args.name}.lean").write_text("\n".join([*imports, "", *audits, ""]))
 
     report = {
@@ -150,15 +182,20 @@ def extract(args):
         "opaque_items": args.opaque,
         "cargo_arguments": args.cargo_arg,
         "cargo_lock_sha256": digest(crate / "Cargo.lock") if (crate / "Cargo.lock").is_file() else None,
+        "translated_local_sources_sha256": translated_source_hashes(crate, translation),
         "llbc_sha256": digest(llbc),
+        "translation_sha256": digest(translation_path),
+        "generated_functions_sha256": digest(code / "Funs.lean"),
         "aeneas_sha256": digest(Path(aeneas)),
         "charon_sha256": digest(Path(charon)),
         "wasm_sha256": wasm_hash,
         "wasm_inspection": inspection,
         "bridge_sha256": digest(bridge) if args.bridge else None,
         "scope": "rust-source-model",
+        "effect_lift": effects,
         "lean_build_checked": False,
         "missing_external_models": missing,
+        "external_models_sha256": models,
         "requested_theorems": args.theorem,
         "checked_theorems": [],
     }
@@ -169,7 +206,7 @@ def extract(args):
             raise ValueError(f"provide Lean models for: {', '.join(missing)}")
         run(["lake", "build"], output)
         report["lean_build_checked"] = True
-        report["checked_theorems"] = args.theorem
+        report["checked_theorems"] = theorems
         report_path.write_text(json.dumps(report, indent=2) + "\n")
     print(report_path)
 
@@ -186,6 +223,10 @@ def main():
     parser.add_argument("--aeneas", type=Path)
     parser.add_argument("--aeneas-library", type=Path, help="local backends/lean checkout")
     parser.add_argument("--external-models", type=Path)
+    parser.add_argument("--effect-root", action="append", default=[],
+                        help="lift an extracted Lean root over an explicit effect monad")
+    parser.add_argument("--effect-external", action="append", default=[],
+                        help="replace an opaque Lean call with a parameter of the effect lift")
     parser.add_argument("--bridge", type=Path, help="Lean file importing generated and host modules")
     parser.add_argument("--theorem", action="append", default=[], help="fully qualified theorem")
     parser.add_argument("--wasm", type=Path, help="record an independently built Wasm hash")
@@ -198,6 +239,10 @@ def main():
         parser.error("--theorem requires fully qualified Lean identifiers")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
+    if args.effect_external and not args.effect_root:
+        parser.error("--effect-external requires an --effect-root")
+    if args.effect_root and not args.effect_external:
+        parser.error("--effect-root requires an --effect-external")
     if args.wasm_inspector and not args.wasm:
         parser.error("--wasm-inspector requires --wasm")
     try:

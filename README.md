@@ -131,4 +131,34 @@ Extraction builds Rust inputs. Run it on a checkout you trust or inside an isola
 
 The extraction report records source and tool inputs and distinguishes generation from a successful Lean build. Use `--wasm` to record a release artifact's hash. Add `--wasm-inspector` to validate those same bytes and record their protocol version, function exports, and host import proof scopes. A source-model theorem has source-model scope until an execution correspondence proof connects it to that artifact.
 
-Charon and Aeneas can generate Lean for the unchanged storage fixture's `crate::StorageLedger::put`. Pass `--opaque crate::write` to hold its SDK write helper at the modeling boundary. The generated write signature returns `Result Unit` without a post-state. Proving the source method's ledger effects through Aeneas requires an explicit state model for that operation.
+### Check a stateful source proof
+
+```sh
+(cd examples/storage-ledger && stellar contract build --locked)
+python3 scripts/extract.py \
+	--manifest examples/storage-ledger/Cargo.toml \
+	--output .soroban-lean/storage-put \
+	--name StoragePut \
+	--root crate::StorageLedger::put \
+	--root crate::StorageLedger::put_then_panic \
+	--opaque crate::write \
+	--effect-root StorageLedger.put \
+	--effect-root StorageLedger.put_then_panic \
+	--effect-external write \
+	--cargo-arg=--locked \
+	--charon /path/to/charon \
+	--aeneas /path/to/aeneas \
+	--external-models examples/storage-ledger/SourceModels \
+	--bridge examples/storage-ledger/SourceBridge.lean \
+	--theorem StoragePut.Bridge.put_storage_matches_host \
+	--theorem StoragePut.Bridge.put_source_erasure \
+	--theorem StoragePut.Bridge.put_failure_rolls_back \
+	--theorem StoragePut.Bridge.put_then_panic_rolls_back \
+	--wasm examples/storage-ledger/target/wasm32v1-none/release/storage_ledger.wasm \
+	--wasm-inspector .lake/build/bin/soroban-vm \
+	--check
+```
+
+The script finds each selected function in Aeneas's translation manifest and generates a monad-polymorphic copy in `Code/Effects.lean`. It retains Aeneas's generated functions and checks that specializing each copy to Aeneas's result type recovers its original. The source bridge specializes the lifted functions to a computation that carries the ledger state. The external model for the fixture's `write` helper uses the SDK storage model. The theorems cover the returned value, updated slot, TTL, other slots, and rollback when the Rust method panics after a write.
+
+The effect lift supports straight-line Aeneas functions with selected external calls, pure bindings, and a final success or failure. The report records the translation, lifted code, and external model hashes. The proof depends on the selected external model for the Rust helper. Connecting that model to the compiled Wasm and native host requires separate correspondence evidence.
