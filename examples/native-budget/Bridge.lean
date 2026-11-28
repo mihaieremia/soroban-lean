@@ -5,6 +5,7 @@ namespace NativeBudget.Bridge
 
 open Aeneas.Std
 open Code.budget.model
+open Code.budget.dimension (BudgetDimension)
 open SorobanLean.Host.Budget
 
 private def toWord (x : U64) : UInt64 := ⟨x.bv⟩
@@ -149,5 +150,24 @@ theorem evaluate_matches_host (cost : MeteredCostComponent) (iterations : U64)
       simp [zero, evaluate, mul_zero, add_zero]
     · simp only [zero, decide_false, Bool.false_eq_true, ite_false, saturating_mul_spec,
         bind_ok, unscale_spec, lift, add_matches, toWord_fromWord, evaluate]
+
+private theorem sub_matches (x y : U64) :
+    core.num.U64.saturating_sub x y = fromWord (UInt64.ofNat (x.val - y.val)) := by
+  unfold core.num.U64.saturating_sub UScalar.saturating_sub
+  simp only [Nat.zero_le, max_eq_right]
+  rfl
+
+/-- Available budget saturates at zero when the net usage exceeds the limit. -/
+theorem get_remaining_spec (dimension : BudgetDimension) :
+    BudgetDimension.get_remaining dimension =
+      .ok (fromWord (UInt64.ofNat (dimension.limit.val - dimension.net_count.val))) := by
+  rw [BudgetDimension.get_remaining, sub_matches]
+
+/-- A refund subtracts from net usage and preserves every other field,
+including the peak and the shadow usage. -/
+theorem refund_spec (dimension : BudgetDimension) (amount : U64) :
+    BudgetDimension.refund dimension amount = .ok {
+      dimension with net_count := fromWord (UInt64.ofNat (dimension.net_count.val - amount.val)) } := by
+  rw [BudgetDimension.refund, sub_matches, lift, bind_ok]
 
 end NativeBudget.Bridge

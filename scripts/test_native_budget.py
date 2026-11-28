@@ -12,8 +12,12 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = "soroban-env-host/src/budget/model.rs"
-SOURCE_SHA256 = "70c47d818a27c286180e758280590839971b0cb071f227d33f96f2e935bcc3c7"
+MODEL_SOURCE = "soroban-env-host/src/budget/model.rs"
+DIMENSION_SOURCE = "soroban-env-host/src/budget/dimension.rs"
+SOURCE_HASHES = {
+    MODEL_SOURCE: "70c47d818a27c286180e758280590839971b0cb071f227d33f96f2e935bcc3c7",
+    DIMENSION_SOURCE: "14d8a99a08a0844636e62d66a77e15d9a215929a65bc062777730f88ce532bfe",
+}
 OPAQUE_ERROR = "crate::host::error::HostError"
 EXTERNAL_MULTIPLY = "core::num::{u64}::saturating_mul"
 EVALUATE_METHOD = (
@@ -21,11 +25,16 @@ EVALUATE_METHOD = (
     "Soroban_env_hostBudgetModelHostCostModel.evaluate"
 )
 METHODS = {
-    EVALUATE_METHOD: "NativeBudget.Bridge.evaluate_matches_host",
+    EVALUATE_METHOD: ("NativeBudget.Bridge.evaluate_matches_host", MODEL_SOURCE),
     **{
         f"NativeBudget.Code.budget.model.ScaledU64.{method}":
-            f"NativeBudget.Bridge.{method}_spec"
+            (f"NativeBudget.Bridge.{method}_spec", MODEL_SOURCE)
         for method in ("from_unscaled_u64", "unscale", "is_zero", "saturating_mul", "safe_div")
+    },
+    **{
+        f"NativeBudget.Code.budget.dimension.BudgetDimension.{method}":
+            (f"NativeBudget.Bridge.{method}_spec", DIMENSION_SOURCE)
+        for method in ("get_remaining", "refund")
     },
 }
 ENTRY = "soroban-env-host/src/budget.rs"
@@ -40,6 +49,16 @@ pub fn native_budget_scale(value: u64, rhs: u64) -> (ScaledU64, u64, bool) {
     let scaled = ScaledU64::from_unscaled_u64(value);
     let divided = scaled.safe_div(rhs);
     (divided, divided.unscale(), divided.is_zero())
+}
+
+#[allow(dead_code)]
+pub(crate) fn native_budget_remaining(dimension: &BudgetDimension) -> u64 {
+    dimension.get_remaining()
+}
+
+#[allow(dead_code)]
+pub(crate) fn native_budget_refund(dimension: &mut BudgetDimension, amount: u64) {
+    dimension.refund(amount);
 }
 """
 
@@ -57,8 +76,9 @@ def archive_host(checkout, revision, directory):
         )
         archive.seek(0)
         subprocess.run(["tar", "-xf", "-", "-C", str(directory)], stdin=archive, check=True)
-    if digest((directory / SOURCE).read_bytes()) != SOURCE_SHA256:
-        raise ValueError(f"unexpected file hash for {revision}:{SOURCE}")
+    for source, expected in SOURCE_HASHES.items():
+        if digest((directory / source).read_bytes()) != expected:
+            raise ValueError(f"unexpected file hash for {revision}:{source}")
 
     # Charon's root filter cannot select a Rust impl directly.
     with (directory / ENTRY).open("ab") as entry:
@@ -82,6 +102,8 @@ def check(args):
         "--name", "NativeBudget",
         "--root", "crate::budget::native_budget_evaluate",
         "--root", "crate::budget::native_budget_scale",
+        "--root", "crate::budget::native_budget_remaining",
+        "--root", "crate::budget::native_budget_refund",
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib",
         "--cargo-arg=--locked",
         "--bridge", str(ROOT / "examples/native-budget/Bridge.lean"),
@@ -89,7 +111,8 @@ def check(args):
         "--external-models", str(ROOT / "examples/native-budget/SourceModels"),
         "--check",
     ]
-    for theorem in METHODS.values():
+    theorems = [theorem for theorem, _ in METHODS.values()]
+    for theorem in theorems:
         command.extend(("--theorem", theorem))
     for flag in ("charon", "aeneas", "aeneas_library"):
         value = getattr(args, flag)
@@ -98,18 +121,21 @@ def check(args):
     subprocess.run(command, check=True, env={**os.environ, "GIT_REVISION": revision})
 
     evidence = json.loads((extraction / "extraction.json").read_text())
-    if not set(METHODS.values()) <= set(evidence["checked_theorems"]):
+    if not set(theorems) <= set(evidence["checked_theorems"]):
         raise ValueError("extraction did not audit all requested budget theorems")
-    if evidence["translated_local_sources_sha256"].get(SOURCE) != SOURCE_SHA256:
-        raise ValueError("extraction did not use the pinned native source")
+    for source, expected in SOURCE_HASHES.items():
+        if evidence["translated_local_sources_sha256"].get(source) != expected:
+            raise ValueError(f"extraction did not use the pinned native source: {source}")
 
     translation = json.loads((extraction / "translation.json").read_text())
     translated = {
-        function["lean_name"] for function in translation["functions"]
+        function["lean_name"]: function.get("source", {}).get("file")
+        for function in translation["functions"]
         if function.get("is_local") and not function.get("is_opaque")
-        and function.get("source", {}).get("file") == SOURCE
     }
-    if translation["crate"] != "soroban_env_host" or not set(METHODS) <= translated:
+    if translation["crate"] != "soroban_env_host" or any(
+        translated.get(method) != source for method, (_, source) in METHODS.items()
+    ):
         raise ValueError("the original native budget methods were not translated")
     external_functions = {
         function["rust_name"] for function in translation["functions"] if function["is_opaque"]
@@ -125,11 +151,10 @@ def check(args):
         "scope": "pinned-rust-native-method-model",
         "protocol": inventory["protocol"],
         "host_revision": revision,
-        "upstream_source": SOURCE,
-        "upstream_source_sha256": SOURCE_SHA256,
+        "upstream_sources_sha256": SOURCE_HASHES,
         "extraction_entry": ENTRY,
         "extraction_entry_sha256": digest((native / ENTRY).read_bytes()),
-        "checked_theorems": list(METHODS.values()),
+        "checked_theorems": theorems,
         "translated_methods": list(METHODS),
         "external_functions": sorted(external_functions),
         "opaque_types": [OPAQUE_ERROR],
