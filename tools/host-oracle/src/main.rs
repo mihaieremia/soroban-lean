@@ -22,7 +22,7 @@ use std::{
 const USAGE: &str = "usage: soroban-host-oracle <wasm> <export> [<u64>...]\n\
                     or: soroban-host-oracle --events <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --linked <caller-wasm> <callee-wasm> [--dependency <wasm>] ... [--seed <hex>] <export>@[<grants>@]<args> ...\n\
-                    or: soroban-host-oracle --linked-sac <caller-wasm> <native|credit> <export>@[<grants>@]<args> ...\n\
+                    or: soroban-host-oracle --linked-sac <caller-wasm> <native|credit|credit-admin|credit-trust> <export>@[<grants>@]<args> ...\n\
                     or: soroban-host-oracle --sequence <wasm> <export>:<u64>,... ...\n\
                     or: soroban-host-oracle --auth <wasm> <export> <source|other> <grant|-> [<u64>...]\n\
                     or: soroban-host-oracle --int256 <wasm> <export> [<type>:<value>...]\n\
@@ -796,7 +796,7 @@ fn run_linked(
             _ => break,
         }
     }
-    run_linked_steps(host, caller, &addresses, args, seed)
+    run_linked_steps(host, caller, &addresses, args, seed, fixture_account(1))
 }
 
 fn run_linked_steps(
@@ -805,11 +805,12 @@ fn run_linked_steps(
     addresses: &[(String, ScAddress)],
     args: impl ExactSizeIterator<Item = OsString>,
     seed: Option<[u8; 32]>,
+    source: AccountId,
 ) -> Result<(), Box<dyn Error>> {
     if args.len() == 0 {
         return Err(USAGE.into());
     }
-    host.set_source_account(fixture_account(1))?;
+    host.set_source_account(source)?;
     let steps = args
         .map(|step| {
             let step = step.to_str().ok_or("linked steps must be UTF-8")?;
@@ -846,6 +847,14 @@ fn run_linked_steps(
     print_event_results(host, caller, steps.into_iter(), seed)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SacFixture {
+    Native,
+    Credit,
+    CreditAdmin,
+    CreditTrust,
+}
+
 fn run_linked_sac(
     host: &Host,
     mut args: impl ExactSizeIterator<Item = OsString>,
@@ -855,18 +864,32 @@ fn run_linked_sac(
     let caller_wasm = args.next().ok_or(USAGE)?;
     let asset_mode = args.next().ok_or(USAGE)?;
     let issuer = fixture_account(3);
-    let asset = match asset_mode.to_str() {
-        Some("native") => Asset::Native,
-        Some("credit") => Asset::CreditAlphanum4(AlphaNum4 {
+    let fixture = match asset_mode.to_str() {
+        Some("native") => SacFixture::Native,
+        Some("credit") => SacFixture::Credit,
+        Some("credit-admin") => SacFixture::CreditAdmin,
+        Some("credit-trust") => SacFixture::CreditTrust,
+        _ => {
+            return Err(
+                "expected native, credit, credit-admin, or credit-trust as asset mode".into(),
+            )
+        }
+    };
+    let asset = if fixture == SacFixture::Native {
+        Asset::Native
+    } else {
+        Asset::CreditAlphanum4(AlphaNum4 {
             asset_code: AssetCode4(*b"DEMO"),
             issuer: issuer.clone(),
-        }),
-        _ => return Err("expected native or credit as asset mode".into()),
+        })
     };
     let mut ledger = host.with_ledger_info(|info| Ok(info.clone()))?;
     ledger.base_reserve = 10;
+    if fixture == SacFixture::CreditTrust {
+        ledger.sequence_number = 10;
+    }
     host.set_ledger_info(ledger)?;
-    seed_sac_classic_ledger(host, &asset)?;
+    seed_sac_classic_ledger(host, &asset, fixture)?;
 
     host.enable_debug()?;
     let caller = register(host, &caller_wasm)?;
@@ -879,6 +902,9 @@ fn run_linked_sac(
     else {
         return Err("expected a contract address for the fixture asset".into());
     };
+    if fixture == SacFixture::CreditTrust {
+        seed_sac_expired_allowance(host, &asset_address, &caller)?;
+    }
     let mut addresses = vec![
         ("self".into(), caller.clone()),
         ("asset".into(), asset_address),
@@ -886,17 +912,23 @@ fn run_linked_sac(
     if matches!(asset, Asset::CreditAlphanum4(_)) {
         addresses.push(("issuer".into(), ScAddress::Account(issuer)));
     }
-    run_linked_steps(host, caller, &addresses, args, None)
+    let source = fixture_account(if fixture == SacFixture::CreditAdmin {
+        3
+    } else {
+        1
+    });
+    run_linked_steps(host, caller, &addresses, args, None, source)
 }
 
 fn seed_sac_classic_ledger(
     host: &Host,
     asset: &soroban_env_host::xdr::Asset,
+    fixture: SacFixture,
 ) -> Result<(), HostError> {
     use soroban_env_host::xdr::{
-        AccountEntry, AccountEntryExt, Asset, LedgerEntry, LedgerEntryData, LedgerEntryExt,
-        LedgerKey, LedgerKeyAccount, LedgerKeyTrustLine, SequenceNumber, Thresholds,
-        TrustLineAsset, TrustLineEntry, TrustLineEntryExt,
+        AccountEntry, AccountEntryExt, AccountFlags, Asset, LedgerEntry, LedgerEntryData,
+        LedgerEntryExt, LedgerKey, LedgerKeyAccount, LedgerKeyTrustLine, SequenceNumber,
+        Thresholds, TrustLineAsset, TrustLineEntry, TrustLineEntryExt, TrustLineFlags,
     };
     use std::rc::Rc;
 
@@ -927,7 +959,11 @@ fn seed_sac_classic_ledger(
                 seq_num: SequenceNumber(0),
                 num_sub_entries: 0,
                 inflation_dest: None,
-                flags: 0,
+                flags: if fixture == SacFixture::CreditAdmin && id == 3 {
+                    AccountFlags::RevocableFlag as u32 | AccountFlags::ClawbackEnabledFlag as u32
+                } else {
+                    0
+                },
                 home_domain: Default::default(),
                 thresholds: Thresholds([1, 0, 0, 0]),
                 signers: Default::default(),
@@ -938,6 +974,9 @@ fn seed_sac_classic_ledger(
     if let Asset::CreditAlphanum4(credit) = asset {
         let asset = TrustLineAsset::CreditAlphanum4(credit.clone());
         for (id, balance, limit, flags) in [(1, 500, 1000, 1), (2, 200, 220, 1), (4, 5, 100, 0)] {
+            if fixture == SacFixture::CreditTrust && id == 1 {
+                continue;
+            }
             let account_id = fixture_account(id);
             add_entry(
                 LedgerKey::Trustline(LedgerKeyTrustLine {
@@ -949,12 +988,82 @@ fn seed_sac_classic_ledger(
                     asset: asset.clone(),
                     balance,
                     limit,
-                    flags,
+                    flags: if fixture == SacFixture::CreditAdmin {
+                        flags | TrustLineFlags::TrustlineClawbackEnabledFlag as u32
+                    } else {
+                        flags
+                    },
                     ext: TrustLineEntryExt::V0,
                 }),
             )?;
         }
     }
+    Ok(())
+}
+
+fn seed_sac_expired_allowance(
+    host: &Host,
+    asset: &ScAddress,
+    spender: &ScAddress,
+) -> Result<(), Box<dyn Error>> {
+    use soroban_env_host::xdr::{
+        ContractDataEntry, ExtensionPoint, LedgerEntry, LedgerEntryData, LedgerEntryExt, LedgerKey,
+        LedgerKeyContractData,
+    };
+    use std::rc::Rc;
+
+    let key = ScVal::Vec(Some(ScVec(
+        vec![
+            ScVal::Symbol(function_name("Allowance")?),
+            ScVal::Map(Some(ScMap(
+                vec![
+                    ScMapEntry {
+                        key: ScVal::Symbol(function_name("from")?),
+                        val: ScVal::Address(ScAddress::Account(fixture_account(2))),
+                    },
+                    ScMapEntry {
+                        key: ScVal::Symbol(function_name("spender")?),
+                        val: ScVal::Address(spender.clone()),
+                    },
+                ]
+                .try_into()?,
+            ))),
+        ]
+        .try_into()?,
+    )));
+    let val = ScVal::Map(Some(ScMap(
+        vec![
+            ScMapEntry {
+                key: ScVal::Symbol(function_name("amount")?),
+                val: ScVal::I128(Int128Parts { hi: 0, lo: 15 }),
+            },
+            ScMapEntry {
+                key: ScVal::Symbol(function_name("live_until_ledger")?),
+                val: ScVal::U32(5),
+            },
+        ]
+        .try_into()?,
+    )));
+    let durability = ContractDataDurability::Temporary;
+    host.add_ledger_entry(
+        &Rc::new(LedgerKey::ContractData(LedgerKeyContractData {
+            contract: asset.clone(),
+            key: key.clone(),
+            durability,
+        })),
+        &Rc::new(LedgerEntry {
+            last_modified_ledger_seq: 0,
+            data: LedgerEntryData::ContractData(ContractDataEntry {
+                ext: ExtensionPoint::V0,
+                contract: asset.clone(),
+                key,
+                durability,
+                val,
+            }),
+            ext: LedgerEntryExt::V0,
+        }),
+        Some(100),
+    )?;
     Ok(())
 }
 

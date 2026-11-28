@@ -40,6 +40,7 @@ import SorobanLean.Host.MapModel
 import SorobanLean.Host.Math
 import SorobanLean.Host.MuxedStrKey
 import SorobanLean.Host.RuntimeVal
+import SorobanLean.Host.SacAllowance
 import SorobanLean.Host.SacClassic
 import SorobanLean.Host.SacContractBalance
 import SorobanLean.Host.SacMetadata

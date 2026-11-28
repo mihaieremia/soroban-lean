@@ -94,6 +94,20 @@ private def write (ctx : StorageContext) (time : Storage.LedgerTime) (store : Fr
     ⟨encode value, none⟩).mapError GuestStorage.errorTrap
   extend ctx time updated owner
 
+/-- A new entry starts at zero and inherits the issuer's clawback flag. -/
+def setAuthorized (ctx : StorageContext) (time : Storage.LedgerTime) (store : FrameStore)
+    (owner : Auth.ContractId) (allow : Bool) (clawbackEnabled : IssuerFlag) :
+    Except Trap FrameStore := do
+  let value ← match ← read ctx store owner with
+    | some existing => pure { existing with authorized := allow }
+    | none => (clawbackEnabled ()).map fun flag => (⟨0, allow, flag⟩ : BalanceValue)
+  write ctx time store owner value
+
+def checkClawbackable (ctx : StorageContext) (store : FrameStore) (owner : Auth.ContractId) :
+    Except Trap Unit := do
+  let some value ← read ctx store owner | throw (.hostError 0 10)
+  unless value.clawback do throw (.hostError 0 10)
+
 private def requireAuthorized (ctx : StorageContext) (store : FrameStore) (owner : Auth.ContractId)
     (authRequired : IssuerFlag) : Except Trap Unit := do
   unless ← authorized ctx store owner authRequired do throw (.hostError 0 11)
@@ -302,5 +316,40 @@ theorem receive_missing_effect (ctx : StorageContext) (time : Storage.LedgerTime
   · simp [fits] at success
     exact ⟨fits, write_effect _ _ _ _ _ _ success⟩
   · simp [fits, throw, throwThe, MonadExceptOf.throw] at success
+
+theorem set_authorized_existing_effect (ctx : StorageContext) (time : Storage.LedgerTime)
+    (store next : FrameStore) (owner : Auth.ContractId) (allow : Bool)
+    (clawbackEnabled : IssuerFlag) (value : BalanceValue)
+    (found : read ctx store owner = .ok (some value))
+    (success : setAuthorized ctx time store owner allow clawbackEnabled = .ok next) :
+    let slot := ctx.slot .persistent (key owner)
+    Storage.valueAt next slot = some ⟨encode { value with authorized := allow }, none⟩ ∧
+      ∀ other, other ≠ slot → next other = store other := by
+  apply write_effect
+  simpa [setAuthorized, found, Bind.bind, Except.bind, Pure.pure, Except.pure] using success
+
+theorem set_authorized_missing_effect (ctx : StorageContext) (time : Storage.LedgerTime)
+    (store next : FrameStore) (owner : Auth.ContractId) (allow flag : Bool)
+    (clawbackEnabled : IssuerFlag) (missing : read ctx store owner = .ok none)
+    (issuer : clawbackEnabled () = .ok flag)
+    (success : setAuthorized ctx time store owner allow clawbackEnabled = .ok next) :
+    let slot := ctx.slot .persistent (key owner)
+    Storage.valueAt next slot = some ⟨encode ⟨0, allow, flag⟩, none⟩ ∧
+      ∀ other, other ≠ slot → next other = store other := by
+  apply write_effect
+  simpa [setAuthorized, missing, issuer, Bind.bind, Except.bind, Except.map] using success
+
+theorem check_clawbackable_missing (ctx : StorageContext) (store : FrameStore)
+    (owner : Auth.ContractId) (missing : read ctx store owner = .ok none) :
+    checkClawbackable ctx store owner = .error (.hostError 0 10) := by
+  simp [checkClawbackable, missing, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+
+theorem check_clawbackable_existing (ctx : StorageContext) (store : FrameStore)
+    (owner : Auth.ContractId) (value : BalanceValue) (found : read ctx store owner = .ok (some value)) :
+    checkClawbackable ctx store owner =
+      if value.clawback then .ok () else .error (.hostError 0 10) := by
+  cases flag : value.clawback <;>
+    simp [checkClawbackable, found, flag, Bind.bind, Except.bind,
+      Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
 
 end SorobanLean.Host.SacContractBalance

@@ -65,11 +65,13 @@ instance (value : Int) : Decidable (fitsI64 value) := by
 
 def arithOverflow : Trap := .hostError 8 0
 def invalidClassicEntry : Trap := .hostError 3 7
+def operationNotSupported : Trap := .hostError 0 2
 def missingAccount : Trap := .hostError 0 6
 def balanceError : Trap := .hostError 0 10
 def amountOverflow : Trap := .hostError 0 12
 def missingTrustline : Trap := .hostError 0 13
 def insufficientReserve : Trap := .hostError 0 14
+def tooManySubentries : Trap := .hostError 0 15
 
 def enforce (ctx : Context) (key : Key) (access : Storage.Access) : Except Trap Unit :=
   if access.permits (ctx.footprint key) then .ok ()
@@ -197,6 +199,56 @@ def applyDelta (ctx : Context) (asset : ContractId.Asset) (state : State)
     let next ← changedBalance entry.balance delta (← trustlineBounds entry)
     writeTrustline ctx asset state who { entry with balance := next }
 
+private def trustIssuer (asset : ContractId.Asset) (who : AccountId) :
+    Except Trap AccountId := do
+  let some issuerId := issuer asset | throw operationNotSupported
+  if issuerId = who then throw operationNotSupported
+  return issuerId
+
+def setAuthorizedFlags (flags : UInt32) (allow : Bool) : UInt32 :=
+  if allow then (flags &&& ~~~(2 : UInt32)) ||| 1
+  else (flags &&& ~~~(1 : UInt32)) ||| 2
+
+/-- Update the authorization flags after checking the administrator and revocability. -/
+def setAuthorized (ctx : Context) (asset : ContractId.Asset) (state : State) (who : AccountId)
+    (allow : Bool) : Except Trap State := do
+  let _ ← trustIssuer asset who
+  let entry ← readTrustline ctx asset state who
+  if ((entry.flags &&& 1) != 0) = allow then return state
+  writeTrustline ctx asset state who { entry with flags := setAuthorizedFlags entry.flags allow }
+
+def checkClawbackable (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (who : AccountId) : Except Trap Unit := do
+  let _ ← trustIssuer asset who
+  let entry ← readTrustline ctx asset state who
+  if (entry.flags &&& 4) = 0 then throw balanceError
+
+/-- Check if trustline creation is needed before requiring the account's authorization. -/
+def trustRequired (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (who : AccountId) : Except Trap Bool := do
+  let _ ← trustIssuer asset who
+  enforce ctx (.trustline asset who) .readOnly
+  return (state.trustlines asset who).isNone
+
+def newTrustlineFlags (issuerFlags : UInt32) : UInt32 :=
+  (if issuerFlags &&& 1 = 0 then 1 else 0) |||
+    (if issuerFlags &&& 8 = 0 then 0 else 4)
+
+/-- Create a trustline after checking that the entry is absent and the account has authorized it. -/
+def createTrustline (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (who : AccountId) : Except Trap State := do
+  let issuerId ← trustIssuer asset who
+  let some issuerAccount ← findAccount ctx state issuerId
+    | throw (GuestStorage.errorTrap .missingValue)
+  let some account ← findAccount ctx state who | throw missingAccount
+  if account.subentries ≥ 1000 then throw tooManySubentries
+  let (minimum, _) ← accountBounds ctx account
+  let reserve ← checkedI64 (minimum + ctx.baseReserve.toNat)
+  if account.balance < reserve then throw insufficientReserve
+  let updated ← writeTrustline ctx asset state who
+    { balance := 0, limit := maxI64, flags := newTrustlineFlags issuerAccount.flags }
+  writeAccount ctx updated who { account with subentries := account.subentries + 1 }
+
 @[simp] theorem put_account_selected (state : State) (who : AccountId) (entry : Account) :
     (state.putAccount who entry).accounts who = some entry := by
   simp [State.putAccount]
@@ -298,5 +350,94 @@ theorem credit_trustline_changed (ctx : Context) (asset : ContractId.Asset) (sta
   simp [applyDelta, readTrustline, writeTrustline, enforce, Storage.Access.permits, credit,
     different, fits, writable, found, checked, changedBalance, within, Bind.bind, Except.bind,
     Pure.pure, Except.pure]
+
+theorem set_authorized_flags (flags : UInt32) (allow : Bool) :
+    let updated := setAuthorizedFlags flags allow
+    ((updated &&& 1) != 0) = allow ∧
+    ((updated &&& 2) != 0) = !allow ∧
+    updated &&& ~~~(3 : UInt32) = flags &&& ~~~(3 : UInt32) := by
+  cases allow <;>
+    simp [setAuthorizedFlags, ← UInt32.toBitVec_inj, BitVec.and_or_distrib_right, BitVec.and_assoc,
+      BitVec.or_eq_zero_iff, show 2#32 &&& 1#32 = 0#32 by decide,
+      show 1#32 &&& 2#32 = 0#32 by decide]
+
+theorem set_authorized_unchanged (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (issuerId who : AccountId) (allow : Bool) (entry : Trustline)
+    (credit : issuer asset = some issuerId) (different : issuerId ≠ who)
+    (found : readTrustline ctx asset state who = .ok entry)
+    (same : ((entry.flags &&& 1) != 0) = allow) :
+    setAuthorized ctx asset state who allow = .ok state := by
+  simp [setAuthorized, trustIssuer, credit, different, found, same, Bind.bind, Except.bind,
+    Pure.pure, Except.pure]
+
+theorem set_authorized_changes_flags (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (issuerId who : AccountId) (allow : Bool) (entry : Trustline)
+    (credit : issuer asset = some issuerId) (different : issuerId ≠ who)
+    (found : readTrustline ctx asset state who = .ok entry)
+    (changed : ((entry.flags &&& 1) != 0) ≠ allow)
+    (writable : enforce ctx (.trustline asset who) .readWrite = .ok ()) :
+    setAuthorized ctx asset state who allow =
+      .ok (state.putTrustline asset who { entry with flags := setAuthorizedFlags entry.flags allow }) := by
+  simp [setAuthorized, trustIssuer, credit, different, found, changed, writeTrustline,
+    writable, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+theorem check_clawbackable_issuer (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (who : AccountId) (same : issuer asset = some who) :
+    checkClawbackable ctx asset state who = .error operationNotSupported := by
+  simp [checkClawbackable, trustIssuer, same, Bind.bind, Except.bind,
+    throw, throwThe, MonadExceptOf.throw]
+
+theorem check_clawbackable_flag (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (issuerId who : AccountId) (entry : Trustline)
+    (credit : issuer asset = some issuerId) (different : issuerId ≠ who)
+    (found : readTrustline ctx asset state who = .ok entry) :
+    checkClawbackable ctx asset state who = if entry.flags &&& 4 = 0 then .error balanceError else .ok () := by
+  by_cases flag : entry.flags &&& 4 = 0 <;>
+    simp [checkClawbackable, trustIssuer, credit, different, found, flag, Bind.bind, Except.bind,
+      Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+
+theorem trust_required_existing (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (issuerId who : AccountId) (entry : Trustline)
+    (credit : issuer asset = some issuerId) (different : issuerId ≠ who)
+    (allowed : enforce ctx (.trustline asset who) .readOnly = .ok ())
+    (found : state.trustlines asset who = some entry) :
+    trustRequired ctx asset state who = .ok false := by
+  simp [trustRequired, trustIssuer, credit, different, allowed, found, Bind.bind, Except.bind,
+    Pure.pure, Except.pure]
+
+theorem trust_required_missing (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (issuerId who : AccountId)
+    (credit : issuer asset = some issuerId) (different : issuerId ≠ who)
+    (allowed : enforce ctx (.trustline asset who) .readOnly = .ok ())
+    (missing : state.trustlines asset who = none) :
+    trustRequired ctx asset state who = .ok true := by
+  simp [trustRequired, trustIssuer, credit, different, allowed, missing, Bind.bind, Except.bind,
+    Pure.pure, Except.pure]
+
+theorem new_trustline_flags (flags : UInt32) :
+    let added := newTrustlineFlags flags
+    ((added &&& 1) != 0) = (flags &&& 1 == 0) ∧
+    ((added &&& 4) != 0) = (flags &&& 8 != 0) := by
+  by_cases required : flags &&& 1 = 0 <;> by_cases clawback : flags &&& 8 = 0 <;>
+    simp [newTrustlineFlags, required, clawback]
+
+theorem create_trustline_effect (ctx : Context) (asset : ContractId.Asset) (state : State)
+    (issuerId who : AccountId) (issuerAccount account : Account) (minimum maximum : Int)
+    (credit : issuer asset = some issuerId) (different : issuerId ≠ who)
+    (issuerFound : findAccount ctx state issuerId = .ok (some issuerAccount))
+    (accountFound : findAccount ctx state who = .ok (some account))
+    (small : account.subentries < 1000)
+    (bounds : accountBounds ctx account = .ok (minimum, maximum))
+    (reserveFits : fitsI64 (minimum + ctx.baseReserve.toNat))
+    (enough : minimum + ctx.baseReserve.toNat ≤ account.balance)
+    (writeTrust : enforce ctx (.trustline asset who) .readWrite = .ok ())
+    (writeAccountAllowed : enforce ctx (.account who) .readWrite = .ok ()) :
+    createTrustline ctx asset state who =
+      .ok ((state.putTrustline asset who
+          { balance := 0, limit := maxI64, flags := newTrustlineFlags issuerAccount.flags }).putAccount
+        who { account with subentries := account.subentries + 1 }) := by
+  simp [createTrustline, trustIssuer, credit, different, issuerFound, accountFound,
+    UInt32.not_le.mpr small, bounds, checkedI64, reserveFits, Int.not_lt.mpr enough, writeTrust,
+    writeAccountAllowed, writeTrustline, writeAccount, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
 end SorobanLean.Host.SacClassic

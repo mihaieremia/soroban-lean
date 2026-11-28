@@ -393,7 +393,15 @@ python3 scripts/test_linked_sac.py --wasm /tmp/linked-sac.wasm \
   --oracle tools/host-oracle/target/debug/soroban-host-oracle --lean .lake/build/bin/soroban-vm
 ```
 
-The linked runner recognizes the built-in executable and executes `transfer`, `balance`, `authorized`, `admin`, `decimals`, `name`, `symbol`, and `init_asset` in the Lean model. Classic-ledger state tracks the account and trustline fields these operations use. The 75-case Protocol 30 comparison checks authorization, reserve limits, account creation, muxed recipients, the burn event for a transfer to the issuer, and rollback across classic and contract state.
+The linked runner recognizes the built-in executable and dispatches all 18 SAC handlers in the Lean model. Classic-ledger state tracks the account and trustline fields these operations use. The 75-case Protocol 30 comparison checks authorization, reserve limits, account creation, muxed recipients, the burn event for a transfer to the issuer, and rollback across classic and contract state.
+
+```sh
+wat2wasm --enable-annotations examples/linked-sac-extended/caller.wat -o /tmp/linked-sac-extended.wasm
+python3 scripts/test_linked_sac_extended.py --wasm /tmp/linked-sac-extended.wasm \
+  --oracle tools/host-oracle/target/debug/soroban-host-oracle --lean .lake/build/bin/soroban-vm
+```
+
+The extended fixture checks allowances, delegated transfers and burns, minting, clawback, admin changes, and trustline creation in 93 additional cases. Allowance theorems cover inclusive expiration, exact deductions, and physical TTL preservation. The model reports an arithmetic trap for an out-of-range trustline reserve sum. The pinned Rust implementation uses I64 addition at that boundary.
 
 ```sh
 python3 scripts/prove_wasm.py --wasm /tmp/linked-sac.wasm \
@@ -401,7 +409,7 @@ python3 scripts/prove_wasm.py --wasm /tmp/linked-sac.wasm \
   --proof examples/linked-sac/WasmProof.lean --theorem NativeSac.xlm_trace
 ```
 
-Lean checks the exact Wasm caller built with WABT 1.0.41 and a concrete XLM sequence. The initial classic balances are 1,000 and 200 stroops. A payment of 30 to the contract and a payout of 7 yield 970 and 207 for the accounts and 23 for the contract. An enclosing rejection after a further payment leaves those balances unchanged and discards the transfer event. The proof uses the native SAC model, with the starting ledger and credentials fixed by the example. Remaining SAC handlers and production correspondence are open.
+Lean checks the exact Wasm caller built with WABT 1.0.41 and a concrete XLM sequence. The initial classic balances are 1,000 and 200 stroops. A payment of 30 to the contract and a payout of 7 yield 970 and 207 for the accounts and 23 for the contract. An enclosing rejection after a further payment leaves those balances unchanged and discards the transfer event. The proof uses the native SAC model, with the starting ledger and credentials fixed by the example. Production correspondence remains open.
 
 ## Extract Rust code to Lean
 

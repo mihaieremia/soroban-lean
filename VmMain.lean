@@ -462,25 +462,47 @@ private def runLinkedSac (caller : LinkedLedger.Artifact SorobanMeta.supportedLe
   let fourth : BitVec 256 := 0x0404040404040404040404040404040404040404040404040404040404040404
   let asset : ContractId.Asset ← match assetMode with
     | "native" => pure .native
-    | "credit" => pure (.credit4 0x44454d4f issuer)
-    | _ => throw "expected native or credit as asset mode"
-  let ctx := { typedLedgerContext with classic := some {
-    footprint := fun _ => some .readWrite, baseReserve := 10, sequence := 0 } }
+    | "credit" | "credit-admin" | "credit-trust" => pure (.credit4 0x44454d4f issuer)
+    | _ => throw "expected native, credit, credit-admin, or credit-trust as asset mode"
+  let adminMode := assetMode == "credit-admin"
+  let trustMode := assetMode == "credit-trust"
+  let sequence : UInt32 := if trustMode then 10 else 0
+  let storage := { typedLedgerContext.storage with
+    temporaryMinLiveUntil := sequence + 15
+    persistentMinLiveUntil := sequence + 4095 }
+  let ttlContext := { typedLedgerContext.ttlContext with
+    temporaryMinLiveUntil := sequence + 15
+    persistentMinLiveUntil := sequence + 4095 }
+  let ledgerInfo := typedLedgerContext.ledgerInfo.map fun info => { info with sequence := sequence.toBitVec }
+  let ctx := { typedLedgerContext with
+    storage
+    ttlContext
+    ledgerInfo
+    time := { sequence, maxLiveUntil := sequence + 6311999 }
+    source := if adminMode then issuer else sourceAccount
+    classic := some { footprint := fun _ => some .readWrite, baseReserve := 10, sequence } }
   let assetId := ContractId.derive (Vector.replicate 32 0) (.fromAsset asset)
   let ledger := fixtureLedger ctx caller.hash
   let lifecycle := Storage.updateSlot ledger.contractTtl (ContractTtl.slot (.instance assetId))
     (some ⟨.instance .stellarAsset, some ctx.ttlContext.persistentMinLiveUntil⟩)
   let store : GuestLedger.Store := (SacMetadata.initialData asset).foldl (fun store (key, value) =>
     Storage.updateSlot store ⟨assetId, .instance, key⟩ (some ⟨value, none⟩)) ledger.store
+  let store := if trustMode then
+    Storage.updateSlot store ⟨assetId, .temporary,
+      SacAllowance.key (.address otherAccount) (.contractAddress ctx.contractId)⟩
+      (some ⟨SacAllowance.encode ⟨15, 5⟩, some 100⟩)
+    else store
   let classic := (({} : SacClassic.State).putAccount sourceAccount { balance := 1000 })
     |>.putAccount otherAccount { balance := 200 }
+  let trustlineFlags : UInt32 := if adminMode then 5 else 1
   let classic := if asset = .native then classic else
-    classic
-      |>.putAccount issuer { balance := 1000 }
+    let funded := classic
+      |>.putAccount issuer { balance := 1000, flags := if adminMode then 10 else 0 }
       |>.putAccount fourth { balance := 100 }
-      |>.putTrustline asset sourceAccount { balance := 500, limit := 1000, flags := 1 }
-      |>.putTrustline asset otherAccount { balance := 200, limit := 220, flags := 1 }
-      |>.putTrustline asset fourth { balance := 5, limit := 100 }
+      |>.putTrustline asset otherAccount { balance := 200, limit := 220, flags := trustlineFlags }
+      |>.putTrustline asset fourth { balance := 5, limit := 100, flags := if adminMode then 4 else 0 }
+    if trustMode then funded else
+      funded.putTrustline asset sourceAccount { balance := 500, limit := 1000, flags := trustlineFlags }
   let lookup : String → Option RuntimeVal
     | "self" => some (.contractAddress ctx.contractId)
     | "asset" => some (.contractAddress assetId)
@@ -630,7 +652,7 @@ def main : List String → IO UInt32
     | .error input => printJson (errorJson "invalidLinkedRequest" input); return 2
     | .ok output => printJson output; return 0
   | "--linked-sac" :: _ => do
-    IO.eprintln "usage: soroban-vm --linked-sac <caller.wasm> <native|credit> <export>@[<grants>@]<args> ..."
+    IO.eprintln "usage: soroban-vm --linked-sac <caller.wasm> <native|credit|credit-admin|credit-trust> <export>@[<grants>@]<args> ..."
     return 2
   | "--events" :: path :: first :: rest => do
     let requests ← match (first :: rest).mapM parseEventRequest with
