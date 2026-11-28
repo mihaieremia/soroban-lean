@@ -65,7 +65,7 @@ def Opcode.wasm : Opcode → Integer.BinOp
 abbrev bits32 (word : BitVec 64) : BitVec 32 := word.truncate 32
 abbrev word32 (bits : BitVec 32) : BitVec 64 := bits.zeroExtend 64
 
-private def encodeArithmetic (extract : α → BitVec 64) :
+def encodeArithmetic (extract : α → BitVec 64) :
     Aeneas.Std.Result α → Option (Except Code.trap.TrapCode (BitVec 64)) :=
   fun result => match result.match with
   | .ok value => some (.ok (extract value))

@@ -290,4 +290,145 @@ theorem i64_rotr (x y : I64) :
     (r := (y.bv.signExtend UScalarTy.U32.numBits).toNat), count,
     BitVec.rotateRight_mod_eq_rotateRight (x := x.bv) (r := y.bv.toNat)]
 
+private theorem comparisonWord (value : Bool) :
+    UScalar.cast_fromBool .U64 value =
+      ⟨((BitVec.ofBool value).setWidth 32).zeroExtend 64⟩ := by
+  cases value <;> rfl
+
+private theorem signedCompareEq {ty : IScalarTy} (x y : IScalar ty) :
+    decide (x = y) = (x.bv == y.bv) := by
+  by_cases equal : x = y
+  · subst y
+    simp
+  · have bitsDifferent : x.bv ≠ y.bv := fun same => equal ((IScalar.eq_equiv_bv_eq x y).mpr same)
+    simp [equal, bitsDifferent]
+
+theorem i32_eq (x y : I32) :
+    Code.proof_i32_eq x y =
+      .ok ⟨(evalRel .eq x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_eq, comparisonWord, evalRel, signedCompareEq]
+
+theorem i32_ne (x y : I32) :
+    Code.proof_i32_ne x y =
+      .ok ⟨(evalRel .ne x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_ne, comparisonWord, evalRel]
+  rfl
+
+theorem i32_ltS (x y : I32) :
+    Code.proof_i32_lt_s x y =
+      .ok ⟨(evalRel .ltS x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_lt_s, comparisonWord, evalRel]
+  rfl
+
+theorem i32_ltU (x y : U32) :
+    Code.proof_i32_lt_u x y =
+      .ok ⟨(evalRel .ltU x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_lt_u, comparisonWord, evalRel]
+  rfl
+
+theorem i32_leS (x y : I32) :
+    Code.proof_i32_le_s x y =
+      .ok ⟨(evalRel .leS x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_le_s, comparisonWord, evalRel]
+  rfl
+
+theorem i32_leU (x y : U32) :
+    Code.proof_i32_le_u x y =
+      .ok ⟨(evalRel .leU x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_le_u, comparisonWord, evalRel]
+  rfl
+
+theorem i32_gtS (x y : I32) :
+    Code.proof_i32_gt_s x y =
+      .ok ⟨(evalRel .gtS x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_gt_s, comparisonWord, evalRel]
+  rfl
+
+theorem i32_gtU (x y : U32) :
+    Code.proof_i32_gt_u x y =
+      .ok ⟨(evalRel .gtU x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_gt_u, comparisonWord, evalRel]
+  rfl
+
+theorem i32_geS (x y : I32) :
+    Code.proof_i32_ge_s x y =
+      .ok ⟨(evalRel .geS x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_ge_s, comparisonWord, evalRel]
+  rfl
+
+theorem i32_geU (x y : U32) :
+    Code.proof_i32_ge_u x y =
+      .ok ⟨(evalRel .geU x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_ge_u, comparisonWord, evalRel]
+  rfl
+
+theorem i32_eqz (x : I32) :
+    Code.proof_i32_eqz x = .ok ⟨(evalEqz x.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i32_eqz, comparisonWord, evalEqz, signedCompareEq]
+  rfl
+
+theorem i64_eq (x y : I64) :
+    Code.proof_i64_eq x y =
+      .ok ⟨(evalRel .eq x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_eq, comparisonWord, evalRel, signedCompareEq]
+
+theorem i64_ne (x y : I64) :
+    Code.proof_i64_ne x y =
+      .ok ⟨(evalRel .ne x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_ne, comparisonWord, evalRel]
+  rfl
+
+theorem i64_ltS (x y : I64) :
+    Code.proof_i64_lt_s x y =
+      .ok ⟨(evalRel .ltS x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_lt_s, comparisonWord, evalRel]
+  rfl
+
+theorem i64_ltU (x y : U64) :
+    Code.proof_i64_lt_u x y =
+      .ok ⟨(evalRel .ltU x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_lt_u, comparisonWord, evalRel]
+  rfl
+
+theorem i64_leS (x y : I64) :
+    Code.proof_i64_le_s x y =
+      .ok ⟨(evalRel .leS x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_le_s, comparisonWord, evalRel]
+  rfl
+
+theorem i64_leU (x y : U64) :
+    Code.proof_i64_le_u x y =
+      .ok ⟨(evalRel .leU x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_le_u, comparisonWord, evalRel]
+  rfl
+
+theorem i64_gtS (x y : I64) :
+    Code.proof_i64_gt_s x y =
+      .ok ⟨(evalRel .gtS x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_gt_s, comparisonWord, evalRel]
+  rfl
+
+theorem i64_gtU (x y : U64) :
+    Code.proof_i64_gt_u x y =
+      .ok ⟨(evalRel .gtU x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_gt_u, comparisonWord, evalRel]
+  rfl
+
+theorem i64_geS (x y : I64) :
+    Code.proof_i64_ge_s x y =
+      .ok ⟨(evalRel .geS x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_ge_s, comparisonWord, evalRel]
+  rfl
+
+theorem i64_geU (x y : U64) :
+    Code.proof_i64_ge_u x y =
+      .ok ⟨(evalRel .geU x.bv y.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_ge_u, comparisonWord, evalRel]
+  rfl
+
+theorem i64_eqz (x : I64) :
+    Code.proof_i64_eqz x = .ok ⟨(evalEqz x.bv).zeroExtend 64⟩ := by
+  simp only [Code.proof_i64_eqz, comparisonWord, evalEqz, signedCompareEq]
+  rfl
+
 end NativeWasmi.Bridge

@@ -612,6 +612,8 @@ python3 scripts/test_native_wasmi_integer.py \
 
 The script verifies the Wasmi engine and kernel checksums in the pinned host lockfile. Lean proves agreement with `Wasm.Integer.evalBin` for all 15 i32 and i64 binary operators, including integer division traps, signed and unsigned shifts, and rotations. For bitwise operations and shifts, the script specializes the callbacks from the pinned `UntypedValue` methods to primitive Rust operands. The extracted rotation methods come from the pinned `Integer` trait implementations. The four Rust wrapping-remainder primitives use explicit definitions built from Aeneas's bitvector remainder operations.
 
+The kernel checker also extracts the equality, signed and unsigned comparison, and `eqz` callbacks at both widths. Lean relates their native boolean stack words to the 32-bit Wasm result.
+
 ## Prove Wasmi integer lowering and dispatch
 
 ```sh
@@ -626,6 +628,8 @@ python3 scripts/test_native_wasmi_dispatch.py \
 ```
 
 The checker verifies the Wasmi archive and the source excerpts used by the lowering and dispatch models. Lean shows that lowering an admitted, decoded straight-line body establishes the state relation used in the dispatch proof. The fragment covers 15 binary operators each on i32 and i64, inline constants, and a single root result. The i64 literals must fit in a signed i32 immediate. The source audit covers the generic Wasmi cursor and dispatch routines. The Lean proof starts from their source-level models. Constant-pool lowering, raw pointer behavior, fuel charging, and Soroban host dispatch require separate proofs.
+
+For comparisons, the checker audits the pinned Wasmi translator and visitor paths. Lean checks the stack update and i32 result for one comparison instruction, including when the operands are i64. This proof starts at the matched decoded instruction with the operands already on the stack.
 
 ### Check a proof of compiled Wasm
 

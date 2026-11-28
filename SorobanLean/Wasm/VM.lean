@@ -611,6 +611,15 @@ theorem runExport_defined (m : Module) (host : Host σ) (initial : σ) (name : S
     argumentTypes, initialized, call, taken, indexed,
     Nat.not_lt.mpr defined, frame, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+theorem numeric_step (m : Module) (host : Host σ) (limits : LimitsConfig)
+    (state : State σ) (op : Numeric) (stack result : List Value) (rest : List Instr)
+    (evaluated : Operands.evalNumeric op stack = .ok result) :
+    step m host limits { state with frame := { state.frame with
+      code := .numeric op :: rest, stack } } =
+      .next { state with frame := { state.frame with code := rest, stack := result } } := by
+  simp [step, instruction, outputStack, evaluated, Bind.bind, Except.bind,
+    Pure.pure, Except.pure] <;> rfl
+
 theorem integer_binary_step (m : Module) (host : Host σ) (limits : LimitsConfig)
     (state : State σ) (width : ValType) (op : Integer.BinOp)
     (lhs rhs : BitVec (Operands.bits width))

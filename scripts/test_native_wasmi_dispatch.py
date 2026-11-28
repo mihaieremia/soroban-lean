@@ -13,6 +13,8 @@ from test_native_wasmi_integer import (
     ARCHIVE_SHA256,
     BIT_OPERATOR_MACRO,
     BIT_OPERATIONS,
+    BOOL_ENCODING,
+    COMPARISONS,
     ENGINE_SHA256,
     EXAMPLE,
     ROOT,
@@ -21,6 +23,7 @@ from test_native_wasmi_integer import (
     VERSION,
     bit_kernels,
     check as check_kernels,
+    comparison_kernels,
     digest,
     verify_lock,
 )
@@ -54,6 +57,7 @@ LOWERING_THEOREMS = [
     "compiled_matches_completed_run",
     "lowering_samples",
 ]
+COMPARISON_THEOREMS = ["relation_step", "eqz_step"]
 
 
 def stripped(text):
@@ -133,6 +137,13 @@ def audit_sources(args, inventory):
        "self.execute_binary(UntypedValue::$untyped_ident)",
        "self.try_execute_binary(UntypedValue::$untyped_ident)",
        """
+       fn execute_unary(&mut self, f: fn(UntypedValue) -> UntypedValue) {
+           self.sp.eval_top(f);
+           self.next_instr()
+       }
+       """,
+       "self.execute_unary(UntypedValue::$untyped_ident)",
+       """
        Instr::Return(drop_keep) => {
            if let ReturnOutcome::Host = self.visit_ret(drop_keep) {
                return Ok(WasmOutcome::Return);
@@ -162,6 +173,14 @@ def audit_sources(args, inventory):
        "fn dec_by(&mut self, delta: usize) { self.ptr = unsafe { self.ptr.sub(delta) }; }",
        "fn push(&mut self, value: UntypedValue) { self.set(value); self.inc_by(1); }",
        "fn pop(&mut self) -> UntypedValue { self.dec_by(1); self.get() }",
+       """
+       fn eval_top<F>(&mut self, f: F)
+       where F: FnOnce(UntypedValue) -> UntypedValue,
+       {
+           let last = self.into_sub(1);
+           last.set(f(last.get()))
+       }
+       """,
        """
        fn eval_top2<F>(&mut self, f: F)
        where F: FnOnce(UntypedValue, UntypedValue) -> UntypedValue,
@@ -193,10 +212,14 @@ def audit_sources(args, inventory):
        "fn from(value: $prim) -> Self { Self { bits: value as _ } }",
        "i32 as u32,",
        "i64 as u64,",
+       "pub struct UntypedValue { bits: u64, }",
+       BOOL_ENCODING,
+       "op(T::from(self)).into()",
        "op(T::from(self), T::from(rhs)).into()",
        "op(T::from(self), T::from(rhs)).map(Into::into)",
        BIT_OPERATOR_MACRO,
-       *(kernel.upstream_dispatch for kernel in bit_kernels(files[UNTYPED_SOURCE][0])))
+       *(kernel.upstream_dispatch for kernel in bit_kernels(files[UNTYPED_SOURCE][0])),
+       *(kernel.upstream_dispatch for kernel in comparison_kernels(files[UNTYPED_SOURCE][0])))
     at(TRANSLATOR,
        """
        fn visit_i32_const(&mut self, value: i32) -> Result<(), TranslationError> {
@@ -228,6 +251,28 @@ def audit_sources(args, inventory):
                builder.bump_fuel_consumption(builder.fuel_costs().base)?;
                builder.stack_height.pop2();
                builder.stack_height.push();
+               builder.alloc.inst_builder.push_inst(inst);
+               Ok(())
+           })
+       }
+       """,
+       """
+       fn translate_binary_cmp(&mut self, _input_type: ValueType, inst: Instruction,)
+           -> Result<(), TranslationError> {
+           self.translate_if_reachable(|builder| {
+               builder.bump_fuel_consumption(builder.fuel_costs().base)?;
+               builder.stack_height.pop2();
+               builder.stack_height.push();
+               builder.alloc.inst_builder.push_inst(inst);
+               Ok(())
+           })
+       }
+       """,
+       """
+       fn translate_unary_cmp(&mut self, _input_type: ValueType, inst: Instruction,)
+           -> Result<(), TranslationError> {
+           self.translate_if_reachable(|builder| {
+               builder.bump_fuel_consumption(builder.fuel_costs().base)?;
                builder.alloc.inst_builder.push_inst(inst);
                Ok(())
            })
@@ -272,14 +317,14 @@ def audit_sources(args, inventory):
         ("RemU", "rem_u", "u", "Integer"),
     ]
 
-    def at_binary(width, variant, operation, fallible):
+    def at_binary(width, variant, operation, fallible, translation="translate_binary_operation"):
         propagation = "?" if fallible else ""
         at(EXECUTOR,
            f"Instr::I{width}{variant} => self.visit_i{width}_{operation}(){propagation},",
            f"fn visit_i{width}_{operation}(i{width}_{operation});")
         at(TRANSLATOR, f"""
            fn visit_i{width}_{operation}(&mut self) -> Result<(), TranslationError> {{
-               self.translate_binary_operation(ValueType::I{width}, Instruction::I{width}{variant})
+               self.{translation}(ValueType::I{width}, Instruction::I{width}{variant})
            }}
         """)
 
@@ -297,6 +342,16 @@ def audit_sources(args, inventory):
             """)
         for variant, operation in BIT_OPERATIONS:
             at_binary(width, variant, operation, False)
+        for variant, operation in COMPARISONS:
+            at_binary(width, variant, operation, False, "translate_binary_cmp")
+        at(EXECUTOR,
+           f"Instr::I{width}Eqz => self.visit_i{width}_eqz(),",
+           f"fn visit_i{width}_eqz(i{width}_eqz);")
+        at(TRANSLATOR, f"""
+           fn visit_i{width}_eqz(&mut self) -> Result<(), TranslationError> {{
+               self.translate_unary_cmp(ValueType::I{width}, Instruction::I{width}Eqz)
+           }}
+        """)
     return {path: sha256 for path, (_, sha256) in files.items()}, spans
 
 
@@ -311,13 +366,16 @@ def check(args):
     shutil.copyfile(EXAMPLE / "Dispatch.lean", module)
     lowering = proof / "NativeWasmi/Lowering.lean"
     shutil.copyfile(EXAMPLE / "Lowering.lean", lowering)
+    comparison = proof / "NativeWasmi/Comparison.lean"
+    shutil.copyfile(EXAMPLE / "Comparison.lean", comparison)
     theorems = [f"NativeWasmi.Dispatch.{name}" for name in THEOREMS]
     theorems.extend(f"NativeWasmi.Lowering.{name}" for name in LOWERING_THEOREMS)
+    theorems.extend(f"NativeWasmi.Comparison.{name}" for name in COMPARISON_THEOREMS)
     audit = proof / "NativeWasmi.lean"
     with audit.open("r+") as package:
         original = package.read()
         package.seek(0)
-        package.write("import NativeWasmi.Lowering\n" + original)
+        package.write("import NativeWasmi.Lowering\nimport NativeWasmi.Comparison\n" + original)
         for theorem in theorems:
             package.write(f"\n#audit_soroban_theorem {theorem}")
         package.write("\n")
@@ -332,6 +390,7 @@ def check(args):
         "source_excerpts": spans,
         "dispatch_model_sha256": digest(module.read_bytes()),
         "lowering_model_sha256": digest(lowering.read_bytes()),
+        "comparison_model_sha256": digest(comparison.read_bytes()),
         "kernel_report": "native-wasmi-integer.json",
         "checked_theorems": theorems,
         "source_model_boundary": (
@@ -342,6 +401,14 @@ def check(args):
             "immediate. Wasm decoding and validation, constant-pool compilation, pointer "
             "safety, fuel accounting, host effects and the source-to-model translation are "
             "outside the Lean proof."
+        ),
+        "comparison_source_model_boundary": (
+            "Audited Rust comparison visitors and isolated source-level stack transitions. "
+            "Each Lean comparison theorem relates one typed VM step to the native stack "
+            "effect, including operand order, the zero-extended boolean word and the i32 "
+            "result of i64 comparisons. Decoded comparisons start at the matched instruction. "
+            "Multi-instruction mixed-width body lowering, native instruction pointers and "
+            "fuel accounting are outside these two theorems."
         ),
     }
     path = args.output / "native-wasmi-dispatch.json"

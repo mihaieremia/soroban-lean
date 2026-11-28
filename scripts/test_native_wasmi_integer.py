@@ -33,6 +33,12 @@ BIT_OPERATIONS = (
     ("And", "and"), ("Or", "or"), ("Xor", "xor"), ("Shl", "shl"),
     ("ShrS", "shr_s"), ("ShrU", "shr_u"), ("Rotl", "rotl"), ("Rotr", "rotr"),
 )
+COMPARISONS = (
+    ("Eq", "eq"), ("Ne", "ne"),
+    ("LtS", "lt_s"), ("LtU", "lt_u"), ("LeS", "le_s"), ("LeU", "le_u"),
+    ("GtS", "gt_s"), ("GtU", "gt_u"), ("GeS", "ge_s"), ("GeU", "ge_u"),
+)
+BOOL_ENCODING = "impl_from_unsigned_prim!(bool, u8, u16, u32, u64,);"
 
 
 class Kernel(NamedTuple):
@@ -130,6 +136,34 @@ def bit_kernels(untyped):
             yield Kernel(root, f"NativeWasmi.Bridge.i{width}_{theorem}", native, wrapper, match[0])
 
 
+def comparison_kernels(untyped):
+    """Expose first-order comparison callbacks and the native boolean word encoding."""
+    if re.sub(r"\s+", "", untyped).count(re.sub(r"\s+", "", BOOL_ENCODING)) != 1:
+        raise ValueError("unexpected Wasmi boolean word encoding")
+    for width in (32, 64):
+        for variant, operation in (*COMPARISONS, ("Eqz", "eqz")):
+            method = f"i{width}_{operation}"
+            scalar = f"{'u' if operation.endswith('_u') else 'i'}{width}"
+            parameters = f"lhs: {scalar}"
+            if operation == "eqz":
+                callback = r"self.execute_unary::<" + scalar + r", bool>\(\|value\| value == 0\)"
+                pattern = rf"pub fn {method}\(self\) -> Self \{{\s+{callback}\s+\}}"
+                expression = "lhs == 0"
+            else:
+                callback = rf"self.execute_binary::<{scalar}, bool>\(rhs, op!\((==|!=|<=|>=|<|>)\)\)"
+                pattern = rf"pub fn {method}\(self, rhs: Self\) -> Self \{{\s+{callback}\s+\}}"
+                parameters += f", rhs: {scalar}"
+            matches = list(re.finditer(pattern, untyped))
+            if len(matches) != 1:
+                raise ValueError(f"expected one Wasmi comparison callback: {method}")
+            if operation != "eqz":
+                expression = f"lhs {matches[0][1]} rhs"
+            root = f"proof_{method}"
+            theorem = f"NativeWasmi.Bridge.i{width}_{variant[0].lower()}{variant[1:]}"
+            wrapper = f"pub fn {root}({parameters}) -> u64 {{ ({expression}) as u64 }}\n"
+            yield Kernel(root, theorem, f"{PACKAGE}::{root}", wrapper, matches[0][0])
+
+
 def check(args):
     inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
     lock = verify_lock(args.host, inventory)
@@ -149,7 +183,8 @@ def check(args):
 
     # First-order roots forward trait calls or specialize the pinned callbacks.
     (source / "Cargo.lock").write_bytes(lock)
-    operations = (*kernels(), *bit_kernels((source / UNTYPED_SOURCE).read_text()))
+    untyped = (source / UNTYPED_SOURCE).read_text()
+    operations = (*kernels(), *bit_kernels(untyped), *comparison_kernels(untyped))
     with (source / ENTRY).open("ab") as entry:
         entry.write(("\n" + "".join(kernel.wrapper for kernel in operations)).encode())
 
@@ -236,6 +271,10 @@ def check(args):
             "Rotation roots call the original Integer trait methods with Aeneas models for "
             "the Rust rotate primitives. Generic function-pointer dispatch and UntypedValue "
             "conversions use the source-level dispatch model."
+        ),
+        "comparison_source_boundary": (
+            "First-order roots specialize the pinned comparison callbacks to primitive operands "
+            "and exercise the native conversion of a Rust bool into a 64-bit stack word."
         ),
         "kernels": results,
         "extraction_report": "proof/extraction.json",
