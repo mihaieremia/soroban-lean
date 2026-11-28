@@ -1,5 +1,6 @@
+import Mathlib.Tactic.IntervalCases
 import NativeValAbi.Code.Funs
-import SorobanLean.Host.Value
+import SorobanLean.Host.ValueIntegrity
 
 namespace NativeValAbi.Bridge
 
@@ -194,5 +195,180 @@ theorem void_matches (value : U64) :
   simp only [abi_is_void, val.Val.from_payload, val.Val.is_void, val.Val.VOID, val.Val.from_void,
     val.Val.shallow_eq, val.Val.from_body_and_tag, val.TAG_BITS, shift_left_tag, bind_ok, lift]
   exact congrArg Result.ok (word_eq value ⟨fromVoid⟩)
+
+section Integrity
+
+open SorobanLean.Host
+open Aeneas
+
+private theorem native_body (value : U64) :
+    val.Val.get_body value = .ok ⟨(body value.bv).setWidth 64⟩ := by
+  simpa only [abi_body, val.Val.from_payload, bind_ok] using body_matches value
+
+private theorem native_minor (value : U64) :
+    val.Val.get_minor value = .ok ⟨(minor value.bv).setWidth 32⟩ := by
+  simpa only [abi_minor, val.Val.from_payload, bind_ok] using minor_matches value
+
+private theorem check_body (value : U64) :
+    val.Val.has_body value 0#u64 = .ok (decide (body value.bv = 0)) := by
+  simp only [val.Val.has_body, native_body, bind_ok]
+  congr 1
+  apply Bool.eq_iff_iff.mpr
+  simp only [decide_eq_true_eq]
+  constructor
+  · intro equal
+    have bits := congrArg (fun n : U64 => n.bv.setWidth 56) equal
+    simpa using bits
+  · intro zero
+    simp [zero]
+    rfl
+
+private theorem check_minor (value : U64) :
+    val.Val.has_minor value 0#u32 = .ok (decide (minor value.bv = 0)) := by
+  simp only [val.Val.has_minor, native_minor, bind_ok]
+  congr 1
+  apply Bool.eq_iff_iff.mpr
+  simp only [decide_eq_true_eq]
+  constructor
+  · intro equal
+    have bits := congrArg (fun n : U32 => n.bv.setWidth 24) equal
+    simpa using bits
+  · intro zero
+    simp [zero]
+    rfl
+
+private theorem symbol_mask :
+    symbol.SMALL_MASK = .ok 18014398509481983#u64 := by
+  have product : (9#usize * 6#usize : Result Usize) = .ok 54#usize := by
+    change UScalar.tryMk .Usize ((9#usize).val * (6#usize).val) = _
+    have nine : (9#usize).val = 9 := by scalar_tac
+    have six : (6#usize).val = 6 := by scalar_tac
+    rw [nine, six]
+    have bound : UScalar.check_bounds .Usize (9 * 6) := by
+      apply decide_eq_true
+      change 54 < 2 ^ System.Platform.numBits
+      rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
+    simp only [UScalar.tryMk, UScalar.tryMkOpt, dite_eq_left bound, Result.ofOption]
+  have shift : (1#u64 <<< 54#usize : Result U64) = .ok 18014398509481984#u64 := by
+    change UScalar.shiftLeft (1#u64) (54#usize).val = _
+    have count : (54#usize).val = 54 := by scalar_tac
+    rw [count]
+    rfl
+  simp only [symbol.SMALL_MASK, symbol.MAX_SMALL_CHARS, symbol.CODE_BITS, product, shift, bind_ok]
+  rfl
+
+private theorem symbol_check (value : U64) :
+    (do
+      let result ← symbol.SymbolSmall.try_from_body value
+      core.result.Result.is_ok result) = .ok (decide (value.val < 2^54)) := by
+  have masked : (value &&& 18014398509481983#u64).val = value.val % 2^54 := by
+    change (value.bv &&& (18014398509481983 : BitVec 64)).toNat = _
+    rw [BitVec.toNat_and]
+    change value.val &&& (2^54 - 1) = _
+    exact Nat.and_two_pow_sub_one_eq_mod _ _
+  have fits : (value &&& 18014398509481983#u64) = value ↔ value.val < 2^54 := by
+    constructor
+    · intro same
+      have eq := congrArg UScalar.val same
+      rw [masked] at eq
+      rw [← eq]
+      exact Nat.mod_lt _ (by decide)
+    · intro valid
+      exact UScalar.eq_of_val_eq (masked.trans (Nat.mod_eq_of_lt valid))
+  simp only [symbol.SymbolSmall.try_from_body, symbol_mask, lift, bind_ok]
+  by_cases valid : value.val < 2^54
+  · have same := fits.mpr valid
+    simp only [same, bne_self_eq_false, Bool.false_eq_true, ite_false,
+      symbol.SymbolSmall.from_body, val.Val.from_body_and_tag, val.TAG_BITS, shift_left_tag,
+      lift, bind_ok, core.result.Result.is_ok]
+    change Aeneas.Std.bind (Result.ok (core.result.Result.Ok _ :
+      core.result.Result symbol.SymbolSmall symbol.SymbolError)) core.result.Result.is_ok = _
+    rw [bind_ok, decide_eq_true valid]
+    rfl
+  · have different := fun same => valid (fits.mp same)
+    have differentBool : (value &&& 18014398509481983#u64) != value := bne_iff_ne.mpr different
+    simp only [differentBool, ite_true, valid, decide_false]
+    change Aeneas.Std.bind (Result.ok (core.result.Result.Err symbol.SymbolError.MalformedSmall :
+      core.result.Result symbol.SymbolSmall symbol.SymbolError)) core.result.Result.is_ok = _
+    rw [bind_ok]
+    rfl
+
+private theorem native_tag (tag : U8) :
+    val.Tag.from_u8 tag =
+      if tag.val < 15 ∨ (63 < tag.val ∧ tag.val < 80) then TagCast.fromByte tag
+      else .ok .Bad := by
+  have a : val.Tag.from_u8.A = .ok 15#u8 := by
+    rw [val.Tag.from_u8.A, show (15#u8 + 0#u8 : Result U8) = .ok 15#u8 from rfl, bind_ok]
+    rfl
+  have b : val.Tag.from_u8.B = .ok 63#u8 := by rw [val.Tag.from_u8.B, lower_object_tag, bind_ok]; rfl
+  have c : val.Tag.from_u8.C = .ok 80#u8 := by rw [val.Tag.from_u8.C, upper_object_tag, bind_ok]; rfl
+  simp only [val.Tag.from_u8, a, b, c, bind_ok]
+  change (if tag.val < 15 then core.intrinsics.transmute val.Tag tag
+    else if 63 < tag.val then
+      if tag.val < 80 then core.intrinsics.transmute val.Tag tag else .ok .Bad
+    else .ok .Bad) = _
+  have castTag : core.intrinsics.transmute val.Tag tag = TagCast.fromByte tag := by
+    simp [core.intrinsics.transmute]
+  by_cases small : tag.val < 15 <;> by_cases lower : 63 < tag.val <;>
+    by_cases upper : tag.val < 80 <;> simp [small, lower, upper, castTag]
+
+open stellar_xdr.generated.sc_error_code.ScErrorCode.Insts.CoreConvertTryFromI32Error
+  renaming try_from → readCode
+
+theorem xdr_code_valid (value : I32) :
+    (do
+      let result ← readCode value
+      core.result.Result.is_ok result) = .ok (decide (0 ≤ value.val ∧ value.val < 10)) := by
+  unfold readCode
+  split <;> simp [core.result.Result.is_ok]
+  all_goals try decide
+  simp [IScalar.eq_equiv, IScalar.val, BitVec.toInt] at *
+  omega
+
+private theorem tag_byte_eq {tag : BitVec 8} {n : Nat} (bound : n < 256)
+    (code : tag.toNat = n) : tag = BitVec.ofNat 8 n := by
+  apply BitVec.eq_of_toNat_eq
+  simpa only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt bound] using code
+
+/-- The original Rust structural check agrees on every non-error-valued ABI word. -/
+theorem integrity_matches_nonerror (word : U64) (nonError : rawTag word.bv ≠ 3) :
+    abi_good word = .ok (ValueIntegrity.isGood word.bv) := by
+  simp only [abi_good, val.Val.from_payload, bind_ok, val.Val.is_good,
+    val.Val.get_tag, raw_tag_matches, native_tag]
+  let raw := rawTag word.bv
+  by_cases small : raw.toNat < 15
+  · interval_cases code : raw.toNat
+    all_goals
+      have bits := tag_byte_eq (by decide) code
+      change rawTag word.bv = _ at bits
+      first
+      | exact (nonError bits).elim
+      | simp [bits, TagCast.fromByte, TagCast.small, UScalar.val, check_body,
+          check_minor, ValueIntegrity.isGood, native_body, SymbolCodec.decodeSmall,
+          SymbolCodec.smallTag]
+    all_goals
+      refine (symbol_check (⟨(body word.bv).setWidth 64⟩ : U64)).trans ?_
+      change Result.ok (decide (((body word.bv).setWidth 64).toNat < 2^54)) = _
+      rw [BitVec.toNat_setWidth_of_le (by decide : 56 ≤ 64)]
+      split <;> simp_all [Except.isOk, Except.toBool] <;> omega
+  · by_cases objects : 63 < raw.toNat ∧ raw.toNat < 80
+    · have lower := objects.1
+      have upper := objects.2
+      interval_cases code : raw.toNat
+      all_goals
+        have bits := tag_byte_eq (by decide) code
+        change rawTag word.bv = _ at bits
+        simp [bits, TagCast.fromByte, TagCast.objects, UScalar.val, check_minor,
+          ValueIntegrity.isGood, Tag.isObject]
+    · have outside : ¬ (rawTag word.bv).toNat < 15 := small
+      have notObj : ¬ (63 < (rawTag word.bv).toNat ∧ (rawTag word.bv).toNat < 80) := objects
+      have small14 : ¬ (rawTag word.bv).toNat = 14 := by omega
+      simp [UScalar.val, ValueIntegrity.isGood, outside, notObj, Tag.isObject,
+        show ¬ (rawTag word.bv).toNat < 3 by omega,
+        show ¬ (rawTag word.bv).toNat = 3 by omega,
+        show ¬ (rawTag word.bv).toNat < 6 by omega,
+        show ¬ (rawTag word.bv).toNat < 14 by omega, small14]
+
+end Integrity
 
 end NativeValAbi.Bridge

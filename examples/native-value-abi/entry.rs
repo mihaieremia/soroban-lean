@@ -53,3 +53,7 @@ pub fn abi_has_i32_tag(value: u64) -> bool {
 pub fn abi_signed_body(value: u64) -> i64 {
     Val::from_payload(value).get_signed_body()
 }
+
+pub fn abi_good(value: u64) -> bool {
+    Val::from_payload(value).is_good()
+}

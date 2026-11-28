@@ -189,6 +189,20 @@ def qualify_generated_bool(path):
     return {"raw_functions_sha256": raw_sha256, "qualified_bool_tokens": substitutions}
 
 
+def qualify_generated_references(path, code_namespace, names):
+    text = path.read_text()
+    raw_sha256 = digest(path)
+    counts = {}
+    for name in names:
+        # Restrict the rewrite to the expression after a generated monadic binding.
+        pattern = re.compile(rf"(?m)(^[ \t]+let [^\n←]*←[ \t]+){re.escape(name)}(?![\w.'])")
+        text, counts[name] = pattern.subn(
+            lambda match: f"{match[1]}_root_.{code_namespace}.{name}", text,
+        )
+    path.write_text(text)
+    return {"raw_functions_sha256": raw_sha256, "qualified_references": counts}
+
+
 def extract(args):
     manifest = args.manifest.resolve()
     if not manifest.is_file() or manifest.name != "Cargo.toml":
@@ -214,9 +228,10 @@ def extract(args):
     code.mkdir(parents=True)
     llbc = output / "contract.llbc"
     roots = [token for name in args.root for token in ("--start-from", name)]
+    included = [token for name in args.include_rust for token in ("--include", name)]
     opaque = [token for name in args.opaque for token in ("--opaque", name)]
     cargo = ["--", *args.cargo_arg] if args.cargo_arg else []
-    run([charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *roots, *opaque, *cargo], crate)
+    run([charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *roots, *included, *opaque, *cargo], crate)
     options = ["-use-lean-modules", "false"] if args.effect_root else []
     run([
         aeneas, "-backend", "lean", "-dest", output,
@@ -227,6 +242,11 @@ def extract(args):
     if not functions_path.is_file():
         raise ValueError("Aeneas did not generate the expected Code/Funs.lean")
     bool_qualification = qualify_generated_bool(functions_path) if args.qualify_lean_bool else None
+    reference_qualification = None
+    if args.qualify_lean_reference:
+        reference_qualification = qualify_generated_references(
+            functions_path, f"{args.name}.Code", args.qualify_lean_reference,
+        )
     translation_path = output / "translation.json"
     translation = json.loads(translation_path.read_text())
     if not isinstance(translation, dict) or not isinstance(translation.get("functions"), list):
@@ -307,8 +327,12 @@ def extract(args):
         "requested_theorems": args.theorem,
         "checked_theorems": [],
     }
+    if args.include_rust:
+        report["included_rust_items"] = args.include_rust
     if bool_qualification is not None:
         report["lean_bool_qualification"] = bool_qualification
+    if reference_qualification is not None:
+        report["lean_reference_qualification"] = reference_qualification
     report_path = output / "extraction.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     if args.check:
@@ -331,6 +355,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--root", action="append", default=[], help="Charon item filter")
+    parser.add_argument("--include-rust", action="append", default=[],
+                        help="Charon filter for Rust dependencies to translate when reached")
     parser.add_argument("--opaque", action="append", default=[], help="delegate a Rust item to a Lean model")
     parser.add_argument("--cargo-arg", action="append", default=[], help="argument to pass to Cargo")
     parser.add_argument("--aeneas-home", type=Path, help=f"unpacked {AENEAS_TAG} release")
@@ -340,6 +366,8 @@ def main():
     parser.add_argument("--external-models", type=Path)
     parser.add_argument("--qualify-lean-bool", action="store_true",
                         help="qualify Bool types on generated def lines")
+    parser.add_argument("--qualify-lean-reference", action="append", default=[],
+                        help="qualify a generated function name immediately after a monadic binding")
     parser.add_argument("--effect-root", action="append", default=[],
                         help="lift an extracted Lean root over an explicit effect monad")
     parser.add_argument("--effect-external", action="append", default=[],
@@ -368,6 +396,8 @@ def main():
         parser.error("--wasm-theorem requires fully qualified Lean identifiers")
     if not all(DECLARATION.fullmatch(name) for name in args.wasm_bridge_theorem):
         parser.error("--wasm-bridge-theorem requires fully qualified Lean identifiers")
+    if not all(DECLARATION.fullmatch(name) for name in args.qualify_lean_reference):
+        parser.error("--qualify-lean-reference requires a qualified Lean identifier under Code")
     if args.theorem and not (args.check and args.bridge):
         parser.error("--theorem requires --check and a --bridge file")
     if args.effect_external and not args.effect_root:

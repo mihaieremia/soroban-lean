@@ -84,6 +84,7 @@ import SorobanLean.Host.StrKey
 import SorobanLean.Host.SymbolCodec
 import SorobanLean.Host.Transaction
 import SorobanLean.Host.Value
+import SorobanLean.Host.ValueIntegrity
 import SorobanLean.Host.ValueOrder
 import SorobanLean.Host.VectorModel
 import SorobanLean.Host.WasmUpload
