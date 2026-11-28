@@ -57,7 +57,7 @@ Use `scripts/test_int256.py` to compare the pinned host and Lean on the compiled
 
 ## Combine authorization, arithmetic, and persistent storage
 
-For the typed command, pass vectors as `vec:["u32:7","bytes:ff","vec:[]"]`. Each nested result is a JSON object with `type` and `value`. Use `bool:true`, `bool:false`, and `void:` for those values.
+For the typed command, pass vectors as `vec:["u32:7","bytes:ff","vec:[]"]`. Each nested result is a JSON object with `type` and `value`. Use `bool:true`, `bool:false`, and `void:` for those values. Use `symbol:Name_1` for symbols and `map:[["symbol:key","u32:7"]]` for a map with keys in Stellar order.
 
 Use `--ledger` to register one contract and invoke a sequence of typed calls through the enforcing host. Each invocation takes `export@grants@args`. Grant and call arguments accept the same scalar types as `--int256` plus `address:source` and `address:other`. Use `-` for an empty grant list, or join multiple `function=arg1,arg2` grants with `|`. The transaction source is the same synthetic `source` account as in `--auth`. Each invocation installs its own grants.
 

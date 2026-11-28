@@ -101,6 +101,7 @@ private def parseTypedArgDepth : Nat → String → Except String RuntimeVal
     | "timepoint" => return .timepoint (← parseU64 input)
     | "duration" => return .duration (← parseU64 input)
     | "string" => return .string (← parseHex input)
+    | "symbol" => return .symbol input.toUTF8
     | "vec" =>
       let .ok json := Json.parse input | throw arg
       let .ok items := json.getArr? | throw arg
@@ -108,10 +109,22 @@ private def parseTypedArgDepth : Nat → String → Except String RuntimeVal
         let .ok typed := item.getStr? | throw arg
         parseTypedArgDepth depth typed
       return .vector values
+    | "map" =>
+      let .ok json := Json.parse input | throw arg
+      let .ok entries := json.getArr? | throw arg
+      let values ← entries.toList.mapM fun entry => do
+        let .ok #[key, value] := entry.getArr? | throw arg
+        let .ok keyText := key.getStr? | throw arg
+        let .ok valueText := value.getStr? | throw arg
+        return (← parseTypedArgDepth depth keyText, ← parseTypedArgDepth depth valueText)
+      return .map values
     | _ => throw arg
 
 private def parseTypedArg (arg : String) : Except String RuntimeVal :=
   parseTypedArgDepth (arg.length + 1) arg
+
+private def typedItem (fields : String × Json) : Json :=
+  Json.mkObj [("type", toJson fields.1), ("value", fields.2)]
 
 mutual
   private def typedValueFields : RuntimeVal → String × Json
@@ -130,13 +143,19 @@ mutual
     | .string bytes => ("string", toJson (hexBytes bytes))
     | .address account => ("address", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes account)))
     | .contractAddress id => ("contract-address", toJson (hexBytes (Int256Codec.u256_val_to_be_bytes id)))
+    | .symbol bytes => ("symbol", toJson (String.fromUTF8! bytes))
     | .vector items => ("vec", Json.arr (typedVectorItems items).toArray)
+    | .map entries => ("map", Json.arr (typedMapItems entries).toArray)
 
   private def typedVectorItems : List RuntimeVal → List Json
     | [] => []
     | item :: rest =>
-      let (kind, value) := typedValueFields item
-      Json.mkObj [("type", toJson kind), ("value", value)] :: typedVectorItems rest
+      typedItem (typedValueFields item) :: typedVectorItems rest
+
+  private def typedMapItems : List (RuntimeVal × RuntimeVal) → List Json
+    | [] => []
+    | (key, value) :: rest =>
+      Json.arr #[typedItem (typedValueFields key), typedItem (typedValueFields value)] :: typedMapItems rest
 end
 
 private def typedResultJson : Except Trap RuntimeVal → Json

@@ -17,8 +17,39 @@ def typeRank : RuntimeVal → Nat
   | .int256 .signed _ => 12
   | .bytes _ => 13
   | .string _ => 14
+  | .symbol _ => 15
   | .vector _ => 16
+  | .map _ => 17
   | .address _ | .contractAddress _ => 18
+
+/-- Lexicographic comparison of pairs compares each key before its value. -/
+def flattenMap : List (RuntimeVal × RuntimeVal) → List RuntimeVal
+  | [] => []
+  | (key, value) :: rest => key :: value :: flattenMap rest
+
+@[simp] theorem sizeOf_flattenMap (entries : List (RuntimeVal × RuntimeVal)) :
+    sizeOf (flattenMap entries) = sizeOf entries := by
+  induction entries with
+  | nil => rfl
+  | cons entry rest ih =>
+    cases entry
+    simp [flattenMap, ih]
+    omega
+
+theorem flattenMap_inj (a b : List (RuntimeVal × RuntimeVal)) :
+    flattenMap a = flattenMap b ↔ a = b := by
+  induction a generalizing b <;> cases b
+  · simp
+  · rename_i head tail
+    cases head
+    simp [flattenMap]
+  · rename_i head rest ih
+    cases head
+    simp [flattenMap]
+  · rename_i head tail ih other rest
+    cases head
+    cases other
+    simp [flattenMap, ih, and_assoc]
 
 mutual
   /-- The decoded value order from the Protocol 30 host's `Compare<Val>`.
@@ -38,7 +69,9 @@ mutual
     | .int256 .signed a, .int256 .signed b => compare a.toInt b.toInt
     | .bytes a, .bytes b => compare a b
     | .string a, .string b => compare a b
+    | .symbol a, .symbol b => compare a b
     | .vector a, .vector b => compareVector a b
+    | .map a, .map b => compareVector (flattenMap a) (flattenMap b)
     | .address a, .address b => compare a b
     | .contractAddress a, .contractAddress b => compare a b
     | .address _, .contractAddress _ => .lt
@@ -63,6 +96,9 @@ mutual
     cases a <;> cases b
     case vector.vector a b =>
       simpa only [compareValues, RuntimeVal.vector.injEq] using compareVector_eq_iff a b
+    case map.map a b =>
+      simpa only [compareValues, RuntimeVal.map.injEq, flattenMap_inj] using
+        compareVector_eq_iff (flattenMap a) (flattenMap b)
     all_goals try cases ‹IntSign›
     all_goals try cases ‹IntSign›
     all_goals
@@ -104,6 +140,14 @@ theorem compareValues_string (a b : ByteArray) :
     compareValues (.string a) (.string b) = compare a.data.toList b.data.toList := by
   rw [compareValues, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
 
+theorem compareValues_symbol (a b : ByteArray) :
+    compareValues (.symbol a) (.symbol b) = compare a.data.toList b.data.toList := by
+  rw [compareValues, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
+
+theorem compareValues_map (a b : List (RuntimeVal × RuntimeVal)) :
+    compareValues (.map a) (.map b) = compareVector (flattenMap a) (flattenMap b) := by
+  rw [compareValues]
+
 theorem compareValues_account_contract (account contract : BitVec 256) :
     compareValues (.address account) (.contractAddress contract) = .lt := by
   rw [compareValues]
@@ -114,6 +158,8 @@ mutual
     cases a <;> cases b
     case vector.vector a b =>
       simpa only [compareValues] using compareVector_swap a b
+    case map.map a b =>
+      simpa only [compareValues] using compareVector_swap (flattenMap a) (flattenMap b)
     all_goals try cases ‹IntSign›
     all_goals try cases ‹IntSign›
     all_goals simp only [compareValues, typeRank, Ordering.swap_lt, Ordering.swap_eq, Ordering.swap_gt]
@@ -162,6 +208,9 @@ mutual
     case vector.vector.vector a b c =>
       simp only [compareValues] at ab bc ⊢
       exact compareVector_lt_trans a b c ab bc
+    case map.map.map a b c =>
+      simp only [compareValues] at ab bc ⊢
+      exact compareVector_lt_trans (flattenMap a) (flattenMap b) (flattenMap c) ab bc
     all_goals simp only [compareValues] at ab bc ⊢
     all_goals try (simp_all; done)
     all_goals exact Std.TransCmp.lt_trans ab bc

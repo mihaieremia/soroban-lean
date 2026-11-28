@@ -80,7 +80,7 @@ def readFromMemory (table : Table) (memory : Option MemoryState) (start count : 
   let words ← GuestValueMemory.readWords memory start count
   words.mapM (readEntry table)
 
-private def marshalEntries (table : Table) : List VectorEntry → Except Trap (List Word × Table)
+def marshalEntries (table : Table) : List VectorEntry → Except Trap (List Word × Table)
   | [] => .ok ([], table)
   | entry :: rest => do
     let (wire, updated) ← returnEntry table entry

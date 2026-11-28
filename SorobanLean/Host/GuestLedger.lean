@@ -1,5 +1,7 @@
 import SorobanLean.Host.GuestAuth
 import SorobanLean.Host.GuestContext
+import SorobanLean.Host.GuestMap
+import SorobanLean.Host.GuestSymbol
 import SorobanLean.Host.Transaction
 
 namespace SorobanLean.Host.GuestLedger
@@ -33,11 +35,15 @@ inductive ImportGroup where
   | authorization
   | context
   | vector
+  | map
+  | symbol
   deriving DecidableEq
 
 def route (imported : Import) : Option ImportGroup :=
   if (GuestStorage.arity imported).isSome then some .storage
   else if GuestInt256.supports imported then some .integer
+  else if GuestMap.supports imported then some .map
+  else if GuestSymbol.supports imported then some .symbol
   else if GuestVector.supports imported then some .vector
   else if GuestAuth.supports imported then some .authorization
   else if GuestContext.supports imported then some .context
@@ -52,6 +58,8 @@ def link (wasm : Module) : Except Trap Unit := do
     | some .authorization => GuestAuth.link single
     | some .context => GuestContext.linkImport wasm imported
     | some .vector => GuestVector.linkImport wasm imported
+    | some .map => GuestMap.linkImport wasm imported
+    | some .symbol => GuestSymbol.linkImport wasm imported
     | none => throw .unsupportedImport
 
 def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
@@ -73,6 +81,12 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | some .vector =>
     let reply := GuestVector.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .map =>
+    let reply := GuestMap.invoke imported args memory state.objects
+    { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
+  | some .symbol =>
+    let reply := GuestSymbol.invoke imported args memory state.objects
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 

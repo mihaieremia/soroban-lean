@@ -23,7 +23,9 @@ inductive RuntimeVal where
   | duration (bits : BitVec 64)
   | bytes (value : ByteArray)
   | string (value : ByteArray)
+  | symbol (bytes : ByteArray)
   | vector (items : List RuntimeVal)
+  | map (entries : List (RuntimeVal × RuntimeVal))
   | address (account : BitVec 256)
   | contractAddress (contractId : BitVec 256)
   deriving Repr
@@ -39,6 +41,9 @@ mutual
       | skip
     case vector.vector a b =>
       letI := decEqValues a b
+      exact decidable_of_iff (a = b) (by simp)
+    case map.map a b =>
+      letI := decEqEntries a b
       exact decidable_of_iff (a = b) (by simp)
     case int128.int128 sa a sb b =>
       exact decidable_of_iff (sa = sb ∧ a = b) (by simp)
@@ -60,6 +65,17 @@ mutual
       decidable_of_iff (x = y ∧ xs = ys) (by simp)
   termination_by sizeOf a
   decreasing_by all_goals (simp_wf <;> omega)
+  private def decEqEntries (a b : List (RuntimeVal × RuntimeVal)) : Decidable (a = b) :=
+    match a, b with
+    | [], [] => isTrue rfl
+    | [], _ :: _ | _ :: _, [] => isFalse (by intro h; cases h)
+    | x :: xs, y :: ys =>
+      letI := decEqValue x.1 y.1
+      letI := decEqValue x.2 y.2
+      letI := decEqEntries xs ys
+      decidable_of_iff ((x.1 = y.1 ∧ x.2 = y.2) ∧ xs = ys) (by simp [Prod.ext_iff])
+  termination_by sizeOf a
+  decreasing_by all_goals (cases x <;> simp_wf <;> omega)
 end
 
 instance : DecidableEq RuntimeVal := decEqValue

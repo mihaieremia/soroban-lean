@@ -130,6 +130,22 @@ The fixture calls all 19 vector imports and `obj_cmp`. It checks immutable updat
 
 Pass vectors to the typed command as `vec:["u32:7","bytes:00ff","vec:[]"]`. The result uses a JSON array of typed values. The model supports the value variants declared in `RuntimeVal`. Metering and additional XDR value variants remain open.
 
+## Compare maps and symbols
+
+```sh
+(cd examples/map-abi && stellar contract build --locked)
+python3 scripts/test_map_abi.py \
+	--wasm examples/map-abi/target/wasm32v1-none/release/map_abi.wasm \
+	--oracle tools/host-oracle/target/debug/soroban-host-oracle \
+	--lean .lake/build/bin/soroban-vm
+```
+
+The fixture covers all 14 map imports and the four symbol imports. It checks mutation, nested keys and values, object aliases, symbol encoding, and dense and sparse memory transfers. Dense construction keeps `Void` values. Sparse construction drops them while still checking the order of every key. Sparse unpacking emits `Void` for absent keys.
+
+`SorobanLean.SDK.Map` adds proofs for checked lookup and removal, construction by repeated inserts, and ordered iteration with typed key and value conversion.
+
+Pass maps to the typed command as `map:[["symbol:account","u64:7"]]`. Map entries must be in Stellar key order and each key must be unique. The order compares keys and values recursively, including nested maps. A symbol argument uses `symbol:Name_1`. Metering and additional XDR value variants remain open.
+
 ## Compare ledger context getters
 
 ```sh

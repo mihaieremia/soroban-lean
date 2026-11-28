@@ -1,4 +1,5 @@
 import SorobanLean.Host.GuestU64
+import SorobanLean.Host.MapModel
 import SorobanLean.Host.ScalarCodec
 
 namespace SorobanLean.Host.GuestObjects
@@ -28,6 +29,7 @@ structure VectorEntry where
 inductive Object where
   | scalar (value : Scalar)
   | vector (values : List VectorEntry)
+  | map (entries : List (VectorEntry × VectorEntry))
   | i64 (bits : Word)
   | int128 (sign : IntSign) (bits : BitVec 128)
   | int256 (sign : IntSign) (bits : BitVec 256)
@@ -35,6 +37,7 @@ inductive Object where
   | duration (value : ScalarCodec.DurationObject)
   | bytes (value : ByteArray)
   | string (value : ByteArray)
+  | symbol (value : ByteArray)
   | contractAddress (contractId : Account)
   deriving DecidableEq, Repr
 
@@ -44,6 +47,7 @@ def Object.tag : Object → Value.Tag
   | .scalar (.u64 _) => 64
   | .scalar (.address _) => 77
   | .vector _ => 75
+  | .map _ => 76
   | .i64 _ => 65
   | .int128 sign _ => ScalarCodec.int128ObjectTag sign
   | .int256 .unsigned _ => 70
@@ -52,11 +56,20 @@ def Object.tag : Object → Value.Tag
   | .duration _ => ScalarCodec.durationObjectTag
   | .bytes _ => 72
   | .string _ => 73
+  | .symbol _ => 74
   | .contractAddress _ => 77
 
 def invalidValue : Trap := .hostError 8 2
 
 def unexpectedType : Trap := .hostError 8 8
+
+def mapError : MapModel.Error Trap → Trap
+  | .comparison trap => trap
+  | .missingValue => .hostError 4 3
+  | .indexBounds => .hostError 4 1
+  | .invalidInput => .hostError 4 2
+  | .internalError => .hostError 4 7
+  | .arithDomain => .hostError 8 0
 
 def reference (index : Nat) (tag : Value.Tag) : Word :=
   Value.packFields (BitVec.ofNat 32 (2 * index)) 0 tag
@@ -110,6 +123,17 @@ def vectorEntries (table : Table) (wire : Word) : Except Trap (List VectorEntry)
 
 def readVector (table : Table) (wire : Word) : Except Trap (List RuntimeVal) :=
   (vectorEntries table wire).map (List.map VectorEntry.value)
+
+def mapEntries (table : Table) (wire : Word) : Except Trap (List (VectorEntry × VectorEntry)) := do
+  let .map entries ← lookup table wire | throw invalidValue
+  return entries
+
+def readMap (table : Table) (wire : Word) : Except Trap (List (RuntimeVal × RuntimeVal)) :=
+  (mapEntries table wire).map (List.map fun (key, value) => (key.value, value.value))
+
+def readSymbolObject (table : Table) (wire : Word) : Except Trap ByteArray := do
+  let .symbol bytes ← lookup table wire | throw invalidValue
+  return bytes
 
 def readBytes (table : Table) (wire : Word) : Except Trap ByteArray := do
   if Value.rawTag wire != 72 then throw unexpectedType

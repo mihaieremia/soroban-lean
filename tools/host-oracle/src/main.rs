@@ -1,9 +1,10 @@
 use serde_json::{json, Value as JsonValue};
 use soroban_env_host::xdr::{
     AccountId, ContractDataDurability, ContractId, Duration, Hash, HostFunction, Int128Parts,
-    Int256Parts, InvokeContractArgs, PublicKey, ScAddress, ScError, ScString, ScSymbol, ScVal,
-    ScVec, SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
-    SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts, Uint256, VecM,
+    Int256Parts, InvokeContractArgs, PublicKey, ScAddress, ScError, ScMap, ScMapEntry, ScString,
+    ScSymbol, ScVal, ScVec, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+    SorobanAuthorizedInvocation, SorobanCredentials, TimePoint, UInt128Parts, UInt256Parts,
+    Uint256, VecM,
 };
 use soroban_env_host::{Host, HostError, StorageType, Symbol, TryFromVal, Val, VERSION};
 use std::{
@@ -111,6 +112,32 @@ fn parse_typed_arg(arg: &OsStr) -> Result<ScVal, Box<dyn Error>> {
                 .collect::<Result<Vec<_>, _>>()?;
             ScVal::Vec(Some(ScVec(items.try_into()?)))
         }
+        "map" => {
+            let entries: Vec<[String; 2]> = serde_json::from_str(value)?;
+            let entries = entries
+                .iter()
+                .map(|[key, val]| {
+                    Ok(ScMapEntry {
+                        key: parse_typed_arg(OsStr::new(key))?,
+                        val: parse_typed_arg(OsStr::new(val))?,
+                    })
+                })
+                .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+            ScVal::Map(Some(ScMap(entries.try_into()?)))
+        }
+        "symbol" => {
+            if !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return Err("expected a symbol with ASCII letters, digits, or underscores".into());
+            }
+            ScVal::Symbol(
+                value
+                    .try_into()
+                    .map_err(|_| "symbol exceeds the ScSymbol length limit")?,
+            )
+        }
         "u32" => ScVal::U32(value.parse()?),
         "u64" => ScVal::U64(value.parse()?),
         "i64" => ScVal::I64(value.parse()?),
@@ -179,6 +206,14 @@ fn typed_value(value: ScVal) -> Result<JsonValue, Box<dyn Error>> {
                 .collect::<Result<Vec<_>, _>>()?;
             json!({"type": "vec", "value": values})
         }
+        ScVal::Map(Some(ScMap(entries))) => {
+            let values = entries
+                .into_iter()
+                .map(|entry| Ok([typed_value(entry.key)?, typed_value(entry.val)?]))
+                .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+            json!({"type": "map", "value": values})
+        }
+        ScVal::Symbol(symbol) => typed_scalar("symbol", std::str::from_utf8(symbol.as_slice())?),
         ScVal::U32(value) => typed_scalar("u32", value),
         ScVal::U64(value) => typed_scalar("u64", value),
         ScVal::I64(value) => typed_scalar("i64", value),

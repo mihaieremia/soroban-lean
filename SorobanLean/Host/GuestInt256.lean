@@ -1,5 +1,7 @@
 import SorobanLean.Host.GuestBytes
 import SorobanLean.Host.Int256Codec
+import SorobanLean.Host.SymbolCodec
+import SorobanLean.Host.ValueOrder
 
 namespace SorobanLean.Host.GuestInt256
 
@@ -82,6 +84,49 @@ private def readU64Object (table : Table) (wire : Word) : Except Trap Word :=
 abbrev readBytes := GuestObjects.readBytes
 abbrev readU32 := GuestObjects.readU32
 
+mutual
+  /-- Check all decoded children before admitting the containing Soroban value. -/
+  def validateDecodedValue : Val → Except Trap Unit
+    | .symbol bytes => (SymbolCodec.validateObject bytes).map fun _ => ()
+    | .vector items => validateVectorItems items
+    | .map entries => do
+      validateMapItems entries
+      let _ ← (MapModel.fromSorted (fun a b => .ok (ValueOrder.compareValues a b)) entries)
+        |>.mapError GuestObjects.mapError
+      return ()
+    | _ => .ok ()
+
+  private def validateVectorItems : List Val → Except Trap Unit
+    | [] => .ok ()
+    | item :: rest => do
+      validateDecodedValue item
+      validateVectorItems rest
+
+  private def validateMapItems : List (Val × Val) → Except Trap Unit
+    | [] => .ok ()
+    | (key, value) :: rest => do
+      validateDecodedValue key
+      validateDecodedValue value
+      validateMapItems rest
+end
+
+theorem admitted_map_keys_ordered (entries : List (Val × Val))
+    (valid : validateDecodedValue (.map entries) = .ok ()) :
+    MapModel.AdjacentSorted (fun a b => (.ok (ValueOrder.compareValues a b) : Except Trap Ordering))
+      entries := by
+  let cmp := fun a b => (.ok (ValueOrder.compareValues a b) : Except Trap Ordering)
+  change MapModel.AdjacentSorted cmp entries
+  rw [validateDecodedValue] at valid
+  change (do
+    validateMapItems entries
+    let _ ← (MapModel.fromSorted cmp entries).mapError GuestObjects.mapError
+    pure ()) = .ok () at valid
+  cases children : validateMapItems entries <;>
+    simp [children, Bind.bind, Except.bind, Pure.pure, Except.pure] at valid
+  cases ordered : MapModel.fromSorted cmp entries with
+  | error _ => simp [ordered, Except.mapError] at valid
+  | ok result => exact ((MapModel.from_sorted_spec _ _ _).mp ordered).2.1
+
 def encode (table : Table) : Val → Except Trap (Word × Table)
   | .void => .ok (Value.fromVoid, table)
   | .bool value => .ok (Value.fromBool value, table)
@@ -96,7 +141,16 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
   | .string bytes => GuestObjects.alloc table (.string bytes)
   | .address account => GuestObjects.encode table (.address account)
   | .contractAddress contractId => GuestObjects.alloc table (.contractAddress contractId)
-  | .vector values => GuestObjects.alloc table (.vector (values.map fun value => ⟨value, none⟩))
+  | .symbol bytes => do
+    match ← SymbolCodec.encode bytes with
+    | .small word => return (word, table)
+    | .object bytes => GuestObjects.alloc table (.symbol bytes)
+  | .vector values => do
+    validateDecodedValue (.vector values)
+    GuestObjects.alloc table (.vector (values.map fun value => ⟨value, none⟩))
+  | .map entries => do
+    validateDecodedValue (.map entries)
+    GuestObjects.alloc table (.map (entries.map fun (key, value) => (⟨key, none⟩, ⟨value, none⟩)))
 
 def readStorageKey (table : Table) (wire : Word) : Except Trap Word := do
   let .u64 key ← GuestObjects.decode table wire | throw unexpectedType
@@ -118,6 +172,7 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 11 => .ok (.int128 .signed (extendSmall .signed 128 (Value.body wire)))
   | 12 | 70 => (readInt256 table .unsigned wire).map (.int256 .unsigned)
   | 13 | 71 => (readInt256 table .signed wire).map (.int256 .signed)
+  | 14 => (SymbolCodec.decodeSmall wire).map .symbol
   | 64 => (readU64Object table wire).map .u64
   | 65 => (readI64Object table wire).map .i64
   | 66 => (readTimepointObject table wire).map .timepoint
@@ -126,7 +181,9 @@ def decode (table : Table) (wire : Word) : Except Trap Val :=
   | 69 => (readInt128Object table .signed wire).map (.int128 .signed)
   | 72 => (readBytes table wire).map .bytes
   | 73 => (GuestObjects.readString table wire).map .string
+  | 74 => (GuestObjects.readSymbolObject table wire).map .symbol
   | 75 => (GuestObjects.readVector table wire).map .vector
+  | 76 => (GuestObjects.readMap table wire).map .map
   | 77 => GuestObjects.readAddress table wire
   | _ => .error unexpectedType
 
