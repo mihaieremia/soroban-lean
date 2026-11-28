@@ -33,4 +33,4 @@ python3 scripts/test_native_dispatch_x2.py \
   --output .soroban-lean/native-dispatch-x2
 ```
 
-The checker passes the bytes used by the native linker probe to Lean. Lean checks the fixture's decoded `run` export and relates its return or trap, budget, and Wasmi fuel to the extracted dispatcher. The theorem uses the fuel at host entry and a projection of the shared Rust caller state. The report records those boundaries and the exact Wasm hash.
+The checker passes the bytes used by the native linker probe to Lean and reads the compiled instructions under Soroban's pinned fuel configuration. Lean checks the observed 69-unit block charge and the fixture's decoded `run` export. From the start of that block, the proof compares the return or trap, budget, and Wasmi fuel against the extracted counter and dispatcher. The proof uses a projection of the shared Rust caller state. Its observations precede final invocation settlement. The report records the exact Wasm hash, compiled instructions, and proof boundaries.

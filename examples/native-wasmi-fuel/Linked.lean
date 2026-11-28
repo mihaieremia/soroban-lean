@@ -7,7 +7,7 @@ namespace NativeWasmiFuel.Linked
 open Aeneas.Std
 open NativeBudget.Code.budget (BudgetImpl)
 open NativeWasmiFuel.Code.store (Fuel Store FuelError)
-open NativeWasmiFuel.Bridge (budgetCounters meteringEnabled withFuel)
+open NativeWasmiFuel.Bridge (budgetCounters fromWord meteringEnabled observeFuelCharge withFuel)
 open SorobanLean.Host.Budget
 
 /-- The production budget supplies the same fuel as the Lean model, and its
@@ -69,8 +69,46 @@ theorem refill_store_from_pinned_budget {T : Type} (budget : BudgetImpl) (state 
   rw [NativeWasmiFuel.Bridge.store_add_fuel_matches, ite_eq_left enabled,
     refill, bind_ok, bind_ok]
 
+
+/-- Use the amount from the native budget to fill a clean counter, then
+charge the first Wasmi block. This also covers zero fuel and the exact
+boundary where all supplied fuel is consumed. -/
+theorem charge_refilled_counter (budget : BudgetImpl) (counter : Fuel) (charge : UInt64)
+    (clean : budgetCounters counter = {}) :
+    let schedule := NativeBudget.Bridge.schedule budget
+    let meter := NativeBudget.Bridge.meter budget
+    let supplied := availableWasmiFuel schedule meter
+    Aeneas.Std.bind (BudgetImpl.get_wasmi_fuel_remaining budget) (fun result =>
+        match result with
+        | .Err _ => .fail .undef
+        | .Ok delta => Aeneas.Std.bind (Fuel.add_fuel counter delta) (fun filled =>
+            observeFuelCharge filled (fromWord charge))) =
+      .ok (consumeWasmiFuel { total := supplied } charge) := by
+  let schedule := NativeBudget.Bridge.schedule budget
+  let meter := NativeBudget.Bridge.meter budget
+  have rate : (schedule.cpu CostType.wasmInsnExec).constant =
+      ⟨(NativeBudget.Bridge.wasmInsnCost budget.cpu_insns).const_term.bv⟩ := by
+    rw [← NativeBudget.Bridge.costType_wasmInsnExec]
+    rfl
+  have quote := NativeBudget.Bridge.available_wasmi_fuel_matches_host budget schedule meter rfl rfl rate
+  change _ = Result.ok (consumeWasmiFuel { total := availableWasmiFuel schedule meter } charge)
+  rw [quote, bind_ok]
+  let amount := fromWord (availableWasmiFuel schedule meter)
+  change Aeneas.Std.bind (Fuel.add_fuel counter amount) _ = _
+  rw [NativeWasmiFuel.Bridge.add_fuel_clean_counter counter amount clean, bind_ok,
+      NativeWasmiFuel.Bridge.consume_fuel_projects]
+  have fill : budgetCounters { remaining := amount, total := amount } =
+      { total := availableWasmiFuel schedule meter } := by
+    change ({ consumed := availableWasmiFuel schedule meter - availableWasmiFuel schedule meter,
+              total := availableWasmiFuel schedule meter } : VmFuel) = _
+    simp
+  rw [fill]
+  rfl
+
 end NativeWasmiFuel.Linked
 
 #audit_soroban_theorem NativeWasmiFuel.Linked.refill_from_pinned_budget
 
 #audit_soroban_theorem NativeWasmiFuel.Linked.refill_store_from_pinned_budget
+
+#audit_soroban_theorem NativeWasmiFuel.Linked.charge_refilled_counter

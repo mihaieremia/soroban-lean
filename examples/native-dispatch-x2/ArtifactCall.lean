@@ -1,4 +1,5 @@
 import NativeDispatchX2.VmCall
+import NativeDispatchX2.Prefix
 import NativeDispatchX2.ArtifactBytes
 import NativeLinkerX2
 
@@ -108,6 +109,50 @@ theorem fixture_native_result :
       (extracted_dispatcher_matches state wire host ledger guest enabled idle).trans receipt,
       by simpa only [dispatched] using vm⟩
 
+
+/-- The pinned translator emits one ConsumeFuel for this function body:
+block entry, the imported call, and the implicit return. -/
+def fixtureBlockCharge : UInt64 := 69
+
+def runFixtureFromBlock (core : Wasm.Module) (costs : Budget.Schedule)
+    (ledger : NativeLedgerContext.SharedBorrow.Cell) (fallback : VM.Host LedgerVmState)
+    (initial : LedgerVmState) : Except Trap (Option Wasm.Value) × LedgerVmState :=
+  match Budget.consumeWasmiFuel initial.fuel fixtureBlockCharge with
+  | (.error (), _) => (.error .outOfFuel, initial)
+  | (.ok (), fuel) =>
+    VM.runExportOnInstance core {} (ledgerVersionHost costs ledger fallback) { initial with fuel } "run" #[] 3
+
+/-- Carry the exact fixture through the Wasmi block charge as well as
+the dispatcher. A failing first block never runs the imported function. -/
+theorem fixture_block_native_result :
+    Artifact.Satisfies ArtifactBytes.bytes 30 (fun core =>
+      ∀ {T Env : Type} (state : Metering.State T) (wire : Wire Env) (host : NativeLedgerContext.Code.host.Host)
+        (ledger : NativeLedgerContext.SharedBorrow.Cell) (guest : Option LedgerContext.Info)
+        (fallback : VM.Host LedgerVmState),
+        NativeWasmiFuel.Bridge.meteringEnabled state.caller.ctx.store →
+        state.cell.borrowCount = 0 →
+        Aeneas.Std.bind (observeRun guest (runFromBlock state fixtureBlockCharge wire host ledger))
+          (fun (reply, next) => .ok (reply.map (fun word => some (.i64 word : Wasm.Value)), next)) =
+          .ok (runFixtureFromBlock core (NativeBudget.Bridge.schedule state.cell.contents)
+            ledger fallback (projectState state guest))) := by
+  refine ⟨⟨fixtureCore, ⟨30, 0⟩, fixture_decoded, fixture_validated, fixture_compatible⟩, ?_⟩
+  intro T Env state wire host ledger guest fallback enabled idle
+  rw [block_and_dispatch_matches state fixtureBlockCharge wire host ledger guest enabled idle, bind_ok]
+  unfold modelFromBlock runFixtureFromBlock
+  rcases charged : Budget.consumeWasmiFuel (projectState state guest).fuel fixtureBlockCharge with
+    ⟨result, fuel⟩
+  cases result with
+  | error error => cases error; rfl
+  | ok success =>
+    cases success
+    change _ = Result.ok (VM.runExportOnInstance fixtureCore {}
+      (ledgerVersionHost (NativeBudget.Bridge.schedule state.cell.contents) ledger fallback)
+      { projectState state guest with fuel } "run" #[] 3)
+    rw [run_fixture]
+    rfl
+
 end NativeDispatchX2
 
 #audit_soroban_artifact_theorem NativeDispatchX2.fixture_native_result for NativeDispatchX2.ArtifactBytes.bytes
+
+#audit_soroban_artifact_theorem NativeDispatchX2.fixture_block_native_result for NativeDispatchX2.ArtifactBytes.bytes

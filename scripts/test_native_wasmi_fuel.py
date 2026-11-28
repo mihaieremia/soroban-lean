@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -56,7 +57,7 @@ EXTERNAL_TYPES = {
 METHODS = {
     **{
         f"NativeWasmiFuel.Code.store.Fuel.{name}": f"NativeWasmiFuel.Bridge.{name}_matches"
-        for name in ("fuel_consumed", "add_fuel", "reset_fuel")
+        for name in ("fuel_consumed", "add_fuel", "reset_fuel", "consume_fuel")
     },
     **{
         f"NativeWasmiFuel.Code.store.Store.{name}": f"NativeWasmiFuel.Bridge.store_{name}_matches"
@@ -68,18 +69,22 @@ METHODS = {
     },
 }
 THEOREMS = [*METHODS.values(), "NativeWasmiFuel.Bridge.add_fuel_clean_counter",
-            "NativeWasmiFuel.Bridge.refill_clean_counter"]
+            "NativeWasmiFuel.Bridge.refill_clean_counter", "NativeWasmiFuel.Bridge.consume_fuel_projects"]
 LINKED_THEOREMS = [
     "NativeWasmiFuel.Linked.refill_from_pinned_budget",
     "NativeWasmiFuel.Linked.refill_store_from_pinned_budget",
+    "NativeWasmiFuel.Linked.charge_refilled_counter",
 ]
 WRAPPERS = """
 pub mod native_fuel_proof {
-    use crate::{errors::FuelError, store::Fuel, Caller, Store};
+    use crate::{core::TrapCode, errors::FuelError, store::Fuel, Caller, Store};
 
     pub fn reset_counter(counter: &mut Fuel) { counter.reset_fuel(); }
     pub fn consumed_counter(counter: &Fuel) -> u64 { counter.fuel_consumed() }
     pub fn add_counter(counter: &mut Fuel, delta: u64) { counter.add_fuel(delta); }
+    pub fn consume_counter(counter: &mut Fuel, delta: u64) -> Result<u64, TrapCode> {
+        counter.consume_fuel(delta)
+    }
     pub fn consumed_store(state: &Store<()>) -> Option<u64> { state.fuel_consumed() }
     pub fn total_store(state: &Store<()>) -> Option<u64> { state.fuel_total() }
     pub fn reset_store(state: &mut Store<()>) -> Result<(), FuelError> { state.reset_fuel() }
@@ -110,6 +115,100 @@ def verify_archive(args, inventory):
     if digest(args.crate.read_bytes()) != ARCHIVE_SHA256:
         raise ValueError("crate archive does not match the host lockfile")
     return lock
+
+
+HOST_FUEL_CONFIG = "soroban-env-host/src/budget/wasmi_helper.rs"
+HOST_FUEL_CONFIG_SHA256 = "72c4869ce8a190b7afb82091692330700c6f43ba984164815d95ca3c1d62b6b3"
+X2_FIXTURE_SHA256 = "c87031f3c59f06c8d4f48383e2e29393502961eae4d45e424727ac7c5d3a3446"
+
+
+def verify_fixture_prefix(host, crate_archive, wasm_bytes, inventory, lock, output):
+    if digest(wasm_bytes) != X2_FIXTURE_SHA256:
+        raise ValueError("expected the exact ledger-version fixture from the native linker audit")
+    config = subprocess.check_output([
+        "git", "-C", str(host), "show", f"{inventory['host_revision']}:{HOST_FUEL_CONFIG}",
+    ])
+    if digest(config) != HOST_FUEL_CONFIG_SHA256:
+        raise ValueError("the pinned Soroban fuel calibration changed")
+    config = config.decode()
+    costs = re.search(r"(?ms)^pub\(crate\) fn load_calibrated_fuel_costs\(\) -> FuelCosts \{.*?^\}", config)
+    setup = re.search(r"(?ms)^    config\n        \.consume_fuel\(true\).*?\.set_fuel_costs\(fuel_costs\);", config)
+    if costs is None or setup is None:
+        raise ValueError("could not isolate the pinned configuration and calibrated costs")
+
+    root = output / "compiled-prefix"
+    root.mkdir(parents=True)
+    wasm = root / "fixture.wasm"
+    wasm.write_bytes(wasm_bytes)
+    subprocess.run(["tar", "-xf", str(crate_archive.resolve()), "-C", str(root)], check=True)
+    crate = f"{PACKAGE}-{inventory['wasmi']}"
+    source = root / crate
+    sources = {}
+    for filename, functions in {
+        "src/engine/mod.rs": ("pub(crate) fn resolve_instr(", "fn resolve_instr("),
+        "src/engine/code_map.rs": ("pub fn get_instr(", "pub fn instr_end("),
+    }.items():
+        file = source / filename
+        original = file.read_bytes()
+        sources[filename] = digest(original)
+        patched = original.decode()
+        for function in functions:
+            marker = f"    #[cfg(test)]\n    {function}"
+            if patched.count(marker) != 1:
+                raise ValueError(f"cannot enable Wasmi's instruction reader: {function}")
+            patched = patched.replace(marker, f"    {function}", 1)
+        file.write_text(patched)
+    probe = (EXAMPLE / "BlockProbe.rs").read_bytes()
+    with (source / "src/engine/mod.rs").open("ab") as engine:
+        engine.write(b"\n" + probe)
+    with (source / ENTRY).open("a") as entry:
+        entry.write("\npub use engine::soroban_x2_compiled_prefix;\n")
+
+    runtime = root / "runner"
+    (runtime / "src").mkdir(parents=True)
+    (runtime / "Cargo.toml").write_text(
+        '[package]\nname = "soroban_x2_compiled_prefix"\nversion = "0.0.0"\nedition = "2021"\n'
+        f'[dependencies]\nsoroban-wasmi = {{ path = "../{crate}" }}\n'
+    )
+    (runtime / "src/main.rs").write_text(
+        "use soroban_wasmi::{Config, FuelCosts, FuelConsumptionMode, soroban_x2_compiled_prefix};\n"
+        f"{costs[0]}\n\n"
+        "fn main() {\n"
+        "    let input = std::env::args_os().nth(1).expect(\"fixture path\");\n"
+        "    let wasm = std::fs::read(input).expect(\"fixture bytes\");\n"
+        "    let mut config = Config::default();\n"
+        "    let fuel_costs = load_calibrated_fuel_costs();\n"
+        f"{setup[0]}\n"
+        "    let (amount, target, drop, keep) = soroban_x2_compiled_prefix(&wasm, &config);\n"
+        '    println!("{amount} {target} {drop} {keep}");\n'
+        "}\n"
+    )
+    (runtime / "Cargo.lock").write_bytes(lock)
+    with (root / "runtime.log").open("w") as log:
+        subprocess.run(["cargo", "build"], cwd=runtime, stdout=log, stderr=subprocess.STDOUT, check=True)
+        observed = subprocess.check_output(
+            ["cargo", "run", "--locked", "--quiet", "--", str(wasm)],
+            cwd=runtime, stderr=log, text=True,
+        ).strip()
+    runtime_lock = (runtime / "Cargo.lock").read_bytes()
+
+    def resolved_packages(data):
+        return {(item["name"], item["version"], item.get("source"), item.get("checksum"))
+                for item in tomllib.loads(data.decode())["package"]
+                if item["name"] not in (PACKAGE, "soroban_x2_compiled_prefix")}
+
+    if not resolved_packages(runtime_lock) <= resolved_packages(lock):
+        raise ValueError("the compiled prefix resolved dependencies outside the pinned host lock")
+    if observed != "69 0 0 1":
+        raise ValueError(f"unexpected Wasmi ledger-version fixture lowering: {observed}")
+    return {
+        "artifact_sha256": X2_FIXTURE_SHA256,
+        "host_fuel_config_sha256": HOST_FUEL_CONFIG_SHA256,
+        "wasmi_instruction_reader_sources_sha256": sources,
+        "probe_sha256": digest(probe),
+        "probe_lock_sha256": digest(runtime_lock),
+        "observed_instructions": [["ConsumeFuel", 69], ["Call", 0], ["Return", 0, 1]],
+    }
 
 
 def check(args):
@@ -148,10 +247,10 @@ def check(args):
         sys.executable, str(ROOT / "scripts/extract.py"),
         "--manifest", str(source / "Cargo.toml"), "--output", str(extraction),
         "--name", "NativeWasmiFuel", "--bridge", str(EXAMPLE / "Bridge.lean"),
-        "--external-models", str(EXAMPLE), "--cargo-arg=--lib", "--check",
+        "--external-models", str(EXAMPLE), "--cargo-arg=--lib", "--scope-lean-discriminants", "--check",
         *tools,
     ]
-    for root in ("reset_counter", "consumed_counter", "add_counter", "reset_store", "add_store",
+    for root in ("reset_counter", "consumed_counter", "add_counter", "consume_counter", "reset_store", "add_store",
                  "consumed_store", "total_store", "consumed_caller", "total_caller", "add_caller",
                  "reset_caller"):
         command.extend(("--root", f"crate::native_fuel_proof::{root}"))
@@ -217,6 +316,10 @@ def check(args):
         "budget_report": "budget/native-budget.json",
         "extraction_report": "proof/extraction.json",
     }
+    if args.x2_wasm is not None:
+        report["ledger_version_prefix"] = verify_fixture_prefix(
+            args.host, args.crate, args.x2_wasm.read_bytes(), inventory, lock, output,
+        )
     path = output / "native-wasmi-fuel.json"
     path.write_text(json.dumps(report, indent=2) + "\n")
     print(path)
@@ -230,6 +333,7 @@ def main():
     parser.add_argument("--charon", type=Path)
     parser.add_argument("--aeneas", type=Path)
     parser.add_argument("--aeneas-library", type=Path)
+    parser.add_argument("--x2-wasm", type=Path, help="exact validated ledger-version artifact from the native linker audit")
     args = parser.parse_args()
     try:
         check(args)

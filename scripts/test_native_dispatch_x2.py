@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 
+from test_native_wasmi_fuel import verify_archive, verify_fixture_prefix
 from wasm_lean import write_artifact_module
 
 
@@ -58,15 +59,17 @@ THEOREMS = (
     "NativeDispatchX2.extracted_dispatcher_matches",
     "NativeDispatchX2.call_ledger_version",
     "NativeDispatchX2.native_ledger_version_call",
+    "NativeDispatchX2.block_and_dispatch_matches",
 )
 ARTIFACT_THEOREM = "NativeDispatchX2.fixture_native_result"
+BLOCK_ARTIFACT_THEOREM = "NativeDispatchX2.fixture_block_native_result"
 
 
 def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def audit_composition(output, composition, wasm):
+def audit_composition(output, composition, wasm, compiled_prefix):
     # Use the ledger package's Lake environment for the pinned Lean and Aeneas
     # dependencies. Load each original extraction's objects under its own prefix.
     ledger = output / "ledger/ledger/proof"
@@ -92,12 +95,20 @@ def audit_composition(output, composition, wasm):
         "Model": EXAMPLES / "native-dispatch-x2/Model.lean",
         "Dispatcher": EXAMPLES / "native-dispatch-x2/Dispatcher.lean",
         "VmCall": EXAMPLES / "native-dispatch-x2/VmCall.lean",
+        "Prefix": EXAMPLES / "native-dispatch-x2/Prefix.lean",
     }
     artifact = None
     if wasm is not None:
         artifact = write_artifact_module(wasm, composition, "NativeDispatchX2", "ArtifactBytes")
         proofs["ArtifactBytes"] = composition / artifact["file"]
         proofs["ArtifactCall"] = EXAMPLES / "native-dispatch-x2/ArtifactCall.lean"
+        amount = compiled_prefix["observed_instructions"][0][1]
+        calibration = module_dir / "BlockEvidence.lean"
+        calibration.write_text(
+            "import NativeDispatchX2.ArtifactCall\n\n"
+            f"example : NativeDispatchX2.fixtureBlockCharge = {amount} := rfl\n"
+        )
+        proofs["BlockEvidence"] = calibration
     for name, source in proofs.items():
         destination = module_dir / f"{name}.lean"
         if source != destination:
@@ -146,13 +157,25 @@ def check(args):
         if data["host_revision"] != revision or not set(required) <= set(checked):
             raise ValueError(f"the dependency did not audit the pinned x/2 theorems: {name}")
         reports[report.relative_to(output).as_posix()] = digest(report)
+        if name == "fuel":
+            counter_report = path / "wasmi/native-wasmi-fuel.json"
+            counters = json.loads(counter_report.read_text())
+            if (counters["host_revision"] != revision or "NativeWasmiFuel.Bridge.consume_fuel_projects"
+                    not in counters["checked_theorems"]):
+                raise ValueError("the Wasmi fuel package did not audit the block charge")
+            reports[counter_report.relative_to(output).as_posix()] = digest(counter_report)
         if name == "linker":
             wasm_file = path / "fixtures/valid.wasm"
             wasm = wasm_file.read_bytes()
             if sha256(wasm).hexdigest() != data["native_probe"]["fixture_sha256"]["valid.wasm"]:
                 raise ValueError("the Wasm artifact changed after the native linker probe")
 
-    proof_sources, artifact = audit_composition(output, output / "composition", wasm)
+    compiled_prefix = None
+    if wasm is not None:
+        compiled_prefix = verify_fixture_prefix(
+            args.host, args.crate, wasm, inventory, verify_archive(args, inventory), output,
+        )
+    proof_sources, artifact = audit_composition(output, output / "composition", wasm, compiled_prefix)
     report = {
         "scope": "pinned-x/2-dispatcher-and-wasm-call",
         "protocol": inventory["protocol"],
@@ -167,16 +190,19 @@ def check(args):
             "enabled metering and an idle initial budget cell for metered agreement",
             "the extracted dispatcher represents the caller and cloned Host through the reviewed state projection",
             "the Wasm call theorem assumes decoded import selection and starts with the fuel at dispatcher entry",
+            "the block theorem starts at ConsumeFuel with the supplied Wasmi counter and ends before final invocation settlement",
         ],
     }
     if artifact is not None:
+        report["ledger_version_prefix"] = compiled_prefix
         (output / "contract.wasm").write_bytes(wasm)
-        report["checked_theorems"].append(ARTIFACT_THEOREM)
+        report["checked_theorems"].extend((ARTIFACT_THEOREM, BLOCK_ARTIFACT_THEOREM))
         report["artifact"] = {
             **artifact,
             "file": f"composition/{artifact['file']}",
             "wasm_file": "contract.wasm",
             "theorem": ARTIFACT_THEOREM,
+            "block_theorem": BLOCK_ARTIFACT_THEOREM,
         }
     destination = output / "native-dispatch-x2.json"
     destination.write_text(json.dumps(report, indent=2) + "\n")

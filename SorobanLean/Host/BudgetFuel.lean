@@ -8,6 +8,14 @@ structure VmFuel where
   total : UInt64 := 0
   deriving Repr, DecidableEq
 
+/-- A Wasmi block must have enough remaining fuel for the whole charge.
+A rejected charge preserves both counters. -/
+def consumeWasmiFuel (fuel : VmFuel) (delta : UInt64) : Except Unit Unit × VmFuel :=
+  if delta ≤ fuel.total - fuel.consumed then
+    (.ok (), { fuel with consumed := fuel.consumed + delta })
+  else
+    (.error (), fuel)
+
 def availableWasmiFuel (schedule : Schedule) (state : Meter) : UInt64 :=
   UInt64.ofNat (state.normal.cpu.limit.toNat - state.normal.cpu.consumed.toNat) /
     max (schedule.cpu CostType.wasmInsnExec).constant 1
