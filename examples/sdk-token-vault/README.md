@@ -1,18 +1,14 @@
 # Verify a linked SDK vault and token
 
-From the repository root, build both contracts with Stellar CLI 28.0.0 and Rust 1.95.0. The proof pins the resulting Wasm hashes. Install the Rust `wasm32v1-none` target for this toolchain before building.
+Install Stellar CLI 28.0.0, Rust 1.95.0, and the Rust `wasm32v1-none` target. Then run this command from the repository root.
 
 ```sh
-(cd examples/sdk-token-vault && RUSTUP_TOOLCHAIN=1.95.0 stellar contract build --locked)
-outputs=examples/sdk-token-vault/target/wasm32v1-none/release
-python3 scripts/prove_wasm.py \
-  --wasm "$outputs/proof_sdk_vault.wasm" \
-  --linked-wasm "Token=$outputs/proof_sdk_token.wasm" \
-  --output .soroban-lean/sdk-token-vault --name SdkTokenVault \
-  --proof examples/sdk-token-vault/WasmProof.lean \
-  --theorem SdkTokenVault.deposit_and_rollback \
-  --theorem SdkTokenVault.deposit_amounts
+python3 examples/sdk-token-vault/prove.py --output .soroban-lean/sdk-token-vault
 ```
+
+The command builds both contracts in two temporary workspaces with separate Cargo target directories. It compares the Wasm files byte for byte, then runs both linked Lean theorems against those files.
+
+After the audit passes, the output contains the exact source snapshot under `source/`. The `source-reproduction.json` report links the source hashes, compiler versions, and Wasm hashes to `wasm-proof.json`. This records build reproducibility in the local environment. Compiler correctness and production execution correspondence remain separate proof obligations.
 
 The theorem checks two exact SDK-built binaries against the protocol 30 Lean linked execution model. The initialized donor and vault token balances are 100 and 10, and the donor's receipt starts at 7. An authorized deposit of 25 produces balances of 75 and 35 and updates the receipt to 32. A root grant without the matching token-transfer child fails authorization. With both grants, an explicit vault error after the transfer and receipt write also fails. Lean proves equality of the entire ledger before and after each failed invocation.
 
