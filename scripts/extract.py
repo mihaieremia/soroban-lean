@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -159,6 +160,21 @@ def translated_source_hashes(crate, translation):
     return {str(path.relative_to(crate)): digest(path) for path in sorted(paths)}
 
 
+def qualify_generated_bool(path):
+    lines = path.read_text().splitlines(keepends=True)
+    substitutions = 0
+    for index, line in enumerate(lines):
+        if not line.startswith("def "):
+            continue
+        signature, separator, body = line.partition(":=")
+        signature, count = re.subn(r"(: (?:Result )?)Bool(?=[\s),]|$)", r"\1_root_.Bool", signature)
+        lines[index] = signature + separator + body
+        substitutions += count
+    raw_sha256 = digest(path)
+    path.write_text("".join(lines))
+    return {"raw_functions_sha256": raw_sha256, "qualified_bool_tokens": substitutions}
+
+
 def extract(args):
     manifest = args.manifest.resolve()
     if not manifest.is_file() or manifest.name != "Cargo.toml":
@@ -193,8 +209,10 @@ def extract(args):
         "-subdir", f"{args.name}/Code", "-namespace", f"{args.name}.Code",
         "-split-files", "-emit-json", "-abort-on-error", *options, llbc,
     ], crate)
-    if not (code / "Funs.lean").is_file():
+    functions_path = code / "Funs.lean"
+    if not functions_path.is_file():
         raise ValueError("Aeneas did not generate the expected Code/Funs.lean")
+    bool_qualification = qualify_generated_bool(functions_path) if args.qualify_lean_bool else None
     translation_path = output / "translation.json"
     translation = json.loads(translation_path.read_text())
     if not isinstance(translation, dict) or not isinstance(translation.get("functions"), list):
@@ -236,7 +254,7 @@ def extract(args):
         "translated_local_sources_sha256": translated_source_hashes(crate, translation),
         "llbc_sha256": digest(llbc),
         "translation_sha256": digest(translation_path),
-        "generated_functions_sha256": digest(code / "Funs.lean"),
+        "generated_functions_sha256": digest(functions_path),
         "aeneas_sha256": digest(Path(aeneas)),
         "charon_sha256": digest(Path(charon)),
         "wasm_sha256": wasm_hash,
@@ -252,6 +270,8 @@ def extract(args):
         "requested_theorems": args.theorem,
         "checked_theorems": [],
     }
+    if bool_qualification is not None:
+        report["lean_bool_qualification"] = bool_qualification
     report_path = output / "extraction.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     if args.check:
@@ -279,6 +299,8 @@ def main():
     parser.add_argument("--aeneas", type=Path)
     parser.add_argument("--aeneas-library", type=Path, help="local backends/lean checkout")
     parser.add_argument("--external-models", type=Path)
+    parser.add_argument("--qualify-lean-bool", action="store_true",
+                        help="qualify Bool types on generated def lines")
     parser.add_argument("--effect-root", action="append", default=[],
                         help="lift an extracted Lean root over an explicit effect monad")
     parser.add_argument("--effect-external", action="append", default=[],
