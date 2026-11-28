@@ -44,6 +44,33 @@ def core.result.Result.Insts.CoreOpsTry.branch_mut
     | .Ok _, .Continue payload => .Ok payload
     | _, _ => value)
 
+/-- The extracted helper observes the forward result of moving an owned guard
+through `map_err`. Its discarded continuation has no modeled effect. -/
+def core.result.Result.map_err_refmut
+    {T E F O : Type _} (fnOnce : core.ops.function.FnOnce O E F)
+    (value : core.result.Result T E) (closure : O) :
+    Result (core.result.Result T F × (core.result.Result T F → Unit)) := do
+  let result ← core.result.Result.map_err fnOnce value closure
+  .ok (result, fun _ => ())
+
+@[rust_fun "core::cell::{core::cell::RefCell<@T>}::try_borrow_mut"]
+def core.cell.RefCell.try_borrow_mut {T : Type _} (cell : core.cell.RefCell T) :
+    let Borrow := core.result.Result (core.cell.RefMut T) NativeBudget.Code.core.cell.BorrowMutError
+    Result (Borrow × (Borrow → Unit)) :=
+  .ok ((match cell.acquireMut with
+    | some (_, guard) => .Ok guard
+    | none => .Err ()), fun _ => ())
+
+@[rust_fun "core::cell::{core::ops::deref::DerefMut<core::cell::RefMut<'0, @T>, @T>}::deref_mut"]
+def core.cell.RefMut.Insts.CoreOpsDerefDerefMut.deref_mut {T : Type _} (guard : core.cell.RefMut T) :
+    Result (T × (T → core.cell.RefMut T) × (core.cell.RefMut T → core.cell.RefMut T)) :=
+  .ok (guard.contents, fun contents => ⟨contents⟩, id)
+
+@[rust_fun "alloc::rc::{core::ops::deref::Deref<alloc::rc::Rc<@T>, @T>}::deref"]
+def alloc.rc.Rc.Insts.CoreOpsDerefDeref.deref {T : Type _} (_ : Type _) (receiver : alloc.rc.Rc T) :
+    Result T :=
+  .ok receiver
+
 open NativeBudget.Code.stellar_xdr.generated
 
 /-- Project a host error value to its type and code discriminants. -/

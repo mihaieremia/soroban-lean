@@ -562,6 +562,8 @@ Lean checks the translated cost evaluator, fixed-point helpers, remaining budget
 
 The `BudgetImpl::charge` proof starts with the budget already mutably borrowed. A CPU limit error returns after recording CPU usage and before charging memory. A memory limit error retains both charges. In normal mode, invalid input shape retains the meter count and iteration updates. Shadow charges update shadow usage counters. Well-shaped normal charges agree with the Lean CPU and memory budget transition. The extraction audit records the two generated call sites that use mutable Option and Result models for tracker writeback.
 
+The extracted `Budget::bulk_charge` returns `Context/InternalError` on borrow contention and otherwise returns the inner charge result. Its Aeneas translation projects away shared-cell updates and guard destruction. A separate model of one live `RefCell` exposes the borrow counter and publishes the proved inner budget state when the guard releases, including when a charge returns an error.
+
 ## Prove the pinned Wasmi fuel refill
 
 ```sh

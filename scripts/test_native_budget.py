@@ -15,13 +15,18 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL_SOURCE = "soroban-env-host/src/budget/model.rs"
 DIMENSION_SOURCE = "soroban-env-host/src/budget/dimension.rs"
 ENTRY = "soroban-env-host/src/budget.rs"
+HOST_ERROR_SOURCE = "soroban-env-host/src/host/error.rs"
 SOURCE_HASHES = {
     MODEL_SOURCE: "70c47d818a27c286180e758280590839971b0cb071f227d33f96f2e935bcc3c7",
     DIMENSION_SOURCE: "14d8a99a08a0844636e62d66a77e15d9a215929a65bc062777730f88ce532bfe",
     ENTRY: "2ce3d7ba5c0c1ad1593a4e76c2ab1b7d88d5aede0501e875dd99902f8346fe80",
+    HOST_ERROR_SOURCE: "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
 }
-OPAQUE_DEBUG_INFO = "crate::host::error::DebugInfo"
+OPAQUE_ITEMS = ("crate::host::error::DebugInfo", "crate::host::metered_clone", "crate::host::Host")
 EXTERNAL_FUNCTIONS = {
+    "alloc::rc::{impl core::ops::deref::Deref<T> for alloc::rc::Rc<T>}::deref",
+    "core::cell::{core::cell::RefCell<T>}::try_borrow_mut",
+    "core::cell::{impl core::ops::deref::DerefMut<T> for core::cell::RefMut<'_0, T>}::deref_mut",
     "core::num::{u64}::saturating_mul",
     "core::option::{core::option::Option<T>}::ok_or_else",
     "soroban_env_common::error::{impl core::convert::From<("
@@ -30,6 +35,9 @@ EXTERNAL_FUNCTIONS = {
     "soroban_env_common::error::{soroban_env_common::error::Error}::from_type_and_code",
 }
 EXTERNAL_TYPES = {
+    "alloc::rc::Rc",
+    "core::cell::RefCell",
+    "core::cell::RefMut",
     "soroban_env_common::error::Error",
     "soroban_env_host::host::error::DebugInfo",
     "soroban_wasmi::engine::config::FuelCosts",
@@ -40,6 +48,10 @@ EVALUATE_METHOD = (
 )
 LIMIT_METHOD = "budget.dimension.BudgetDimension.check_budget_limit"
 IMPL_CHARGE_METHOD = "budget.BudgetImpl.charge"
+BULK_CHARGE_METHOD = "budget.Budget.bulk_charge"
+BORROW_MUT_METHOD = (
+    "core.cell.RefCell.Insts.Soroban_env_hostHostErrorTryBorrowOrErr.try_borrow_mut_or_err"
+)
 METHODS = {
     EVALUATE_METHOD: (("evaluate_matches_host",), MODEL_SOURCE),
     "NativeBudget.Code.budget.dimension.BudgetDimension.get_cost_model": (
@@ -54,6 +66,8 @@ METHODS = {
     f"NativeBudget.Code.{IMPL_CHARGE_METHOD}": (
         ("impl_charge_spec", "impl_charge_normal_projection"), ENTRY
     ),
+    f"NativeBudget.Code.{BORROW_MUT_METHOD}": (("try_borrow_mut_or_err_spec",), HOST_ERROR_SOURCE),
+    f"NativeBudget.Code.{BULK_CHARGE_METHOD}": (("bulk_charge_result_projection",), ENTRY),
     "NativeBudget.Code.budget.BudgetImpl.get_wasmi_fuel_remaining": (
         ("get_wasmi_fuel_remaining_spec", "available_wasmi_fuel_matches_host"), ENTRY
     ),
@@ -121,6 +135,16 @@ pub(crate) fn native_budget_impl_charge(
 }
 
 #[allow(dead_code)]
+pub(crate) fn native_budget_bulk_charge(
+    receiver: &Budget,
+    ty: ContractCostType,
+    iterations: u64,
+    input: Option<u64>,
+) -> Result<(), HostError> {
+    receiver.bulk_charge(ty, iterations, input)
+}
+
+#[allow(dead_code)]
 pub(crate) fn native_budget_fuel(implementation: &BudgetImpl) -> Result<u64, HostError> {
     implementation.get_wasmi_fuel_remaining()
 }
@@ -171,21 +195,28 @@ def check(args):
         "--root", "crate::budget::native_budget_charge",
         "--root", "crate::budget::native_budget_check_limit",
         "--root", "crate::budget::native_budget_impl_charge",
+        "--root", "crate::budget::native_budget_bulk_charge",
         "--root", "crate::budget::native_budget_fuel",
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib",
         "--cargo-arg=--locked",
         "--bridge", str(ROOT / "examples/native-budget/Bridge.lean"),
-        "--opaque", OPAQUE_DEBUG_INFO,
         "--external-models", str(ROOT / "examples/native-budget/SourceModels"),
         "--annotate-lean-bool-binding", LIMIT_METHOD, "over_limit",
         "--specialize-lean-mut-borrows", IMPL_CHARGE_METHOD,
+        "--specialize-lean-refcell-borrows", BORROW_MUT_METHOD, BULK_CHARGE_METHOD,
         "--check",
     ]
+    for item in OPAQUE_ITEMS:
+        command.extend(("--opaque", item))
     theorems = [
         f"NativeBudget.Bridge.{theorem}"
         for names, _ in METHODS.values() for theorem in names
     ]
-    for theorem in theorems:
+    lifecycle_theorems = [
+        f"NativeBudget.Bridge.{theorem}"
+        for theorem in ("bulk_charge_contended_cell", "bulk_charge_releases_and_writes_back")
+    ]
+    for theorem in theorems + lifecycle_theorems:
         command.extend(("--theorem", theorem))
     for flag in ("charon", "aeneas", "aeneas_library"):
         value = getattr(args, flag)
@@ -194,7 +225,7 @@ def check(args):
     subprocess.run(command, check=True, env={**os.environ, "GIT_REVISION": revision})
 
     evidence = json.loads((extraction / "extraction.json").read_text())
-    if not set(theorems) <= set(evidence["checked_theorems"]):
+    if not set(theorems + lifecycle_theorems) <= set(evidence["checked_theorems"]):
         raise ValueError("extraction did not audit all requested budget theorems")
     entry_hash = digest((native / ENTRY).read_bytes())
     for source, expected in {**SOURCE_HASHES, ENTRY: entry_hash}.items():
@@ -222,12 +253,28 @@ def check(args):
     }
     if external_types != EXTERNAL_TYPES:
         raise ValueError(f"unexpected external Rust types: {external_types}")
-    if evidence["opaque_items"] != [OPAQUE_DEBUG_INFO] or set(evidence["external_models_sha256"]) != {
+    if evidence["opaque_items"] != list(OPAQUE_ITEMS) or set(evidence["external_models_sha256"]) != {
         "NativeBudget/Code/FunsExternal.lean", "NativeBudget/Code/TypesExternal.lean"
     }:
         raise ValueError("the extraction dependencies differ from the budget proof boundary")
     annotation = evidence["lean_bool_binding_annotation"]
     functions = (extraction / "NativeBudget/Code/Funs.lean").read_bytes()
+    refcell = evidence["lean_refcell_borrow_specialization"]
+    if (
+        refcell["helper"] != BORROW_MUT_METHOD or refcell["caller"] != BULK_CHARGE_METHOD
+        or digest(functions) != refcell["specialized_functions_sha256"]
+    ):
+        raise ValueError("expected generated RefCell borrow adapters")
+    for writeback, adapter, original in (
+        ("  let (r1, _) ←\n    core.result.Result.", "map_err_refmut\n", "map_err\n"),
+        ("  let (cf, _) ← core.result.Result.Insts.CoreOpsTry.", "branch_mut r\n", "branch r\n"),
+    ):
+        rewritten = (writeback + adapter).encode()
+        if functions.count(rewritten) != 1:
+            raise ValueError(f"expected one generated RefCell adapter {adapter.strip()}")
+        functions = functions.replace(rewritten, (writeback + original).encode())
+    if digest(functions) != refcell["input_functions_sha256"]:
+        raise ValueError("RefCell adapters changed unexpected generated code")
     specialization = evidence["lean_mut_borrow_specialization"]
     callees = ["core.option.Option.ok_or_else", "core.result.Result.Insts.CoreOpsTry.branch"]
     if (
@@ -261,13 +308,18 @@ def check(args):
         "upstream_sources_sha256": SOURCE_HASHES,
         "extraction_entry": ENTRY,
         "extraction_entry_sha256": entry_hash,
-        "checked_theorems": theorems,
+        "checked_theorems": theorems + lifecycle_theorems,
         "translated_methods": list(METHODS),
         "external_functions": sorted(external_functions),
         "external_types": sorted(external_types),
         "external_models_sha256": evidence["external_models_sha256"],
         "lean_bool_binding_annotation": annotation,
         "lean_mut_borrow_specialization": specialization,
+        "refcell": {
+            "scope": "native-return-projection-and-modeled-lifecycle",
+            "specialization": refcell,
+            "modeled_lifecycle_theorems": lifecycle_theorems,
+        },
         "extraction_report": "proof/extraction.json",
     }
     report_path = output / "native-budget.json"

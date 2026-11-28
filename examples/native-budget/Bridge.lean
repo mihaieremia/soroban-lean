@@ -170,7 +170,8 @@ theorem refund_spec (dimension : BudgetDimension) (amount : U64) :
       dimension with net_count := fromWord (UInt64.ofNat (dimension.net_count.val - amount.val)) } := by
   rw [BudgetDimension.refund, sub_matches, lift, bind_ok]
 
-open Code.budget (BudgetImpl)
+open Code.budget (Budget BudgetImpl)
+open Code.core.cell.RefCell.Insts.Soroban_env_hostHostErrorTryBorrowOrErr (try_borrow_mut_or_err)
 open Code.stellar_xdr.generated.contract_cost_type (ContractCostType)
 open Code.stellar_xdr.generated.sc_error_type (ScErrorType)
 open Code.stellar_xdr.generated.sc_error_code (ScErrorCode)
@@ -465,6 +466,66 @@ theorem impl_charge_normal_projection (budget : BudgetImpl) (kind : ContractCost
     split <;> simp_all [-UInt64.not_lt, normal_chargedDimension]
   all_goals
     split <;> simp_all [-UInt64.not_lt]
+
+private def borrowErrorCode : soroban_env_common.error.Error :=
+  (read_discriminant ScErrorType.Context, read_discriminant ScErrorCode.InternalError)
+
+def failedBorrow : Code.host.error.HostError :=
+  { error := borrowErrorCode, info := none }
+
+/-- The original host helper maps borrow contention to `Context/InternalError`.
+The borrow primitive is modeled on one live RefCell. -/
+theorem try_borrow_mut_or_err_spec {T : Type} (cell : core.cell.RefCell T) :
+    try_borrow_mut_or_err cell = .ok (
+      if cell.borrowCount = 0 then .Ok ⟨cell.contents⟩ else .Err borrowErrorCode,
+      fun _ => ()) := by
+  by_cases available : cell.borrowCount = 0 <;>
+    simp [try_borrow_mut_or_err, core.cell.RefCell.try_borrow_mut,
+      core.cell.RefCell.acquireMut, available, core.result.Result.map_err_refmut,
+      core.result.Result.map_err,
+      Code.host.error.TryBorrowOrErrRefCellT.try_borrow_mut_or_err.closure.Insts.CoreOpsFunctionFnOnceTupleBorrowMutErrorError.call_once,
+      soroban_env_common.error.Error.from_type_and_code, borrowErrorCode]
+
+/-- The state model exposes acquisition, the charge's BudgetImpl writeback,
+and release of the sole mutable guard. -/
+def bulkChargeWithRefCell (cell : core.cell.RefCell BudgetImpl) (kind : ContractCostType)
+    (iterations : U64) (input : Option U64) :
+    core.result.Result Unit Code.host.error.HostError × core.cell.RefCell BudgetImpl :=
+  match cell.acquireMut with
+  | none => (.Err failedBorrow, cell)
+  | some (held, guard) =>
+    let (output, next) := implCharge guard.contents kind iterations input
+    (output, held.releaseMut ⟨next⟩)
+
+/-- The Aeneas extraction observes the returned Rust result. The companion
+cell state is supplied by the modeled lifecycle. -/
+theorem bulk_charge_result_projection (cell : core.cell.RefCell BudgetImpl)
+    (kind : ContractCostType) (iterations : U64) (input : Option U64) :
+    Budget.bulk_charge cell kind iterations input =
+      .ok (bulkChargeWithRefCell cell kind iterations input).1 := by
+  by_cases available : cell.borrowCount = 0 <;>
+    simp [Budget.bulk_charge, alloc.rc.Rc.Insts.CoreOpsDerefDeref.deref,
+      try_borrow_mut_or_err_spec, core.result.Result.Insts.CoreOpsTry.branch_mut,
+      core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+      core.cell.RefMut.Insts.CoreOpsDerefDerefMut.deref_mut,
+      impl_charge_spec, bulkChargeWithRefCell, core.cell.RefCell.acquireMut, available,
+      Code.host.error.HostError.Insts.CoreConvertFrom.from, core.convert.FromSame.from, failedBorrow]
+  cases implCharge cell.contents kind iterations input
+  rfl
+
+theorem bulk_charge_contended_cell (cell : core.cell.RefCell BudgetImpl)
+    (kind : ContractCostType) (iterations : U64) (input : Option U64) (busy : cell.borrowCount ≠ 0) :
+    bulkChargeWithRefCell cell kind iterations input = (.Err failedBorrow, cell) := by
+  simp [bulkChargeWithRefCell, core.cell.RefCell.acquireMut, busy]
+
+/-- The modeled guard publishes the inner state on either charge result. -/
+theorem bulk_charge_releases_and_writes_back (cell : core.cell.RefCell BudgetImpl)
+    (kind : ContractCostType) (iterations : U64) (input : Option U64) (free : cell.borrowCount = 0) :
+    let charged := implCharge cell.contents kind iterations input
+    bulkChargeWithRefCell cell kind iterations input =
+      (charged.1, ⟨0, charged.2⟩) := by
+  simp [bulkChargeWithRefCell, core.cell.RefCell.acquireMut, core.cell.RefCell.releaseMut, free]
 
 /-- The native CPU budget-to-fuel conversion uses the Wasm instruction rate
 and a denominator of at least one. -/
