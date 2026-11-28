@@ -5,7 +5,7 @@ namespace NativeWasmi.Lowering
 open SorobanLean.Wasm
 open NativeWasmi.Dispatch (Related Observes)
 
-private def opcode : Integer.BinOp → Dispatch.Opcode
+def opcode : Integer.BinOp → Dispatch.Opcode
   | .add => .add
   | .sub => .sub
   | .mul => .mul
@@ -22,7 +22,7 @@ private def opcode : Integer.BinOp → Dispatch.Opcode
   | .rotl => .rotl
   | .rotr => .rotr
 
-private theorem opcode_roundtrip (op : Integer.BinOp) : (opcode op).wasm = op := by
+theorem opcode_roundtrip (op : Integer.BinOp) : (opcode op).wasm = op := by
   cases op <;> rfl
 
 /-- The successful branch of Rust's signed narrowing conversion. Values

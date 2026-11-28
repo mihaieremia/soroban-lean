@@ -64,6 +64,13 @@ LOWERING_THEOREMS = [
     "lowering_samples",
 ]
 COMPARISON_THEOREMS = ["relation_step", "eqz_step"]
+MIXED_THEOREMS = [
+    "Operation.run_sound",
+    "Body.run_sound",
+    "compiled_matches_run",
+    "run_matches_vm",
+    "mixed_samples",
+]
 
 
 def stripped(text):
@@ -408,14 +415,17 @@ def check(args):
     shutil.copyfile(EXAMPLE / "Lowering.lean", lowering)
     comparison = proof / "NativeWasmi/Comparison.lean"
     shutil.copyfile(EXAMPLE / "Comparison.lean", comparison)
+    mixed = proof / "NativeWasmi/Mixed.lean"
+    shutil.copyfile(EXAMPLE / "Mixed.lean", mixed)
     theorems = [f"NativeWasmi.Dispatch.{name}" for name in THEOREMS]
     theorems.extend(f"NativeWasmi.Lowering.{name}" for name in LOWERING_THEOREMS)
     theorems.extend(f"NativeWasmi.Comparison.{name}" for name in COMPARISON_THEOREMS)
+    theorems.extend(f"NativeWasmi.Mixed.{name}" for name in MIXED_THEOREMS)
     audit = proof / "NativeWasmi.lean"
     with audit.open("r+") as package:
         original = package.read()
         package.seek(0)
-        package.write("import NativeWasmi.Lowering\nimport NativeWasmi.Comparison\n" + original)
+        package.write("import NativeWasmi.Mixed\n" + original)
         for theorem in theorems:
             package.write(f"\n#audit_soroban_theorem {theorem}")
         package.write("\n")
@@ -431,6 +441,7 @@ def check(args):
         "dispatch_model_sha256": digest(module.read_bytes()),
         "lowering_model_sha256": digest(lowering.read_bytes()),
         "comparison_model_sha256": digest(comparison.read_bytes()),
+        "mixed_model_sha256": digest(mixed.read_bytes()),
         "kernel_report": "native-wasmi-integer.json",
         "checked_theorems": theorems,
         "source_model_boundary": (
@@ -460,6 +471,16 @@ def check(args):
             "Audited Rust integer conversion visitors and one Lean stack/VM transition per "
             "matched decoded instruction. The type indices track operand and result widths. "
             "The transition preserves the stack tail and spare backing slots."
+        ),
+        "mixed_source_model_boundary": (
+            "Executable lowering of decoded straight-line integer bodies to a typed view "
+            "of the audited Wasmi instructions. The view tracks operand kinds while using "
+            "the native word stack and scalar-backed visitors. For a native execution that "
+            "returns an outcome, the theorem transfers its root return or integer trap to a finite Lean "
+            "VM run. The fragment uses inline constants, an empty entry stack and a single "
+            "root result. i64 constants must fit a signed i32 immediate. Wasm parsing, "
+            "production pointer behavior, control flow, the constant pool and metering "
+            "are outside the mixed-width theorem."
         ),
     }
     path = args.output / "native-wasmi-dispatch.json"
