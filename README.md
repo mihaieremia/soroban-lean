@@ -13,6 +13,8 @@ python3 scripts/coverage.py --check
 
 Import `SorobanLean` for the full library or import individual modules. `SorobanLean.SDK` modules reuse the host models for arithmetic, byte buffers, ledger metadata, and storage. `SorobanLean.Host.Auth` models invocation matching for one selected authorization tracker. `SorobanLean.Wasm.Integer` and `SorobanLean.Wasm.Memory` provide theorems on decoded operands.
 
+Import `SorobanLean.SDK.Address` for the `Address::require_auth` and `Address::require_auth_for_args` wrappers. The source-account theorems identify the matching tracker and the fresh node each call consumes. The explicit-argument wrapper preserves the current contract and function while matching the supplied arguments.
+
 ## Track coverage
 
 `coverage/protocol-30.json` records the upstream source hashes and the targets derived from those sources. It tracks the guest host imports, native Stellar Asset Contract handlers, top-level host operations, and operator kinds in the accepted Wasm feature profile. Regenerate it with `scripts/generate_inventory.py` and the four upstream inputs listed in the manifest.
@@ -516,13 +518,13 @@ python3 scripts/extract.py \
 	--build-wasm --wasm-toolchain 1.95.0 \
 	--wasm-inspector .lake/build/bin/soroban-vm \
 	--wasm-proof examples/checked-credit/WasmProof.lean \
-	--wasm-theorem CreditProof.WasmProof.credit_cases \
+	--wasm-theorem CreditProof.WasmProof.credit_correct \
 	--check
 ```
 
 `--build-wasm` runs a locked Stellar CLI release build with the contract's default features. It stores the emitted bytes as `contract.wasm` and records their SHA-256, the build command, and tool versions in `extraction.json`. Use `--wasm-toolchain` to select a Rust toolchain for that build. For an existing artifact, use `--wasm` to supply its bytes.
 
-The source theorem checks the extracted `credit_amount` on the success domain of U64 addition. The artifact theorem checks ten cases on the exact compiled Wasm in the Lean VM. The report records both results and the artifact's protocol version, exports, and host import proof scopes. An equivalence theorem for the Rust source and the Wasm export remains open.
+The source theorem checks the extracted `credit_amount` on the success domain of U64 addition. The artifact theorem proves that the exact Wasm returns the sum when it fits in U64 and traps on overflow for every pair of U64 inputs in the Lean VM. The report records both results and the artifact's protocol version, exports, and host import proof scopes. An equivalence theorem for the Rust source and the Wasm export remains open.
 
 Run extraction on a checkout you trust or in an isolated worker. Charon produces LLBC and Aeneas generates Lean. The output package imports the generated code and `SorobanLean`. Supply `--external-models` when Aeneas emits templates for foreign definitions.
 
@@ -554,6 +556,20 @@ python3 scripts/test_native_budget.py \
 
 Lean checks the translated cost evaluator, fixed-point helpers, remaining budget, and refunds. It also checks that available Wasmi fuel agrees with `BudgetFuel.availableWasmiFuel` under the CPU limit, net usage, and fuel-rate projection. The report lists the pinned source hashes and explicit Lean models for external Rust items. Fuel refill and settlement require separate proofs.
 
+## Prove the pinned Wasmi fuel refill
+
+```sh
+python3 scripts/test_native_wasmi_fuel.py \
+	--host /path/to/rs-soroban-env \
+	--crate /path/to/soroban-wasmi-0.31.1-soroban.29.0.0.crate \
+	--output .soroban-lean/native-wasmi-fuel \
+	--charon /path/to/release/charon \
+	--aeneas /path/to/release/aeneas \
+	--aeneas-library /path/to/release/backends/lean
+```
+
+The checker extracts the budget method and Wasmi's fuel and store methods. Lean proves that refilling a clean, metered store with the amount from the native budget sets both fuel counters and preserves the rest of the projected store. Other theorems cover disabled metering, reset, and counter overflow. The Soroban host's dirty-state check, dispatch, and post-execution settlement require separate proofs.
+
 ## Prove the pinned Rust value ABI
 
 ```sh
@@ -565,7 +581,7 @@ python3 scripts/test_native_value_abi.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-Charon and Aeneas translate the original `soroban-env-common` methods behind the forwarding entry points. The script qualifies Lean's `Bool` in generated signatures because the translated Soroban wrapper also uses the name `Bool`. Lean checks U32, I32, Bool, and Void encodings, plus the tag, body, and field operations on arbitrary 64-bit words. The report records the checked theorem names and both pinned Rust file hashes. This covers the selected `Val` operations. Handle-table lookup and the host call boundary require separate proofs.
+Charon and Aeneas translate the original `soroban-env-common` methods behind the forwarding entry points. The script qualifies Lean's `Bool` in generated signatures because the translated Soroban wrapper also uses the name `Bool`. Lean checks U32, I32, Bool, and Void encodings, plus the tag, body, and field operations on arbitrary 64-bit words. The report records the checked theorem names and pinned Rust file hashes. The checker also extracts the two native handle readers. Lean proves that the reference generated by `GuestObjects.reference` decodes to the same table index for indexes below `2^31`. Handle-table lookup and the host call boundary require separate proofs.
 
 ## Prove the pinned Wasmi integer kernels
 
@@ -618,10 +634,10 @@ python3 scripts/prove_wasm.py \
 	--wasm examples/checked-credit/target/wasm32v1-none/release/checked_credit.wasm \
 	--output .soroban-lean/compiled-credit --name CreditProof \
 	--proof examples/checked-credit/WasmProof.lean \
-	--theorem CreditProof.WasmProof.credit_cases
+	--theorem CreditProof.WasmProof.credit_correct
 ```
 
-Lean checks ten input pairs against the exact SDK-built bytes. The cases exercise inline and object-backed U64 inputs and results, including the first object-backed value and the largest U64. Lean proves an overflow trap for two pairs. The theorem describes the Lean VM and U64 host adapter.
+Lean proves the result for every pair of U64 inputs on the exact SDK-built bytes. The proof covers inline and object-backed inputs and results, including the overflow trap. The ten-case theorem `CreditProof.WasmProof.credit_cases` checks the same inputs as the differential test against the pinned host. The artifact proof describes the Lean VM and U64 host adapter.
 
 ### Check a linked vault and token
 
