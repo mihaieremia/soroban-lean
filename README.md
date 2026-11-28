@@ -497,11 +497,11 @@ Unpack the [nightly-2026.11.12-0d21a9e release](https://github.com/AeneasVerif/a
 
 ```sh
 rustup toolchain install nightly-2026-09-17 --profile minimal -c rustc-dev -c llvm-tools -c rust-src
-rustup target add wasm32v1-none
+rustup toolchain install 1.95.0 --profile minimal --target wasm32v1-none
 lake build soroban-vm
 ```
 
-With Stellar CLI 25.2 or later on `PATH`, build and audit the `checked-credit` example.
+Build and audit the `checked-credit` example with Stellar CLI 28.0.0 and Rust 1.95.0.
 
 ```sh
 python3 scripts/extract.py \
@@ -513,14 +513,16 @@ python3 scripts/extract.py \
 	--aeneas-home "$AENEAS_HOME" \
 	--bridge examples/checked-credit/Bridge.lean \
 	--theorem CreditProof.Bridge.credit_amount_matches_host \
-	--build-wasm \
+	--build-wasm --wasm-toolchain 1.95.0 \
 	--wasm-inspector .lake/build/bin/soroban-vm \
+	--wasm-proof examples/checked-credit/WasmProof.lean \
+	--wasm-theorem CreditProof.WasmProof.credit_cases \
 	--check
 ```
 
 `--build-wasm` runs a locked Stellar CLI release build with the contract's default features. It stores the emitted bytes as `contract.wasm` and records their SHA-256, the build command, and tool versions in `extraction.json`. Use `--wasm-toolchain` to select a Rust toolchain for that build. For an existing artifact, use `--wasm` to supply its bytes.
 
-The source theorem checks the extracted `credit_amount` on the success domain of U64 addition. The Wasm inspection records the release artifact's protocol version, exports, and host import proof scopes. Source-to-Wasm execution correspondence requires a separate proof.
+The source theorem checks the extracted `credit_amount` on the success domain of U64 addition. The artifact theorem checks ten cases on the exact compiled Wasm in the Lean VM. The report records both results and the artifact's protocol version, exports, and host import proof scopes. An equivalence theorem for the Rust source and the Wasm export remains open.
 
 Run extraction on a checkout you trust or in an isolated worker. Charon produces LLBC and Aeneas generates Lean. The output package imports the generated code and `SorobanLean`. Supply `--external-models` when Aeneas emits templates for foreign definitions.
 
@@ -539,6 +541,32 @@ python3 scripts/test_native_ledger_ttl.py \
 
 The script archives the pinned source, checks the hash of `ledger_info.rs`, and adds forwarding entry points in the temporary copy so Charon can reach both inherent methods. Lean proves agreement between the translated minimum and maximum deadlines and `LedgerContext.checkedLiveUntilLedger` for every `u32` sequence and TTL, including both minimum durability variants. The report records both native method proofs and their source provenance. Guest ABI, metering, and deployed execution still require separate correspondence proofs.
 
+## Prove the pinned Rust budget calculations
+
+```sh
+python3 scripts/test_native_budget.py \
+	--host /path/to/rs-soroban-env \
+	--output .soroban-lean/native-budget \
+	--charon /path/to/release/charon \
+	--aeneas /path/to/release/aeneas \
+	--aeneas-library /path/to/release/backends/lean
+```
+
+Lean checks the translated cost evaluator, fixed-point helpers, remaining budget, and refunds. It also checks that available Wasmi fuel agrees with `BudgetFuel.availableWasmiFuel` under the CPU limit, net usage, and fuel-rate projection. The report lists the pinned source hashes and explicit Lean models for external Rust items. Fuel refill and settlement require separate proofs.
+
+## Prove the pinned Rust value ABI
+
+```sh
+python3 scripts/test_native_value_abi.py \
+	--host /path/to/rs-soroban-env \
+	--output .soroban-lean/native-value-abi \
+	--charon /path/to/release/charon \
+	--aeneas /path/to/release/aeneas \
+	--aeneas-library /path/to/release/backends/lean
+```
+
+Charon and Aeneas translate the original `soroban-env-common` methods behind the forwarding entry points. The script qualifies Lean's `Bool` in generated signatures because the translated Soroban wrapper also uses the name `Bool`. Lean checks U32, I32, Bool, and Void encodings, plus the tag, body, and field operations on arbitrary 64-bit words. The report records the checked theorem names and both pinned Rust file hashes. This covers the selected `Val` operations. Handle-table lookup and the host call boundary require separate proofs.
+
 ## Prove the pinned Wasmi integer kernels
 
 ```sh
@@ -549,6 +577,21 @@ python3 scripts/test_native_wasmi_integer.py \
 ```
 
 The script verifies the Wasmi engine and kernel checksums in the pinned host lockfile and extracts the original Rust integer implementations. Lean proves agreement with `Wasm.Integer.evalBin` for i32 and i64 addition, subtraction, multiplication, signed and unsigned division, and signed and unsigned remainder. The four Rust wrapping-remainder primitives use explicit definitions built from Aeneas's bitvector remainder operations. The certificate covers the integer kernels, including division errors. Engine lowering, stack dispatch, and fuel scheduling remain separate proof obligations.
+
+## Prove the Wasmi integer binary dispatch fragment
+
+```sh
+python3 scripts/test_native_wasmi_dispatch.py \
+	--host /path/to/rs-soroban-env \
+	--engine /path/to/soroban-wasmi-0.31.1-soroban.29.0.0.crate \
+	--crate /path/to/wasmi_core-0.13.0.crate \
+	--output .soroban-lean/native-wasmi-dispatch \
+	--charon /path/to/release/charon \
+	--aeneas /path/to/release/aeneas \
+	--aeneas-library /path/to/release/backends/lean
+```
+
+The checker verifies the Wasmi archive and the source excerpts used by the Lean dispatch model. The model uses the extracted arithmetic kernels for seven operators each on i32 and i64. Lean relates its two-operand stack transitions and traps to the Lean VM and proves terminating example runs. Bytecode lowering, raw pointer behavior, fuel charging, and Soroban host dispatch require separate proofs.
 
 ### Check a proof of compiled Wasm
 
@@ -565,6 +608,20 @@ python3 scripts/prove_wasm.py \
 The command embeds the exact Wasm bytes in the Lean package and builds the requested theorem. The theorem uses `Artifact.Satisfies`, which ties its property to the decoded module after validation and the Soroban interface check. The example proves that the compiled `credit` export returns 42 for inputs 19 and 23 within 30 VM steps.
 
 The report records the Wasm and proof hashes and lists theorems after Lean has checked them. For a combined source and Wasm build, pass `--wasm-proof` and `--wasm-theorem` to `scripts/extract.py` with `--wasm` and `--check`. The artifact theorem describes execution in the Lean VM model. Production correspondence to Stellar Core remains a separate proof obligation.
+
+### Check the compiled SDK credit example
+
+Build `examples/checked-credit` with `stellar contract build --locked`. The example was checked with Stellar CLI 28.0.0 and Rust 1.95.0. Pass the emitted `checked_credit.wasm` to the proof script.
+
+```sh
+python3 scripts/prove_wasm.py \
+	--wasm examples/checked-credit/target/wasm32v1-none/release/checked_credit.wasm \
+	--output .soroban-lean/compiled-credit --name CreditProof \
+	--proof examples/checked-credit/WasmProof.lean \
+	--theorem CreditProof.WasmProof.credit_cases
+```
+
+Lean checks ten input pairs against the exact SDK-built bytes. The cases exercise inline and object-backed U64 inputs and results, including the first object-backed value and the largest U64. Lean proves an overflow trap for two pairs. The theorem describes the Lean VM and U64 host adapter.
 
 ### Check a linked vault and token
 
