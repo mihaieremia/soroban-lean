@@ -187,4 +187,76 @@ theorem pairing_wire (imported : Import) (table : Table) (memory : Option Memory
   simp [invoke, selected, execute, readLeft, readRight, nonempty, sameLength, checkedLeft,
     checkedRight, computed, requireCrypto, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+/-!
+Pinned imports. Each theorem fixes module `c` and one field; `operation` is
+discharged inside the proof. The VM result is the Lean BN254 function from the
+corresponding `*_wire` theorem. Nothing here equates that function to a pinned
+Rust crate. Resource charges are outside.
+-/
+
+theorem g1_add_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : ByteArray) (p q : Bn254.G1)
+    (readLhs : readBytesArgument table lhs = .ok x)
+    (readRhs : readBytesArgument table rhs = .ok y)
+    (checkLhs : checkPoint x = .ok p) (checkRhs : checkPoint y = .ok q)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"c", "m", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 72))), memory,
+        state := table.push (.bytes (Bn254.encodeG1 (p.add q))) } :=
+  add_wire ⟨"c", "m", 0⟩ table memory lhs rhs x y p q rfl readLhs readRhs checkLhs checkRhs capacity
+
+theorem g1_mul_vm (table : Table) (memory : Option MemoryState)
+    (point scalar : Word) (bytes : ByteArray) (p : Bn254.G1) (n : Math.Word)
+    (readPoint : readBytesArgument table point = .ok bytes)
+    (readScalar : GuestScalarField.readScalar table scalar = .ok n)
+    (checked : checkPoint bytes = .ok p) (capacity : table.size < 2^31) :
+    invoke ⟨"c", "n", 0⟩ #[.i64 point, .i64 scalar] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 72))), memory,
+        state := table.push (.bytes (Bn254.encodeG1 (p.mulScalar n))) } :=
+  mul_wire ⟨"c", "n", 0⟩ table memory point scalar bytes p n rfl readPoint readScalar checked capacity
+
+theorem g1_msm_vm (table : Table) (memory : Option MemoryState)
+    (points scalars : Word) (pointValues scalarValues : List RuntimeVal)
+    (ps : List Bn254.G1) (ns : List Math.Word) (output : Bn254.G1)
+    (readPoints : readVectorArgument table points = .ok pointValues)
+    (readScalars : readVectorArgument table scalars = .ok scalarValues)
+    (checkedPoints : parsePoints pointValues = .ok ps)
+    (checkedScalars : parseScalars scalarValues = .ok ns)
+    (computed : Bn254.msm ps ns = some output) (capacity : table.size < 2^31) :
+    invoke ⟨"c", "r", 0⟩ #[.i64 points, .i64 scalars] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 72))), memory,
+        state := table.push (.bytes (Bn254.encodeG1 output)) } :=
+  msm_wire ⟨"c", "r", 0⟩ table memory points scalars pointValues scalarValues ps ns output rfl
+    readPoints readScalars checkedPoints checkedScalars computed capacity
+
+theorem pairing_vm (table : Table) (memory : Option MemoryState)
+    (left right : Word) (leftValues rightValues : List RuntimeVal)
+    (ps : List Bn254.G1) (qs : List Bn254.G2) (flag : Bool)
+    (readLeft : readVectorArgument table left = .ok leftValues)
+    (readRight : readVectorArgument table right = .ok rightValues)
+    (nonempty : leftValues.isEmpty = false) (sameLength : leftValues.length = rightValues.length)
+    (checkedLeft : parsePoints leftValues = .ok ps)
+    (checkedRight : parseG2Points rightValues = .ok qs)
+    (computed : Bn254.pairingCheck ps qs = some flag) :
+    invoke ⟨"c", "o", 0⟩ #[.i64 left, .i64 right] memory table =
+      { result := .ok (some (.i64 (boolWord flag))), memory, state := table } :=
+  pairing_wire ⟨"c", "o", 0⟩ table memory left right leftValues rightValues ps qs flag rfl
+    readLeft readRight nonempty sameLength checkedLeft checkedRight computed
+
+theorem g1_on_curve_vm (table : Table) (memory : Option MemoryState)
+    (wire : Word) (bytes : ByteArray) (point : Bn254.G1)
+    (readPoint : readBytesArgument table wire = .ok bytes)
+    (decoded : Bn254.decodeG1 bytes = some point) :
+    invoke ⟨"c", "z", 0⟩ #[.i64 wire] memory table =
+      { result := .ok (some (.i64 (boolWord point.isOnCurve))), memory, state := table } :=
+  on_curve_wire ⟨"c", "z", 0⟩ table memory wire bytes point rfl readPoint decoded
+
+theorem g1_on_curve_malformed_vm (table : Table) (memory : Option MemoryState)
+    (wire : Word) (bytes : ByteArray)
+    (readPoint : readBytesArgument table wire = .ok bytes)
+    (decoded : Bn254.decodeG1 bytes = none) :
+    invoke ⟨"c", "z", 0⟩ #[.i64 wire] memory table =
+      { result := .error cryptoInvalid, memory, state := table } :=
+  on_curve_malformed_wire ⟨"c", "z", 0⟩ table memory wire bytes rfl readPoint decoded
+
 end SorobanLean.Host.GuestBn254

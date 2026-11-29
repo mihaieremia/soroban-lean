@@ -58,6 +58,13 @@ theorem digest_wire (imported : Import) (table : Table) (memory : Option MemoryS
   simp [invoke, execute, selected, read, GuestObjects.alloc, capacity, GuestObjects.Object.tag,
     Bind.bind, Except.bind]
 
+/-!
+Pinned imports `c/_` and `c/1`. `operation` is discharged inside the proof.
+The stored bytes are `Sha256.digest` and `Keccak256.digest`. Those Lean
+functions are the specification. Nothing here equates them to a pinned Rust
+crate. Resource charges are outside.
+-/
+
 theorem sha256_wire (table : Table) (memory : Option MemoryState)
     (wire : Word) (input : ByteArray)
     (read : GuestObjects.readBytesArgument table wire = .ok input)
@@ -77,6 +84,28 @@ theorem keccak256_wire (table : Table) (memory : Option MemoryState)
         memory
         state := table.push (.bytes (Keccak256.digest input)) } :=
   digest_wire _ table memory .keccak256 wire input rfl read capacity
+
+theorem sha256_vm (table : Table) (memory : Option MemoryState)
+    (wire : Word) (input : ByteArray)
+    (read : GuestObjects.readBytesArgument table wire = .ok input)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"c", "_", 0⟩ #[.i64 wire] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 72)))
+        memory
+        state := table.push (.bytes (Sha256.digest input)) } ∧
+      (Sha256.digest input).size = 32 :=
+  ⟨sha256_wire table memory wire input read capacity, Sha256.digest_size input⟩
+
+theorem keccak256_vm (table : Table) (memory : Option MemoryState)
+    (wire : Word) (input : ByteArray)
+    (read : GuestObjects.readBytesArgument table wire = .ok input)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"c", "1", 0⟩ #[.i64 wire] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 72)))
+        memory
+        state := table.push (.bytes (Keccak256.digest input)) } ∧
+      (Keccak256.digest input).size = 32 :=
+  ⟨keccak256_wire table memory wire input read capacity, Keccak256.digest_size input⟩
 
 theorem invalid_input_keeps_state (imported : Import) (table : Table) (memory : Option MemoryState)
     (algorithm : Algorithm) (wire : Word) (trap : Trap)

@@ -67,4 +67,65 @@ theorem verify_wire (table : Table) (memory : Option MemoryState) (imported : Im
           (fun _ => some (.i64 Host.Value.fromVoid)), memory, state := table } := by
   simp [invoke, identified, execute, readKey, readMessage, readSig, readContext, Bind.bind, Except.bind]
 
+/-!
+Pinned imports `c/A`, `c/B`, and `c/C`. `operation` is discharged inside the
+proof. The VM result is `verify` for that variant, and `verify_success` is the
+Lean ML-DSA specification. Nothing here equates it to a pinned Rust crate.
+Resource charges are outside.
+-/
+
+theorem verify_ml_dsa_44_vm (table : Table) (memory : Option MemoryState)
+    (keyWire messageWire sigWire contextWire : Word) (key message signature context : ByteArray)
+    (readKey : readBytesArgument table keyWire = .ok key)
+    (readMessage : readBytesArgument table messageWire = .ok message)
+    (readSig : readBytesArgument table sigWire = .ok signature)
+    (readContext : readBytesArgument table contextWire = .ok context) :
+    invoke ⟨"c", "A", 0⟩ #[.i64 keyWire, .i64 messageWire, .i64 sigWire, .i64 contextWire]
+        memory table =
+      { result := (verify .mlDsa44 key message signature context).map
+          (fun _ => some (.i64 Host.Value.fromVoid)), memory, state := table } ∧
+      (verify .mlDsa44 key message signature context = .ok () ↔
+        key.size = Variant.keySize .mlDsa44 ∧ context.size ≤ 255 ∧
+        ∃ decoded, MlDsa.decodeSignature .mlDsa44 signature = some decoded ∧
+          MlDsa.verifyDecoded .mlDsa44 key message context decoded = true) :=
+  ⟨verify_wire table memory ⟨"c", "A", 0⟩ .mlDsa44 rfl keyWire messageWire sigWire contextWire
+      key message signature context readKey readMessage readSig readContext,
+    verify_success .mlDsa44 key message signature context⟩
+
+theorem verify_ml_dsa_65_vm (table : Table) (memory : Option MemoryState)
+    (keyWire messageWire sigWire contextWire : Word) (key message signature context : ByteArray)
+    (readKey : readBytesArgument table keyWire = .ok key)
+    (readMessage : readBytesArgument table messageWire = .ok message)
+    (readSig : readBytesArgument table sigWire = .ok signature)
+    (readContext : readBytesArgument table contextWire = .ok context) :
+    invoke ⟨"c", "B", 0⟩ #[.i64 keyWire, .i64 messageWire, .i64 sigWire, .i64 contextWire]
+        memory table =
+      { result := (verify .mlDsa65 key message signature context).map
+          (fun _ => some (.i64 Host.Value.fromVoid)), memory, state := table } ∧
+      (verify .mlDsa65 key message signature context = .ok () ↔
+        key.size = Variant.keySize .mlDsa65 ∧ context.size ≤ 255 ∧
+        ∃ decoded, MlDsa.decodeSignature .mlDsa65 signature = some decoded ∧
+          MlDsa.verifyDecoded .mlDsa65 key message context decoded = true) :=
+  ⟨verify_wire table memory ⟨"c", "B", 0⟩ .mlDsa65 rfl keyWire messageWire sigWire contextWire
+      key message signature context readKey readMessage readSig readContext,
+    verify_success .mlDsa65 key message signature context⟩
+
+theorem verify_ml_dsa_87_vm (table : Table) (memory : Option MemoryState)
+    (keyWire messageWire sigWire contextWire : Word) (key message signature context : ByteArray)
+    (readKey : readBytesArgument table keyWire = .ok key)
+    (readMessage : readBytesArgument table messageWire = .ok message)
+    (readSig : readBytesArgument table sigWire = .ok signature)
+    (readContext : readBytesArgument table contextWire = .ok context) :
+    invoke ⟨"c", "C", 0⟩ #[.i64 keyWire, .i64 messageWire, .i64 sigWire, .i64 contextWire]
+        memory table =
+      { result := (verify .mlDsa87 key message signature context).map
+          (fun _ => some (.i64 Host.Value.fromVoid)), memory, state := table } ∧
+      (verify .mlDsa87 key message signature context = .ok () ↔
+        key.size = Variant.keySize .mlDsa87 ∧ context.size ≤ 255 ∧
+        ∃ decoded, MlDsa.decodeSignature .mlDsa87 signature = some decoded ∧
+          MlDsa.verifyDecoded .mlDsa87 key message context decoded = true) :=
+  ⟨verify_wire table memory ⟨"c", "C", 0⟩ .mlDsa87 rfl keyWire messageWire sigWire contextWire
+      key message signature context readKey readMessage readSig readContext,
+    verify_success .mlDsa87 key message signature context⟩
+
 end SorobanLean.Host.GuestMlDsa

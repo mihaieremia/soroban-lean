@@ -272,4 +272,160 @@ theorem pairing_wire (table : Table) (memory : Option MemoryState)
   simp [invoke, selected, execute, readG1, readG2, nonempty, sameLength, parsedG1, parsedG2,
     paired, reply, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+/-!
+Pinned imports. Each theorem fixes module `c` and one field; `operation` is
+discharged inside the proof. The VM result is the Lean curve function from the
+corresponding `*_wire` theorem. Nothing here equates that function to a pinned
+Rust crate. Resource charges are outside.
+-/
+
+theorem g1_on_curve_vm (table : Table) (memory : Option MemoryState)
+    (wire : Word) (point : Point)
+    (decoded : parseArgument table .g1 .encoding wire = .ok point) :
+    invoke ⟨"c", "x", 0⟩ #[.i64 wire] memory table =
+      { result := .ok (some (.i64 (Value.fromBool (point.onCurve .g1)))), memory, state := table } :=
+  on_curve_wire table memory ⟨"c", "x", 0⟩ .g1 wire point rfl decoded
+
+theorem g2_on_curve_vm (table : Table) (memory : Option MemoryState)
+    (wire : Word) (point : Point)
+    (decoded : parseArgument table .g2 .encoding wire = .ok point) :
+    invoke ⟨"c", "y", 0⟩ #[.i64 wire] memory table =
+      { result := .ok (some (.i64 (Value.fromBool (point.onCurve .g2)))), memory, state := table } :=
+  on_curve_wire table memory ⟨"c", "y", 0⟩ .g2 wire point rfl decoded
+
+theorem g1_in_subgroup_vm (table : Table) (memory : Option MemoryState)
+    (wire : Word) (point : Point)
+    (decoded : parseArgument table .g1 .curve wire = .ok point) :
+    invoke ⟨"c", "4", 0⟩ #[.i64 wire] memory table =
+      { result := .ok (some (.i64 (Value.fromBool point.inSubgroup))), memory, state := table } :=
+  subgroup_wire table memory ⟨"c", "4", 0⟩ .g1 wire point rfl decoded
+
+theorem g2_in_subgroup_vm (table : Table) (memory : Option MemoryState)
+    (wire : Word) (point : Point)
+    (decoded : parseArgument table .g2 .curve wire = .ok point) :
+    invoke ⟨"c", "a", 0⟩ #[.i64 wire] memory table =
+      { result := .ok (some (.i64 (Value.fromBool point.inSubgroup))), memory, state := table } :=
+  subgroup_wire table memory ⟨"c", "a", 0⟩ .g2 wire point rfl decoded
+
+theorem g1_add_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (left right : ByteArray) (p q : Point)
+    (readLhs : readBytesArgument table lhs = .ok left)
+    (readRhs : readBytesArgument table rhs = .ok right)
+    (parsedLhs : parse .g1 .curve left = .ok p)
+    (parsedRhs : parse .g1 .curve right = .ok q) :
+    invoke ⟨"c", "5", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (pointResult table .g1 (p.add q)) :=
+  add_wire table memory ⟨"c", "5", 0⟩ .g1 lhs rhs left right p q rfl readLhs readRhs parsedLhs parsedRhs
+
+theorem g2_add_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (left right : ByteArray) (p q : Point)
+    (readLhs : readBytesArgument table lhs = .ok left)
+    (readRhs : readBytesArgument table rhs = .ok right)
+    (parsedLhs : parse .g2 .curve left = .ok p)
+    (parsedRhs : parse .g2 .curve right = .ok q) :
+    invoke ⟨"c", "b", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (pointResult table .g2 (p.add q)) :=
+  add_wire table memory ⟨"c", "b", 0⟩ .g2 lhs rhs left right p q rfl readLhs readRhs parsedLhs parsedRhs
+
+theorem g1_mul_vm (table : Table) (memory : Option MemoryState)
+    (wire scalar : Word) (bytes : ByteArray) (point : Point) (bits : Math.Word)
+    (readPoint : readBytesArgument table wire = .ok bytes)
+    (readScalar : GuestScalarField.readScalar table scalar = .ok bits)
+    (parsedPoint : parse .g1 .subgroup bytes = .ok point) :
+    invoke ⟨"c", "6", 0⟩ #[.i64 wire, .i64 scalar] memory table =
+      reply table memory (pointResult table .g1 (point.mul (ScalarField.residue .bls12_381 bits))) :=
+  mul_wire table memory ⟨"c", "6", 0⟩ .g1 wire scalar bytes point bits rfl
+    readPoint readScalar parsedPoint
+
+theorem g2_mul_vm (table : Table) (memory : Option MemoryState)
+    (wire scalar : Word) (bytes : ByteArray) (point : Point) (bits : Math.Word)
+    (readPoint : readBytesArgument table wire = .ok bytes)
+    (readScalar : GuestScalarField.readScalar table scalar = .ok bits)
+    (parsedPoint : parse .g2 .subgroup bytes = .ok point) :
+    invoke ⟨"c", "c", 0⟩ #[.i64 wire, .i64 scalar] memory table =
+      reply table memory (pointResult table .g2 (point.mul (ScalarField.residue .bls12_381 bits))) :=
+  mul_wire table memory ⟨"c", "c", 0⟩ .g2 wire scalar bytes point bits rfl
+    readPoint readScalar parsedPoint
+
+theorem g1_msm_vm (table : Table) (memory : Option MemoryState)
+    (pointWire scalarWire : Word) (pointValues scalarValues : List RuntimeVal)
+    (points : List Point) (scalars : List Nat)
+    (readPoints : readVectorArgument table pointWire = .ok pointValues)
+    (readScalars : readVectorArgument table scalarWire = .ok scalarValues)
+    (parsedPoints : parsePointVector .g1 pointValues = .ok points)
+    (parsedScalars : parseScalarVector scalarValues = .ok scalars) :
+    invoke ⟨"c", "7", 0⟩ #[.i64 pointWire, .i64 scalarWire] memory table =
+      reply table memory (msm points scalars >>= pointResult table .g1) :=
+  msm_wire table memory ⟨"c", "7", 0⟩ .g1 pointWire scalarWire pointValues scalarValues points
+    scalars rfl readPoints readScalars parsedPoints parsedScalars
+
+theorem g2_msm_vm (table : Table) (memory : Option MemoryState)
+    (pointWire scalarWire : Word) (pointValues scalarValues : List RuntimeVal)
+    (points : List Point) (scalars : List Nat)
+    (readPoints : readVectorArgument table pointWire = .ok pointValues)
+    (readScalars : readVectorArgument table scalarWire = .ok scalarValues)
+    (parsedPoints : parsePointVector .g2 pointValues = .ok points)
+    (parsedScalars : parseScalarVector scalarValues = .ok scalars) :
+    invoke ⟨"c", "d", 0⟩ #[.i64 pointWire, .i64 scalarWire] memory table =
+      reply table memory (msm points scalars >>= pointResult table .g2) :=
+  msm_wire table memory ⟨"c", "d", 0⟩ .g2 pointWire scalarWire pointValues scalarValues points
+    scalars rfl readPoints readScalars parsedPoints parsedScalars
+
+theorem g1_map_vm (table : Table) (memory : Option MemoryState)
+    (input : Word) (bytes : ByteArray) (point : Point)
+    (readInput : readBytesArgument table input = .ok bytes)
+    (size : bytes.size = (Group.g1).coordinateSize)
+    (valid : (Bls12381.decodeCoordinate .g1 bytes 0).valid = true)
+    (mapped : Bls12381.mapToCurve .g1 (Bls12381.decodeCoordinate .g1 bytes 0) = some point) :
+    invoke ⟨"c", "8", 0⟩ #[.i64 input] memory table =
+      reply table memory (pointResult table .g1 point) :=
+  map_wire table memory ⟨"c", "8", 0⟩ .g1 input bytes point rfl readInput size valid mapped
+
+theorem g2_map_vm (table : Table) (memory : Option MemoryState)
+    (input : Word) (bytes : ByteArray) (point : Point)
+    (readInput : readBytesArgument table input = .ok bytes)
+    (size : bytes.size = (Group.g2).coordinateSize)
+    (valid : (Bls12381.decodeCoordinate .g2 bytes 0).valid = true)
+    (mapped : Bls12381.mapToCurve .g2 (Bls12381.decodeCoordinate .g2 bytes 0) = some point) :
+    invoke ⟨"c", "e", 0⟩ #[.i64 input] memory table =
+      reply table memory (pointResult table .g2 point) :=
+  map_wire table memory ⟨"c", "e", 0⟩ .g2 input bytes point rfl readInput size valid mapped
+
+theorem g1_hash_vm (table : Table) (memory : Option MemoryState)
+    (input domain : Word) (msg dst : ByteArray) (point : Point)
+    (readInput : readBytesArgument table input = .ok msg)
+    (readDomain : readBytesArgument table domain = .ok dst)
+    (dstMin : 0 < dst.size) (dstMax : dst.size ≤ 255)
+    (hashed : Bls12381.hashToCurve .g1 msg dst = some point) :
+    invoke ⟨"c", "9", 0⟩ #[.i64 input, .i64 domain] memory table =
+      reply table memory (pointResult table .g1 point) :=
+  hash_wire table memory ⟨"c", "9", 0⟩ .g1 input domain msg dst point rfl
+    readInput readDomain dstMin dstMax hashed
+
+theorem g2_hash_vm (table : Table) (memory : Option MemoryState)
+    (input domain : Word) (msg dst : ByteArray) (point : Point)
+    (readInput : readBytesArgument table input = .ok msg)
+    (readDomain : readBytesArgument table domain = .ok dst)
+    (dstMin : 0 < dst.size) (dstMax : dst.size ≤ 255)
+    (hashed : Bls12381.hashToCurve .g2 msg dst = some point) :
+    invoke ⟨"c", "f", 0⟩ #[.i64 input, .i64 domain] memory table =
+      reply table memory (pointResult table .g2 point) :=
+  hash_wire table memory ⟨"c", "f", 0⟩ .g2 input domain msg dst point rfl
+    readInput readDomain dstMin dstMax hashed
+
+theorem pairing_vm (table : Table) (memory : Option MemoryState)
+    (g1Wire g2Wire : Word) (g1Values g2Values : List RuntimeVal)
+    (g1 g2 : List Point) (result : Bool)
+    (readG1 : readVectorArgument table g1Wire = .ok g1Values)
+    (readG2 : readVectorArgument table g2Wire = .ok g2Values)
+    (nonempty : g1Values.isEmpty = false)
+    (sameLength : g1Values.length = g2Values.length)
+    (parsedG1 : parsePointVector .g1 g1Values = .ok g1)
+    (parsedG2 : parsePointVector .g2 g2Values = .ok g2)
+    (paired : Bls12381.pairingProductIsOne g1 g2 = some result) :
+    invoke ⟨"c", "g", 0⟩ #[.i64 g1Wire, .i64 g2Wire] memory table =
+      { result := .ok (some (.i64 (Value.fromBool result))), memory, state := table } :=
+  pairing_wire table memory ⟨"c", "g", 0⟩ g1Wire g2Wire g1Values g2Values g1 g2 result rfl
+    readG1 readG2 nonempty sameLength parsedG1 parsedG2 paired
+
 end SorobanLean.Host.GuestBls12381

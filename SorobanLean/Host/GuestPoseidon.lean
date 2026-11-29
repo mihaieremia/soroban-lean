@@ -136,6 +136,13 @@ theorem permutation_wire (table : Table) (memory : Option MemoryState)
   simp [invoke, execute, selected, readInput, readSymbol, readLayer, readConstants,
     Bind.bind, Except.bind]
 
+/-!
+Pinned imports `c/p` and `c/q`. `operation` is discharged inside the proof.
+The VM result is `compute`, which calls `Poseidon.permute`. That Lean function
+is the specification. Nothing here equates it to a pinned Rust crate. Resource
+charges are outside.
+-/
+
 theorem poseidon_wire (table : Table) (memory : Option MemoryState)
     (input symbol mds constants : Word) (t d f p : BitVec 32)
     (values mixing rc : List RuntimeVal) (fieldName : ByteArray)

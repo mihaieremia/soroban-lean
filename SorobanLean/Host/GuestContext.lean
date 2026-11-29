@@ -130,4 +130,83 @@ theorem dummy_wire (info : Option LedgerContext.Info) (contractId : Option (BitV
     invoke info contractId ⟨"t", "_", 0⟩ #[] memory table =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state := table } := rfl
 
+/-!
+Pinned ledger getters. Each theorem names one import. The ledger value is the
+caller-supplied `LedgerContext.Info`; the contract id for `x/7` is likewise an
+argument of `invoke`. Neither is loaded from a host snapshot. A missing record
+is the caller passing `none`, which is `internalError`. Metering is outside.
+-/
+
+theorem ledger_version_vm (info : LedgerContext.Info)
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    ∀ contractId, invoke (some info) contractId ⟨"x", "2", 0⟩ #[] memory table =
+      { result := .ok (some (.i64 (Value.fromU32 info.protocolVersion))),
+        memory, state := table } := by
+  intro contractId
+  rfl
+
+theorem ledger_sequence_vm (info : LedgerContext.Info)
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    ∀ contractId, invoke (some info) contractId ⟨"x", "3", 0⟩ #[] memory table =
+      { result := .ok (some (.i64 (Value.fromU32 info.sequence))),
+        memory, state := table } := by
+  intro contractId
+  rfl
+
+theorem ledger_timestamp_vm (info : LedgerContext.Info)
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    ∀ contractId, invoke (some info) contractId ⟨"x", "4", 0⟩ #[] memory table =
+      match GuestObjects.encode table (.u64 info.timestamp) with
+      | .ok (wire, next) => { result := .ok (some (.i64 wire)), memory, state := next }
+      | .error trap => { result := .error trap, memory, state := table } := by
+  intro contractId
+  rfl
+
+theorem ledger_network_id_vm (info : LedgerContext.Info)
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    ∀ contractId, invoke (some info) contractId ⟨"x", "6", 0⟩ #[] memory table =
+      match GuestObjects.alloc table (.bytes ⟨info.networkId.toArray⟩) with
+      | .ok (wire, next) => { result := .ok (some (.i64 wire)), memory, state := next }
+      | .error trap => { result := .error trap, memory, state := table } := by
+  intro contractId
+  rfl
+
+theorem max_live_until_ledger_vm (info : LedgerContext.Info)
+    (memory : Option MemoryState) (table : GuestObjects.Table) :
+    ∀ contractId, invoke (some info) contractId ⟨"x", "8", 0⟩ #[] memory table =
+      match LedgerContext.checkedLiveUntilLedger info.sequence info.maxEntryTtl with
+      | some deadline =>
+        { result := .ok (some (.i64 (Value.fromU32 deadline))), memory, state := table }
+      | none =>
+        { result := .error (errorTrap .internalError), memory, state := table } := by
+  intro contractId
+  cases checked : LedgerContext.checkedLiveUntilLedger info.sequence info.maxEntryTtl with
+  | some deadline =>
+    have host : LedgerContext.getMaxLiveUntilLedger (some info) = .ok deadline := by
+      simp [LedgerContext.getMaxLiveUntilLedger, checked]
+    simp [invoke, execute, operation, read, host, Bind.bind, Except.bind, Except.mapError,
+      Except.map, GuestInt256.encode]
+  | none =>
+    have host : LedgerContext.getMaxLiveUntilLedger (some info) = .error .internalError := by
+      simp [LedgerContext.getMaxLiveUntilLedger, checked]
+    simp [invoke, execute, operation, read, host, Bind.bind, Except.bind, Except.map, Except.mapError]
+
+theorem current_contract_address_vm (contractId : BitVec 256)
+    (memory : Option MemoryState) (table : GuestObjects.Table)
+    (capacity : table.size < 2^31) :
+    ∀ info, invoke info (some contractId) ⟨"x", "7", 0⟩ #[] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 77))),
+        memory, state := table.push (.contractAddress contractId) } := by
+  intro info
+  simp [invoke, execute, operation, read, LedgerContext.current_contract_address, Except.map,
+    Bind.bind, Except.bind, Except.mapError, GuestInt256.encode, GuestObjects.alloc, capacity,
+    GuestObjects.Object.tag]
+
+theorem current_contract_address_missing (memory : Option MemoryState)
+    (table : GuestObjects.Table) :
+    ∀ info, invoke info none ⟨"x", "7", 0⟩ #[] memory table =
+      { result := .error (errorTrap .internalError), memory, state := table } := by
+  intro info
+  rfl
+
 end SorobanLean.Host.GuestContext

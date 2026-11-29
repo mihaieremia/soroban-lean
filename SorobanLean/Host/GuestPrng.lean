@@ -116,6 +116,16 @@ def invoke : VM.Host State := fun imported args memory state =>
   let (result, next) := step
   { result := result.map (some ∘ Wasm.Value.i64), memory, state := next }
 
+/-!
+Pinned imports `p/_` (reseed), `p/0` (bytes), `p/1` (inclusive range), and
+`p/2` (shuffle). Each theorem names that field.
+
+Base-seed derivation (`Protocol30Prng.setupBase`, and the seed that produced
+`State.base`) and the host fuel budget are outside these theorems. The frame
+generator is the `select` hypothesis. `drawLimit` is the model's draw cap, not
+a fuel budget.
+-/
+
 theorem reseed_wire (state selected : State) (memory : Option MemoryState) (wire : Word)
     (rng : Rng) (seed : Seed) (read : readSeed state.objects wire = .ok seed)
     (current : select state = .ok (rng, selected)) :

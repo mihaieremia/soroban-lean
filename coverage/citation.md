@@ -14,15 +14,15 @@ The gaps below are the contract-facing imports that do not yet have that shape. 
 
 Each row is the reason a single hypothesis-free VM theorem is not stated yet. Existing `*_wire` theorems remain the model evidence.
 
-- `context` (`x/_` through `x/8`, except the event import). `GuestContext` reads a caller-supplied ledger record. Metering and the real ledger snapshot are outside the projection.
+- `context` getters `x/2`, `x/3`, `x/4`, `x/6`, `x/7`, and `x/8` are pinned to the caller-supplied ledger record. Passing no record is `internalError`. The record is not loaded from a host snapshot. `x/_`, `x/0`, `x/1`, and `x/5` are not these getters.
 - `host:contract_event` (`x/1`). `GuestEvents.publish_wire` and `SDK.Events.publish_spec` cover a decoded topic vector and data value. Diagnostic `x/_` drops the message and does not model the shadow budget.
 - `map` (14) and `vec` (19). Wire theorems decode handles and linear memory first. Key order, sparse maps, and `obj_cmp` still take those decoded values as hypotheses. Metering is outside.
 - `ledger` (21). `SDK.Storage.has_spec`, `set_spec`, and `remove_spec` are the host storage operations. `GuestStorage.typed_put_wire_ok`, `typed_get_wire_ok`, `typed_has_wire_ok`, and `typed_del_wire_ok` name imports `l/_`, `l/1`, `l/0`, and `l/2` after the key and value decode. Instance flush, recording mode, restoration, and budget charges stay outside that projection. `SDK.Storage.tryUpdate` keeps a pure callback.
 - `call` (`d/_`, `d/0`). `GuestCall` takes the callee as a parameter. There is no theorem that every cross-contract call equals one host function independent of that callee. Authorization of the callee is a separate model.
 - `buf` (26). Bytes, strings, and symbols have pinned wire theorems for the decoded case. Linear-memory bounds and the symbol charset check stay in `SymbolCodec` and `BytesMemory`, not in one import theorem per function.
-- `crypto` (40). Hash, Ed25519, ECDSA, Poseidon, BLS12-381, BN254, and ML-DSA wire theorems compare the guest result to the Lean crypto function. They do not prove that function equals the pinned Rust crate. Resource charges are outside.
+- `crypto`. Hash, Ed25519, ECDSA, BLS12-381, BN254, Poseidon, and ML-DSA imports that the guest modules dispatch are pinned to the Lean function. They do not equal the pinned Rust crate. Scalar-field imports `c/h` through `c/l` and `c/s` through `c/w` stay in `GuestScalarField`. Resource charges are outside.
 - `address` (12). `SDK.Address.require_auth` is the source-account path with an authenticated transaction source. Signatures, nonces, nested frames, and the other credential types stay in their own modules and are not one theorem per import.
-- `prng` (4). `GuestPrng` wires reseed, bytes, range, and shuffle to the ChaCha20 model for one frame. The base-seed derivation and fuel are not part of those wire theorems.
+- `prng` (4). `reseed_wire`, `bytes_wire`, `range_wire`, and `shuffle_wire` name `p/_`, `p/0`, `p/1`, and `p/2`. Base-seed derivation and host fuel stay outside those theorems.
 - `test` (1). The test-only import is not a contract operation. Its model theorem stays as registered.
 
 ## Not contract calls

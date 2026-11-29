@@ -47,6 +47,12 @@ def invoke : VM.Host Table := fun imported args memory table =>
   let result := if supports imported then execute table args.toList else .error .unsupportedImport
   { result := result.map (fun _ => some (.i64 Value.fromVoid)), memory, state := table }
 
+/-!
+Pinned import `c/0`. The VM result is `verify`, and `verify_success` is the
+Lean Ed25519 specification. Nothing here equates that function to a pinned
+Rust crate. Resource charges are outside.
+-/
+
 theorem verify_wire (table : Table) (memory : Option MemoryState)
     (keyWord messageWord signatureWord : Word) (key message signature : ByteArray)
     (readKeyBytes : GuestObjects.readBytesArgument table keyWord = .ok key)
@@ -81,5 +87,20 @@ theorem verify_success (key message signature : ByteArray) :
     · by_cases size : signature.size = 64 <;>
       simp [verify, readKey, decoded, checkSignatureSize, size, verifyChecked, strict, Bind.bind,
         Except.bind]
+
+theorem verify_vm (table : Table) (memory : Option MemoryState)
+    (keyWord messageWord signatureWord : Word) (key message signature : ByteArray)
+    (readKeyBytes : GuestObjects.readBytesArgument table keyWord = .ok key)
+    (readMessage : GuestObjects.readBytesArgument table messageWord = .ok message)
+    (readSignature : GuestObjects.readBytesArgument table signatureWord = .ok signature) :
+    invoke ⟨"c", "0", 0⟩ #[.i64 keyWord, .i64 messageWord, .i64 signatureWord] memory table =
+      { result := (verify key message signature).map (fun _ => some (.i64 Value.fromVoid))
+        memory, state := table } ∧
+      (verify key message signature = .ok () ↔
+        ∃ decoded, Ed25519.decodeKey key = some decoded ∧
+          Ed25519.verifyStrict decoded message signature = true) :=
+  ⟨verify_wire table memory keyWord messageWord signatureWord key message signature
+      readKeyBytes readMessage readSignature,
+    verify_success key message signature⟩
 
 end SorobanLean.Host.GuestEd25519
