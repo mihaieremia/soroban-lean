@@ -110,4 +110,65 @@ theorem index_wire (table : Table) (memory : Option MemoryState) (wire : Word)
       { result := .ok (some (.i64 (Value.fromU32 (BitVec.ofNat 32 index)))), memory, state := table } := by
   simp [invoke, operation, execute, found, searched, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+private theorem invoke_trap (imported : Import) (op : Operation)
+    (table : Table) (memory : Option MemoryState) (args : Array Wasm.Value) (trap : Trap)
+    (dispatch : operation imported = some op)
+    (step : execute table memory op args.toList = .error trap) :
+    invoke imported args memory table =
+      { result := .error trap, memory, state := table } := by
+  simp [invoke, dispatch, step]
+
+theorem copy_to_memory_bad_symbol (table : Table) (memory : Option MemoryState) (wire : Word)
+    (bufferPos dest len : BitVec 32) (trap : Trap)
+    (found : readSymbolObject table wire = .error trap) :
+    invoke ⟨"b", "h", 0⟩ #[.i64 wire, .i64 (Value.fromU32 bufferPos),
+      .i64 (Value.fromU32 dest), .i64 (Value.fromU32 len)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"b", "h", 0⟩ .copyToMemory table memory _ trap rfl ?_
+  simp [execute, found, Bind.bind, Except.bind]
+
+theorem copy_to_memory_error (table : Table) (memory : Option MemoryState) (wire : Word)
+    (bufferPos dest len : BitVec 32) (bytes : ByteArray) (trap : Trap)
+    (found : readSymbolObject table wire = .ok bytes)
+    (written : SymbolCodec.copyToLinearMemory memory bytes bufferPos.toNat dest.toNat len.toNat =
+      .error trap) :
+    invoke ⟨"b", "h", 0⟩ #[.i64 wire, .i64 (Value.fromU32 bufferPos),
+      .i64 (Value.fromU32 dest), .i64 (Value.fromU32 len)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"b", "h", 0⟩ .copyToMemory table memory _ trap rfl ?_
+  simp [execute, found, written, Bind.bind, Except.bind]
+
+theorem new_from_memory_error (table : Table) (memory : Option MemoryState)
+    (start len : BitVec 32) (trap : Trap)
+    (read : SymbolCodec.newFromLinearMemory memory start.toNat len.toNat = .error trap) :
+    invoke ⟨"b", "j", 0⟩ #[.i64 (Value.fromU32 start), .i64 (Value.fromU32 len)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"b", "j", 0⟩ .newFromMemory table memory _ trap rfl ?_
+  simp [execute, read, Bind.bind, Except.bind]
+
+theorem length_bad_symbol (table : Table) (memory : Option MemoryState) (wire : Word) (trap : Trap)
+    (found : readSymbolObject table wire = .error trap) :
+    invoke ⟨"b", "l", 0⟩ #[.i64 wire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"b", "l", 0⟩ .length table memory _ trap rfl ?_
+  simp [execute, found, Bind.bind, Except.bind]
+
+theorem index_bad_symbol (table : Table) (memory : Option MemoryState) (wire : Word)
+    (start len : BitVec 32) (trap : Trap) (found : readSymbol table wire = .error trap) :
+    invoke ⟨"b", "m", 0⟩ #[.i64 wire, .i64 (Value.fromU32 start), .i64 (Value.fromU32 len)]
+        memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"b", "m", 0⟩ .index table memory _ trap rfl ?_
+  simp [execute, found, Bind.bind, Except.bind]
+
+theorem index_error (table : Table) (memory : Option MemoryState) (wire : Word)
+    (start len : BitVec 32) (bytes : ByteArray) (trap : Trap)
+    (found : readSymbol table wire = .ok bytes)
+    (searched : SymbolCodec.indexInLinearMemory memory bytes start.toNat len.toNat = .error trap) :
+    invoke ⟨"b", "m", 0⟩ #[.i64 wire, .i64 (Value.fromU32 start), .i64 (Value.fromU32 len)]
+        memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"b", "m", 0⟩ .index table memory _ trap rfl ?_
+  simp [execute, found, searched, Bind.bind, Except.bind]
+
 end SorobanLean.Host.GuestSymbol

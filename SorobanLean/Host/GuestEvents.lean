@@ -113,4 +113,36 @@ theorem log_public_noop (contractId : BitVec 256) (objects : Table) (events : Bu
   simp [invoke, operation, execute, readMsgPos, readMsgLen, readValsPos, readValsLen,
     Bind.bind, Except.bind] <;> rfl
 
+/-- `x/_` checks the four length words and drops the message. The public event buffer is unchanged. -/
+theorem diagnostic_log_drops_message (contractId : BitVec 256) (objects : Table) (events : Buffer)
+    (memory : Option MemoryState) (msgPos msgLen valsPos valsLen : Word) :
+    (invoke contractId objects ⟨"x", "_", 0⟩
+      #[.i64 msgPos, .i64 msgLen, .i64 valsPos, .i64 valsLen] memory events).state = events := by
+  cases r1 : GuestObjects.readU32 msgPos with
+  | error _ =>
+    simp [invoke, operation, execute, r1, Bind.bind, Except.bind]
+  | ok _ =>
+    cases r2 : GuestObjects.readU32 msgLen with
+    | error _ =>
+      simp [invoke, operation, execute, r1, r2, Bind.bind, Except.bind]
+    | ok _ =>
+      cases r3 : GuestObjects.readU32 valsPos with
+      | error _ =>
+        simp [invoke, operation, execute, r1, r2, r3, Bind.bind, Except.bind]
+      | ok _ =>
+        cases r4 : GuestObjects.readU32 valsLen with
+        | error _ =>
+          simp [invoke, operation, execute, r1, r2, r3, r4, Bind.bind, Except.bind]
+        | ok _ =>
+          simp [invoke, operation, execute, r1, r2, r3, r4, Bind.bind, Except.bind,
+            Pure.pure, Except.pure]
+
+theorem diagnostic_log_bad_argument (contractId : BitVec 256) (objects : Table) (events : Buffer)
+    (memory : Option MemoryState) (msgPos msgLen valsPos valsLen : Word) (trap : Trap)
+    (bad : GuestObjects.readU32 msgPos = .error trap) :
+    invoke contractId objects ⟨"x", "_", 0⟩
+      #[.i64 msgPos, .i64 msgLen, .i64 valsPos, .i64 valsLen] memory events =
+      { result := .error trap, memory, state := events } := by
+  simp [invoke, operation, execute, bad, Bind.bind, Except.bind]
+
 end SorobanLean.Host.GuestEvents

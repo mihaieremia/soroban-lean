@@ -299,4 +299,468 @@ theorem unpack_to_memory_wire (table next : Table) (memory : Option MemoryState)
       { result := .ok (some (.i64 Value.fromVoid)), memory := some updated, state := next } := by
   simp [invoke, selected, execute, found, written, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+/-!
+Import-pinned map replies. Each theorem names `m/*`. Hypotheses are the decoded
+map, key, and index; metering stays outside.
+-/
+
+private theorem invoke_ok (imported : Import) (op : Operation)
+    (table : Table) (memory : Option MemoryState) (args : Array Wasm.Value)
+    (wire : Word) (next : Table) (updated : Option MemoryState)
+    (dispatch : operation imported = some op)
+    (step : execute table memory op args.toList = .ok (wire, next, updated)) :
+    invoke imported args memory table =
+      { result := .ok (some (.i64 wire)), memory := updated, state := next } := by
+  simp [invoke, dispatch, step]
+
+private theorem invoke_trap (imported : Import) (op : Operation)
+    (table : Table) (memory : Option MemoryState) (args : Array Wasm.Value) (trap : Trap)
+    (dispatch : operation imported = some op)
+    (step : execute table memory op args.toList = .error trap) :
+    invoke imported args memory table =
+      { result := .error trap, memory, state := table } := by
+  simp [invoke, dispatch, step]
+
+private theorem map_ok (table : Table) (memory : Option MemoryState) (entries : Entries)
+    (capacity : table.size < 2^31) :
+    returnMap table memory (.ok entries) =
+      .ok (GuestObjects.reference table.size 76, table.push (.map entries), memory) := by
+  simp [returnMap, allocate, GuestObjects.alloc, GuestObjects.Object.tag, capacity,
+    Except.mapError, Except.map, Bind.bind, Except.bind]
+
+private theorem map_error (table : Table) (memory : Option MemoryState) (err : MapModel.Error Trap) :
+    returnMap table memory (.error err) = .error (GuestObjects.mapError err) := by
+  simp [returnMap, Except.mapError, Bind.bind, Except.bind]
+
+private theorem value_ok (table next : Table) (memory : Option MemoryState)
+    (entry : VectorEntry) (wire : Word)
+    (returned : GuestVector.returnEntry table entry = .ok (wire, next)) :
+    returnValue table memory (.ok entry) = .ok (wire, next, memory) := by
+  simp [returnValue, returned, Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+private theorem value_error (table : Table) (memory : Option MemoryState)
+    (err : MapModel.Error Trap) :
+    returnValue table memory (.error err) = .error (GuestObjects.mapError err) := by
+  simp [returnValue, Except.mapError, Bind.bind, Except.bind]
+
+private theorem vector_ok (table : Table) (memory : Option MemoryState)
+    (entries : List VectorEntry) (capacity : table.size < 2^31) :
+    allocate table memory (.vector entries) =
+      .ok (GuestObjects.reference table.size 75, table.push (.vector entries), memory) := by
+  simp [allocate, GuestObjects.alloc, GuestObjects.Object.tag, capacity, Except.map]
+
+theorem new_vm (table : Table) (memory : Option MemoryState) (capacity : table.size < 2^31) :
+    invoke ⟨"m", "_", 0⟩ #[] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 76)))
+        memory
+        state := table.push (.map (MapModel.new : Entries)) } := by
+  refine invoke_ok ⟨"m", "_", 0⟩ .new table memory _ _ _ _ rfl ?_
+  simp [execute, allocate, GuestObjects.alloc, GuestObjects.Object.tag, capacity, Except.map]
+
+theorem put_vm (table : Table) (memory : Option MemoryState)
+    (handle keyWire valueWire : Word) (entries result : Entries)
+    (key value : VectorEntry) (decoded : mapEntries table handle = .ok entries)
+    (decodedKey : GuestVector.readEntry table keyWire = .ok key)
+    (decodedValue : GuestVector.readEntry table valueWire = .ok value)
+    (model : MapModel.put compareKey entries key value = .ok result)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"m", "0", 0⟩ #[.i64 handle, .i64 keyWire, .i64 valueWire] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 76)))
+        memory
+        state := table.push (.map result) } := by
+  refine invoke_ok ⟨"m", "0", 0⟩ .put table memory _ _ _ _ rfl ?_
+  simp [execute, decoded, decodedKey, decodedValue, model, map_ok table memory result capacity,
+    Bind.bind, Except.bind]
+
+theorem put_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle keyWire valueWire : Word) (trap : Trap)
+    (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "0", 0⟩ #[.i64 handle, .i64 keyWire, .i64 valueWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "0", 0⟩ .put table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem put_bad_key (table : Table) (memory : Option MemoryState)
+    (handle keyWire valueWire : Word) (entries : Entries) (trap : Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (bad : GuestVector.readEntry table keyWire = .error trap) :
+    invoke ⟨"m", "0", 0⟩ #[.i64 handle, .i64 keyWire, .i64 valueWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "0", 0⟩ .put table memory _ trap rfl ?_
+  simp [execute, decoded, bad, Bind.bind, Except.bind]
+
+theorem put_rejected (table : Table) (memory : Option MemoryState)
+    (handle keyWire valueWire : Word) (entries : Entries) (key value : VectorEntry)
+    (err : MapModel.Error Trap) (decoded : mapEntries table handle = .ok entries)
+    (decodedKey : GuestVector.readEntry table keyWire = .ok key)
+    (decodedValue : GuestVector.readEntry table valueWire = .ok value)
+    (model : MapModel.put compareKey entries key value = .error err) :
+    invoke ⟨"m", "0", 0⟩ #[.i64 handle, .i64 keyWire, .i64 valueWire] memory table =
+      { result := .error (GuestObjects.mapError err), memory, state := table } := by
+  refine invoke_trap ⟨"m", "0", 0⟩ .put table memory _ _ rfl ?_
+  simp [execute, decoded, decodedKey, decodedValue, model, map_error, Bind.bind, Except.bind]
+
+theorem get_vm (table next : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries : Entries) (key entry : VectorEntry) (wire : Word)
+    (decoded : mapEntries table handle = .ok entries)
+    (decodedKey : GuestVector.readEntry table keyWire = .ok key)
+    (got : MapModel.get compareKey entries key = .ok entry)
+    (returned : GuestVector.returnEntry table entry = .ok (wire, next)) :
+    invoke ⟨"m", "1", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .ok (some (.i64 wire)), memory, state := next } := by
+  refine invoke_ok ⟨"m", "1", 0⟩ .get table memory _ _ _ _ rfl ?_
+  simp [execute, decoded, decodedKey, got,
+    value_ok table next memory entry wire returned, Bind.bind, Except.bind]
+
+theorem get_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (trap : Trap) (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "1", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "1", 0⟩ .get table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem get_bad_key (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries : Entries) (trap : Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (bad : GuestVector.readEntry table keyWire = .error trap) :
+    invoke ⟨"m", "1", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "1", 0⟩ .get table memory _ trap rfl ?_
+  simp [execute, decoded, bad, Bind.bind, Except.bind]
+
+theorem get_rejected (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries : Entries) (key : VectorEntry) (err : MapModel.Error Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (decodedKey : GuestVector.readEntry table keyWire = .ok key)
+    (got : MapModel.get compareKey entries key = .error err) :
+    invoke ⟨"m", "1", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error (GuestObjects.mapError err), memory, state := table } := by
+  refine invoke_trap ⟨"m", "1", 0⟩ .get table memory _ _ rfl ?_
+  simp [execute, decoded, decodedKey, got, value_error, Bind.bind, Except.bind]
+
+theorem del_vm (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries result : Entries) (key : VectorEntry)
+    (decoded : mapEntries table handle = .ok entries)
+    (decodedKey : GuestVector.readEntry table keyWire = .ok key)
+    (model : MapModel.del compareKey entries key = .ok result)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"m", "2", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 76)))
+        memory
+        state := table.push (.map result) } := by
+  refine invoke_ok ⟨"m", "2", 0⟩ .del table memory _ _ _ _ rfl ?_
+  simp [execute, decoded, decodedKey, model, map_ok table memory result capacity,
+    Bind.bind, Except.bind]
+
+theorem del_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (trap : Trap) (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "2", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "2", 0⟩ .del table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem del_bad_key (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries : Entries) (trap : Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (bad : GuestVector.readEntry table keyWire = .error trap) :
+    invoke ⟨"m", "2", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "2", 0⟩ .del table memory _ trap rfl ?_
+  simp [execute, decoded, bad, Bind.bind, Except.bind]
+
+theorem del_rejected (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries : Entries) (key : VectorEntry) (err : MapModel.Error Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (decodedKey : GuestVector.readEntry table keyWire = .ok key)
+    (model : MapModel.del compareKey entries key = .error err) :
+    invoke ⟨"m", "2", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error (GuestObjects.mapError err), memory, state := table } := by
+  refine invoke_trap ⟨"m", "2", 0⟩ .del table memory _ _ rfl ?_
+  simp [execute, decoded, decodedKey, model, map_error, Bind.bind, Except.bind]
+
+theorem len_vm (table : Table) (memory : Option MemoryState)
+    (handle : Word) (entries : Entries) (count : Nat)
+    (decoded : mapEntries table handle = .ok entries)
+    (measured : MapModel.len (ε := Trap) entries = .ok count) :
+    invoke ⟨"m", "3", 0⟩ #[.i64 handle] memory table =
+      { result := .ok (some (.i64 (Value.fromU32 (BitVec.ofNat 32 count))))
+        memory, state := table } := by
+  refine invoke_ok ⟨"m", "3", 0⟩ .len table memory _ _ _ _ rfl ?_
+  simp only [execute, decoded, Bind.bind, Except.bind]
+  rw [measured]
+  simp [Except.mapError, Pure.pure, Except.pure]
+
+theorem len_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle : Word) (trap : Trap) (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "3", 0⟩ #[.i64 handle] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "3", 0⟩ .len table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem len_rejected (table : Table) (memory : Option MemoryState)
+    (handle : Word) (entries : Entries) (err : MapModel.Error Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (measured : MapModel.len (ε := Trap) entries = .error err) :
+    invoke ⟨"m", "3", 0⟩ #[.i64 handle] memory table =
+      { result := .error (GuestObjects.mapError err), memory, state := table } := by
+  refine invoke_trap ⟨"m", "3", 0⟩ .len table memory _ _ rfl ?_
+  simp only [execute, decoded, Bind.bind, Except.bind]
+  rw [measured]
+  simp [Except.mapError]
+
+theorem has_vm (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries : Entries) (key : VectorEntry) (present : Bool)
+    (decoded : mapEntries table handle = .ok entries)
+    (decodedKey : GuestVector.readEntry table keyWire = .ok key)
+    (checked : MapModel.has compareKey entries key = .ok present) :
+    invoke ⟨"m", "4", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .ok (some (.i64 (Value.fromBool present))), memory, state := table } := by
+  refine invoke_ok ⟨"m", "4", 0⟩ .has table memory _ _ _ _ rfl ?_
+  simp [execute, decoded, decodedKey, checked, Except.mapError, Bind.bind, Except.bind,
+    Pure.pure, Except.pure]
+
+theorem has_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (trap : Trap) (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "4", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "4", 0⟩ .has table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem has_bad_key (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries : Entries) (trap : Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (bad : GuestVector.readEntry table keyWire = .error trap) :
+    invoke ⟨"m", "4", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "4", 0⟩ .has table memory _ trap rfl ?_
+  simp [execute, decoded, bad, Bind.bind, Except.bind]
+
+theorem has_rejected (table : Table) (memory : Option MemoryState)
+    (handle keyWire : Word) (entries : Entries) (key : VectorEntry) (err : MapModel.Error Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (decodedKey : GuestVector.readEntry table keyWire = .ok key)
+    (checked : MapModel.has compareKey entries key = .error err) :
+    invoke ⟨"m", "4", 0⟩ #[.i64 handle, .i64 keyWire] memory table =
+      { result := .error (GuestObjects.mapError err), memory, state := table } := by
+  refine invoke_trap ⟨"m", "4", 0⟩ .has table memory _ _ rfl ?_
+  simp [execute, decoded, decodedKey, checked, Except.mapError, Bind.bind, Except.bind]
+
+theorem key_by_pos_vm (table next : Table) (memory : Option MemoryState)
+    (handle : Word) (index : BitVec 32) (entries : Entries) (entry : VectorEntry) (wire : Word)
+    (decoded : mapEntries table handle = .ok entries)
+    (got : MapModel.keyByPos (ε := Trap) entries index.toNat = .ok entry)
+    (returned : GuestVector.returnEntry table entry = .ok (wire, next)) :
+    invoke ⟨"m", "5", 0⟩ #[.i64 handle, .i64 (Value.fromU32 index)] memory table =
+      { result := .ok (some (.i64 wire)), memory, state := next } := by
+  refine invoke_ok ⟨"m", "5", 0⟩ .keyByPos table memory _ _ _ _ rfl ?_
+  simp only [execute, decoded, read_index_from_u32, Bind.bind, Except.bind]
+  rw [got]
+  exact value_ok table next memory entry wire returned
+
+theorem key_by_pos_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle : Word) (index : BitVec 32) (trap : Trap)
+    (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "5", 0⟩ #[.i64 handle, .i64 (Value.fromU32 index)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "5", 0⟩ .keyByPos table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem key_by_pos_bad_index (table : Table) (memory : Option MemoryState)
+    (handle indexWire : Word) (entries : Entries) (trap : Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (bad : GuestStorage.decodeU32 indexWire = .error trap) :
+    invoke ⟨"m", "5", 0⟩ #[.i64 handle, .i64 indexWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "5", 0⟩ .keyByPos table memory _ trap rfl ?_
+  simp [execute, decoded, bad, readIndex, Except.map, Bind.bind, Except.bind]
+
+theorem key_by_pos_rejected (table : Table) (memory : Option MemoryState)
+    (handle : Word) (index : BitVec 32) (entries : Entries) (err : MapModel.Error Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (got : MapModel.keyByPos (ε := Trap) entries index.toNat = .error err) :
+    invoke ⟨"m", "5", 0⟩ #[.i64 handle, .i64 (Value.fromU32 index)] memory table =
+      { result := .error (GuestObjects.mapError err), memory, state := table } := by
+  refine invoke_trap ⟨"m", "5", 0⟩ .keyByPos table memory _ _ rfl ?_
+  simp only [execute, decoded, read_index_from_u32, Bind.bind, Except.bind]
+  rw [got]
+  exact value_error table memory err
+
+theorem val_by_pos_vm (table next : Table) (memory : Option MemoryState)
+    (handle : Word) (index : BitVec 32) (entries : Entries) (entry : VectorEntry) (wire : Word)
+    (decoded : mapEntries table handle = .ok entries)
+    (got : MapModel.valByPos (ε := Trap) entries index.toNat = .ok entry)
+    (returned : GuestVector.returnEntry table entry = .ok (wire, next)) :
+    invoke ⟨"m", "6", 0⟩ #[.i64 handle, .i64 (Value.fromU32 index)] memory table =
+      { result := .ok (some (.i64 wire)), memory, state := next } := by
+  refine invoke_ok ⟨"m", "6", 0⟩ .valByPos table memory _ _ _ _ rfl ?_
+  simp only [execute, decoded, read_index_from_u32, Bind.bind, Except.bind]
+  rw [got]
+  exact value_ok table next memory entry wire returned
+
+theorem val_by_pos_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle : Word) (index : BitVec 32) (trap : Trap)
+    (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "6", 0⟩ #[.i64 handle, .i64 (Value.fromU32 index)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "6", 0⟩ .valByPos table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem val_by_pos_bad_index (table : Table) (memory : Option MemoryState)
+    (handle indexWire : Word) (entries : Entries) (trap : Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (bad : GuestStorage.decodeU32 indexWire = .error trap) :
+    invoke ⟨"m", "6", 0⟩ #[.i64 handle, .i64 indexWire] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "6", 0⟩ .valByPos table memory _ trap rfl ?_
+  simp [execute, decoded, bad, readIndex, Except.map, Bind.bind, Except.bind]
+
+theorem val_by_pos_rejected (table : Table) (memory : Option MemoryState)
+    (handle : Word) (index : BitVec 32) (entries : Entries) (err : MapModel.Error Trap)
+    (decoded : mapEntries table handle = .ok entries)
+    (got : MapModel.valByPos (ε := Trap) entries index.toNat = .error err) :
+    invoke ⟨"m", "6", 0⟩ #[.i64 handle, .i64 (Value.fromU32 index)] memory table =
+      { result := .error (GuestObjects.mapError err), memory, state := table } := by
+  refine invoke_trap ⟨"m", "6", 0⟩ .valByPos table memory _ _ rfl ?_
+  simp only [execute, decoded, read_index_from_u32, Bind.bind, Except.bind]
+  rw [got]
+  exact value_error table memory err
+
+theorem keys_vm (table : Table) (memory : Option MemoryState)
+    (handle : Word) (entries : Entries) (decoded : mapEntries table handle = .ok entries)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"m", "7", 0⟩ #[.i64 handle] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 75)))
+        memory
+        state := table.push (.vector (MapModel.keys entries)) } := by
+  refine invoke_ok ⟨"m", "7", 0⟩ .keys table memory _ _ _ _ rfl ?_
+  simp [execute, decoded, vector_ok table memory (MapModel.keys entries) capacity,
+    Bind.bind, Except.bind]
+
+theorem keys_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle : Word) (trap : Trap) (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "7", 0⟩ #[.i64 handle] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "7", 0⟩ .keys table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem values_vm (table : Table) (memory : Option MemoryState)
+    (handle : Word) (entries : Entries) (decoded : mapEntries table handle = .ok entries)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"m", "8", 0⟩ #[.i64 handle] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 75)))
+        memory
+        state := table.push (.vector (MapModel.values entries)) } := by
+  refine invoke_ok ⟨"m", "8", 0⟩ .values table memory _ _ _ _ rfl ?_
+  simp [execute, decoded, vector_ok table memory (MapModel.values entries) capacity,
+    Bind.bind, Except.bind]
+
+theorem values_bad_handle (table : Table) (memory : Option MemoryState)
+    (handle : Word) (trap : Trap) (decoded : mapEntries table handle = .error trap) :
+    invoke ⟨"m", "8", 0⟩ #[.i64 handle] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "8", 0⟩ .values table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem new_from_memory_vm (table : Table) (memory : Option MemoryState)
+    (keysAt valuesAt count : BitVec 32) (entries : Entries)
+    (read : fromMemory table memory keysAt.toNat valuesAt.toNat count.toNat false = .ok entries)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"m", "9", 0⟩ #[.i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 76)))
+        memory
+        state := table.push (.map entries) } :=
+  new_from_memory_wire table memory false ⟨"m", "9", 0⟩ keysAt valuesAt count entries rfl read capacity
+
+theorem new_from_memory_error (table : Table) (memory : Option MemoryState)
+    (keysAt valuesAt count : BitVec 32) (trap : Trap)
+    (read : fromMemory table memory keysAt.toNat valuesAt.toNat count.toNat false = .error trap) :
+    invoke ⟨"m", "9", 0⟩ #[.i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "9", 0⟩ (.newFromMemory false) table memory _ trap rfl ?_
+  simp [execute, read, Bind.bind, Except.bind]
+
+theorem unpack_vm (table next : Table) (memory : Option MemoryState)
+    (wire : Word) (keysAt valuesAt count : BitVec 32) (entries : Entries) (updated : MemoryState)
+    (found : mapEntries table wire = .ok entries)
+    (written : unpackToMemory table memory entries keysAt.toNat valuesAt.toNat count.toNat false =
+      .ok (updated, next)) :
+    invoke ⟨"m", "a", 0⟩ #[.i64 wire, .i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .ok (some (.i64 Value.fromVoid)), memory := some updated, state := next } :=
+  unpack_to_memory_wire table next memory false ⟨"m", "a", 0⟩ wire keysAt valuesAt count entries
+    updated rfl found written
+
+theorem unpack_bad_handle (table : Table) (memory : Option MemoryState)
+    (wire : Word) (keysAt valuesAt count : BitVec 32) (trap : Trap)
+    (decoded : mapEntries table wire = .error trap) :
+    invoke ⟨"m", "a", 0⟩ #[.i64 wire, .i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "a", 0⟩ (.unpackToMemory false) table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem unpack_error (table : Table) (memory : Option MemoryState)
+    (wire : Word) (keysAt valuesAt count : BitVec 32) (entries : Entries) (trap : Trap)
+    (found : mapEntries table wire = .ok entries)
+    (written : unpackToMemory table memory entries keysAt.toNat valuesAt.toNat count.toNat false =
+      .error trap) :
+    invoke ⟨"m", "a", 0⟩ #[.i64 wire, .i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "a", 0⟩ (.unpackToMemory false) table memory _ trap rfl ?_
+  simp [execute, found, written, Bind.bind, Except.bind]
+
+theorem new_from_memory_sparse_vm (table : Table) (memory : Option MemoryState)
+    (keysAt valuesAt count : BitVec 32) (entries : Entries)
+    (read : fromMemory table memory keysAt.toNat valuesAt.toNat count.toNat true = .ok entries)
+    (capacity : table.size < 2^31) :
+    invoke ⟨"m", "b", 0⟩ #[.i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .ok (some (.i64 (GuestObjects.reference table.size 76)))
+        memory
+        state := table.push (.map entries) } :=
+  new_from_memory_wire table memory true ⟨"m", "b", 0⟩ keysAt valuesAt count entries rfl read capacity
+
+theorem new_from_memory_sparse_error (table : Table) (memory : Option MemoryState)
+    (keysAt valuesAt count : BitVec 32) (trap : Trap)
+    (read : fromMemory table memory keysAt.toNat valuesAt.toNat count.toNat true = .error trap) :
+    invoke ⟨"m", "b", 0⟩ #[.i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "b", 0⟩ (.newFromMemory true) table memory _ trap rfl ?_
+  simp [execute, read, Bind.bind, Except.bind]
+
+theorem unpack_sparse_vm (table next : Table) (memory : Option MemoryState)
+    (wire : Word) (keysAt valuesAt count : BitVec 32) (entries : Entries) (updated : MemoryState)
+    (found : mapEntries table wire = .ok entries)
+    (written : unpackToMemory table memory entries keysAt.toNat valuesAt.toNat count.toNat true =
+      .ok (updated, next)) :
+    invoke ⟨"m", "c", 0⟩ #[.i64 wire, .i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .ok (some (.i64 Value.fromVoid)), memory := some updated, state := next } :=
+  unpack_to_memory_wire table next memory true ⟨"m", "c", 0⟩ wire keysAt valuesAt count entries
+    updated rfl found written
+
+theorem unpack_sparse_bad_handle (table : Table) (memory : Option MemoryState)
+    (wire : Word) (keysAt valuesAt count : BitVec 32) (trap : Trap)
+    (decoded : mapEntries table wire = .error trap) :
+    invoke ⟨"m", "c", 0⟩ #[.i64 wire, .i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "c", 0⟩ (.unpackToMemory true) table memory _ trap rfl ?_
+  simp [execute, decoded, Bind.bind, Except.bind]
+
+theorem unpack_sparse_error (table : Table) (memory : Option MemoryState)
+    (wire : Word) (keysAt valuesAt count : BitVec 32) (entries : Entries) (trap : Trap)
+    (found : mapEntries table wire = .ok entries)
+    (written : unpackToMemory table memory entries keysAt.toNat valuesAt.toNat count.toNat true =
+      .error trap) :
+    invoke ⟨"m", "c", 0⟩ #[.i64 wire, .i64 (Value.fromU32 keysAt), .i64 (Value.fromU32 valuesAt),
+      .i64 (Value.fromU32 count)] memory table =
+      { result := .error trap, memory, state := table } := by
+  refine invoke_trap ⟨"m", "c", 0⟩ (.unpackToMemory true) table memory _ trap rfl ?_
+  simp [execute, found, written, Bind.bind, Except.bind]
+
 end SorobanLean.Host.GuestMap
