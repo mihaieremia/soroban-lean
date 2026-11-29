@@ -119,6 +119,20 @@ def audit_declarations(text):
             raise ValueError(f"reviewed LLBC declaration changed: {name}")
 
 
+def archive_source(host, revision, source, wrapper=WRAPPER):
+    source.mkdir(parents=True)
+    with tempfile.TemporaryFile() as archive:
+        subprocess.run(["git", "-C", host, "archive", revision], stdout=archive, check=True)
+        archive.seek(0)
+        subprocess.run(["tar", "-xf", "-", "-C", source], stdin=archive, check=True)
+    if sha256((source / FRAME).read_bytes()).hexdigest() != FRAME_SHA256:
+        raise ValueError("reviewed native frame source changed")
+    imports = audit_imports(source / ENV)
+    with (source / HOST).open("a") as file:
+        file.write(wrapper)
+    return imports
+
+
 def check(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -136,16 +150,7 @@ def check(args):
         if sha256((stdlib / source).read_bytes()).hexdigest() != expected:
             raise ValueError(f"pinned Rust standard library source changed: {source}")
     source = output / "source"
-    source.mkdir()
-    with tempfile.TemporaryFile() as archive:
-        subprocess.run(["git", "-C", args.host, "archive", revision], stdout=archive, check=True)
-        archive.seek(0)
-        subprocess.run(["tar", "-xf", "-", "-C", source], stdin=archive, check=True)
-    if sha256((source / FRAME).read_bytes()).hexdigest() != FRAME_SHA256:
-        raise ValueError("reviewed native frame source changed")
-    imports = audit_imports(source / ENV)
-    with (source / HOST).open("a") as file:
-        file.write(WRAPPER)
+    imports = archive_source(args.host, revision, source)
     llbc = output / "call.llbc"
     command = [charon, "cargo", "--precise-drops", "--sysroot", "default", "--dest-file", llbc,
                "--start-from", ENTRY, "--opaque", "crate"]
