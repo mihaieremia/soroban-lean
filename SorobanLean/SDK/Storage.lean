@@ -88,8 +88,10 @@ def extendPersistentTtlWithLimits [DecidableEq ContractId] [DecidableEq StorageK
 
 /-- The common `try_update` helper in soroban-sdk 29.0.1 (`src/storage.rs`).
 The typed read precedes the callback. Its error is an ordinary Rust result,
-while host and conversion failures stop execution. Callbacks in this model
-have no host side effects. -/
+while host and conversion failures stop execution. The callback is an `Except`
+value of type `Option Value → Except UpdateError Value`: it has no host-state
+parameter. `try_update_pure_callback` records that the store changes only
+when the subsequent `set` succeeds. -/
 def tryUpdate [DecidableEq ContractId] [DecidableEq StorageKey] {UpdateError : Type}
     (ctx : Context ContractId StorageKey) (state : State ContractId StorageKey StorageValue)
     (durability : Durability) (codec : Codec Key StorageKey Value StorageValue DecodeError)
@@ -133,6 +135,26 @@ variable [DecidableEq ContractId] [DecidableEq StorageKey] {UpdateError : Type}
 variable {ctx : Context ContractId StorageKey} {state next : State ContractId StorageKey StorageValue}
 variable {durability : Durability} {codec : Codec Key StorageKey Value StorageValue DecodeError}
 variable {key : Key} {callback : Option Value → Except UpdateError Value} {updated : Value}
+
+/-- The callback is `Option Value → Except UpdateError Value`. It has no
+host-state parameter, so a returned store is the input store unless the
+subsequent `set` succeeds. -/
+theorem try_update_pure_callback :
+    match tryUpdate ctx state durability codec key callback with
+    | .error _ => True
+    | .ok (.error _, next) => next = state
+    | .ok (.ok updated, next) =>
+        set ctx state durability codec key updated = .ok next := by
+  cases read : get ctx state durability codec key with
+  | error _ => simp [tryUpdate, read]
+  | ok prior =>
+    cases transformed : callback prior with
+    | error _ => simp [tryUpdate, read, transformed]
+    | ok value =>
+      cases written : set ctx state durability codec key value with
+      | error _ => simp [tryUpdate, read, transformed, written]
+      | ok next =>
+        simp [tryUpdate, read, transformed, written]
 
 /-- A successful update reads, transforms, and writes the same encoded key. -/
 theorem try_update_success_iff :

@@ -39,8 +39,23 @@ inductive Error where
 /--
 The enforcing-mode storage projection after host-value validation, canonical
 key decoding, and instance resolution. Ledger entries are already restored or
-absent for this invocation. Instance flush, executable-tag validation, storage
-recording, and metering are outside this projection.
+absent for this invocation.
+
+These effects belong to host functions and are not fields of `Context` or `State`:
+
+* Instance flush is `Host::persist_instance_storage`. On frame pop it writes a
+  modified instance map into the contract-instance ledger entry through
+  `Host::store_contract_instance`. Instance data here stays in slots of
+  durability `instance`.
+* Recording mode is `Footprint::record_access`, called from
+  `Storage::put_opt_helper` and `Storage::prepare_read_only_access` in
+  `FootprintMode::Recording`. `enforce` only reads `footprint`.
+* Restoration of an expired entry is `Storage::handle_maybe_expired_entry`.
+  `prepareTtl` accepts an entry only when `liveUntil ≥ sequence`.
+* Budget charges are `Budget::charge`, reached from `MeteredOrdMap`
+  (`charge_access`, `charge_scan`, `charge_binsearch`) through
+  `Host::budget_ref` on `Storage::put`, `get`, `has`, `del`, `extend_ttl`,
+  and `extend_ttl_v2`. `Host::charge_budget` is that same charge.
 -/
 structure Context (ContractId Key : Type) where
   currentContract : ContractId
@@ -94,6 +109,14 @@ theorem enforce_ledger_read_only (ctx : Context ContractId Key) (slot : Slot Con
     (hledger : slot.durability ≠ .instance) (hfootprint : ctx.footprint slot = some .readOnly) :
     enforce ctx slot .readOnly = .ok () ∧ enforce ctx slot .readWrite = .error .exceededLimit := by
   simp [enforce, hledger, hfootprint, Access.permits]
+
+/-- Access checks read the footprint entry of this slot. `Footprint::record_access`
+    grows the footprint in recording mode; that update is not an output of `enforce`. -/
+theorem enforce_depends_on_slot_only (ctx₁ ctx₂ : Context ContractId Key)
+    (slot : Slot ContractId Key) (access : Access)
+    (h : ctx₁.footprint slot = ctx₂.footprint slot) :
+    enforce ctx₁ slot access = enforce ctx₂ slot access := by
+  simp [enforce, h]
 
 def valueAt (state : State ContractId Key Value) (slot : Slot ContractId Key) : Option Value :=
   (state slot).map Entry.value
@@ -256,6 +279,32 @@ theorem del_contract_data_effect [DecidableEq ContractId] [DecidableEq Key]
     intro other hne
     exact update_slot_other _ _ _ _ hne
 
+/-- A successful instance write leaves every temporary and persistent slot unchanged.
+    `Host::persist_instance_storage` would also write the contract-instance ledger entry. -/
+theorem instance_put_leaves_ledger_slots [DecidableEq ContractId] [DecidableEq Key]
+    (ctx : Context ContractId Key) (state next : State ContractId Key Value)
+    (key : Key) (value : Value)
+    (h : putContractData ctx state .instance key value = .ok next) :
+    ∀ slot, slot.durability ≠ .instance → next slot = state slot := by
+  intro slot hdur
+  have hne : slot ≠ ctx.slot .instance key := by
+    intro same
+    subst same
+    exact hdur rfl
+  exact (put_contract_data_effect ctx state next .instance key value h).2.2 slot hne
+
+/-- A successful instance delete leaves every temporary and persistent slot unchanged. -/
+theorem instance_del_leaves_ledger_slots [DecidableEq ContractId] [DecidableEq Key]
+    (ctx : Context ContractId Key) (state next : State ContractId Key Value) (key : Key)
+    (h : delContractData ctx state .instance key = .ok next) :
+    ∀ slot, slot.durability ≠ .instance → next slot = state slot := by
+  intro slot hdur
+  have hne : slot ≠ ctx.slot .instance key := by
+    intro same
+    subst same
+    exact hdur rfl
+  exact (del_contract_data_effect ctx state next .instance key h).2 slot hne
+
 structure LedgerTime where
   sequence : UInt32
   maxLiveUntil : UInt32
@@ -299,6 +348,28 @@ theorem prepare_ttl_entry (ctx : Context ContractId Key) (state : State Contract
         · contradiction
         · cases h
           exact hslot
+
+/-- A prepared entry is still live. `Storage::handle_maybe_expired_entry` is the
+    recording-mode restoration that would bump an earlier `liveUntil`. -/
+theorem prepare_ttl_requires_live (ctx : Context ContractId Key) (state : State ContractId Key Value)
+    (time : LedgerTime) (slot : Slot ContractId Key) (extendTo : UInt32) (entry : TtlEntry Value)
+    (h : prepareTtl ctx state time slot extendTo = .ok entry) :
+    state slot = some ⟨entry.value, some entry.liveUntil⟩ ∧
+      time.sequence.toNat ≤ entry.liveUntil.toNat := by
+  unfold prepareTtl at h
+  split at h
+  · contradiction
+  · split at h
+    · contradiction
+    · contradiction
+    · rename_i value liveUntil hslot
+      split at h
+      · contradiction
+      · rename_i hlive
+        split at h
+        · contradiction
+        · cases h
+          exact ⟨hslot, Nat.not_lt.mp hlive⟩
 
 def applyTtl [DecidableEq ContractId] [DecidableEq Key] (state : State ContractId Key Value)
     (slot : Slot ContractId Key) (entry : TtlEntry Value) (newLiveUntil : UInt32) :
@@ -452,5 +523,67 @@ theorem extend_contract_data_ttl_v2_other_slot [DecidableEq ContractId] [Decidab
           · contradiction
           · cases h
             exact apply_ttl_other_slot _ _ _ _ _ hne
+
+theorem extend_contract_data_ttl_preserves_value [DecidableEq ContractId] [DecidableEq Key]
+    (ctx : Context ContractId Key) (state next : State ContractId Key Value) (time : LedgerTime)
+    (durability : Durability) (key : Key) (threshold extendTo : UInt32)
+    (h : extendContractDataTtl ctx state time durability key threshold extendTo = .ok next) :
+    ∀ slot, valueAt next slot = valueAt state slot := by
+  intro slot
+  by_cases same : slot = ctx.slot durability key
+  · subst same
+    rw [extend_contract_data_ttl_spec] at h
+    split at h
+    · contradiction
+    · split at h
+      · contradiction
+      · cases hp : prepareTtl ctx state time (ctx.slot durability key) extendTo with
+        | error error => simp [hp, Except.map] at h
+        | ok entry =>
+          simp only [hp, Except.map, Except.ok.injEq] at h
+          have hstored := prepare_ttl_entry ctx state time (ctx.slot durability key) extendTo entry hp
+          split at h
+          · subst next
+            simp [valueAt, hstored,
+              apply_ttl_at_slot state (ctx.slot durability key) entry
+                (UInt32.ofNat (min (time.sequence.toNat + extendTo.toNat) time.maxLiveUntil.toNat))
+                hstored]
+          · cases h
+            rfl
+  · have hother := extend_contract_data_ttl_other_slot ctx state next time durability key
+      threshold extendTo h slot same
+    simp [valueAt, hother]
+
+theorem extend_contract_data_ttl_v2_preserves_value [DecidableEq ContractId] [DecidableEq Key]
+    (ctx : Context ContractId Key) (state next : State ContractId Key Value) (time : LedgerTime)
+    (durability : Durability) (key : Key) (extendTo minExtension maxExtension : UInt32)
+    (h : extendContractDataTtlV2 ctx state time durability key extendTo minExtension maxExtension =
+      .ok next) :
+    ∀ slot, valueAt next slot = valueAt state slot := by
+  intro slot
+  by_cases same : slot = ctx.slot durability key
+  · subst same
+    rw [extend_contract_data_ttl_v2_spec] at h
+    split at h
+    · contradiction
+    · split at h
+      · contradiction
+      · cases hp : prepareTtl ctx state time (ctx.slot durability key) extendTo with
+        | error error => simp [hp] at h
+        | ok entry =>
+          simp only [hp] at h
+          have hstored := prepare_ttl_entry ctx state time (ctx.slot durability key) extendTo entry hp
+          split at h
+          · cases h
+            rfl
+          · split at h
+            · contradiction
+            · cases h
+              unfold valueAt applyTtl
+              rw [hstored]
+              split <;> simp [updateSlot, hstored]
+  · have hother := extend_contract_data_ttl_v2_other_slot ctx state next time durability key
+      extendTo minExtension maxExtension h slot same
+    simp [valueAt, hother]
 
 end SorobanLean.Host.Storage
