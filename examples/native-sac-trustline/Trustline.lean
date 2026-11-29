@@ -170,6 +170,111 @@ theorem spend_credit_matches (ctx : GuestLedger.Context) (state : GuestLedger.St
     · rfl
     · cases SacClassic.applyDelta (StellarAsset.classicContext ctx) asset state.classic account (-amount) <;> rfl
 
+open GuestLedger (FrameStore StorageContext)
+open SacContractBalance (BalanceValue)
+
+def writeContractBalance (ctx : StorageContext) (time : Storage.LedgerTime) (store : FrameStore)
+    (owner : Auth.ContractId) (value : BalanceValue) : Except Trap FrameStore := do
+  let key := SacContractBalance.key owner
+  let written ← (Storage.putContractData ctx store .persistent key
+    ⟨SacContractBalance.encode value, none⟩).mapError GuestStorage.errorTrap
+  (Storage.extendContractDataTtl ctx written time .persistent key
+    (29 * 17280) (30 * 17280)).mapError GuestStorage.errorTrap
+
+def checkedAddI128 (left right : BitVec 128) : Option Int :=
+  if left.saddOverflow right then none else some (left + right).toInt
+
+theorem checked_add_i128_matches (left right : Int)
+    (leftFits : SacContractBalance.Fits left) (rightFits : SacContractBalance.Fits right) :
+    checkedAddI128 (BitVec.ofInt 128 left) (BitVec.ofInt 128 right) =
+      if SacContractBalance.Fits (left + right) then some (left + right) else none := by
+  have leftValue := BitVec.toInt_ofInt_eq_self (w := 128) (n := left) (by decide) leftFits.1 leftFits.2
+  have rightValue := BitVec.toInt_ofInt_eq_self (w := 128) (n := right) (by decide) rightFits.1 rightFits.2
+  by_cases fits : SacContractBalance.Fits (left + right)
+  · have value := BitVec.toInt_ofInt_eq_self (w := 128) (n := left + right) (by decide) fits.1 fits.2
+    simp [checkedAddI128, BitVec.saddOverflow, leftValue, rightValue, fits,
+      ← BitVec.ofInt_add, value]
+    exact ⟨fits.2, fits.1⟩
+  · simp [checkedAddI128, BitVec.saddOverflow, leftValue, rightValue, fits]
+    unfold SacContractBalance.Fits at fits
+    omega
+
+/-- The contract address branch with an existing decoded BalanceValue. Both reads
+see the same store because no writes intervene. -/
+def receiveExisting (ctx : StorageContext) (time : Storage.LedgerTime) (store : FrameStore)
+    (owner : Auth.ContractId) (value : BalanceValue) (amount : Int) : Except Trap FrameStore :=
+  if !value.authorized then .error (.hostError 0 11)
+  else match checkedAddI128 (BitVec.ofInt 128 value.amount) (BitVec.ofInt 128 amount) with
+    | none => .error (.hostError 0 12)
+    | some next => writeContractBalance ctx time store owner {value with amount := next}
+
+open Lean in
+local macro "requireAuthorized" : term =>
+  pure (mkIdent (mkPrivateNameCore `SorobanLean.Host.SacContractBalance
+    `SorobanLean.Host.SacContractBalance.requireAuthorized))
+
+theorem receive_existing_matches (ctx : StorageContext) (time : Storage.LedgerTime)
+    (store : FrameStore) (owner : Auth.ContractId) (value : BalanceValue) (amount : Int)
+    (authRequired clawbackEnabled : SacContractBalance.IssuerFlag)
+    (found : SacContractBalance.read ctx store owner = .ok (some value))
+    (balanceFits : SacContractBalance.Fits value.amount) (amountFits : SacContractBalance.Fits amount) :
+    receiveExisting ctx time store owner value amount =
+      SacContractBalance.receive ctx time store owner amount authRequired clawbackEnabled := by
+  have authorized := SacContractBalance.authorized_present ctx store owner authRequired value found
+  have authCheck : requireAuthorized ctx store owner authRequired =
+      if value.authorized then .ok () else .error (.hostError 0 11) := by
+    change (do unless ← SacContractBalance.authorized ctx store owner authRequired do
+      throw (Trap.hostError 0 11) : Except Trap Unit) = _
+    rw [authorized]
+    cases value.authorized <;> rfl
+  have checked := checked_add_i128_matches value.amount amount balanceFits amountFits
+  cases flag : value.authorized <;>
+    by_cases fits : SacContractBalance.Fits (value.amount + amount) <;>
+    simp [receiveExisting, checked, writeContractBalance, SacContractBalance.receive, authCheck, found, flag,
+      fits, Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw] <;>
+    rfl
+
+def creditExisting (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (owner : Auth.ContractId) (value : BalanceValue) (amount : Int) : Except Trap GuestLedger.State :=
+  (receiveExisting ctx.storage ctx.time state.store owner value amount).map fun store =>
+    {state with store}
+
+theorem credit_existing_matches (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (owner : Auth.ContractId) (value : BalanceValue) (amount : Int)
+    (found : SacContractBalance.read ctx.storage state.store owner = .ok (some value))
+    (balanceFits : SacContractBalance.Fits value.amount) (amountFits : SacContractBalance.Fits amount) :
+    creditExisting ctx state owner value amount =
+      StellarAsset.receive ctx state (.contract owner) amount := by
+  unfold creditExisting StellarAsset.receive
+  rw [receive_existing_matches _ _ _ _ _ _ _ _ found balanceFits amountFits]
+
+/-- Compose the two native projections at the post-debit state. -/
+theorem debit_credit_matches (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (asset : ContractId.Asset) (issuer account : AccountId) (owner : Auth.ContractId)
+    (value : BalanceValue) (amount : Int)
+    (assetRead : SacMetadata.asset ctx.storage state.store = .ok asset)
+    (creditAsset : SacClassic.issuer asset = some issuer)
+    (nonnegative : 0 ≤ amount) (fits : fitsI64 amount)
+    (safe : ∀ entry, SacClassic.readTrustline (StellarAsset.classicContext ctx) asset state.classic account =
+      .ok entry → SubtractionInRange entry)
+    (found : SacContractBalance.read ctx.storage state.store owner = .ok (some value))
+    (balanceFits : SacContractBalance.Fits value.amount) :
+    (do
+      let classic ← spendCredit (StellarAsset.classicContext ctx) asset state.classic issuer account amount
+      creditExisting ctx {state with classic} owner value amount) =
+    (do
+      let debited ← StellarAsset.spend ctx state (.account account) amount
+      StellarAsset.receive ctx debited (.contract owner) amount) := by
+  rw [← spend_credit_matches ctx state asset issuer account amount assetRead creditAsset nonnegative fits safe]
+  cases debit : spendCredit (StellarAsset.classicContext ctx) asset state.classic issuer account amount with
+  | error why => rfl
+  | ok classic =>
+    have amountFits : SacContractBalance.Fits amount := by
+      unfold SacContractBalance.Fits
+      unfold fitsI64 SacClassic.maxI64 SacClassic.minI64 at fits
+      omega
+    exact credit_existing_matches ctx {state with classic} owner value amount found balanceFits amountFits
+
 end NativeSacTrustline
 
 #audit_soroban_theorem NativeSacTrustline.valid_liabilities_subtraction
@@ -178,3 +283,8 @@ end NativeSacTrustline
 #audit_soroban_theorem NativeSacTrustline.staged_write_fields
 #audit_soroban_theorem NativeSacTrustline.credit_route_matches
 #audit_soroban_theorem NativeSacTrustline.spend_credit_matches
+
+#audit_soroban_theorem NativeSacTrustline.checked_add_i128_matches
+#audit_soroban_theorem NativeSacTrustline.receive_existing_matches
+#audit_soroban_theorem NativeSacTrustline.credit_existing_matches
+#audit_soroban_theorem NativeSacTrustline.debit_credit_matches

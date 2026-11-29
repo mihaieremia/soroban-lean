@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit the pinned Stellar Asset Contract classic credit-asset trustline debit."""
+"""Audit the pinned Stellar Asset Contract classic credit-asset trustline debit and existing-contract credit."""
 
 import argparse
 import json
@@ -19,6 +19,7 @@ ASSET = "soroban-env-host/src/builtin_contracts/stellar_asset_contract"
 CONTRACT = f"{ASSET}/contract.rs"
 HOST_SOURCES = {
     CONTRACT: "5fe6f53f7da37861501ae6e6205907f3473679a8cabe1eca61759d50210e997a",
+    f"{ASSET}/storage_types.rs": "655a0cec594b78db2eeccabfe03e27f2ae0537c65729e456b604cbbdb579f298",
     f"{ASSET}/balance.rs": "671ea7ffb78b3c59b97ce417fac9cb5b4a6c8af5a592d8d51bd0b8a344108d29",
     "soroban-env-host/src/builtin_contracts/contract_error.rs": "f763a1979d169c8df77ece0426b40a29686435b9b5da466243de60fd005761db",
     "soroban-env-host/src/host/data_helper.rs": "24f431604013d735654eec72c0fec8e41ff4dd9b3e353dbc0a641450062fa64b",
@@ -68,13 +69,19 @@ REVIEWED_DECLARATIONS = {
     STORAGE + "::put": "dab595eb5d7d0419417b36065143271d5e956055a530a3e3b15bbac1cdcce302",
     STORAGE + "::put_opt": "7b5ffd1c26590efbf1fbd602c3c41aba0c24f1c10b5000b54b1a306091f5024f",
     STORAGE + "::put_opt_helper": "ca8f3e4631a3102dd2f98f75ed0bbfc4787984d2355077a54f2b45f9b1565954",
-    "core::num::{i64}::checked_add": "9deefb0fad424d868897f6135f8b077576d9329cc7dcfb03c419b94754fd5c4c",
+    "core::num::{i64}::checked_add": "cf8c91d74106c570bbbd85e93b3ebd46bb687f362b701e0f92dbff1286d0cae3",
+    "core::num::{i128}::checked_add": "0fad8a4b331e54aa05df5d1379131df2502b2329b5e8f2b96ffa21d48e8a7e88",
+    BALANCE + "::receive_balance": "58950cc573b7f51e131b2422180e685c6cbeaae711085faa82d33bc7c1f6aa5c",
+    BALANCE + "::write_contract_balance": "f211f39d0bd8ce9d23999c07e84488b8e3db60e11071ecb06387617ea29e67f0",
+    BALANCE + "::receive_balance::{impl FnOnce<()> for " +
+        BALANCE + "::receive_balance::{closure#1}<'_0>}::call_once":
+        "7596c9f95f496280d19e5cf09ac7b823c6708121e319d8bb580ca717b66859c4",
     closure("transfer_classic_balance", ACCOUNT_ASSET_ARGS, "call", "'_0, '_1"):
         "c3f908936438d683f9cf2cc18941cc26fa9d02fe2e0911dd44fd4f7ba2a4a455",
     closure("is_account_authorized", ACCOUNT_ASSET_ARGS, "call", "'_0"):
         "102ba64818e60ceaf929b035104c0e9f79126cf205e93b2cfff740a697b6736f",
     closure("transfer_trustline_balance", "FnOnce<(&'_4 mut Storage,)>", "call_once", "'_0, '_1, '_2, '_3"):
-        "7d169ac5e1c721e630c9091f04d784b1541280686eaf2343aadc28e4cdfdb5c4",
+        "aa2f0ce51a4e879256e0e6c24917abdcd3e38567c20d3cbf849efbdc6d3ccdc2",
     closure("get_trustline_flags", "FnOnce<(&'_2 mut Storage,)>", "call_once", "'_0, '_1"):
         "2d7d4e8b132f9dc8ee07c9da330f3b7d0c71e067267e28e9ee62515297546534",
     closure("read_trustline_entry", "FnOnce<()>", "call_once", "'_0, '_1"):
@@ -83,12 +90,15 @@ REVIEWED_DECLARATIONS = {
 THEOREMS = [f"NativeSacTrustline.{name}" for name in (
     "valid_liabilities_subtraction", "bounds_matches", "update_matches",
     "staged_write_fields", "credit_route_matches", "spend_credit_matches",
+    "checked_add_i128_matches", "receive_existing_matches", "credit_existing_matches", "debit_credit_matches",
 )]
 
 
 def audit_declarations(text):
     for name, expected in REVIEWED_DECLARATIONS.items():
-        candidates = (f"\n// Full name: {name}\n", f"\nfn {name}<", f"\npub fn {name}<")
+        candidates = (
+            f"\n// Full name: {name}\n", f"\nfn {name}<", f"\npub fn {name}<", f"\npub fn {name}(",
+        )
         marker = next((candidate for candidate in candidates if candidate in text), None)
         if marker is None:
             raise ValueError(f"reviewed LLBC declaration absent: {name}")
@@ -160,6 +170,7 @@ def check(args):
         "balance::spend_balance_no_authorization_check", "balance::is_authorized", "balance::is_account_authorized",
         "balance::is_trustline_authorized", "balance::get_trustline_flags", "balance::transfer_classic_balance",
         "balance::transfer_trustline_balance", "balance::read_trustline_entry", "balance::get_min_max_trustline_balance",
+        "balance::receive_balance", "balance::write_contract_balance",
     )
     includes = (
         wrapper, *(f"{asset}::{method}" for method in asset_methods),
@@ -190,7 +201,7 @@ def check(args):
 
     report = output / "native-sac-trustline.json"
     report.write_text(json.dumps({
-        "scope": "reviewed-pinned-llbc-classic-credit-trustline-debit-and-staged-write",
+        "scope": "reviewed-pinned-llbc-credit-trustline-debit-and-existing-contract-credit",
         "host_revision": revision,
         "protocol": inventory["protocol"],
         "rust_toolchain": RUST_TOOLCHAIN,
@@ -208,7 +219,10 @@ def check(args):
             "V1 liability subtraction must fit i64 when reached. Nonnegative buying liabilities and in-range limit suffice.",
             "Uses signed i64 arithmetic, XDR trustline projections, and enforcing-storage lookup and insertion effects.",
             "Amounts, trustline flags and liabilities, staged key, extension, ledger sequence, and absence of classic TTL are observed.",
-            "Borrow, cloning, comparison and allocation success are projected. Contract receive, authorization trees, and final publication are outside this debit projection.",
+            "Recipient balance already exists and decodes successfully at the persistent Balance key. Both native reads resolve the same entry.",
+            "Signed i128 checked addition either preserves both flags and updates the amount or returns the contract OverflowError. Authorization is checked first.",
+            "Recipient key and value conversion, metering, and storage internals are projected. The balance put precedes the TTL extension on the same persistent key.",
+            "The debit-credit theorem composes staged effects. Dispatch, authorization trees, event emission, and final publication are outside this projection.",
         ],
     }, indent=2) + "\n")
     print(report)
