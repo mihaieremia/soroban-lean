@@ -279,6 +279,12 @@ private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Ins
       (GuestLedger.finishInvocation returned next).map fun (invocation, _) => invocation.value
     (value, next)
 
+private def stellarAssetAuthorize (authorize : Authorize) : StellarAsset.Authorize := fun state who =>
+  if state.signedAuthorization.isNone then StellarAsset.authorize state who
+  else match who with
+    | .account id => authorize state (.account id) .current
+    | .contract id => authorize state (.contract id) .current
+
 private def runFrame (protocol : UInt32) (executable : Executable Instantiated) (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (args : List RuntimeVal) (argv : Array Wasm.Value)
     (initial : GuestLedger.State)
@@ -290,12 +296,7 @@ private def runFrame (protocol : UInt32) (executable : Executable Instantiated) 
   | .stellarAsset =>
     match mode with
     | .contract =>
-      let check : StellarAsset.Authorize := fun state who =>
-        if state.signedAuthorization.isNone then StellarAsset.authorize state who
-        else match who with
-          | .account id => authorize state (.account id) .current
-          | .contract id => authorize state (.contract id) .current
-      match StellarAsset.invoke ctx initial name args check with
+      match StellarAsset.invoke ctx initial name args (stellarAssetAuthorize authorize) with
       | .ok (value, next) => (.ok value, next)
       | .error trap => (.error trap, initial)
     | _ => (.error (.hostError 8 3), initial)
@@ -450,6 +451,46 @@ theorem contractFrameHost_ledger (protocol : UInt32) (wasm : Wasm.Module)
 def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel depth : Nat) :
     Nested :=
   runChildFrame registry fuel inactiveClassicCheck depth ctx .contract
+
+/-- The authorization callback used by a native asset child. The context is the
+    child's context, and depth is the remaining allowance for its nested checks. -/
+def stellarAssetChildAuthorize (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) : StellarAsset.Authorize :=
+  stellarAssetAuthorize (authorizeFrame ctx
+    (runChildFrame registry fuel inactiveClassicCheck depth ctx .primaryAuth))
+
+theorem stellarAssetChildAuthorize_unsigned (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (state : GuestLedger.State) (who : StellarAsset.Address)
+    (unsigned : state.signedAuthorization = none) :
+    stellarAssetChildAuthorize registry ctx fuel depth state who = StellarAsset.authorize state who := by
+  simp [stellarAssetChildAuthorize, stellarAssetAuthorize, unsigned]
+
+/-- A resolved native asset call runs the asset handler on the entered child
+    frame. A successful return commits that child's state. A handler error
+    rolls back from the entry savepoint. -/
+theorem runChild_resolvedStellarAsset (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (request : GuestCall.Request) (parent : GuestLedger.State)
+    (argv : Array Wasm.Value) (objects : GuestObjects.Table)
+    (available : parent.auth.frames.any
+      (fun frame => frame.isContractCall && frame.contract == request.contractId) = false)
+    (resolved : resolve registry
+      { ctx with storage := { ctx.storage with currentContract := request.contractId } }
+      parent = .ok .stellarAsset)
+    (encoded : GuestLedger.encodeArgs request.args = .ok (argv, objects)) :
+    let childContext := { ctx with storage := { ctx.storage with currentContract := request.contractId } }
+    let initial := enterChild parent request objects
+    runChild registry ctx fuel (depth + 1) request parent =
+      match StellarAsset.invoke childContext initial request.functionName request.args
+          (stellarAssetChildAuthorize registry childContext fuel depth) with
+      | .ok (value, next) => (.ok value, leaveChild parent next request.contractId)
+      | .error trap => (.error trap, rollbackChild parent initial) := by
+  simp only [runChild, runChildFrame, reentryBlocked, ready, List.any_filter, available, Bool.false_eq_true,
+    ↓reduceIte, resolved, encoded, Bind.bind, Except.bind, Pure.pure, Except.pure, runFrame,
+    stellarAssetChildAuthorize]
+  generalize StellarAsset.invoke _ _ _ _ _ = outcome
+  cases outcome with
+  | error trap => rfl
+  | ok receipt => cases receipt; rfl
 
 /-- Decoded inputs from the authentication pipeline. Signature payload derivation,
     credential matching, and nonce consumption are performed by the caller. -/
