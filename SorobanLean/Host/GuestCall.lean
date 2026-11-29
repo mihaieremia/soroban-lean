@@ -113,6 +113,30 @@ def invokeKeepingState (objects : σ → Table) (setObjects : σ → Table → �
         | .error trap => (.error trap, state)
         | .ok value => (.ok value, next)
 
+-- Use this equation after the import operands have been decoded. The two
+-- error cases have different states: a child trap carries the child's rollback
+-- state, while errors interpreting a return carry the original caller state.
+theorem call_public_request (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap RuntimeVal × σ) (args : Array Wasm.Value)
+    (memory : Option MemoryState) (state : σ) (request : Request)
+    (decoded : decodeRequest (objects state) args.toList = .ok request)
+    (publicName : request.functionName.startsWith "__" = false) :
+    invokeKeepingState objects setObjects run ⟨"d", "_", index⟩ args memory state =
+      match run request state with
+      | (.error trap, next) => ⟨.error trap, memory, next⟩
+      | (.ok result, next) =>
+        match (GuestError.checkReturn result).bind (GuestInt256.encode (objects state)) with
+        | .error trap => ⟨.error trap, memory, state⟩
+        | .ok (wire, table) => ⟨.ok (some (.i64 wire)), memory, setObjects next table⟩ := by
+  simp only [invokeKeepingState, invokeWith, operation, decoded, publicName, Bool.false_eq_true,
+    ↓reduceIte]
+  obtain ⟨result, next⟩ := run request state
+  cases result with
+  | error _ => rfl
+  | ok result =>
+    cases checked : GuestError.checkReturn result <;>
+      simp [checked, recover, errorReply, Except.bind]
+
 theorem try_call_keeps_rolled_back_state (objects : σ → Table) (setObjects : σ → Table → σ)
     (run : Request → σ → Except Trap RuntimeVal × σ) (args : Array Wasm.Value)
     (memory : Option MemoryState) (state next : σ) (request : Request) (trap : Trap)

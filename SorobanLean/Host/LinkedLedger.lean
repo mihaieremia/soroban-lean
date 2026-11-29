@@ -5,6 +5,7 @@ import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.StellarAsset
 import SorobanLean.Host.WasmUpload
 import SorobanLean.Wasm.Contract
+import SorobanLean.Wasm.Execution
 
 namespace SorobanLean.Host.LinkedLedger
 
@@ -94,7 +95,8 @@ def leaveChild (parent child : GuestLedger.State) (id : Auth.ContractId) : Guest
     prngFrame := parent.prngFrame
     inadmissibleInstanceKeys := parent.inadmissibleInstanceKeys }
 
-private def vmTrap : Trap → Trap
+/-- Translate traps reported by the Wasm engine to Host errors. -/
+def vmTrap : Trap → Trap
   | .unreachable => .hostError 1 6
   | .integer _ => .hostError 1 0
   | .memory _ => .hostError 1 1
@@ -102,7 +104,8 @@ private def vmTrap : Trap → Trap
   | .indirectCallTypeMismatch => .hostError 1 8
   | other => other
 
-private def checkExport (wasm : Wasm.Module) (name : String) (arity : Nat) : Except Trap Unit := do
+/-- Check the Host ABI for an exported contract function before running it. -/
+def checkExport (wasm : Wasm.Module) (name : String) (arity : Nat) : Except Trap Unit := do
   let some exported := wasm.exports.find? (·.name == name) | throw (.hostError 1 3)
   unless exported.kind = .func do throw (.hostError 1 8)
   if arity > 32 then throw (.hostError 1 2)
@@ -118,7 +121,8 @@ def upload (protocol : UInt32) (ctx : GuestLedger.Context) (state : GuestLedger.
   let (hash, contractTtl) ← WasmUpload.upload link protocol ctx.ttlContext state.contractTtl bytes
   return (.bytes (Int256Codec.u256_val_to_be_bytes hash), { state with contractTtl })
 
-private abbrev Authorize := GuestLedger.State → StrKey.Address → Auth.Args RuntimeVal →
+/-- Authorize the requested address and arguments in the current frame state. -/
+abbrev Authorize := GuestLedger.State → StrKey.Address → Auth.Args RuntimeVal →
   Except Trap GuestLedger.State
 
 private def authorizeCreation (state : GuestLedger.State) (request : ContractCreation.Request)
@@ -214,8 +218,9 @@ abbrev ClassicCheck :=
   SacClassic.State → SacClassic.AccountId → DelegatedAccountAuth.Check → Except Trap RuntimeVal
 
 private def invokeDelegated (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State)
-    (mode : FrameMode) : VM.Host GuestLedger.State := fun imported args memory state =>
-  let reply := GuestDelegatedAccountAuth.invoke runCheck mode.authContext imported args memory
+    (authContext : DelegatedAccountAuth.Context) : VM.Host GuestLedger.State :=
+  fun imported args memory state =>
+  let reply := GuestDelegatedAccountAuth.invoke runCheck authContext imported args memory
     ⟨state.delegatedAuth, state.objects, state⟩
   { result := reply.result, memory := reply.memory
     state := { reply.state.extension with
@@ -237,6 +242,26 @@ private def invokeSignedAuthorization (authorize : Authorize) (request : Except 
 private def disabledAuthorization : Authorize := fun _ _ _ =>
   .error SignedAuthorization.internalError
 
+/-- The import handler used by a linked Wasm frame, including the frame's
+    exported-memory boundary. Reuse it when composing instruction proofs
+    with linked child calls and ledger operations. -/
+def wasmFrameHost (protocol : UInt32) (wasm : Wasm.Module) (ctx : GuestLedger.Context)
+    (authContext : DelegatedAccountAuth.Context) (runChild : Nested) (authorize : Authorize)
+    (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State) :
+    VM.Host GuestLedger.State :=
+  GuestBytes.withVisibleMemory wasm fun imported args memory state =>
+    if GuestCall.supports imported then
+      GuestCall.invokeKeepingState (·.objects) (fun next objects => { next with objects })
+        runChild imported args memory state
+    else if ContractCreation.supports imported || uploadImport imported then
+      invokeLifecycle protocol ctx runChild authorize imported args memory state
+    else if GuestDelegatedAccountAuth.supports imported then
+      invokeDelegated runCheck authContext imported args memory state
+    else if let some request := state.signedAuthorization.bind (fun _ =>
+        GuestAuth.decodeRequest state.objects imported args) then
+      invokeSignedAuthorization authorize request memory state
+    else GuestLedger.invoke ctx imported args memory state
+
 private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Instance)
     (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (argv : Array Wasm.Value) (initial : GuestLedger.State)
@@ -248,23 +273,17 @@ private def runWasmFrame (protocol : UInt32) (wasm : Wasm.Module) (inst : VM.Ins
   else match checkExport wasm name argv.size with
   | .error trap => (.error trap, initial)
   | .ok () =>
-    let host : VM.Host GuestLedger.State := fun imported args memory state =>
-      if GuestCall.supports imported then
-        GuestCall.invokeKeepingState (·.objects) (fun next objects => { next with objects })
-          runChild imported args memory state
-      else if ContractCreation.supports imported || uploadImport imported then
-        invokeLifecycle protocol ctx runChild authorize imported args memory state
-      else if GuestDelegatedAccountAuth.supports imported then
-        invokeDelegated runCheck mode imported args memory state
-      else if let some request := state.signedAuthorization.bind (fun _ =>
-          GuestAuth.decodeRequest state.objects imported args) then
-        invokeSignedAuthorization authorize request memory state
-      else GuestLedger.invoke ctx imported args memory state
-    let (result, next) := VM.runExportOnInstance wasm inst (GuestBytes.withVisibleMemory wasm host)
-      initial name argv fuel
+    let callback := wasmFrameHost protocol wasm ctx mode.authContext runChild authorize runCheck
+    let (result, next) := VM.runExportOnInstance wasm inst callback initial name argv fuel
     let value := (result.mapError vmTrap).bind fun returned =>
       (GuestLedger.finishInvocation returned next).map fun (invocation, _) => invocation.value
     (value, next)
+
+private def stellarAssetAuthorize (authorize : Authorize) : StellarAsset.Authorize := fun state who =>
+  if state.signedAuthorization.isNone then StellarAsset.authorize state who
+  else match who with
+    | .account id => authorize state (.account id) .current
+    | .contract id => authorize state (.contract id) .current
 
 private def runFrame (protocol : UInt32) (executable : Executable Instantiated) (ctx : GuestLedger.Context)
     (fuel : Nat) (name : String) (args : List RuntimeVal) (argv : Array Wasm.Value)
@@ -277,12 +296,7 @@ private def runFrame (protocol : UInt32) (executable : Executable Instantiated) 
   | .stellarAsset =>
     match mode with
     | .contract =>
-      let check : StellarAsset.Authorize := fun state who =>
-        if state.signedAuthorization.isNone then StellarAsset.authorize state who
-        else match who with
-          | .account id => authorize state (.account id) .current
-          | .contract id => authorize state (.contract id) .current
-      match StellarAsset.invoke ctx initial name args check with
+      match StellarAsset.invoke ctx initial name args (stellarAssetAuthorize authorize) with
       | .ok (value, next) => (.ok value, next)
       | .error trap => (.error trap, initial)
     | _ => (.error (.hostError 8 3), initial)
@@ -395,9 +409,88 @@ private def inactiveDelegatedCheck :
     GuestDelegatedAccountAuth.CheckCallback GuestLedger.State := fun _ frame state =>
   ⟨.error (GuestDelegatedAccountAuth.errorTrap .authInternal), frame, state⟩
 
+/-- The ordinary contract frame handler used by `runExport`. Nested calls
+    run through the callback supplied by the linked registry. -/
+def contractFrameHost (protocol : UInt32) (wasm : Wasm.Module) (ctx : GuestLedger.Context)
+    (runChild : Nested) : VM.Host GuestLedger.State :=
+  wasmFrameHost protocol wasm ctx .contract runChild disabledAuthorization inactiveDelegatedCheck
+
+theorem contractFrameHost_call (protocol : UInt32) (wasm : Wasm.Module) (ctx : GuestLedger.Context)
+    (runChild : Nested) (imported : Import) (args : Array Wasm.Value)
+    (memory : Option Wasm.MemoryState) (state : GuestLedger.State)
+    (memoryExported : wasm.exports.any (fun entry => entry.name == "memory" &&
+      entry.kind == .memory && entry.index == 0) = true)
+    (supported : GuestCall.supports imported = true) :
+    contractFrameHost protocol wasm ctx runChild imported args memory state =
+      GuestCall.invokeKeepingState (·.objects) (fun next objects => { next with objects })
+        runChild imported args memory state := by
+  simp [contractFrameHost, wasmFrameHost, GuestBytes.withVisibleMemory, memoryExported, supported]
+
+/-- A visible-memory import routed to the base ledger handler has precisely
+    that handler's result and effects. -/
+theorem contractFrameHost_ledger (protocol : UInt32) (wasm : Wasm.Module)
+    (ctx : GuestLedger.Context) (runChild : Nested) (imported : Import)
+    (args : Array Wasm.Value) (memory : Option Wasm.MemoryState) (state : GuestLedger.State)
+    (memoryExported : wasm.exports.any (fun entry => entry.name == "memory" &&
+      entry.kind == .memory && entry.index == 0) = true)
+    (call : GuestCall.supports imported = false)
+    (creation : ContractCreation.supports imported = false)
+    (upload : imported.moduleName ≠ "l" ∨ imported.fieldName ≠ "5")
+    (delegated : GuestDelegatedAccountAuth.supports imported = false)
+    (signedRequest : state.signedAuthorization.bind (fun _ =>
+      GuestAuth.decodeRequest state.objects imported args) = none) :
+    contractFrameHost protocol wasm ctx runChild imported args memory state =
+      GuestLedger.invoke ctx imported args memory state := by
+  have noUpload : uploadImport imported = false := by
+    rcases upload with differentModule | differentName
+    · simp [uploadImport, differentModule]
+    · simp [uploadImport, differentName]
+  simp [contractFrameHost, wasmFrameHost, GuestBytes.withVisibleMemory, memoryExported, call,
+    creation, noUpload, delegated, signedRequest]
+
 def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel depth : Nat) :
     Nested :=
   runChildFrame registry fuel inactiveClassicCheck depth ctx .contract
+
+/-- The authorization callback used by a native asset child. The context is the
+    child's context, and depth is the remaining allowance for its nested checks. -/
+def stellarAssetChildAuthorize (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) : StellarAsset.Authorize :=
+  stellarAssetAuthorize (authorizeFrame ctx
+    (runChildFrame registry fuel inactiveClassicCheck depth ctx .primaryAuth))
+
+theorem stellarAssetChildAuthorize_unsigned (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (state : GuestLedger.State) (who : StellarAsset.Address)
+    (unsigned : state.signedAuthorization = none) :
+    stellarAssetChildAuthorize registry ctx fuel depth state who = StellarAsset.authorize state who := by
+  simp [stellarAssetChildAuthorize, stellarAssetAuthorize, unsigned]
+
+/-- A resolved native asset call runs the asset handler on the entered child
+    frame. A successful return commits that child's state. A handler error
+    rolls back from the entry savepoint. -/
+theorem runChild_resolvedStellarAsset (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (request : GuestCall.Request) (parent : GuestLedger.State)
+    (argv : Array Wasm.Value) (objects : GuestObjects.Table)
+    (available : parent.auth.frames.any
+      (fun frame => frame.isContractCall && frame.contract == request.contractId) = false)
+    (resolved : resolve registry
+      { ctx with storage := { ctx.storage with currentContract := request.contractId } }
+      parent = .ok .stellarAsset)
+    (encoded : GuestLedger.encodeArgs request.args = .ok (argv, objects)) :
+    let childContext := { ctx with storage := { ctx.storage with currentContract := request.contractId } }
+    let initial := enterChild parent request objects
+    runChild registry ctx fuel (depth + 1) request parent =
+      match StellarAsset.invoke childContext initial request.functionName request.args
+          (stellarAssetChildAuthorize registry childContext fuel depth) with
+      | .ok (value, next) => (.ok value, leaveChild parent next request.contractId)
+      | .error trap => (.error trap, rollbackChild parent initial) := by
+  simp only [runChild, runChildFrame, reentryBlocked, ready, List.any_filter, available, Bool.false_eq_true,
+    ↓reduceIte, resolved, encoded, Bind.bind, Except.bind, Pure.pure, Except.pure, runFrame,
+    stellarAssetChildAuthorize]
+  generalize StellarAsset.invoke _ _ _ _ _ = outcome
+  cases outcome with
+  | error trap => rfl
+  | ok receipt => cases receipt; rfl
 
 /-- Decoded inputs from the authentication pipeline. Signature payload derivation,
     credential matching, and nonce consumption are performed by the caller. -/
@@ -440,6 +533,136 @@ def runExport (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel m
     .contract (runChild registry ctx fuel maxChildDepth) disabledAuthorization inactiveDelegatedCheck
   let value ← result
   return commit value next
+
+/-- A public Wasm invocation with checked preparation, resolution and ABI
+    commits the result of the same VM execution used in instruction proofs. -/
+theorem runExport_resolvedWasm (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel maxChildDepth : Nat) (ledger : GuestLedger.LedgerState) (request : GuestLedger.Request)
+    (artifact : Artifact protocol) (argv : Array Wasm.Value) (initial : GuestLedger.State)
+    (instanceState : VM.Instance) (symbol : ByteArray)
+    (validName : SymbolCodec.validateObject request.functionName.toUTF8 = .ok symbol)
+    (publicName : request.functionName.startsWith "__" = false)
+    (prepared : GuestLedger.prepare ctx ledger.store request ledger.contractTtl ledger.classic =
+      .ok (argv, initial))
+    (resolved : resolve registry ctx initial = .ok (.wasm artifact))
+    (linked : link artifact.loaded.core = .ok ())
+    (instantiated : VM.instantiate artifact.loaded.core = .ok instanceState)
+    (checked : checkExport artifact.loaded.core request.functionName argv.size = .ok ()) :
+    let wasm := artifact.loaded.core
+    let callback := contractFrameHost protocol wasm ctx (runChild registry ctx fuel maxChildDepth)
+    let (result, next) := VM.runExportOnInstance wasm instanceState callback initial
+      request.functionName argv fuel
+    runExport registry ctx fuel maxChildDepth ledger request =
+      (result.mapError vmTrap).bind fun returned =>
+        GuestLedger.finishInvocation returned next := by
+  have ordinary : request.functionName ≠ "__constructor" := by
+    intro name
+    rw [name] at publicName
+    rw [String.startsWith_string_eq_false_iff] at publicName
+    exact publicName (by decide)
+  let execution := VM.runExportOnInstance artifact.loaded.core instanceState
+    (contractFrameHost protocol artifact.loaded.core ctx (runChild registry ctx fuel maxChildDepth))
+    initial request.functionName argv fuel
+  change runExport registry ctx fuel maxChildDepth ledger request =
+    (execution.1.mapError vmTrap).bind fun returned => GuestLedger.finishInvocation returned execution.2
+  simp only [runExport, validName, publicName, prepared, ready, resolved, linked, instantiated,
+    runFrame, runWasmFrame, decide_eq_false ordinary, checked, Bool.false_and, Bool.false_eq_true,
+    ↓reduceIte, Bind.bind,
+    Except.bind, Except.mapError, Pure.pure, Except.pure, FrameMode.authContext]
+  have callback :
+      wasmFrameHost protocol artifact.loaded.core ctx .contract
+        (runChild registry ctx fuel maxChildDepth) disabledAuthorization inactiveDelegatedCheck =
+      contractFrameHost protocol artifact.loaded.core ctx (runChild registry ctx fuel maxChildDepth) := rfl
+  rw [callback]
+  dsimp only [execution]
+  generalize VM.runExportOnInstance artifact.loaded.core instanceState
+    (contractFrameHost protocol artifact.loaded.core ctx (runChild registry ctx fuel maxChildDepth))
+    initial request.functionName argv fuel = outcome
+  obtain ⟨result, next⟩ := outcome
+  cases result with
+  | error _ => rfl
+  | ok result =>
+    cases result with
+    | none => rfl
+    | some value =>
+      cases value with
+      | i32 _ => rfl
+      | i64 wire =>
+        cases decoded : GuestInt256.decode next.objects wire with
+        | error _ =>
+          simp [GuestLedger.finishInvocation, decoded, Bind.bind, Except.bind, Except.map]
+        | ok value =>
+          cases valid : GuestError.checkReturn value with
+          | error _ =>
+            simp [GuestLedger.finishInvocation, decoded, valid, Bind.bind, Except.bind, Except.map]
+          | ok _ =>
+            cases clean : next.inadmissibleInstanceKeys.isEmpty <;>
+              simp [GuestLedger.finishInvocation, decoded, valid, clean, commit, Bind.bind,
+                Except.bind, Except.map, Pure.pure, Except.pure] <;> rfl
+
+/-- A terminal trace for the resolved and checked defined export determines both
+    its linked return and the outer transaction. Only a decoded, admissible
+    return commits the final frame; either the VM or the finish step can fail. -/
+theorem runExport_terminates (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel maxChildDepth : Nat) (ledger : GuestLedger.LedgerState) (request : GuestLedger.Request)
+    (artifact : Artifact protocol) (argv : Array Wasm.Value) (initial : GuestLedger.State)
+    (instanceState : VM.Instance) (symbol : ByteArray)
+    (entry : Export) (signature : FuncType) (function : Function)
+    (count : Nat) (result : VM.Result) (final : VM.State GuestLedger.State)
+    (validName : SymbolCodec.validateObject request.functionName.toUTF8 = .ok symbol)
+    (publicName : request.functionName.startsWith "__" = false)
+    (prepared : GuestLedger.prepare ctx ledger.store request ledger.contractTtl ledger.classic =
+      .ok (argv, initial))
+    (resolved : resolve registry ctx initial = .ok (.wasm artifact))
+    (linked : link artifact.loaded.core = .ok ())
+    (instantiated : VM.instantiate artifact.loaded.core = .ok instanceState)
+    (checked : checkExport artifact.loaded.core request.functionName argv.size = .ok ())
+    (foundExport : (artifact.loaded.core.exports.find? fun item =>
+      item.name = request.functionName && item.kind = .func) = some entry)
+    (foundType : VM.functionType artifact.loaded.core entry.index = .ok signature)
+    (argumentTypes : argv.map Wasm.Value.type = signature.params)
+    (defined : artifact.loaded.core.imports.size ≤ entry.index)
+    (foundFunction : artifact.loaded.core.functions[entry.index - artifact.loaded.core.imports.size]? =
+      some function)
+    (capacity : function.locals.foldl (fun n (length, _) => n + length) argv.size ≤
+      ({} : VM.LimitsConfig).locals)
+    (execution :
+      let wasm := artifact.loaded.core
+      let host := contractFrameHost protocol wasm ctx (runChild registry ctx fuel maxChildDepth)
+      let locals := function.locals.foldl (fun acc (length, kind) =>
+        acc ++ Array.replicate length kind.zero) argv
+      VM.Terminates (VM.step wasm host {})
+        { frame := { result := signature.result, locals, code := function.body }
+          callers := [{ result := signature.result }]
+          inst := instanceState
+          host := initial } count result final)
+    (enough : count ≤ fuel) :
+    let finished := (result.mapError vmTrap).bind fun returned =>
+      GuestLedger.finishInvocation returned final.host
+    runExport registry ctx fuel maxChildDepth ledger request = finished ∧
+      Transaction.step (runExport registry ctx fuel maxChildDepth) ledger request =
+        match finished with
+        | .ok (value, next) => (.ok value, next)
+        | .error trap => (.error trap, ledger) := by
+  let wasm := artifact.loaded.core
+  let host := contractFrameHost protocol wasm ctx (runChild registry ctx fuel maxChildDepth)
+  have terminal := execution.run_eq enough
+  have atExport := VM.runExportOnInstance_defined wasm host initial request.functionName argv fuel
+    {} entry signature function instanceState foundExport foundType argumentTypes defined foundFunction capacity
+  dsimp only at atExport
+  rw [terminal] at atExport
+  have linkedRun := runExport_resolvedWasm registry ctx fuel maxChildDepth ledger request artifact argv
+    initial instanceState symbol validName publicName prepared resolved linked instantiated checked
+  dsimp only at linkedRun
+  rw [atExport] at linkedRun
+  dsimp only at linkedRun
+  refine ⟨linkedRun, ?_⟩
+  cases outcome : (result.mapError vmTrap).bind
+      (fun returned => GuestLedger.finishInvocation returned final.host) with
+  | error trap => exact Transaction.step_error _ _ _ trap (linkedRun.trans outcome)
+  | ok receipt =>
+    obtain ⟨invocation, next⟩ := receipt
+    exact Transaction.step_ok _ _ _ _ invocation (linkedRun.trans outcome)
 
 def run (registry : Registry protocol) (ctx : GuestLedger.Context) (ledger : GuestLedger.LedgerState)
     (requests : List GuestLedger.Request) (fuel : Nat := 10000) (maxChildDepth : Nat := 32) :
@@ -631,7 +854,7 @@ theorem ordinary_frame_rejects_get_delegated_signers
     (state : GuestLedger.State) (memory : Option MemoryState) :
     invokeDelegated runCheck .contract ⟨"a", "9", 0⟩ #[] memory state =
       ⟨.error (.hostError 2 6), memory, state⟩ := by
-  simp [invokeDelegated, FrameMode.authContext,
+  simp [invokeDelegated,
     GuestDelegatedAccountAuth.get_signers_non_auth_contract]
 
 theorem rollbackChild_keeps_borrowed_auth (parent child : GuestLedger.State) :

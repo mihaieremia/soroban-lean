@@ -159,6 +159,28 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
     validateDecodedValue (.map entries)
     GuestObjects.alloc table (.map (entries.map fun (key, value) => (⟨key, none⟩, ⟨value, none⟩)))
 
+/-- The runtime vector encoder allocates an object with the Soroban vector tag. -/
+theorem encoded_vector_tag (table updated : GuestObjects.Table) (values : List RuntimeVal)
+    (wire : Word) (encoded : encode table (.vector values) = .ok (wire, updated)) :
+    wire &&& 255 = 75 := by
+  change (validateDecodedValue (.vector values) >>= fun _ =>
+    GuestObjects.alloc table (.vector (values.map fun value => ⟨value, none⟩))) = _ at encoded
+  cases valid : validateDecodedValue (.vector values) with
+  | error err => simp [valid, Bind.bind, Except.bind] at encoded
+  | ok result =>
+    simp only [valid, Bind.bind, Except.bind, GuestObjects.alloc] at encoded
+    split at encoded
+    · have sameWire : GuestObjects.reference table.size 75 = wire :=
+        congrArg Prod.fst (Except.ok.inj encoded)
+      subst wire
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_and]
+      have tag := congrArg BitVec.toNat (GuestObjects.rawTag_reference table.size 75)
+      change (GuestObjects.reference table.size 75).toNat &&& (2^8 - 1) = 75
+      rw [Nat.and_two_pow_sub_one_eq_mod]
+      exact tag
+    · contradiction
+
 def readStorageKey (table : Table) (wire : Word) : Except Trap Word := do
   let .u64 key ← GuestObjects.decode table wire | throw unexpectedType
   return key
