@@ -527,7 +527,7 @@ private def execute (table : Table) : Operation → List Wasm.Value → Except T
     arithmeticReply table sign (op x n)
   | _, _ => .error .typeMismatch
 
-private def reply (table : Table) (memory : Option MemoryState) :
+def reply (table : Table) (memory : Option MemoryState) :
     Except Trap (Word × Table) → VM.HostReply Table
   | .error error => { result := .error error, memory, state := table }
   | .ok (wire, next) => { result := .ok (some (.i64 wire)), memory, state := next }
@@ -672,5 +672,443 @@ theorem invoke_counted (table : Table) (memory : Option MemoryState)
     invoke imported #[.i64 lhs, .i64 rhs] memory table =
       reply table memory (arithmeticReply table sign (op x n)) := by
   simp [invoke, dispatch, execute, left, right, Bind.bind, Except.bind]
+
+/-!
+Import-pinned citations. Each arithmetic theorem names the guest import and
+states the VM reply together with the `Host.Math` spec. The decoded words are
+the input domain: an arbitrary wire that `readInt256` rejects is a host error
+from `execute`, not a second arithmetic result. `operation` is discharged
+inside the proof.
+-/
+
+private theorem binary_vm (field : String) (sign : IntSign)
+    (op : Math.Word → Math.Word → ArithmeticResult)
+    (table : Table) (memory : Option MemoryState) (lhs rhs : Word) (x y : Math.Word)
+    (dispatch : operation ⟨"i", field, 0⟩ = some (.binary sign op))
+    (left : readInt256 table sign lhs = .ok x) (right : readInt256 table sign rhs = .ok y) :
+    invoke ⟨"i", field, 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (arithmeticReply table sign (op x y)) :=
+  invoke_binary table memory ⟨"i", field, 0⟩ sign op lhs rhs x y dispatch left right
+
+private theorem counted_vm (field : String) (sign : IntSign)
+    (op : Math.Word → Math.U32 → ArithmeticResult)
+    (table : Table) (memory : Option MemoryState) (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (dispatch : operation ⟨"i", field, 0⟩ = some (.counted sign op))
+    (left : readInt256 table sign lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", field, 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (arithmeticReply table sign (op x n)) :=
+  invoke_counted table memory ⟨"i", field, 0⟩ sign op lhs rhs x n dispatch left right
+
+theorem i256_add_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .ok y) :
+    invoke ⟨"i", "v", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed ((Math.i256_add x y).map some)) ∧
+      (Math.i256_add x y).map BitVec.toInt =
+        Math.arithmeticResult (Math.signedRange (x.toInt + y.toInt)) := by
+  refine ⟨?_, Math.i256_add_spec x y⟩
+  simpa [trapping] using
+    binary_vm "v" .signed (trapping Math.i256_add) table memory lhs rhs x y rfl left right
+
+theorem i256_sub_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .ok y) :
+    invoke ⟨"i", "w", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed ((Math.i256_sub x y).map some)) ∧
+      (Math.i256_sub x y).map BitVec.toInt =
+        Math.arithmeticResult (Math.signedRange (x.toInt - y.toInt)) := by
+  refine ⟨?_, Math.i256_sub_spec x y⟩
+  simpa [trapping] using
+    binary_vm "w" .signed (trapping Math.i256_sub) table memory lhs rhs x y rfl left right
+
+theorem i256_mul_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .ok y) :
+    invoke ⟨"i", "x", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed ((Math.i256_mul x y).map some)) ∧
+      (Math.i256_mul x y).map BitVec.toInt =
+        Math.arithmeticResult (Math.signedRange (x.toInt * y.toInt)) := by
+  refine ⟨?_, Math.i256_mul_spec x y⟩
+  simpa [trapping] using
+    binary_vm "x" .signed (trapping Math.i256_mul) table memory lhs rhs x y rfl left right
+
+theorem i256_div_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .ok y) :
+    invoke ⟨"i", "y", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed ((Math.i256_div x y).map some)) ∧
+      (Math.i256_div x y).map BitVec.toInt =
+        if Math.invalidSignedDivision x y then .error .arithDomain else .ok (x.toInt.tdiv y.toInt) := by
+  refine ⟨?_, Math.i256_div_spec x y⟩
+  simpa [trapping] using
+    binary_vm "y" .signed (trapping Math.i256_div) table memory lhs rhs x y rfl left right
+
+theorem i256_rem_euclid_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .ok y) :
+    invoke ⟨"i", "z", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed ((Math.i256_rem_euclid x y).map some)) ∧
+      (Math.i256_rem_euclid x y).map BitVec.toInt =
+        if Math.invalidSignedDivision x y then .error .arithDomain else .ok (x.toInt % y.toInt) := by
+  refine ⟨?_, Math.i256_rem_euclid_spec x y⟩
+  simpa [trapping] using
+    binary_vm "z" .signed (trapping Math.i256_rem_euclid) table memory lhs rhs x y rfl left right
+
+theorem u256_add_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .ok y) :
+    invoke ⟨"i", "n", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned ((Math.u256_add x y).map some)) ∧
+      (Math.u256_add x y).map BitVec.toNat =
+        Math.arithmeticResult (Math.unsignedRange (x.toNat + y.toNat)) := by
+  refine ⟨?_, Math.u256_add_spec x y⟩
+  simpa [trapping] using
+    binary_vm "n" .unsigned (trapping Math.u256_add) table memory lhs rhs x y rfl left right
+
+theorem u256_sub_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .ok y) :
+    invoke ⟨"i", "o", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned ((Math.u256_sub x y).map some)) ∧
+      (Math.u256_sub x y).map BitVec.toNat =
+        Math.arithmeticResult (if y.toNat ≤ x.toNat then some (x.toNat - y.toNat) else none) := by
+  refine ⟨?_, Math.u256_sub_spec x y⟩
+  simpa [trapping] using
+    binary_vm "o" .unsigned (trapping Math.u256_sub) table memory lhs rhs x y rfl left right
+
+theorem u256_mul_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .ok y) :
+    invoke ⟨"i", "p", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned ((Math.u256_mul x y).map some)) ∧
+      (Math.u256_mul x y).map BitVec.toNat =
+        Math.arithmeticResult (Math.unsignedRange (x.toNat * y.toNat)) := by
+  refine ⟨?_, Math.u256_mul_spec x y⟩
+  simpa [trapping] using
+    binary_vm "p" .unsigned (trapping Math.u256_mul) table memory lhs rhs x y rfl left right
+
+theorem u256_div_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .ok y) :
+    invoke ⟨"i", "q", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned ((Math.u256_div x y).map some)) ∧
+      (Math.u256_div x y).map BitVec.toNat =
+        if y.toNat = 0 then .error .arithDomain else .ok (x.toNat / y.toNat) := by
+  refine ⟨?_, Math.u256_div_spec x y⟩
+  simpa [trapping] using
+    binary_vm "q" .unsigned (trapping Math.u256_div) table memory lhs rhs x y rfl left right
+
+theorem u256_rem_euclid_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .ok y) :
+    invoke ⟨"i", "r", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned ((Math.u256_rem_euclid x y).map some)) ∧
+      (Math.u256_rem_euclid x y).map BitVec.toNat =
+        if y.toNat = 0 then .error .arithDomain else .ok (x.toNat % y.toNat) := by
+  refine ⟨?_, Math.u256_rem_euclid_spec x y⟩
+  simpa [trapping] using
+    binary_vm "r" .unsigned (trapping Math.u256_rem_euclid) table memory lhs rhs x y rfl left right
+
+theorem i256_pow_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (left : readInt256 table .signed lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", "A", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed ((Math.i256_pow x n).map some)) ∧
+      (Math.i256_pow x n).map BitVec.toInt =
+        Math.arithmeticResult (Math.signedRange (x.toInt ^ n.toNat)) := by
+  refine ⟨?_, Math.i256_pow_spec x n⟩
+  simpa [trapping] using
+    counted_vm "A" .signed (trapping Math.i256_pow) table memory lhs rhs x n rfl left right
+
+theorem i256_shl_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (left : readInt256 table .signed lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", "B", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed ((Math.i256_shl x n).map some)) ∧
+      (Math.i256_shl x n).map BitVec.toInt =
+        if n.toNat < 256 then .ok ((x.toInt <<< n.toNat).bmod (2 ^ 256)) else .error .arithDomain := by
+  refine ⟨?_, Math.i256_shl_spec x n⟩
+  simpa [trapping] using
+    counted_vm "B" .signed (trapping Math.i256_shl) table memory lhs rhs x n rfl left right
+
+theorem i256_shr_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (left : readInt256 table .signed lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", "C", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed ((Math.i256_shr x n).map some)) ∧
+      (Math.i256_shr x n).map BitVec.toInt =
+        if n.toNat < 256 then .ok (x.toInt >>> n.toNat) else .error .arithDomain := by
+  refine ⟨?_, Math.i256_shr_spec x n⟩
+  simpa [trapping] using
+    counted_vm "C" .signed (trapping Math.i256_shr) table memory lhs rhs x n rfl left right
+
+theorem u256_pow_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (left : readInt256 table .unsigned lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", "s", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned ((Math.u256_pow x n).map some)) ∧
+      (Math.u256_pow x n).map BitVec.toNat =
+        Math.arithmeticResult (Math.unsignedRange (x.toNat ^ n.toNat)) := by
+  refine ⟨?_, Math.u256_pow_spec x n⟩
+  simpa [trapping] using
+    counted_vm "s" .unsigned (trapping Math.u256_pow) table memory lhs rhs x n rfl left right
+
+theorem u256_shl_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (left : readInt256 table .unsigned lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", "t", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned ((Math.u256_shl x n).map some)) ∧
+      (Math.u256_shl x n).map BitVec.toNat =
+        if n.toNat < 256 then .ok ((x.toNat * 2 ^ n.toNat) % 2 ^ 256) else .error .arithDomain := by
+  refine ⟨?_, Math.u256_shl_spec x n⟩
+  simpa [trapping] using
+    counted_vm "t" .unsigned (trapping Math.u256_shl) table memory lhs rhs x n rfl left right
+
+theorem u256_shr_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (left : readInt256 table .unsigned lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", "u", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned ((Math.u256_shr x n).map some)) ∧
+      (Math.u256_shr x n).map BitVec.toNat =
+        if n.toNat < 256 then .ok (x.toNat / 2 ^ n.toNat) else .error .arithDomain := by
+  refine ⟨?_, Math.u256_shr_spec x n⟩
+  simpa [trapping] using
+    counted_vm "u" .unsigned (trapping Math.u256_shr) table memory lhs rhs x n rfl left right
+
+theorem i256_checked_add_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .ok y) :
+    invoke ⟨"i", "L", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed (.ok (Math.i256_checked_add x y))) ∧
+      (Math.i256_checked_add x y).map BitVec.toInt = Math.signedRange (x.toInt + y.toInt) := by
+  refine ⟨?_, Math.i256_checked_add_spec x y⟩
+  simpa [nullable] using
+    binary_vm "L" .signed (nullable Math.i256_checked_add) table memory lhs rhs x y rfl left right
+
+theorem i256_checked_sub_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .ok y) :
+    invoke ⟨"i", "M", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed (.ok (Math.i256_checked_sub x y))) ∧
+      (Math.i256_checked_sub x y).map BitVec.toInt = Math.signedRange (x.toInt - y.toInt) := by
+  refine ⟨?_, Math.i256_checked_sub_spec x y⟩
+  simpa [nullable] using
+    binary_vm "M" .signed (nullable Math.i256_checked_sub) table memory lhs rhs x y rfl left right
+
+theorem i256_checked_mul_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .ok y) :
+    invoke ⟨"i", "N", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed (.ok (Math.i256_checked_mul x y))) ∧
+      (Math.i256_checked_mul x y).map BitVec.toInt = Math.signedRange (x.toInt * y.toInt) := by
+  refine ⟨?_, Math.i256_checked_mul_spec x y⟩
+  simpa [nullable] using
+    binary_vm "N" .signed (nullable Math.i256_checked_mul) table memory lhs rhs x y rfl left right
+
+theorem i256_checked_pow_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (left : readInt256 table .signed lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", "O", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .signed (.ok (Math.i256_checked_pow x n))) ∧
+      (Math.i256_checked_pow x n).map BitVec.toInt = Math.signedRange (x.toInt ^ n.toNat) := by
+  refine ⟨?_, Math.i256_checked_pow_spec x n⟩
+  simpa [nullable] using
+    counted_vm "O" .signed (nullable Math.i256_checked_pow) table memory lhs rhs x n rfl left right
+
+theorem u256_checked_add_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .ok y) :
+    invoke ⟨"i", "H", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned (.ok (Math.u256_checked_add x y))) ∧
+      (Math.u256_checked_add x y).map BitVec.toNat = Math.unsignedRange (x.toNat + y.toNat) := by
+  refine ⟨?_, Math.u256_checked_add_spec x y⟩
+  simpa [nullable] using
+    binary_vm "H" .unsigned (nullable Math.u256_checked_add) table memory lhs rhs x y rfl left right
+
+theorem u256_checked_sub_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .ok y) :
+    invoke ⟨"i", "I", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned (.ok (Math.u256_checked_sub x y))) ∧
+      (Math.u256_checked_sub x y).map BitVec.toNat =
+        if y.toNat ≤ x.toNat then some (x.toNat - y.toNat) else none := by
+  refine ⟨?_, Math.u256_checked_sub_spec x y⟩
+  simpa [nullable] using
+    binary_vm "I" .unsigned (nullable Math.u256_checked_sub) table memory lhs rhs x y rfl left right
+
+theorem u256_checked_mul_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x y : Math.Word)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .ok y) :
+    invoke ⟨"i", "J", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned (.ok (Math.u256_checked_mul x y))) ∧
+      (Math.u256_checked_mul x y).map BitVec.toNat = Math.unsignedRange (x.toNat * y.toNat) := by
+  refine ⟨?_, Math.u256_checked_mul_spec x y⟩
+  simpa [nullable] using
+    binary_vm "J" .unsigned (nullable Math.u256_checked_mul) table memory lhs rhs x y rfl left right
+
+theorem u256_checked_pow_vm (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (n : Math.U32)
+    (left : readInt256 table .unsigned lhs = .ok x) (right : readU32 rhs = .ok n) :
+    invoke ⟨"i", "K", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+        reply table memory (arithmeticReply table .unsigned (.ok (Math.u256_checked_pow x n))) ∧
+      (Math.u256_checked_pow x n).map BitVec.toNat = Math.unsignedRange (x.toNat ^ n.toNat) := by
+  refine ⟨?_, Math.u256_checked_pow_spec x n⟩
+  simpa [nullable] using
+    counted_vm "K" .unsigned (nullable Math.u256_checked_pow) table memory lhs rhs x n rfl left right
+
+theorem obj_from_i64_is_make (table : Table) (memory : Option MemoryState) (bits : Word) :
+    invoke ⟨"i", "1", 0⟩ #[.i64 bits] memory table =
+      reply table memory (GuestObjects.alloc table (.i64 bits)) := by
+  simp [invoke, operation, execute]
+
+theorem obj_to_i64_is_read (table : Table) (memory : Option MemoryState)
+    (index : Nat) (bits : Word) (capacity : index < 2^31)
+    (found : table[index]? = some (.i64 bits)) :
+    invoke ⟨"i", "2", 0⟩ #[.i64 (GuestObjects.reference index 65)] memory table =
+      { result := .ok (some (.i64 bits)), memory, state := table } :=
+  obj_to_i64_wire table memory index bits capacity found
+
+theorem u128_from_pieces_vm (table : Table) (memory : Option MemoryState) (high low : Word) :
+    invoke ⟨"i", "3", 0⟩ #[.i64 high, .i64 low] memory table =
+      reply table memory (GuestObjects.alloc table
+        (.int128 .unsigned (fromPieces128 .unsigned high low))) :=
+  int128_from_pieces_wire table memory ⟨"i", "3", 0⟩ .unsigned high low rfl
+
+theorem i128_from_pieces_vm (table : Table) (memory : Option MemoryState) (high low : Word) :
+    invoke ⟨"i", "6", 0⟩ #[.i64 high, .i64 low] memory table =
+      reply table memory (GuestObjects.alloc table
+        (.int128 .signed (fromPieces128 .signed high low))) :=
+  int128_from_pieces_wire table memory ⟨"i", "6", 0⟩ .signed high low rfl
+
+theorem u128_lo_vm (table : Table) (memory : Option MemoryState) (wire : Word) :
+    invoke ⟨"i", "4", 0⟩ #[.i64 wire] memory table =
+      reply table memory ((readInt128Object table .unsigned wire).map fun bits =>
+        (ScalarCodec.obj_to_u128_lo64 bits, table)) :=
+  int128_piece_wire table memory ⟨"i", "4", 0⟩ .unsigned ScalarCodec.obj_to_u128_lo64 wire rfl
+
+theorem u128_hi_vm (table : Table) (memory : Option MemoryState) (wire : Word) :
+    invoke ⟨"i", "5", 0⟩ #[.i64 wire] memory table =
+      reply table memory ((readInt128Object table .unsigned wire).map fun bits =>
+        (ScalarCodec.obj_to_u128_hi64 bits, table)) :=
+  int128_piece_wire table memory ⟨"i", "5", 0⟩ .unsigned ScalarCodec.obj_to_u128_hi64 wire rfl
+
+theorem i128_lo_vm (table : Table) (memory : Option MemoryState) (wire : Word) :
+    invoke ⟨"i", "7", 0⟩ #[.i64 wire] memory table =
+      reply table memory ((readInt128Object table .signed wire).map fun bits =>
+        (ScalarCodec.obj_to_i128_lo64 bits, table)) :=
+  int128_piece_wire table memory ⟨"i", "7", 0⟩ .signed ScalarCodec.obj_to_i128_lo64 wire rfl
+
+theorem i128_hi_vm (table : Table) (memory : Option MemoryState) (wire : Word) :
+    invoke ⟨"i", "8", 0⟩ #[.i64 wire] memory table =
+      reply table memory ((readInt128Object table .signed wire).map fun bits =>
+        (ScalarCodec.obj_to_i128_hi64 bits, table)) :=
+  int128_piece_wire table memory ⟨"i", "8", 0⟩ .signed ScalarCodec.obj_to_i128_hi64 wire rfl
+
+theorem u256_from_pieces_vm (table : Table) (memory : Option MemoryState) (hh hl lh ll : Word) :
+    invoke ⟨"i", "9", 0⟩ #[.i64 hh, .i64 hl, .i64 lh, .i64 ll] memory table =
+      reply table memory (GuestObjects.alloc table
+        (.int256 .unsigned (fromPieces .unsigned hh hl lh ll))) :=
+  invoke_from_parts table memory ⟨"i", "9", 0⟩ .unsigned hh hl lh ll rfl
+
+theorem i256_from_pieces_vm (table : Table) (memory : Option MemoryState) (hh hl lh ll : Word) :
+    invoke ⟨"i", "g", 0⟩ #[.i64 hh, .i64 hl, .i64 lh, .i64 ll] memory table =
+      reply table memory (GuestObjects.alloc table
+        (.int256 .signed (fromPieces .signed hh hl lh ll))) :=
+  invoke_from_parts table memory ⟨"i", "g", 0⟩ .signed hh hl lh ll rfl
+
+theorem u256_from_be_vm (table : Table) (memory : Option MemoryState)
+    (token : Word) (bytes : ByteArray) (input : readBytes table token = .ok bytes) :
+    invoke ⟨"i", "a", 0⟩ #[.i64 token] memory table =
+      reply table memory (fromBytes .unsigned bytes >>= encodeInt256 table .unsigned) :=
+  invoke_from_be table memory ⟨"i", "a", 0⟩ .unsigned token bytes rfl input
+
+theorem i256_from_be_vm (table : Table) (memory : Option MemoryState)
+    (token : Word) (bytes : ByteArray) (input : readBytes table token = .ok bytes) :
+    invoke ⟨"i", "h", 0⟩ #[.i64 token] memory table =
+      reply table memory (fromBytes .signed bytes >>= encodeInt256 table .signed) :=
+  invoke_from_be table memory ⟨"i", "h", 0⟩ .signed token bytes rfl input
+
+theorem u256_to_be_vm (table : Table) (memory : Option MemoryState)
+    (token : Word) (bits : Math.Word) (input : readInt256 table .unsigned token = .ok bits) :
+    invoke ⟨"i", "b", 0⟩ #[.i64 token] memory table =
+      reply table memory (GuestObjects.alloc table (.bytes (toBytes .unsigned bits))) :=
+  invoke_to_be table memory ⟨"i", "b", 0⟩ .unsigned token bits rfl input
+
+theorem i256_to_be_vm (table : Table) (memory : Option MemoryState)
+    (token : Word) (bits : Math.Word) (input : readInt256 table .signed token = .ok bits) :
+    invoke ⟨"i", "i", 0⟩ #[.i64 token] memory table =
+      reply table memory (GuestObjects.alloc table (.bytes (toBytes .signed bits))) :=
+  invoke_to_be table memory ⟨"i", "i", 0⟩ .signed token bits rfl input
+
+private theorem piece_vm (field : String) (sign : IntSign) (get : Math.Word → Word)
+    (table : Table) (memory : Option MemoryState) (token : Word)
+    (dispatch : operation ⟨"i", field, 0⟩ = some (.part sign get)) :
+    invoke ⟨"i", field, 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table sign token).map fun bits => (get bits, table)) :=
+  invoke_part table memory ⟨"i", field, 0⟩ sign get token dispatch
+
+theorem u256_hi_hi_vm (table : Table) (memory : Option MemoryState) (token : Word) :
+    invoke ⟨"i", "c", 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table .unsigned token).map fun bits =>
+        (UInt64.toBitVec (Int256Codec.obj_to_u256_hi_hi bits), table)) :=
+  piece_vm "c" .unsigned (UInt64.toBitVec ∘ Int256Codec.obj_to_u256_hi_hi) table memory token rfl
+
+theorem u256_hi_lo_vm (table : Table) (memory : Option MemoryState) (token : Word) :
+    invoke ⟨"i", "d", 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table .unsigned token).map fun bits =>
+        (UInt64.toBitVec (Int256Codec.obj_to_u256_hi_lo bits), table)) :=
+  piece_vm "d" .unsigned (UInt64.toBitVec ∘ Int256Codec.obj_to_u256_hi_lo) table memory token rfl
+
+theorem u256_lo_hi_vm (table : Table) (memory : Option MemoryState) (token : Word) :
+    invoke ⟨"i", "e", 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table .unsigned token).map fun bits =>
+        (UInt64.toBitVec (Int256Codec.obj_to_u256_lo_hi bits), table)) :=
+  piece_vm "e" .unsigned (UInt64.toBitVec ∘ Int256Codec.obj_to_u256_lo_hi) table memory token rfl
+
+theorem u256_lo_lo_vm (table : Table) (memory : Option MemoryState) (token : Word) :
+    invoke ⟨"i", "f", 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table .unsigned token).map fun bits =>
+        (UInt64.toBitVec (Int256Codec.obj_to_u256_lo_lo bits), table)) :=
+  piece_vm "f" .unsigned (UInt64.toBitVec ∘ Int256Codec.obj_to_u256_lo_lo) table memory token rfl
+
+theorem i256_hi_hi_vm (table : Table) (memory : Option MemoryState) (token : Word) :
+    invoke ⟨"i", "j", 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table .signed token).map fun bits =>
+        (Int64.toBitVec (Int256Codec.obj_to_i256_hi_hi bits), table)) :=
+  piece_vm "j" .signed (Int64.toBitVec ∘ Int256Codec.obj_to_i256_hi_hi) table memory token rfl
+
+theorem i256_hi_lo_vm (table : Table) (memory : Option MemoryState) (token : Word) :
+    invoke ⟨"i", "k", 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table .signed token).map fun bits =>
+        (UInt64.toBitVec (Int256Codec.obj_to_i256_hi_lo bits), table)) :=
+  piece_vm "k" .signed (UInt64.toBitVec ∘ Int256Codec.obj_to_i256_hi_lo) table memory token rfl
+
+theorem i256_lo_hi_vm (table : Table) (memory : Option MemoryState) (token : Word) :
+    invoke ⟨"i", "l", 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table .signed token).map fun bits =>
+        (UInt64.toBitVec (Int256Codec.obj_to_i256_lo_hi bits), table)) :=
+  piece_vm "l" .signed (UInt64.toBitVec ∘ Int256Codec.obj_to_i256_lo_hi) table memory token rfl
+
+theorem i256_lo_lo_vm (table : Table) (memory : Option MemoryState) (token : Word) :
+    invoke ⟨"i", "m", 0⟩ #[.i64 token] memory table =
+      reply table memory ((readInt256Object table .signed token).map fun bits =>
+        (UInt64.toBitVec (Int256Codec.obj_to_i256_lo_lo bits), table)) :=
+  piece_vm "m" .signed (UInt64.toBitVec ∘ Int256Codec.obj_to_i256_lo_lo) table memory token rfl
 
 end SorobanLean.Host.GuestInt256

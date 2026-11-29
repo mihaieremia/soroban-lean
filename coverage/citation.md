@@ -1,0 +1,30 @@
+# Contract-facing citation gaps
+
+A host import is citable when one theorem names its module and field, states the VM result, and does not take a hypothesis that restates that result. Integer imports `i/1` through `i/O` now have those theorems in `SorobanLean.Host.GuestInt256`. `SDK.Math` reduces each arithmetic wrapper to the matching `Host.Math` spec, including division by zero, invalid signed division, and shifts of 256 or more.
+
+The gaps below are the contract-facing imports that do not yet have that shape. Scope in `coverage/proofs.json` stays `model`. Nothing here is `SorobanLean.Production.Corresponds`.
+
+## Integers still short of the real host
+
+- `host:obj_from_u64` (`i/_`) always allocates an object, including when the bits fit in 56 bits. That is the host's `add_host_object` wrapper, not the small `Val` codec. `obj_from_u64_small_is_object` states it. `host:obj_to_u64` (`i/0`) reads an object: `obj_to_u64_vm` agrees with `decode` off the inline tag, and `obj_to_u64_rejects_inline` rejects a small `U64Val`. `encode` and `decode` remain the separate small-value codec.
+- Decoded 256-bit arithmetic still assumes `readInt256` succeeds. A wire that fails decoding is the error returned by `execute`, not a second value of the arithmetic spec.
+- Native `ethnum` agreement for unsigned checked add, sub, and mul stays in `examples/native-u256/Bridge.lean`. It depends on generated Aeneas code that is not a library dependency. Signed `I256` was not extracted: `aeneas` and `charon` are absent and `AENEAS_HOME` is unset. See `SorobanLean.Host.NativeArithmetic`.
+
+## Other guest imports
+
+Each row is the reason a single hypothesis-free VM theorem is not stated yet. Existing `*_wire` theorems remain the model evidence.
+
+- `context` (`x/_` through `x/8`, except the event import). `GuestContext` reads a caller-supplied ledger record. Metering and the real ledger snapshot are outside the projection.
+- `host:contract_event` (`x/1`). `GuestEvents.publish_wire` and `SDK.Events.publish_spec` cover a decoded topic vector and data value. Diagnostic `x/_` drops the message and does not model the shadow budget.
+- `map` (14) and `vec` (19). Wire theorems decode handles and linear memory first. Key order, sparse maps, and `obj_cmp` still take those decoded values as hypotheses. Metering is outside.
+- `ledger` (21). `GuestStorage` starts after key decoding, footprint checks, and restoration. Instance flush, recording mode, and budget charges are outside, as stated in `Host.Storage`. `SDK.Storage.tryUpdate` keeps a pure callback.
+- `call` (`d/_`, `d/0`). `GuestCall` takes the callee as a parameter. There is no theorem that every cross-contract call equals one host function independent of that callee. Authorization of the callee is a separate model.
+- `buf` (26). Bytes, strings, and symbols have pinned wire theorems for the decoded case. Linear-memory bounds and the symbol charset check stay in `SymbolCodec` and `BytesMemory`, not in one import theorem per function.
+- `crypto` (40). Hash, Ed25519, ECDSA, Poseidon, BLS12-381, BN254, and ML-DSA wire theorems compare the guest result to the Lean crypto function. They do not prove that function equals the pinned Rust crate. Resource charges are outside.
+- `address` (12). `SDK.Address.require_auth` is the source-account path with an authenticated transaction source. Signatures, nonces, nested frames, and the other credential types stay in their own modules and are not one theorem per import.
+- `prng` (4). `GuestPrng` wires reseed, bytes, range, and shuffle to the ChaCha20 model for one frame. The base-seed derivation and fuel are not part of those wire theorems.
+- `test` (1). The test-only import is not a contract operation. Its model theorem stays as registered.
+
+## Not contract calls
+
+Wasm operators, the 18 SAC handlers, and `Invoke` / `Create` / `CreateV2` / `Upload` are unchanged. `i128` and `u64` addition inside contract Wasm is usually an `i64` operator, not a host import.

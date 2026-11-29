@@ -7,7 +7,11 @@ open SorobanLean.Wasm
 
 /-! U64 projection of the Protocol 30 guest ABI.
 The object table records decoded values in relative handle order.
-CPU budget, absolute handles, host diagnostics, and non-U64 objects are outside this projection. -/
+CPU budget, absolute handles, host diagnostics, and non-U64 objects are outside this projection.
+`i/_` (`obj_from_u64`) always allocates an object, including when the value fits
+in 56 bits. That matches the host's `add_host_object` wrapper. `encode` and
+`decode` are the separate small-`Val` codec. `i/0` (`obj_to_u64`) reads an
+object and rejects an inline tag. -/
 
 abbrev Table := Array (BitVec 64)
 
@@ -147,6 +151,51 @@ theorem obj_to_u64_reads_reference (table : Table) (memory : Option MemoryState)
     reply.result = (objectAt table i).map (some ∘ Value.i64) ∧
       reply.memory = memory ∧ reply.state = table := by
   simp [invoke, operation, read_reference table i capacity]
+
+/-- `obj_from_u64` allocates a fresh object for every value, including one that fits inline. -/
+theorem obj_from_u64_allocates (table : Table) (memory : Option MemoryState)
+    (value : BitVec 64) (capacity : table.size < 2^31) :
+    let created := invoke ⟨"i", "_", 0⟩ #[.i64 value] memory table
+    created.result = .ok (some (.i64 (encodeReference table.size))) ∧
+      created.memory = memory ∧ created.state = table.push value := by
+  simp [invoke, operation, alloc, capacity]
+
+theorem encode_reference_ne_inline (value : BitVec 64) (index : Nat)
+    (indexFits : index < 2^31) (small : value.toNat < smallMaxExclusive) :
+    encodeReference index ≠ encodeInline value := by
+  intro same
+  have bits := congrArg BitVec.toNat same
+  rw [reference_nat index indexFits, inline_nat value small] at bits
+  omega
+
+theorem obj_from_u64_small_is_object (table : Table) (memory : Option MemoryState)
+    (value : BitVec 64) (capacity : table.size < 2^31) (small : value.toNat < smallMaxExclusive) :
+    let created := invoke ⟨"i", "_", 0⟩ #[.i64 value] memory table
+    created.result = .ok (some (.i64 (encodeReference table.size))) ∧
+      created.result ≠ .ok (some (.i64 (encodeInline value))) := by
+  refine ⟨(obj_from_u64_allocates table memory value capacity).1, ?_⟩
+  intro inline
+  have created := (obj_from_u64_allocates table memory value capacity).1
+  rw [created] at inline
+  exact encode_reference_ne_inline value table.size capacity small (by simpa using inline)
+
+/-- `obj_to_u64` agrees with `decode` on every token that is not a small inline value. -/
+theorem obj_to_u64_vm (table : Table) (memory : Option MemoryState) (token : BitVec 64)
+    (objectTag : token.toNat % 256 ≠ 6) :
+    let reply := invoke ⟨"i", "0", 0⟩ #[.i64 token] memory table
+    reply.result = (decode table token).map (some ∘ Value.i64) ∧
+      reply.memory = memory ∧ reply.state = table := by
+  simp [invoke, operation, decode, objectTag, Except.map]
+
+/-- An inline `U64Val` is not an object. `obj_to_u64` rejects it. -/
+theorem obj_to_u64_rejects_inline (table : Table) (memory : Option MemoryState)
+    (value : BitVec 64) (small : value.toNat < smallMaxExclusive) :
+    (invoke ⟨"i", "0", 0⟩ #[.i64 (encodeInline value)] memory table).result =
+      .error (.hostError 8 2) := by
+  have tag : (encodeInline value).toNat % 2^32 ≠ 64 := by
+    rw [inline_nat value small]
+    omega
+  simp [invoke, operation, readReference, tag, Except.map]
 
 def runExport (module : Module) (name : String) (args : Array (BitVec 64))
     (fuel : Nat := 10000) : Except Trap (BitVec 64) := do

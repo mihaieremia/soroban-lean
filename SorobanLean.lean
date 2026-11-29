@@ -63,6 +63,7 @@ import SorobanLean.Host.MapModel
 import SorobanLean.Host.Math
 import SorobanLean.Host.MlDsa
 import SorobanLean.Host.MuxedStrKey
+import SorobanLean.Host.NativeArithmetic
 import SorobanLean.Host.Poseidon
 import SorobanLean.Host.RuntimeVal
 import SorobanLean.Host.SacAllowance
@@ -92,6 +93,7 @@ import SorobanLean.Host.WasmUpload
 import SorobanLean.SDK.Address
 import SorobanLean.SDK.Bytes
 import SorobanLean.SDK.Crypto
+import SorobanLean.SDK.Events
 import SorobanLean.SDK.Int256
 import SorobanLean.SDK.Ledger
 import SorobanLean.SDK.Map

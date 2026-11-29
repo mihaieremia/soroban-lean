@@ -119,6 +119,46 @@ theorem checked_shr_spec (lhs : Word) (rhs : U32) :
   simp only [Host.Math.u256_shr_spec]
   by_cases h : rhs.toNat < 256 <;> simp [checkedAfterGuard, h, Except.map, Nat.not_le, Nat.le_of_not_gt]
 
+theorem add_spec (lhs rhs : Word) :
+    (add lhs rhs).map BitVec.toNat =
+      Host.Math.arithmeticResult (Host.Math.unsignedRange (lhs.toNat + rhs.toNat)) :=
+  Host.Math.u256_add_spec lhs rhs
+
+theorem sub_spec (lhs rhs : Word) :
+    (sub lhs rhs).map BitVec.toNat =
+      Host.Math.arithmeticResult (if rhs.toNat ≤ lhs.toNat then some (lhs.toNat - rhs.toNat) else none) :=
+  Host.Math.u256_sub_spec lhs rhs
+
+theorem mul_spec (lhs rhs : Word) :
+    (mul lhs rhs).map BitVec.toNat =
+      Host.Math.arithmeticResult (Host.Math.unsignedRange (lhs.toNat * rhs.toNat)) :=
+  Host.Math.u256_mul_spec lhs rhs
+
+theorem div_spec (lhs rhs : Word) :
+    (div lhs rhs).map BitVec.toNat =
+      if rhs.toNat = 0 then .error ArithmeticError.arithDomain else .ok (lhs.toNat / rhs.toNat) :=
+  Host.Math.u256_div_spec lhs rhs
+
+theorem rem_euclid_spec (lhs rhs : Word) :
+    (rem_euclid lhs rhs).map BitVec.toNat =
+      if rhs.toNat = 0 then .error ArithmeticError.arithDomain else .ok (lhs.toNat % rhs.toNat) :=
+  Host.Math.u256_rem_euclid_spec lhs rhs
+
+theorem pow_spec (lhs : Word) (rhs : U32) :
+    (pow lhs rhs).map BitVec.toNat =
+      Host.Math.arithmeticResult (Host.Math.unsignedRange (lhs.toNat ^ rhs.toNat)) :=
+  Host.Math.u256_pow_spec lhs rhs
+
+theorem shl_spec (lhs : Word) (rhs : U32) :
+    (shl lhs rhs).map BitVec.toNat =
+      if rhs.toNat < 256 then .ok ((lhs.toNat * 2 ^ rhs.toNat) % 2 ^ 256) else .error ArithmeticError.arithDomain :=
+  Host.Math.u256_shl_spec lhs rhs
+
+theorem shr_spec (lhs : Word) (rhs : U32) :
+    (shr lhs rhs).map BitVec.toNat =
+      if rhs.toNat < 256 then .ok (lhs.toNat / 2 ^ rhs.toNat) else .error ArithmeticError.arithDomain :=
+  Host.Math.u256_shr_spec lhs rhs
+
 def from_u32 (value : U32) : Word := value.setWidth 256
 
 def from_u128 (value : Narrow) : Word := value.setWidth 256
@@ -253,6 +293,49 @@ theorem checked_shr_spec (lhs : Word) (rhs : U32) :
   rw [checked_shr, map_checked_after_guard]
   simp only [Host.Math.i256_shr_spec]
   by_cases h : rhs.toNat < 256 <;> simp [checkedAfterGuard, h, Except.map, Nat.not_le, Nat.le_of_not_gt]
+
+theorem add_spec (lhs rhs : Word) :
+    (add lhs rhs).map BitVec.toInt =
+      Host.Math.arithmeticResult (Host.Math.signedRange (lhs.toInt + rhs.toInt)) :=
+  Host.Math.i256_add_spec lhs rhs
+
+theorem sub_spec (lhs rhs : Word) :
+    (sub lhs rhs).map BitVec.toInt =
+      Host.Math.arithmeticResult (Host.Math.signedRange (lhs.toInt - rhs.toInt)) :=
+  Host.Math.i256_sub_spec lhs rhs
+
+theorem mul_spec (lhs rhs : Word) :
+    (mul lhs rhs).map BitVec.toInt =
+      Host.Math.arithmeticResult (Host.Math.signedRange (lhs.toInt * rhs.toInt)) :=
+  Host.Math.i256_mul_spec lhs rhs
+
+theorem div_spec (lhs rhs : Word) :
+    (div lhs rhs).map BitVec.toInt =
+      if Host.Math.invalidSignedDivision lhs rhs then .error ArithmeticError.arithDomain
+      else .ok (lhs.toInt.tdiv rhs.toInt) :=
+  Host.Math.i256_div_spec lhs rhs
+
+theorem rem_euclid_spec (lhs rhs : Word) :
+    (rem_euclid lhs rhs).map BitVec.toInt =
+      if Host.Math.invalidSignedDivision lhs rhs then .error ArithmeticError.arithDomain
+      else .ok (lhs.toInt % rhs.toInt) :=
+  Host.Math.i256_rem_euclid_spec lhs rhs
+
+theorem pow_spec (lhs : Word) (rhs : U32) :
+    (pow lhs rhs).map BitVec.toInt =
+      Host.Math.arithmeticResult (Host.Math.signedRange (lhs.toInt ^ rhs.toNat)) :=
+  Host.Math.i256_pow_spec lhs rhs
+
+theorem shl_spec (lhs : Word) (rhs : U32) :
+    (shl lhs rhs).map BitVec.toInt =
+      if rhs.toNat < 256 then .ok ((lhs.toInt <<< rhs.toNat).bmod (2 ^ 256))
+      else .error ArithmeticError.arithDomain :=
+  Host.Math.i256_shl_spec lhs rhs
+
+theorem shr_spec (lhs : Word) (rhs : U32) :
+    (shr lhs rhs).map BitVec.toInt =
+      if rhs.toNat < 256 then .ok (lhs.toInt >>> rhs.toNat) else .error ArithmeticError.arithDomain :=
+  Host.Math.i256_shr_spec lhs rhs
 
 def from_i32 (value : U32) : Word := value.signExtend 256
 
