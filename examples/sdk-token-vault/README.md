@@ -12,6 +12,8 @@ After the audit passes, the output contains the exact source snapshot under `sou
 
 The audit also writes `host-obligations.json`. It lists the host imports declared by each exact Wasm file, the matching protocol ABI entries, and the registered Lean theorems with their scopes. The report includes imports from all supplied linked contracts. It records protocol eligibility per artifact and lists unmapped imports. The audit checks registered execution claims against the production coverage gate before writing the manifest. The source reproduction report binds the manifest by SHA-256.
 
+For each artifact the SDK audit checks one nonempty `contractspecv0` section against the function exports resolved by the Lean Wasm inspector. Stellar CLI decodes the section as a stream of `ScSpecEntry` values. Each declared function must name a defined Wasm export with one `i64` per spec input and an `i64` result. The audit rejects duplicate names, missing exports, and function exports absent from the spec. The manifest records the section hash, decoded XDR entries, and resolved Wasm signatures. This checks the exported calling convention. The spec's high-level value types still need contract-specific behavior theorems.
+
 The proof uses the Protocol 30 Lean linked execution model. The donor starts with 100 tokens, the vault starts with 10, and the donor's receipt starts at 7. An authorized deposit of 25 produces balances of 75 and 35 and updates the receipt to 32.
 
 `SdkTokenVault.deposit_amounts` checks every authorized amount from 0 through 100. For an amount `a`, the donor balance is `100 - a`, the vault balance is `10 + a`, and the receipt is `7 + a`.

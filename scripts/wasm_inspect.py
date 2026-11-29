@@ -42,6 +42,43 @@ def annotate_imports(report: dict, inventory: dict, proofs: dict) -> None:
     report["host_revision"] = inventory["host_revision"]
 
 
+def bind_contract_spec(inspection: dict, module: str) -> dict:
+    sections = inspection["contractspec_v0"]
+    if len(sections) != 1:
+        raise ValueError(f"{module}: expected one contractspecv0 section, found {len(sections)}")
+    xdr = bytes.fromhex(sections[0])
+    if not xdr:
+        raise ValueError(f"{module}: empty contractspecv0 section")
+    result = subprocess.run(
+        ["stellar", "xdr", "decode", "--type", "ScSpecEntry", "--input", "stream", "--output", "json"],
+        input=xdr, capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"{module}: invalid contractspecv0 XDR: {result.stderr.decode().strip()}")
+    entries = [json.loads(line) for line in result.stdout.splitlines()]
+    functions = {}
+    for entry in entries:
+        if "function_v0" in entry:
+            function = entry["function_v0"]
+            name = function["name"]
+            if name in functions:
+                raise ValueError(f"{module}: duplicate contractspecv0 function {name!r}")
+            functions[name] = function
+
+    exports = {export["name"]: export for export in inspection["function_exports"]}
+    if missing := sorted(functions.keys() - exports.keys()):
+        raise ValueError(f"{module}: contractspecv0 functions without Wasm exports: {missing}")
+    if unspecified := sorted(exports.keys() - functions.keys()):
+        raise ValueError(f"{module}: Wasm function exports without contractspecv0 entries: {unspecified}")
+    for name, function in functions.items():
+        export = exports[name]
+        arity = len(function["inputs"])
+        if (not export["defined"] or arity > 32 or len(function["outputs"]) > 1
+                or export["parameters"] != ["i64"] * arity or export["result"] != "i64"):
+            raise ValueError(f"{module}: incompatible Soroban Wasm signature for {name!r}")
+    return {"sha256": sha256(xdr).hexdigest(), "entries": entries}
+
+
 def write_host_obligations(output: Path, artifacts: list[dict]) -> dict:
     subprocess.run(["lake", "build", "soroban-vm"], cwd=ROOT, check=True)
     inspector = ROOT / ".lake/build/bin/soroban-vm"
@@ -72,6 +109,7 @@ def write_host_obligations(output: Path, artifacts: list[dict]) -> dict:
             "interface_protocol": inspection["interface_protocol"],
             "interface_prerelease": inspection["interface_prerelease"],
             "function_exports": inspection["function_exports"],
+            "contractspec_v0": bind_contract_spec(inspection, artifact["module"]),
             "imports": inspection["imports"],
         })
 

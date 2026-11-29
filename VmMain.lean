@@ -706,25 +706,37 @@ private def execute (core : SorobanLean.Wasm.Module) (store : GuestStorage.Store
       | throw (.hostError 3 3)
     return (BitVec.ofNat 64 ttl.toNat, store)
 
-private def inspect {bytes : ByteArray} {ledger : UInt32} (loaded : Contract.Loaded bytes ledger) : Json :=
+private def valTypeName : ValType → String
+  | .i32 => "i32"
+  | .i64 => "i64"
+
+private def inspect {bytes : ByteArray} {ledger : UInt32}
+    (loaded : Contract.Loaded bytes ledger) : Except Trap Json := do
   let imports := loaded.core.imports.map fun entry =>
     Json.mkObj [("module", toJson entry.moduleName), ("field", toJson entry.fieldName),
       ("type_index", toJson entry.typeIndex)]
-  let exports := loaded.core.exports.filterMap fun entry =>
-    if entry.kind = .func then
-      some (Json.mkObj [("name", toJson entry.name), ("index", toJson entry.index)])
-    else none
-  Json.mkObj [("status", toJson "ok"), ("ledger_protocol", toJson ledger.toNat),
+  let exports ← (loaded.core.exports.filter (·.kind == .func)).mapM fun entry => do
+    let signature ← VM.functionType loaded.core entry.index
+    return Json.mkObj [("name", toJson entry.name), ("index", toJson entry.index),
+      ("defined", toJson (decide (loaded.core.imports.size ≤ entry.index))),
+      ("parameters", toJson (signature.params.map valTypeName)),
+      ("result", toJson (signature.result.map valTypeName))]
+  let specs := loaded.core.custom.filterMap fun (name, contents) =>
+    if name = "contractspecv0" then some (hexBytes contents) else none
+  return Json.mkObj [("status", toJson "ok"), ("ledger_protocol", toJson ledger.toNat),
     ("interface_protocol", toJson loaded.interfaceVersion.protocol.toNat),
     ("interface_prerelease", toJson loaded.interfaceVersion.preRelease.toNat),
-    ("imports", .arr imports), ("function_exports", .arr exports)]
+    ("imports", .arr imports), ("function_exports", .arr exports), ("contractspec_v0", toJson specs)]
 
 def main : List String → IO UInt32
   | ["--inspect", path] => do
     let bytes ← IO.FS.readBinFile path
     match Contract.load bytes with
     | .error error => printJson (loadError error); return 2
-    | .ok loaded => printJson (inspect loaded); return 0
+    | .ok loaded =>
+      match inspect loaded with
+      | .error error => printJson (errorJson "inspect" (reprStr error)); return 2
+      | .ok report => printJson report; return 0
   | "--lifecycle" :: driverPath :: first :: rest => do
     let bytes ← IO.FS.readBinFile driverPath
     let driver ← match Contract.load bytes with
