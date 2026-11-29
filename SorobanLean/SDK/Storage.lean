@@ -22,6 +22,12 @@ def has (ctx : Context ContractId StorageKey) (state : State ContractId StorageK
     (key : Key) : Except Host.Storage.Error Bool :=
   Host.Storage.hasContractData ctx state durability (codec.encodeKey key)
 
+theorem has_spec (ctx : Context ContractId StorageKey) (state : State ContractId StorageKey StorageValue)
+    (durability : Durability) (codec : Codec Key StorageKey Value StorageValue DecodeError)
+    (key : Key) :
+    has ctx state durability codec key =
+      Host.Storage.hasContractData ctx state durability (codec.encodeKey key) := rfl
+
 /--
 The SDK checks presence before loading and decoding the value. The model
 represents a host failure or a failing typed conversion as an error.
@@ -43,11 +49,25 @@ def set [DecidableEq ContractId] [DecidableEq StorageKey] (ctx : Context Contrac
     Except Host.Storage.Error (State ContractId StorageKey StorageValue) :=
   Host.Storage.putContractData ctx state durability (codec.encodeKey key) (codec.encodeValue value)
 
+theorem set_spec [DecidableEq ContractId] [DecidableEq StorageKey]
+    (ctx : Context ContractId StorageKey) (state : State ContractId StorageKey StorageValue)
+    (durability : Durability) (codec : Codec Key StorageKey Value StorageValue DecodeError)
+    (key : Key) (value : Value) :
+    set ctx state durability codec key value =
+      Host.Storage.putContractData ctx state durability (codec.encodeKey key) (codec.encodeValue value) := rfl
+
 def remove [DecidableEq ContractId] [DecidableEq StorageKey] (ctx : Context ContractId StorageKey)
     (state : State ContractId StorageKey StorageValue) (durability : Durability)
     (codec : Codec Key StorageKey Value StorageValue DecodeError) (key : Key) :
     Except Host.Storage.Error (State ContractId StorageKey StorageValue) :=
   Host.Storage.delContractData ctx state durability (codec.encodeKey key)
+
+theorem remove_spec [DecidableEq ContractId] [DecidableEq StorageKey]
+    (ctx : Context ContractId StorageKey) (state : State ContractId StorageKey StorageValue)
+    (durability : Durability) (codec : Codec Key StorageKey Value StorageValue DecodeError)
+    (key : Key) :
+    remove ctx state durability codec key =
+      Host.Storage.delContractData ctx state durability (codec.encodeKey key) := rfl
 
 def extendKeyTtl [DecidableEq ContractId] [DecidableEq StorageKey]
     (ctx : Context ContractId StorageKey) (state : State ContractId StorageKey StorageValue)
