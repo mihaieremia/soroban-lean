@@ -5,6 +5,7 @@ import SorobanLean.Host.GuestLedger
 import SorobanLean.Host.StellarAsset
 import SorobanLean.Host.WasmUpload
 import SorobanLean.Wasm.Contract
+import SorobanLean.Wasm.Execution
 
 namespace SorobanLean.Host.LinkedLedger
 
@@ -557,6 +558,70 @@ theorem runExport_resolvedWasm (registry : Registry protocol) (ctx : GuestLedger
             cases clean : next.inadmissibleInstanceKeys.isEmpty <;>
               simp [GuestLedger.finishInvocation, decoded, valid, clean, commit, Bind.bind,
                 Except.bind, Except.map, Pure.pure, Except.pure] <;> rfl
+
+/-- A terminal trace for the resolved and checked defined export determines both
+    its linked return and the outer transaction. Only a decoded, admissible
+    return commits the final frame; either the VM or the finish step can fail. -/
+theorem runExport_terminates (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel maxChildDepth : Nat) (ledger : GuestLedger.LedgerState) (request : GuestLedger.Request)
+    (artifact : Artifact protocol) (argv : Array Wasm.Value) (initial : GuestLedger.State)
+    (instanceState : VM.Instance) (symbol : ByteArray)
+    (entry : Export) (signature : FuncType) (function : Function)
+    (count : Nat) (result : VM.Result) (final : VM.State GuestLedger.State)
+    (validName : SymbolCodec.validateObject request.functionName.toUTF8 = .ok symbol)
+    (publicName : request.functionName.startsWith "__" = false)
+    (prepared : GuestLedger.prepare ctx ledger.store request ledger.contractTtl ledger.classic =
+      .ok (argv, initial))
+    (resolved : resolve registry ctx initial = .ok (.wasm artifact))
+    (linked : link artifact.loaded.core = .ok ())
+    (instantiated : VM.instantiate artifact.loaded.core = .ok instanceState)
+    (checked : checkExport artifact.loaded.core request.functionName argv.size = .ok ())
+    (foundExport : (artifact.loaded.core.exports.find? fun item =>
+      item.name = request.functionName && item.kind = .func) = some entry)
+    (foundType : VM.functionType artifact.loaded.core entry.index = .ok signature)
+    (argumentTypes : argv.map Wasm.Value.type = signature.params)
+    (defined : artifact.loaded.core.imports.size ≤ entry.index)
+    (foundFunction : artifact.loaded.core.functions[entry.index - artifact.loaded.core.imports.size]? =
+      some function)
+    (capacity : function.locals.foldl (fun n (length, _) => n + length) argv.size ≤
+      ({} : VM.LimitsConfig).locals)
+    (execution :
+      let wasm := artifact.loaded.core
+      let host := contractFrameHost protocol wasm ctx (runChild registry ctx fuel maxChildDepth)
+      let locals := function.locals.foldl (fun acc (length, kind) =>
+        acc ++ Array.replicate length kind.zero) argv
+      VM.Terminates (VM.step wasm host {})
+        { frame := { result := signature.result, locals, code := function.body }
+          callers := [{ result := signature.result }]
+          inst := instanceState
+          host := initial } count result final)
+    (enough : count ≤ fuel) :
+    let finished := (result.mapError vmTrap).bind fun returned =>
+      GuestLedger.finishInvocation returned final.host
+    runExport registry ctx fuel maxChildDepth ledger request = finished ∧
+      Transaction.step (runExport registry ctx fuel maxChildDepth) ledger request =
+        match finished with
+        | .ok (value, next) => (.ok value, next)
+        | .error trap => (.error trap, ledger) := by
+  let wasm := artifact.loaded.core
+  let host := contractFrameHost protocol wasm ctx (runChild registry ctx fuel maxChildDepth)
+  have terminal := execution.run_eq enough
+  have atExport := VM.runExportOnInstance_defined wasm host initial request.functionName argv fuel
+    {} entry signature function instanceState foundExport foundType argumentTypes defined foundFunction capacity
+  dsimp only at atExport
+  rw [terminal] at atExport
+  have linkedRun := runExport_resolvedWasm registry ctx fuel maxChildDepth ledger request artifact argv
+    initial instanceState symbol validName publicName prepared resolved linked instantiated checked
+  dsimp only at linkedRun
+  rw [atExport] at linkedRun
+  dsimp only at linkedRun
+  refine ⟨linkedRun, ?_⟩
+  cases outcome : (result.mapError vmTrap).bind
+      (fun returned => GuestLedger.finishInvocation returned final.host) with
+  | error trap => exact Transaction.step_error _ _ _ trap (linkedRun.trans outcome)
+  | ok receipt =>
+    obtain ⟨invocation, next⟩ := receipt
+    exact Transaction.step_ok _ _ _ _ invocation (linkedRun.trans outcome)
 
 def run (registry : Registry protocol) (ctx : GuestLedger.Context) (ledger : GuestLedger.LedgerState)
     (requests : List GuestLedger.Request) (fuel : Nat := 10000) (maxChildDepth : Nat := 32) :
