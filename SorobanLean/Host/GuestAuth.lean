@@ -209,6 +209,83 @@ theorem require_auth_for_args_wire (state : State) (memory : Option MemoryState)
       vectorDecoded, authorizeAddress, authorize, auth, wrap,
       Bind.bind, Except.bind, Except.map, Except.mapError]
 
+/-- Source-account `require_auth` (`a/0`). An empty frame traps as an internal
+error. A different account, or the source with no matching grant, traps as an
+invalid action and keeps the caller state. A matching grant returns void and
+the consumed trackers. This is not a signature, nonce, or contract-address check. -/
+theorem require_auth_source_account_vm (state : State) (memory : Option MemoryState)
+    (rawAccount : Word) (account : GuestObjects.Account)
+    (decoded : GuestObjects.readAccount state.objects rawAccount = .ok account) :
+    invoke ⟨"a", "0", 0⟩ #[.i64 rawAccount] memory state =
+      match (if state.auth.frames.isEmpty then .error .internalError
+        else if account ≠ state.auth.source then .error .invalidAction
+        else
+          match SourceAccountAuth.consumeFirst
+              (SourceAccountAuth.allowNewRoot state.auth.trackers)
+              .current state.auth.trackers with
+          | some trackers => .ok { state.auth with trackers }
+          | none => .error .invalidAction :
+          Except SourceAccountAuth.Error SourceAccountAuth.State) with
+      | .error error => { result := .error (authTrap error), memory, state }
+      | .ok next =>
+        { result := .ok (some (.i64 Value.fromVoid)), memory,
+          state := { state with auth := next } } := by
+  rw [require_auth_wire state memory rawAccount account decoded]
+  unfold SourceAccountAuth.authorize
+  rfl
+
+/-- Source-account `require_auth_for_args` (`a/_`). The decoded vector is the
+whole argument list. Empty frames, the wrong account, and a missing grant trap
+as on `a/0`; a matching grant returns void and the consumed trackers. -/
+theorem require_auth_for_args_source_account_vm (state : State) (memory : Option MemoryState)
+    (rawAccount rawVector : Word) (account : GuestObjects.Account) (values : List RuntimeVal)
+    (accountDecoded : GuestObjects.readAccount state.objects rawAccount = .ok account)
+    (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok values) :
+    invoke ⟨"a", "_", 0⟩ #[.i64 rawAccount, .i64 rawVector] memory state =
+      match (if state.auth.frames.isEmpty then .error .internalError
+        else if account ≠ state.auth.source then .error .invalidAction
+        else
+          match SourceAccountAuth.consumeFirst
+              (SourceAccountAuth.allowNewRoot state.auth.trackers)
+              (.explicit values) state.auth.trackers with
+          | some trackers => .ok { state.auth with trackers }
+          | none => .error .invalidAction :
+          Except SourceAccountAuth.Error SourceAccountAuth.State) with
+      | .error error => { result := .error (authTrap error), memory, state }
+      | .ok next =>
+        { result := .ok (some (.i64 Value.fromVoid)), memory,
+          state := { state with auth := next } } := by
+  rw [require_auth_for_args_wire state memory rawAccount rawVector account values
+    accountDecoded vectorDecoded]
+  unfold SourceAccountAuth.authorize
+  rfl
+
+/-- `authorize_as_curr_contract` (`a/3`) registers invoker grants for the current
+contract frame. It does not authorize the transaction source account. -/
+theorem authorize_as_curr_contract_vm (state : State) (memory : Option MemoryState)
+    (rawVector : Word) (entries : List RuntimeVal)
+    (vectorDecoded : GuestObjects.readVector state.objects rawVector = .ok entries) :
+    invoke ⟨"a", "3", 0⟩ #[.i64 rawVector] memory state =
+      match InvokerAuth.decode entries with
+      | .error trap => { result := .error trap, memory, state }
+      | .ok grants =>
+        match state.auth.addInvokerGrants grants with
+        | .error error => { result := .error (authTrap error), memory, state }
+        | .ok next =>
+          { result := .ok (some (.i64 Value.fromVoid)), memory,
+            state := { state with auth := next } } := by
+  cases decodedGrants : InvokerAuth.decode entries with
+  | error trap =>
+    simp [invoke, operation, execute, vectorDecoded, decodedGrants, wrap, Bind.bind, Except.bind]
+  | ok grants =>
+    cases registered : state.auth.addInvokerGrants grants with
+    | error err =>
+      simp [invoke, operation, execute, vectorDecoded, decodedGrants, registered, wrap,
+        Bind.bind, Except.bind, Except.mapError]
+    | ok next =>
+      simp [invoke, operation, execute, vectorDecoded, decodedGrants, registered, wrap,
+        Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure]
+
 theorem require_auth_direct_invoker_wire (state : State) (memory : Option MemoryState)
     (rawAddress : Word) (current invoker : Auth.Invocation RuntimeVal)
     (ancestors : List (Auth.Invocation RuntimeVal))

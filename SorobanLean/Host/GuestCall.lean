@@ -200,6 +200,176 @@ theorem try_call_recoverable (objects : σ → Table) (setObjects : σ → Table
       { result := .ok (some (.i64 (GuestError.word error))), memory, state } := by
   simp [invoke, invokeWith, operation, decoded, failed, recover, recovered]
 
+/-!
+`d/_` and `d/0` are not one host function. The callee stays a parameter.
+`invokeKeepingState` is the frame host: a callee trap keeps the state that
+callee returned, which is the rolled-back caller state. `invoke` feeds the
+callee through `runRequest`, so a failure restores the state from before the
+call. Encoding a successful value traps for both imports; `try_call` recovers
+only the traps that `recover` already classifies.
+-/
+
+private theorem keepingState_at
+    (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap RuntimeVal × σ)
+    (field : String) (index : Nat) (op : Operation)
+    (args : Array Wasm.Value) (memory : Option MemoryState) (state : σ)
+    (linked : operation ⟨"d", field, index⟩ = some op) :
+    invokeKeepingState objects setObjects run ⟨"d", field, index⟩ args memory state =
+      match decodeRequest (objects state) args.toList with
+      | .error trap => errorReply memory state trap
+      | .ok request =>
+        match (if request.functionName.startsWith "__" then
+            ((.error invalidAction : Except Trap RuntimeVal), state)
+          else
+            match run request state with
+            | (.error trap, next) => (.error trap, next)
+            | (.ok result, next) =>
+              match GuestError.checkReturn result with
+              | .error trap => (.error trap, state)
+              | .ok value => (.ok value, next)) with
+        | (.error trap, next) => recover op memory next trap
+        | (.ok value, next) =>
+          match GuestInt256.encode (objects state) value with
+          | .error trap => errorReply memory state trap
+          | .ok (wire, table) =>
+            { result := .ok (some (.i64 wire)), memory, state := setObjects next table } := by
+  simp only [invokeKeepingState, invokeWith, linked]
+
+/-- `call` (`d/_`) returns the callee's checked value, encoded in the caller
+table. A reserved name, a callee trap, a returned error, or an encoding
+failure is a VM trap. A callee trap keeps that callee's state. -/
+theorem call_vm
+    (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap RuntimeVal × σ)
+    (index : Nat) (args : Array Wasm.Value) (memory : Option MemoryState) (state : σ) :
+    invokeKeepingState objects setObjects run ⟨"d", "_", index⟩ args memory state =
+      match decodeRequest (objects state) args.toList with
+      | .error trap => { result := .error trap, memory, state }
+      | .ok request =>
+        match (if request.functionName.startsWith "__" then
+            ((.error invalidAction : Except Trap RuntimeVal), state)
+          else
+            match run request state with
+            | (.error trap, next) => (.error trap, next)
+            | (.ok result, next) =>
+              match GuestError.checkReturn result with
+              | .error trap => (.error trap, state)
+              | .ok value => (.ok value, next)) with
+        | (.error trap, next) => { result := .error trap, memory, state := next }
+        | (.ok value, next) =>
+          match GuestInt256.encode (objects state) value with
+          | .error trap => { result := .error trap, memory, state }
+          | .ok (wire, table) =>
+            { result := .ok (some (.i64 wire)), memory, state := setObjects next table } := by
+  rw [keepingState_at objects setObjects run "_" index .call args memory state rfl]
+  simp only [recover, errorReply]
+
+/-- `try_call` (`d/0`) returns the callee's checked value on success. A
+recoverable trap, including a reserved name or a returned error, becomes that
+error word and keeps the state paired with the trap. An unrecoverable trap
+propagates with that same state. Encoding the successful value still traps. -/
+theorem try_call_vm
+    (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap RuntimeVal × σ)
+    (index : Nat) (args : Array Wasm.Value) (memory : Option MemoryState) (state : σ) :
+    invokeKeepingState objects setObjects run ⟨"d", "0", index⟩ args memory state =
+      match decodeRequest (objects state) args.toList with
+      | .error trap => { result := .error trap, memory, state }
+      | .ok request =>
+        match (if request.functionName.startsWith "__" then
+            ((.error invalidAction : Except Trap RuntimeVal), state)
+          else
+            match run request state with
+            | (.error trap, next) => (.error trap, next)
+            | (.ok result, next) =>
+              match GuestError.checkReturn result with
+              | .error trap => (.error trap, state)
+              | .ok value => (.ok value, next)) with
+        | (.error trap, next) =>
+          match recoveryCode trap with
+          | none => { result := .error trap, memory, state := next }
+          | some error =>
+            { result := .ok (some (.i64 (GuestError.word error))), memory, state := next }
+        | (.ok value, next) =>
+          match GuestInt256.encode (objects state) value with
+          | .error trap => { result := .error trap, memory, state }
+          | .ok (wire, table) =>
+            { result := .ok (some (.i64 wire)), memory, state := setObjects next table } := by
+  rw [keepingState_at objects setObjects run "0" index .tryCall args memory state rfl]
+  simp only [recover, errorReply]
+
+private theorem request_at
+    (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap (RuntimeVal × σ))
+    (field : String) (index : Nat) (op : Operation)
+    (args : Array Wasm.Value) (memory : Option MemoryState) (state : σ)
+    (linked : operation ⟨"d", field, index⟩ = some op) :
+    invoke objects setObjects run ⟨"d", field, index⟩ args memory state =
+      match decodeRequest (objects state) args.toList with
+      | .error trap => errorReply memory state trap
+      | .ok request =>
+        match (match runRequest run request state with
+          | .error trap => ((.error trap : Except Trap RuntimeVal), state)
+          | .ok (result, next) => (.ok result, next)) with
+        | (.error trap, next) => recover op memory next trap
+        | (.ok value, next) =>
+          match GuestInt256.encode (objects state) value with
+          | .error trap => errorReply memory state trap
+          | .ok (wire, table) =>
+            { result := .ok (some (.i64 wire)), memory, state := setObjects next table } := by
+  simp only [invoke, invokeWith, linked]
+
+/-- `call` through `invoke` (`d/_`). `runRequest` drops the callee state on
+failure, so every trap leaves the caller state unchanged. Success returns the
+callee's checked, encoded value. -/
+theorem call_restored_vm
+    (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap (RuntimeVal × σ))
+    (index : Nat) (args : Array Wasm.Value) (memory : Option MemoryState) (state : σ) :
+    invoke objects setObjects run ⟨"d", "_", index⟩ args memory state =
+      match decodeRequest (objects state) args.toList with
+      | .error trap => { result := .error trap, memory, state }
+      | .ok request =>
+        match (match runRequest run request state with
+          | .error trap => ((.error trap : Except Trap RuntimeVal), state)
+          | .ok (result, next) => (.ok result, next)) with
+        | (.error trap, next) => { result := .error trap, memory, state := next }
+        | (.ok value, next) =>
+          match GuestInt256.encode (objects state) value with
+          | .error trap => { result := .error trap, memory, state }
+          | .ok (wire, table) =>
+            { result := .ok (some (.i64 wire)), memory, state := setObjects next table } := by
+  rw [request_at objects setObjects run "_" index .call args memory state rfl]
+  simp only [recover, errorReply]
+
+/-- `try_call` through `invoke` (`d/0`). A recoverable `runRequest` failure
+returns the error word and the pre-call state. An unrecoverable failure traps
+in that same state. Success returns the callee's checked, encoded value. -/
+theorem try_call_restored_vm
+    (objects : σ → Table) (setObjects : σ → Table → σ)
+    (run : Request → σ → Except Trap (RuntimeVal × σ))
+    (index : Nat) (args : Array Wasm.Value) (memory : Option MemoryState) (state : σ) :
+    invoke objects setObjects run ⟨"d", "0", index⟩ args memory state =
+      match decodeRequest (objects state) args.toList with
+      | .error trap => { result := .error trap, memory, state }
+      | .ok request =>
+        match (match runRequest run request state with
+          | .error trap => ((.error trap : Except Trap RuntimeVal), state)
+          | .ok (result, next) => (.ok result, next)) with
+        | (.error trap, next) =>
+          match recoveryCode trap with
+          | none => { result := .error trap, memory, state := next }
+          | some error =>
+            { result := .ok (some (.i64 (GuestError.word error))), memory, state := next }
+        | (.ok value, next) =>
+          match GuestInt256.encode (objects state) value with
+          | .error trap => { result := .error trap, memory, state }
+          | .ok (wire, table) =>
+            { result := .ok (some (.i64 wire)), memory, state := setObjects next table } := by
+  rw [request_at objects setObjects run "0" index .tryCall args memory state rfl]
+  simp only [recover, errorReply]
+
 @[simp] theorem recovery_contract (code : UInt32) :
     recoveryCode (.hostError 0 code) = some ⟨0, code⟩ := rfl
 
