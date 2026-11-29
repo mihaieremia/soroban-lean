@@ -7,8 +7,13 @@ import the Aeneas output `NativeU256.Code.Funs`, which `scripts/test_native_u256
 writes into a local output directory. That output is not a dependency of
 `SorobanLean`.
 
-Signed `I256` was not extracted. `aeneas` and `charon` are not on `PATH`, and
-`AENEAS_HOME` is unset, so the extractor cannot be run here. No
+Signed `I256` was not extracted. Checked in this environment:
+
+* `command -v aeneas` exited 1 with empty stdout and empty stderr.
+* `command -v charon` exited 1 with empty stdout and empty stderr.
+* `AENEAS_HOME` is unset.
+
+The extractor cannot be run here, so there is no signed agreement theorem. No
 `SorobanLean.Production.Corresponds` binding is registered for any integer import.
 The citable fact remains the VM theorem in `GuestInt256`.
 -/

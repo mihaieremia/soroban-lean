@@ -7,8 +7,8 @@ The gaps below are the contract-facing imports that do not yet have that shape. 
 ## Integers still short of the real host
 
 - `host:obj_from_u64` (`i/_`) always allocates an object, including when the bits fit in 56 bits. That is the host's `add_host_object` wrapper, not the small `Val` codec. `obj_from_u64_small_is_object` states it. `host:obj_to_u64` (`i/0`) reads an object: `obj_to_u64_vm` agrees with `decode` off the inline tag, and `obj_to_u64_rejects_inline` rejects a small `U64Val`. `encode` and `decode` remain the separate small-value codec.
-- Decoded 256-bit arithmetic still assumes `readInt256` succeeds. A wire that fails decoding is the error returned by `execute`, not a second value of the arithmetic spec.
-- Native `ethnum` agreement for unsigned checked add, sub, and mul stays in `examples/native-u256/Bridge.lean`. It depends on generated Aeneas code that is not a library dependency. Signed `I256` was not extracted: `aeneas` and `charon` are absent and `AENEAS_HOME` is unset. See `SorobanLean.Host.NativeArithmetic`.
+- A failed `readInt256` or `readU32` on imports `i/n` through `i/O` returns that error and does not apply the arithmetic. The theorems are `*_vm_left_decode_failure` and `*_vm_right_decode_failure`. The success theorems still quantify over wires that decode.
+- Native `ethnum` agreement for unsigned checked add, sub, and mul stays in `examples/native-u256/Bridge.lean`. Signed `I256` was not extracted: `command -v aeneas` and `command -v charon` fail, and `AENEAS_HOME` is unset. See `SorobanLean.Host.NativeArithmetic`.
 
 ## Other guest imports
 

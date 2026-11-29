@@ -675,9 +675,9 @@ theorem invoke_counted (table : Table) (memory : Option MemoryState)
 
 /-!
 Import-pinned citations. Each arithmetic theorem names the guest import and
-states the VM reply together with the `Host.Math` spec. The decoded words are
-the input domain: an arbitrary wire that `readInt256` rejects is a host error
-from `execute`, not a second arithmetic result. `operation` is discharged
+states the VM reply together with the `Host.Math` spec on the decoded words.
+A `readInt256` or `readU32` error is proved separately: `execute` returns that
+error and the arithmetic function is not applied. `operation` is discharged
 inside the proof.
 -/
 
@@ -698,6 +698,77 @@ private theorem counted_vm (field : String) (sign : IntSign)
     invoke ⟨"i", field, 0⟩ #[.i64 lhs, .i64 rhs] memory table =
       reply table memory (arithmeticReply table sign (op x n)) :=
   invoke_counted table memory ⟨"i", field, 0⟩ sign op lhs rhs x n dispatch left right
+
+/-- A failed left read is the whole `execute` result. The arithmetic function is not applied. -/
+private theorem binary_execute_left_failure (table : Table) (sign : IntSign)
+    (op : Math.Word → Math.Word → ArithmeticResult) (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table sign lhs = .error err) :
+    execute table (.binary sign op) [.i64 lhs, .i64 rhs] = .error err := by
+  simp [execute, left, Bind.bind, Except.bind]
+
+/-- A failed right read, after a successful left read, is the whole `execute` result.
+The arithmetic function is not applied. -/
+private theorem binary_execute_right_failure (table : Table) (sign : IntSign)
+    (op : Math.Word → Math.Word → ArithmeticResult) (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table sign lhs = .ok x) (right : readInt256 table sign rhs = .error err) :
+    execute table (.binary sign op) [.i64 lhs, .i64 rhs] = .error err := by
+  simp [execute, left, right, Bind.bind, Except.bind]
+
+/-- A failed left read is the whole counted `execute` result.
+`readU32` is not evaluated, and the arithmetic function is not applied. -/
+private theorem counted_execute_left_failure (table : Table) (sign : IntSign)
+    (op : Math.Word → Math.U32 → ArithmeticResult) (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table sign lhs = .error err) :
+    execute table (.counted sign op) [.i64 lhs, .i64 rhs] = .error err := by
+  simp [execute, left, Bind.bind, Except.bind]
+
+/-- A failed `readU32`, after a successful left read, is the whole counted `execute` result.
+The arithmetic function is not applied. -/
+private theorem counted_execute_right_failure (table : Table) (sign : IntSign)
+    (op : Math.Word → Math.U32 → ArithmeticResult) (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table sign lhs = .ok x) (right : readU32 rhs = .error err) :
+    execute table (.counted sign op) [.i64 lhs, .i64 rhs] = .error err := by
+  simp [execute, left, right, Bind.bind, Except.bind]
+
+private theorem binary_vm_left_failure (field : String) (sign : IntSign)
+    (op : Math.Word → Math.Word → ArithmeticResult)
+    (table : Table) (memory : Option MemoryState) (lhs rhs : Word) (err : Trap)
+    (dispatch : operation ⟨"i", field, 0⟩ = some (.binary sign op))
+    (left : readInt256 table sign lhs = .error err) :
+    invoke ⟨"i", field, 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) := by
+  have decoded := binary_execute_left_failure table sign op lhs rhs err left
+  simp [invoke, dispatch, decoded]
+
+private theorem binary_vm_right_failure (field : String) (sign : IntSign)
+    (op : Math.Word → Math.Word → ArithmeticResult)
+    (table : Table) (memory : Option MemoryState) (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (dispatch : operation ⟨"i", field, 0⟩ = some (.binary sign op))
+    (left : readInt256 table sign lhs = .ok x) (right : readInt256 table sign rhs = .error err) :
+    invoke ⟨"i", field, 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) := by
+  have decoded := binary_execute_right_failure table sign op lhs rhs x err left right
+  simp [invoke, dispatch, decoded]
+
+private theorem counted_vm_left_failure (field : String) (sign : IntSign)
+    (op : Math.Word → Math.U32 → ArithmeticResult)
+    (table : Table) (memory : Option MemoryState) (lhs rhs : Word) (err : Trap)
+    (dispatch : operation ⟨"i", field, 0⟩ = some (.counted sign op))
+    (left : readInt256 table sign lhs = .error err) :
+    invoke ⟨"i", field, 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) := by
+  have decoded := counted_execute_left_failure table sign op lhs rhs err left
+  simp [invoke, dispatch, decoded]
+
+private theorem counted_vm_right_failure (field : String) (sign : IntSign)
+    (op : Math.Word → Math.U32 → ArithmeticResult)
+    (table : Table) (memory : Option MemoryState) (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (dispatch : operation ⟨"i", field, 0⟩ = some (.counted sign op))
+    (left : readInt256 table sign lhs = .ok x) (right : readU32 rhs = .error err) :
+    invoke ⟨"i", field, 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) := by
+  have decoded := counted_execute_right_failure table sign op lhs rhs x err left right
+  simp [invoke, dispatch, decoded]
 
 theorem i256_add_vm (table : Table) (memory : Option MemoryState)
     (lhs rhs : Word) (x y : Math.Word)
@@ -971,6 +1042,374 @@ theorem u256_checked_pow_vm (table : Table) (memory : Option MemoryState)
   refine ⟨?_, Math.u256_checked_pow_spec x n⟩
   simpa [nullable] using
     counted_vm "K" .unsigned (nullable Math.u256_checked_pow) table memory lhs rhs x n rfl left right
+
+/-!
+Decode failures for the pinned binary and counted imports `i/n` through `i/O`.
+When the left `readInt256` fails, or the right `readInt256` (binary) or `readU32`
+(counted) fails after a successful left read, `execute` returns that error.
+`invoke` is `reply` of that error, and the arithmetic function is not applied.
+`i/D` through `i/G` are not binary or counted imports.
+-/
+
+theorem i256_add_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "v", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "v" .signed (trapping Math.i256_add) table memory lhs rhs err rfl left
+
+theorem i256_add_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .error err) :
+    invoke ⟨"i", "v", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "v" .signed (trapping Math.i256_add) table memory lhs rhs x err rfl left right
+
+theorem i256_sub_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "w", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "w" .signed (trapping Math.i256_sub) table memory lhs rhs err rfl left
+
+theorem i256_sub_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .error err) :
+    invoke ⟨"i", "w", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "w" .signed (trapping Math.i256_sub) table memory lhs rhs x err rfl left right
+
+theorem i256_mul_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "x", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "x" .signed (trapping Math.i256_mul) table memory lhs rhs err rfl left
+
+theorem i256_mul_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .error err) :
+    invoke ⟨"i", "x", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "x" .signed (trapping Math.i256_mul) table memory lhs rhs x err rfl left right
+
+theorem i256_div_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "y", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "y" .signed (trapping Math.i256_div) table memory lhs rhs err rfl left
+
+theorem i256_div_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .error err) :
+    invoke ⟨"i", "y", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "y" .signed (trapping Math.i256_div) table memory lhs rhs x err rfl left right
+
+theorem i256_rem_euclid_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "z", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "z" .signed (trapping Math.i256_rem_euclid) table memory lhs rhs err rfl left
+
+theorem i256_rem_euclid_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .error err) :
+    invoke ⟨"i", "z", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "z" .signed (trapping Math.i256_rem_euclid) table memory lhs rhs x err rfl left right
+
+theorem u256_add_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "n", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "n" .unsigned (trapping Math.u256_add) table memory lhs rhs err rfl left
+
+theorem u256_add_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .error err) :
+    invoke ⟨"i", "n", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "n" .unsigned (trapping Math.u256_add) table memory lhs rhs x err rfl left right
+
+theorem u256_sub_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "o", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "o" .unsigned (trapping Math.u256_sub) table memory lhs rhs err rfl left
+
+theorem u256_sub_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .error err) :
+    invoke ⟨"i", "o", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "o" .unsigned (trapping Math.u256_sub) table memory lhs rhs x err rfl left right
+
+theorem u256_mul_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "p", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "p" .unsigned (trapping Math.u256_mul) table memory lhs rhs err rfl left
+
+theorem u256_mul_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .error err) :
+    invoke ⟨"i", "p", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "p" .unsigned (trapping Math.u256_mul) table memory lhs rhs x err rfl left right
+
+theorem u256_div_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "q", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "q" .unsigned (trapping Math.u256_div) table memory lhs rhs err rfl left
+
+theorem u256_div_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .error err) :
+    invoke ⟨"i", "q", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "q" .unsigned (trapping Math.u256_div) table memory lhs rhs x err rfl left right
+
+theorem u256_rem_euclid_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "r", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "r" .unsigned (trapping Math.u256_rem_euclid) table memory lhs rhs err rfl left
+
+theorem u256_rem_euclid_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .error err) :
+    invoke ⟨"i", "r", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "r" .unsigned (trapping Math.u256_rem_euclid) table memory lhs rhs x err rfl left right
+
+theorem i256_pow_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "A", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_left_failure "A" .signed (trapping Math.i256_pow) table memory lhs rhs err rfl left
+
+theorem i256_pow_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readU32 rhs = .error err) :
+    invoke ⟨"i", "A", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_right_failure "A" .signed (trapping Math.i256_pow) table memory lhs rhs x err rfl left right
+
+theorem i256_shl_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "B", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_left_failure "B" .signed (trapping Math.i256_shl) table memory lhs rhs err rfl left
+
+theorem i256_shl_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readU32 rhs = .error err) :
+    invoke ⟨"i", "B", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_right_failure "B" .signed (trapping Math.i256_shl) table memory lhs rhs x err rfl left right
+
+theorem i256_shr_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "C", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_left_failure "C" .signed (trapping Math.i256_shr) table memory lhs rhs err rfl left
+
+theorem i256_shr_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readU32 rhs = .error err) :
+    invoke ⟨"i", "C", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_right_failure "C" .signed (trapping Math.i256_shr) table memory lhs rhs x err rfl left right
+
+theorem u256_pow_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "s", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_left_failure "s" .unsigned (trapping Math.u256_pow) table memory lhs rhs err rfl left
+
+theorem u256_pow_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readU32 rhs = .error err) :
+    invoke ⟨"i", "s", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_right_failure "s" .unsigned (trapping Math.u256_pow) table memory lhs rhs x err rfl left right
+
+theorem u256_shl_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "t", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_left_failure "t" .unsigned (trapping Math.u256_shl) table memory lhs rhs err rfl left
+
+theorem u256_shl_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readU32 rhs = .error err) :
+    invoke ⟨"i", "t", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_right_failure "t" .unsigned (trapping Math.u256_shl) table memory lhs rhs x err rfl left right
+
+theorem u256_shr_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "u", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_left_failure "u" .unsigned (trapping Math.u256_shr) table memory lhs rhs err rfl left
+
+theorem u256_shr_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readU32 rhs = .error err) :
+    invoke ⟨"i", "u", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_right_failure "u" .unsigned (trapping Math.u256_shr) table memory lhs rhs x err rfl left right
+
+theorem i256_checked_add_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "L", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "L" .signed (nullable Math.i256_checked_add) table memory lhs rhs err rfl left
+
+theorem i256_checked_add_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .error err) :
+    invoke ⟨"i", "L", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "L" .signed (nullable Math.i256_checked_add) table memory lhs rhs x err rfl left right
+
+theorem i256_checked_sub_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "M", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "M" .signed (nullable Math.i256_checked_sub) table memory lhs rhs err rfl left
+
+theorem i256_checked_sub_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .error err) :
+    invoke ⟨"i", "M", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "M" .signed (nullable Math.i256_checked_sub) table memory lhs rhs x err rfl left right
+
+theorem i256_checked_mul_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "N", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "N" .signed (nullable Math.i256_checked_mul) table memory lhs rhs err rfl left
+
+theorem i256_checked_mul_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readInt256 table .signed rhs = .error err) :
+    invoke ⟨"i", "N", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "N" .signed (nullable Math.i256_checked_mul) table memory lhs rhs x err rfl left right
+
+theorem i256_checked_pow_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .error err) :
+    invoke ⟨"i", "O", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_left_failure "O" .signed (nullable Math.i256_checked_pow) table memory lhs rhs err rfl left
+
+theorem i256_checked_pow_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .signed lhs = .ok x)
+    (right : readU32 rhs = .error err) :
+    invoke ⟨"i", "O", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_right_failure "O" .signed (nullable Math.i256_checked_pow) table memory lhs rhs x err rfl left right
+
+theorem u256_checked_add_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "H", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "H" .unsigned (nullable Math.u256_checked_add) table memory lhs rhs err rfl left
+
+theorem u256_checked_add_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .error err) :
+    invoke ⟨"i", "H", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "H" .unsigned (nullable Math.u256_checked_add) table memory lhs rhs x err rfl left right
+
+theorem u256_checked_sub_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "I", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "I" .unsigned (nullable Math.u256_checked_sub) table memory lhs rhs err rfl left
+
+theorem u256_checked_sub_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .error err) :
+    invoke ⟨"i", "I", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "I" .unsigned (nullable Math.u256_checked_sub) table memory lhs rhs x err rfl left right
+
+theorem u256_checked_mul_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "J", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_left_failure "J" .unsigned (nullable Math.u256_checked_mul) table memory lhs rhs err rfl left
+
+theorem u256_checked_mul_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readInt256 table .unsigned rhs = .error err) :
+    invoke ⟨"i", "J", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  binary_vm_right_failure "J" .unsigned (nullable Math.u256_checked_mul) table memory lhs rhs x err rfl left right
+
+theorem u256_checked_pow_vm_left_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .error err) :
+    invoke ⟨"i", "K", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_left_failure "K" .unsigned (nullable Math.u256_checked_pow) table memory lhs rhs err rfl left
+
+theorem u256_checked_pow_vm_right_decode_failure (table : Table) (memory : Option MemoryState)
+    (lhs rhs : Word) (x : Math.Word) (err : Trap)
+    (left : readInt256 table .unsigned lhs = .ok x)
+    (right : readU32 rhs = .error err) :
+    invoke ⟨"i", "K", 0⟩ #[.i64 lhs, .i64 rhs] memory table =
+      reply table memory (.error err) :=
+  counted_vm_right_failure "K" .unsigned (nullable Math.u256_checked_pow) table memory lhs rhs x err rfl left right
 
 theorem obj_from_i64_is_make (table : Table) (memory : Option MemoryState) (bits : Word) :
     invoke ⟨"i", "1", 0⟩ #[.i64 bits] memory table =
