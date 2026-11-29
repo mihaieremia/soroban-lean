@@ -24,7 +24,7 @@ name = "soroban_lean"
 path = "../soroban-lean"
 ```
 
-Run `lake update`. Import `SorobanLean` for the full library or select the modules you need. This theorem uses the transaction model to show that a failed invocation preserves the initial state.
+Run `lake update`. To pin the package from a Git repository, replace `path` with `git` and set `rev` to a full commit SHA. Import `SorobanLean` for the full library or select the modules you need. This theorem uses the transaction model to show that a failed invocation preserves the initial state.
 
 ```lean
 import SorobanLean
@@ -60,7 +60,7 @@ The production coverage gate requires a closed Lean theorem relating native and 
 
 ## Contribute
 
-Run `lake build` and `python3 scripts/coverage.py --check` before opening a pull request. Include the theorem name, proof assumptions, pinned inputs, and a command that replays the check. If the proof covers an inventory target, record its scope in [`coverage/proofs.json`](coverage/proofs.json).
+Run `python3 scripts/test_public.py` before opening a pull request. The command audits the proof registry and checks the same Lean examples as public CI. Include the theorem name, proof assumptions, pinned inputs, and a command that replays the check. If the proof covers an inventory target, record its scope in [`coverage/proofs.json`](coverage/proofs.json).
 
 ## License
 
