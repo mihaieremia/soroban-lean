@@ -27,4 +27,4 @@ Each row is the reason a single hypothesis-free VM theorem is not stated yet. Ex
 
 ## Not contract calls
 
-Wasm operators, the 18 SAC handlers, and `Invoke` / `Create` / `CreateV2` / `Upload` are unchanged. `i128` and `u64` addition inside contract Wasm is usually an `i64` operator, not a host import.
+The 18 SAC handlers each have a `*_result` theorem: the right argument list is that handler's `Except`, and any other list is `hostError 2 9`. `invoke_contract_commits_or_preserves`, `create_contract_commits_or_preserves`, `create_contract_v2_commits_or_preserves`, and `upload_contract_wasm_commits_or_preserves` commit the ledger on success and keep it on failure. i64 add, sub, mul, div, and rem already have specs. None of these is `Production.Corresponds`. `i128` and `u64` addition inside contract Wasm is usually an `i64` operator, not a host import.

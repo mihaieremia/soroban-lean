@@ -564,4 +564,432 @@ theorem trust_contract (ctx : GuestLedger.Context) (state : GuestLedger.State) (
     trust ctx state (.contract owner) = extend ctx state := by
   cases result : extend ctx state <;> simp [trust, result, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+theorem transfer_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "transfer" args check =
+      match args with
+      | [sender, destination, raw] => do
+        let sender ← address sender
+        let (destination, mux) ← recipient destination
+        let value ← amount raw
+        return (.void, ← transfer ctx state sender destination mux value check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem balance_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "balance" args check =
+      match args with
+      | [who] => do
+        let who ← address who
+        let live ← extend ctx state
+        let (value, next) ← balance ctx live who
+        return (intValue value, next)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem authorized_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "authorized" args check =
+      match args with
+      | [who] => do
+        let who ← address who
+        let live ← extend ctx state
+        return (.bool (← authorized ctx live who), live)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem decimals_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "decimals" args check =
+      match args with
+      | [] => .ok (.u32 SacMetadata.decimals, state)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem name_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "name" args check =
+      match args with
+      | [] => (SacMetadata.metadata ctx.storage state.store).map fun text => (.string text.name, state)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem symbol_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "symbol" args check =
+      match args with
+      | [] => (SacMetadata.metadata ctx.storage state.store).map fun text => (.string text.symbol, state)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem admin_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "admin" args check =
+      match args with
+      | [] => (SacMetadata.administrator ctx.storage state.store).map (·, state)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem init_asset_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "init_asset" args check =
+      match args with
+      | [value] => do
+        let .bytes bytes := value | throw (.hostError 8 8)
+        return (.void, ← initAsset ctx state bytes)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem allowance_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "allowance" args check =
+      match args with
+      | [owner, spender] => do
+        let (quantity, next) ← allowance ctx state (← address owner) (← address spender)
+        return (intValue quantity, next)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem approve_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "approve" args check =
+      match args with
+      | [owner, spender, quantity, expiration] => do
+        let owner ← address owner
+        let spender ← address spender
+        let value ← amount quantity
+        let .u32 liveUntil := expiration | throw (.hostError 8 8)
+        return (.void, ← approve ctx state owner spender value ⟨liveUntil⟩ check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem transfer_from_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "transfer_from" args check =
+      match args with
+      | [spender, owner, destination, quantity] => do
+        return (.void, ← transferFrom ctx state (← address spender) (← address owner)
+          (← address destination) (← amount quantity) check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem burn_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "burn" args check =
+      match args with
+      | [owner, quantity] => do
+        return (.void, ← burn ctx state (← address owner) none (← amount quantity) check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem burn_from_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "burn_from" args check =
+      match args with
+      | [spender, owner, quantity] => do
+        let delegate ← address spender
+        return (.void, ← burn ctx state (← address owner) (some delegate) (← amount quantity) check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem mint_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "mint" args check =
+      match args with
+      | [destination, quantity] => do
+        return (.void, ← mint ctx state (← address destination) (← amount quantity) check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem clawback_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "clawback" args check =
+      match args with
+      | [owner, quantity] => do
+        return (.void, ← clawback ctx state (← address owner) (← amount quantity) check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem set_admin_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "set_admin" args check =
+      match args with
+      | [successor] => do
+        return (.void, ← setAdmin ctx state (← address successor) check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem set_authorized_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "set_authorized" args check =
+      match args with
+      | [owner, flag] => do
+        let owner ← address owner
+        let .bool flag := flag | throw (.hostError 8 8)
+        return (.void, ← setAuthorized ctx state owner flag check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
+theorem trust_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
+    (args : List RuntimeVal) (check : Authorize) :
+    invoke ctx state "trust" args check =
+      match args with
+      | [owner] => do
+        return (.void, ← trust ctx state (← address owner) check)
+      | _ => .error (.hostError 2 9) := by
+  cases args with
+  | nil => rfl
+  | cons _ rest =>
+    cases rest with
+    | nil => rfl
+    | cons _ rest =>
+      cases rest with
+      | nil => rfl
+      | cons _ rest =>
+        cases rest with
+        | nil => rfl
+        | cons _ rest =>
+          cases rest with
+          | nil => rfl
+          | cons _ _ => rfl
+
 end SorobanLean.Host.StellarAsset

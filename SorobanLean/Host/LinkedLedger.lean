@@ -929,4 +929,64 @@ theorem failed_export_rolls_back (registry : Registry protocol) (ctx : GuestLedg
       (.error trap, ledger) :=
   Transaction.step_error _ _ _ _ failed
 
+/-- A successful host entry commits the ledger it returns. A failure keeps the entry ledger. -/
+private theorem host_entry_commits_or_preserves
+    (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel depth : Nat)
+    (ledger : GuestLedger.LedgerState) (operation : HostFunction) :
+    Transaction.step (runHostFunction registry ctx fuel depth) ledger operation =
+      match runHostFunction registry ctx fuel depth ledger operation with
+      | .ok (invocation, next) => (.ok invocation, next)
+      | .error trap => (.error trap, ledger) := by
+  cases outcome : runHostFunction registry ctx fuel depth ledger operation with
+  | ok pair =>
+    cases pair
+    simp [Transaction.step, outcome]
+  | error _ =>
+    simp [Transaction.step, outcome]
+
+theorem invoke_contract_commits_or_preserves (registry : Registry protocol)
+    (ctx : GuestLedger.Context) (fuel depth : Nat) (ledger : GuestLedger.LedgerState)
+    (address : StrKey.Address) (request : GuestLedger.Request) :
+    Transaction.step (runHostFunction registry ctx fuel depth) ledger
+        (.invokeContract address request) =
+      match runHostFunction registry ctx fuel depth ledger (.invokeContract address request) with
+      | .ok (invocation, next) => (.ok invocation, next)
+      | .error trap => (.error trap, ledger) :=
+  host_entry_commits_or_preserves registry ctx fuel depth ledger
+    (.invokeContract address request)
+
+theorem create_contract_commits_or_preserves (registry : Registry protocol)
+    (ctx : GuestLedger.Context) (fuel depth : Nat) (ledger : GuestLedger.LedgerState)
+    (preimage : ContractId.Preimage) (executable : ContractTtl.Executable)
+    (grants : List (Auth.Tree RuntimeVal)) :
+    Transaction.step (runHostFunction registry ctx fuel depth) ledger
+        (.createContract preimage executable grants) =
+      match runHostFunction registry ctx fuel depth ledger
+          (.createContract preimage executable grants) with
+      | .ok (invocation, next) => (.ok invocation, next)
+      | .error trap => (.error trap, ledger) :=
+  host_entry_commits_or_preserves registry ctx fuel depth ledger
+    (.createContract preimage executable grants)
+
+theorem create_contract_v2_commits_or_preserves (registry : Registry protocol)
+    (ctx : GuestLedger.Context) (fuel depth : Nat) (ledger : GuestLedger.LedgerState)
+    (request : ContractCreation.Request) (grants : List (Auth.Tree RuntimeVal)) :
+    Transaction.step (runHostFunction registry ctx fuel depth) ledger
+        (.createContractV2 request grants) =
+      match runHostFunction registry ctx fuel depth ledger (.createContractV2 request grants) with
+      | .ok (invocation, next) => (.ok invocation, next)
+      | .error trap => (.error trap, ledger) :=
+  host_entry_commits_or_preserves registry ctx fuel depth ledger
+    (.createContractV2 request grants)
+
+theorem upload_contract_wasm_commits_or_preserves (registry : Registry protocol)
+    (ctx : GuestLedger.Context) (fuel depth : Nat) (ledger : GuestLedger.LedgerState)
+    (bytes : ByteArray) :
+    Transaction.step (runHostFunction registry ctx fuel depth) ledger
+        (.uploadContractWasm bytes) =
+      match runHostFunction registry ctx fuel depth ledger (.uploadContractWasm bytes) with
+      | .ok (invocation, next) => (.ok invocation, next)
+      | .error trap => (.error trap, ledger) :=
+  host_entry_commits_or_preserves registry ctx fuel depth ledger (.uploadContractWasm bytes)
+
 end SorobanLean.Host.LinkedLedger
