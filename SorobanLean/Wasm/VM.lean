@@ -573,6 +573,62 @@ def runExport (m : Module) (host : Host σ) (initial : σ) (name : String)
     startExport m inst host initial exported ty args limits
   result.map (·, updated)
 
+private theorem startExport_defined (m : Module) (host : Host σ) (initial : σ)
+    (args : Array Value) (limits : LimitsConfig)
+    (entry : Export) (ty : FuncType) (fn : Function) (inst : Instance)
+    (foundType : functionType m entry.index = .ok ty)
+    (argumentTypes : args.map Value.type = ty.params)
+    (defined : m.imports.size ≤ entry.index)
+    (foundFunction : m.functions[entry.index - m.imports.size]? = some fn)
+    (capacity : fn.locals.foldl (fun n (count, _) => n + count) args.size ≤ limits.locals) :
+    let locals := fn.locals.foldl (fun acc (count, kind) => acc ++ Array.replicate count kind.zero) args
+    let start : State σ :=
+      { frame := { result := ty.result, locals, code := fn.body }
+        callers := [{ result := ty.result }]
+        inst
+        host := initial }
+    startExport m inst host initial entry ty args limits = .ok (.next start) := by
+  have length : ty.params.size = args.size := by
+    simpa using (congrArg Array.size argumentTypes).symm
+  have taken : takeArguments ty.params args.toList.reverse = .ok (args, []) := by
+    have bound : args.toList.reverse.length ≤ args.size := by simp
+    simp [takeArguments, length, List.take_of_length_le bound, List.drop_of_length_le bound,
+      argumentTypes, Pure.pure, Except.pure]
+  have indexed : index m.functions (entry.index - m.imports.size) = .ok fn := by
+    simp [index, foundFunction]
+  have frame : newFrame fn ty args limits =
+      .ok ⟨ty.result, [],
+        fn.locals.foldl (fun acc (count, kind) => acc ++ Array.replicate count kind.zero) args,
+        fn.body, []⟩ := by
+    simp only [newFrame, ite_eq_right (Nat.not_lt.mpr capacity)]
+    rfl
+  simp [startExport, call, foundType, taken, indexed, Nat.not_lt.mpr defined, frame,
+    Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+/-- A defined export on an existing instance runs from its decoded argument
+    frame and preserves the final host state for either outcome. -/
+theorem runExportOnInstance_defined (m : Module) (host : Host σ) (initial : σ) (name : String)
+    (args : Array Value) (fuel : Nat) (limits : LimitsConfig)
+    (entry : Export) (ty : FuncType) (fn : Function) (inst : Instance)
+    (foundExport : (m.exports.find? fun item => item.name = name && item.kind = .func) = some entry)
+    (foundType : functionType m entry.index = .ok ty)
+    (argumentTypes : args.map Value.type = ty.params)
+    (defined : m.imports.size ≤ entry.index)
+    (foundFunction : m.functions[entry.index - m.imports.size]? = some fn)
+    (capacity : fn.locals.foldl (fun n (count, _) => n + count) args.size ≤ limits.locals) :
+    let locals := fn.locals.foldl (fun acc (count, kind) => acc ++ Array.replicate count kind.zero) args
+    let start : State σ :=
+      { frame := { result := ty.result, locals, code := fn.body }
+        callers := [{ result := ty.result }]
+        inst
+        host := initial }
+    let (result, updated) := run m host limits fuel start
+    runExportOnInstance m inst host initial name args fuel limits = (result, updated.host) := by
+  have begun := startExport_defined m host initial args limits entry ty fn inst
+    foundType argumentTypes defined foundFunction capacity
+  simp [runExportOnInstance, finishExport, exportType, foundExport, foundType, argumentTypes,
+    begun, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
 /-- A defined export starts its body with the decoded arguments and zeroed
     locals in the instantiated module. -/
 theorem runExport_defined (m : Module) (host : Host σ) (initial : σ) (name : String)
@@ -593,23 +649,10 @@ theorem runExport_defined (m : Module) (host : Host σ) (initial : σ) (name : S
         host := initial }
     let (result, updated) := run m host limits fuel start
     runExport m host initial name args fuel limits = result.map (·, updated.host) := by
-  have length : ty.params.size = args.size := by
-    simpa using (congrArg Array.size argumentTypes).symm
-  have taken : takeArguments ty.params args.toList.reverse = .ok (args, []) := by
-    have bound : args.toList.reverse.length ≤ args.size := by simp
-    simp [takeArguments, length, List.take_of_length_le bound, List.drop_of_length_le bound,
-      argumentTypes, Pure.pure, Except.pure]
-  have indexed : index m.functions (entry.index - m.imports.size) = .ok fn := by
-    simp [index, foundFunction]
-  have frame : newFrame fn ty args limits =
-      .ok ⟨ty.result, [],
-        fn.locals.foldl (fun acc (count, kind) => acc ++ Array.replicate count kind.zero) args,
-        fn.body, []⟩ := by
-    simp only [newFrame, ite_eq_right (Nat.not_lt.mpr capacity)]
-    rfl
-  simp [runExport, finishExport, exportType, startExport, foundExport, foundType,
-    argumentTypes, initialized, call, taken, indexed,
-    Nat.not_lt.mpr defined, frame, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  have begun := startExport_defined m host initial args limits entry ty fn inst
+    foundType argumentTypes defined foundFunction capacity
+  simp [runExport, finishExport, exportType, foundExport, foundType, argumentTypes,
+    initialized, begun, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
 theorem numeric_step (m : Module) (host : Host σ) (limits : LimitsConfig)
     (state : State σ) (op : Numeric) (stack result : List Value) (rest : List Instr)
