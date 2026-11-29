@@ -272,6 +272,28 @@ theorem rejected_put_keeps_state
   simp [invokeStorageValidated, operation, invokeOperation, execute,
     keyDecoded, valueDecoded, rejected, Bind.bind, Except.bind]
 
+/-- An accepted typed write replaces the store and leaves the remaining wire frame intact. -/
+theorem validated_typed_put_wire_ok
+    (ctx : Storage.Context contractType keyType) (time : Storage.LedgerTime)
+    (decodeKey : objectsType → Word → Except Trap keyType)
+    (decodeValue : objectsType → Word → Except Trap valueType)
+    (encodeValue : objectsType → Storage.Durability → valueType → Except Trap (Word × objectsType))
+    (admissibleKey : keyType → Bool) (validation : Validation keyType valueType)
+    (state : WireState objectsType valueType keyType contractType) (memory : Option MemoryState)
+    (durability : Storage.Durability) (typeIndex : Nat) {rawKey rawValue : Word} {key : keyType}
+    {value : valueType} {next : Storage.State contractType keyType valueType}
+    (keyDecoded : decodeKey state.objects rawKey = .ok key)
+    (valueDecoded : decodeValue state.objects rawValue = .ok value)
+    (validated : validation.put durability key value = .ok ())
+    (admissible : admissibleKey key = true)
+    (put : Storage.putContractData ctx state.store durability key value = .ok next) :
+    invokeStorageValidated ctx time decodeKey decodeValue encodeValue admissibleKey validation
+      ⟨"l", "_", typeIndex⟩ #[.i64 rawKey, .i64 rawValue, .i64 (encodeDurability durability)] memory state =
+      { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with store := next } } := by
+  simp [invokeStorageValidated, operation, invokeOperation, execute, validateLedgerKey,
+    keyDecoded, valueDecoded, validated, admissible, put, update, Except.bind, Bind.bind,
+    Except.map, Except.mapError] <;> rfl
+
 theorem rejected_del_keeps_state
     (ctx : Storage.Context contractType keyType) (time : Storage.LedgerTime)
     (decodeKey : objectsType → Word → Except Trap keyType)
@@ -357,8 +379,8 @@ theorem typed_put_wire_ok (ctx : Storage.Context contractType keyType) (time : S
     invokeStorage ctx time decodeKey decodeValue encodeValue ⟨"l", "_", 0⟩
       #[.i64 rawKey, .i64 rawValue, .i64 (encodeDurability durability)] memory state =
       { result := .ok (some (.i64 Value.fromVoid)), memory, state := { state with store := next } } := by
-  simp [invokeStorage, invokeStorageWithDurability, invokeStorageValidated, operation, invokeOperation, execute, validateLedgerKey, keyDecoded, valueDecoded, put,
-    update, Except.bind, Bind.bind, Except.map, Except.mapError] <;> rfl
+  exact validated_typed_put_wire_ok ctx time decodeKey decodeValue (fun objects _ => encodeValue objects)
+    (fun _ => true) {} state memory durability 0 keyDecoded valueDecoded rfl rfl put
 
 /-- A successful typed write commits the decoded value to its storage slot and preserves
     the slot's prior TTL, or initializes it for a new entry. Other slots are unaffected. -/
