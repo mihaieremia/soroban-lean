@@ -70,6 +70,14 @@ inductive Advances (step : State σ → Step σ) : State σ → State σ → Pro
   | refl : Advances step state state
   | next : step initial = .next middle → Advances step middle final → Advances step initial final
 
+/-- Join two nonterminal traces at the same intermediate machine state. -/
+theorem Advances.trans {step : State σ → Step σ}
+    (first : Advances step initial middle) (second : Advances step middle final) :
+    Advances step initial final := by
+  induction first with
+  | refl => exact second
+  | next transition _ ih => exact .next transition (ih second)
+
 theorem Advances.thenTerminates {step : State σ → Step σ}
     (advancedSteps : Advances step initial middle) (tail : Terminates step middle count result final) :
     ∃ steps, Terminates step initial steps result final := by
