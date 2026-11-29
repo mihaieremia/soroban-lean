@@ -1,5 +1,6 @@
 import NativeU256.Code.Funs
 import SorobanLean.Host.Math
+import SorobanLean.Production.Correspondence
 import SorobanLean.ProofAudit
 
 namespace NativeU256.Bridge
@@ -625,6 +626,33 @@ theorem checked_mul_model (a b : U256) :
       .ok ((Math.u256_checked_mul (word a) (word b)).map BitVec.toNat) := by
   rw [checked_mul_matches, Math.u256_checked_mul_spec, word_toNat, word_toNat]
 
+/-- Release pin of the extracted source. The target is the ethnum kernel, not a
+host import: `soroban_checked_mul` does not charge budget, decode `U256Val`s,
+or encode `Void`. -/
+def kernelRelease : SorobanLean.Production.Release :=
+  ⟨30, "6e6c4a87f46c7fdab0c2e2be82901b1e32378223", "0.31.1-soroban.29.0.0", "0.116.1"⟩
+
+/-- `some` is the in-range product and `none` is overflow. -/
+def runCheckedMul (input : U256 × U256) (_state : Unit) : Result (Option Nat) × Unit :=
+  (observe (Code.host.num.soroban_checked_mul input.1 input.2), ())
+
+def modelCheckedMul (input : U256 × U256) (_state : Unit) : Result (Option Nat) × Unit :=
+  (.ok ((Math.u256_checked_mul (word input.1) (word input.2)).map BitVec.toNat), ())
+
+def checkedMulKernel : SorobanLean.Production.Binding kernelRelease "kernel:ethnum_u256_checked_mul" :=
+  .functional _ _ id runCheckedMul modelCheckedMul
+
+/-- The extracted `soroban_checked_mul` agrees with `Host.Math` on every pair,
+including overflow. This is not `host:u256_checked_mul`. -/
+theorem checked_mul_corresponds : SorobanLean.Production.Corresponds checkedMulKernel := by
+  refine (SorobanLean.Production.functional_corresponds_iff _ _ id runCheckedMul modelCheckedMul).2
+    ⟨⟨(pack (0#u128) (0#u128), pack (0#u128) (0#u128)), ()⟩, ?_⟩
+  intro input state
+  cases state
+  cases input with
+  | mk lhs rhs =>
+    simpa [runCheckedMul, modelCheckedMul] using (checked_mul_model lhs rhs).symm
+
 end NativeU256.Bridge
 
 #audit_soroban_theorem NativeU256.Bridge.checked_add_matches
@@ -633,3 +661,4 @@ end NativeU256.Bridge
 #audit_soroban_theorem NativeU256.Bridge.checked_add_model
 #audit_soroban_theorem NativeU256.Bridge.checked_sub_model
 #audit_soroban_theorem NativeU256.Bridge.checked_mul_model
+#audit_soroban_theorem NativeU256.Bridge.checked_mul_corresponds
