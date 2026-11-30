@@ -429,6 +429,30 @@ theorem contractFrameHost_call (protocol : UInt32) (wasm : Wasm.Module) (ctx : G
         runChild imported args memory state := by
   simp [contractFrameHost, wasmFrameHost, GuestBytes.withVisibleMemory, memoryExported, supported]
 
+/-- An ordinary visible-memory import has the base ledger handler's result
+    and effects, regardless of the linked frame's authorization callbacks. -/
+theorem wasmFrameHost_ledger (protocol : UInt32) (wasm : Wasm.Module)
+    (ctx : GuestLedger.Context) (authContext : DelegatedAccountAuth.Context)
+    (runChild : Nested) (authorize : Authorize)
+    (runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State) (imported : Import)
+    (args : Array Wasm.Value) (memory : Option Wasm.MemoryState) (state : GuestLedger.State)
+    (memoryExported : wasm.exports.any (fun entry => entry.name == "memory" &&
+      entry.kind == .memory && entry.index == 0) = true)
+    (call : GuestCall.supports imported = false)
+    (creation : ContractCreation.supports imported = false)
+    (upload : imported.moduleName ≠ "l" ∨ imported.fieldName ≠ "5")
+    (delegated : GuestDelegatedAccountAuth.supports imported = false)
+    (signedRequest : state.signedAuthorization.bind (fun _ =>
+      GuestAuth.decodeRequest state.objects imported args) = none) :
+    wasmFrameHost protocol wasm ctx authContext runChild authorize runCheck imported args memory state =
+      GuestLedger.invoke ctx imported args memory state := by
+  have noUpload : uploadImport imported = false := by
+    rcases upload with differentModule | differentName
+    · simp [uploadImport, differentModule]
+    · simp [uploadImport, differentName]
+  simp [wasmFrameHost, GuestBytes.withVisibleMemory, memoryExported, call,
+    creation, noUpload, delegated, signedRequest]
+
 /-- A visible-memory import routed to the base ledger handler has precisely
     that handler's result and effects. -/
 theorem contractFrameHost_ledger (protocol : UInt32) (wasm : Wasm.Module)
@@ -443,13 +467,10 @@ theorem contractFrameHost_ledger (protocol : UInt32) (wasm : Wasm.Module)
     (signedRequest : state.signedAuthorization.bind (fun _ =>
       GuestAuth.decodeRequest state.objects imported args) = none) :
     contractFrameHost protocol wasm ctx runChild imported args memory state =
-      GuestLedger.invoke ctx imported args memory state := by
-  have noUpload : uploadImport imported = false := by
-    rcases upload with differentModule | differentName
-    · simp [uploadImport, differentModule]
-    · simp [uploadImport, differentName]
-  simp [contractFrameHost, wasmFrameHost, GuestBytes.withVisibleMemory, memoryExported, call,
-    creation, noUpload, delegated, signedRequest]
+      GuestLedger.invoke ctx imported args memory state :=
+  wasmFrameHost_ledger protocol wasm ctx .contract runChild disabledAuthorization
+    inactiveDelegatedCheck imported args memory state memoryExported call creation upload
+    delegated signedRequest
 
 def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel depth : Nat) :
     Nested :=
