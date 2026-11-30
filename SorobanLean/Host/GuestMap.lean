@@ -154,6 +154,66 @@ def unpackToMemory (table : Table) (memory : Option MemoryState) (entries : Entr
   let (words, next) ← GuestVector.marshalEntries table values
   return (GuestValueMemory.writeWords memory valuesAt words, next)
 
+private theorem match_exact_queries (memory : MemoryState) (keysAt : Nat) (sparse : Bool)
+    (keys : List ByteArray) (values : List VectorEntry) (index : Nat) (previous : Option ByteArray)
+    (length : values.length = keys.length)
+    (scanned : SymbolCodec.scanSlices (SymbolCodec.readSliceDescriptor memory keysAt) index keys.length =
+      .ok keys)
+    (ordered : keys.Pairwise (fun a b => compare a b = .lt))
+    (previousOrdered : ∀ p, previous = some p → ∀ k ∈ keys, compare p k = .lt) :
+    matchQueries memory keysAt sparse keys.length index previous
+      ((keys.map fun key => (⟨.symbol key, none⟩ : VectorEntry)).zip values) = .ok values := by
+  induction keys generalizing values index previous with
+  | nil =>
+    have empty : values = [] := List.length_eq_zero_iff.mp length
+    simp [empty, matchQueries, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  | cons key rest ih =>
+    cases values with
+    | nil => simp at length
+    | cons value tail =>
+      have head := SymbolCodec.scan_slices_at (SymbolCodec.readSliceDescriptor memory keysAt)
+        scanned (show (key :: rest)[0]? = some key by rfl)
+      simp only [Nat.add_zero] at head
+      have scannedTail : SymbolCodec.scanSlices (SymbolCodec.readSliceDescriptor memory keysAt)
+          (index + 1) rest.length = .ok rest := by
+        cases outcome : SymbolCodec.scanSlices (SymbolCodec.readSliceDescriptor memory keysAt)
+            (index + 1) rest.length with
+        | error reason =>
+          simp [SymbolCodec.scanSlices, head, outcome, Bind.bind, Except.bind] at scanned
+        | ok next =>
+          simp [SymbolCodec.scanSlices, head, outcome, Bind.bind, Except.bind, Pure.pure, Except.pure] at scanned
+          exact congrArg Except.ok scanned
+      obtain ⟨headOrder, tailOrder⟩ := List.pairwise_cons.mp ordered
+      have done := ih tail (index + 1) (some key) (by simpa using length) scannedTail
+        tailOrder (fun p h => by cases h; exact headOrder)
+      have matchHead :
+          matchKey sparse key ((⟨.symbol key, none⟩, value) ::
+            ((rest.map fun item => (⟨.symbol item, none⟩ : VectorEntry)).zip tail)) =
+          .ok (value, ((rest.map fun item => (⟨.symbol item, none⟩ : VectorEntry)).zip tail)) := by
+        simp [matchKey, symbolBytes, Bind.bind, Except.bind, Pure.pure, Except.pure]
+      cases previous with
+      | none =>
+        simp [matchQueries, head, matchHead, done, Bind.bind, Except.bind, Pure.pure, Except.pure]
+      | some p =>
+        have ascending := previousOrdered p rfl key (by simp)
+        simp [matchQueries, head, ascending, matchHead, done, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+/-- A descriptor list that exactly names the ordered map keys writes all of
+its values in order. This applies to either the dense or sparse import. -/
+theorem unpack_exact_symbol_fields (table next : Table) (memory : MemoryState)
+    (keys : List ByteArray) (values : List VectorEntry) (keysAt valuesAt : Nat)
+    (sparse : Bool) (length : values.length = keys.length)
+    (scanned : SymbolCodec.scanSlices (SymbolCodec.readSliceDescriptor memory keysAt) 0 keys.length = .ok keys)
+    (ordered : keys.Pairwise (fun a b => compare a b = .lt))
+    (writable : GuestValueMemory.checkRange (some memory) valuesAt keys.length = .ok memory)
+    (wires : List Word) (marshalled : GuestVector.marshalEntries table values = .ok (wires, next)) :
+    unpackToMemory table (some memory)
+      ((keys.map fun key => (⟨.symbol key, none⟩ : VectorEntry)).zip values) keysAt valuesAt keys.length sparse =
+      .ok (GuestValueMemory.writeWords memory valuesAt wires, next) := by
+  have matched := match_exact_queries memory keysAt sparse keys values 0 none length scanned ordered
+    (by simp)
+  simp [unpackToMemory, length, matched, writable, marshalled, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
 private abbrev Result := Except Trap (Word × Table × Option MemoryState)
 
 private def allocate (table : Table) (memory : Option MemoryState) (object : GuestObjects.Object) :

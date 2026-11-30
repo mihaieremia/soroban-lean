@@ -305,6 +305,46 @@ theorem encode_uint128_spec (table : Table) (bits : BitVec 128) :
       else GuestObjects.alloc table (.int128 .unsigned bits) := by
   simp only [encodeInt128, encodeNumeric, unsigned_fits_small bits (by decide), ScalarCodec.int128SmallTag]
 
+/-- An inline signed i128 decodes to the same bits in any object table. -/
+theorem decode_signed_int128_inline (table : Table) (bits : BitVec 128)
+    (fits : -(2^55 : Int) ≤ bits.toInt ∧ bits.toInt < 2^55) :
+    decode table (Value.pack (bits.setWidth 56) 11) = .ok (.int128 .signed bits) := by
+  unfold decode
+  rw [Value.rawTag_pack]
+  change Except.ok (RuntimeVal.int128 .signed
+    (ScalarCodec.extendSmall .signed 128 (Value.body (Value.pack (bits.setWidth 56) 11)))) = _
+  rw [Value.body_pack, (ScalarCodec.signed_fits_small bits (by decide)).2 fits]
+
+/-- A live relative reference carrying signed i128 bits returns those bits. -/
+theorem decode_signed_int128_reference (table : Table) (index : Nat) (bits : BitVec 128)
+    (capacity : index < 2^31) (found : table[index]? = some (.int128 .signed bits)) :
+    decode table (GuestObjects.reference index 69) = .ok (.int128 .signed bits) := by
+  have live : GuestObjects.lookup table (GuestObjects.reference index 69#8) =
+      .ok (.int128 .signed bits) := by
+    rw [GuestObjects.lookup_reference _ _ _ capacity, found]
+    rfl
+  unfold decode
+  rw [GuestObjects.rawTag_reference]
+  change (readInt128Object table .signed (GuestObjects.reference index 69)).map
+    (RuntimeVal.int128 .signed) = _
+  simp [readInt128Object, ScalarCodec.int128ObjectTag, live, Bind.bind, Except.bind,
+    Pure.pure, Except.pure, Except.map]
+
+/-- Reading a relative map reference returns its stored keys and values. -/
+theorem decode_map_reference (table : Table) (index : Nat) (fields : List (Val × Val))
+    (capacity : index < 2^31)
+    (found : table[index]? = some (.map (fields.map fun (key, value) => (⟨key, none⟩, ⟨value, none⟩)))) :
+    decode table (GuestObjects.reference index 76) = .ok (.map fields) := by
+  unfold decode
+  rw [GuestObjects.rawTag_reference]
+  change (GuestObjects.readMap table (GuestObjects.reference index 76)).map RuntimeVal.map = _
+  unfold GuestObjects.readMap GuestObjects.mapEntries
+  rw [GuestObjects.lookup_reference _ _ _ capacity, found]
+  simp only [GuestObjects.Object.tag, ↓reduceIte, Bind.bind, Except.bind,
+    Pure.pure, Except.pure, Except.map, List.map_map]
+  congr 2
+  simp [Function.comp_def]
+
 theorem encode_int128_spec (table : Table) (bits : BitVec 128) :
     encodeInt128 table .signed bits =
       if -(2^55 : Int) ≤ bits.toInt ∧ bits.toInt < 2^55 then
