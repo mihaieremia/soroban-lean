@@ -129,6 +129,29 @@ theorem admitted_map_keys_ordered (entries : List (Val × Val))
   | error _ => simp [ordered, Except.mapError] at valid
   | ok result => exact ((MapModel.from_sorted_spec _ _ _).mp ordered).2.1
 
+/-- A map with valid children, ordered keys, and a representable size passes value validation. -/
+theorem validate_map_of_ordered_children (entries : List (Val × Val))
+    (fits : entries.length < 2^32)
+    (ordered : MapModel.AdjacentSorted
+      (fun a b => (.ok (ValueOrder.compareValues a b) : Except Trap Ordering)) entries)
+    (children : ∀ entry ∈ entries,
+      validateDecodedValue entry.1 = .ok () ∧ validateDecodedValue entry.2 = .ok ()) :
+    validateDecodedValue (.map entries) = .ok () := by
+  have validItems (items : List (Val × Val))
+      (valid : ∀ entry ∈ items,
+        validateDecodedValue entry.1 = .ok () ∧ validateDecodedValue entry.2 = .ok ()) :
+      validateMapItems items = .ok () := by
+    induction items with
+    | nil => rw [validateMapItems]
+    | cons entry rest ih =>
+      obtain ⟨key, value⟩ := valid entry (List.mem_cons_self)
+      rw [validateMapItems, key, value]
+      exact ih fun item member => valid item (List.mem_cons_of_mem entry member)
+  let compare := fun a b => (.ok (ValueOrder.compareValues a b) : Except Trap Ordering)
+  have sorted := (MapModel.from_sorted_spec compare entries entries).2 ⟨fits, ordered, rfl⟩
+  rw [validateDecodedValue, validItems entries children, sorted]
+  rfl
+
 def encode (table : Table) : Val → Except Trap (Word × Table)
   | .void => .ok (Value.fromVoid, table)
   | .bool value => .ok (Value.fromBool value, table)
