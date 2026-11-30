@@ -104,6 +104,15 @@ def alloc (table : Table) (object : Object) : Except Trap (Word × Table) :=
   if table.size < 2^31 then .ok (reference table.size object.tag, table.push object)
   else .error .resourceLimit
 
+/-- Successful allocation appends the supplied object to the table. -/
+theorem allocated_table (table after : Table) (object : Object) (wire : Word)
+    (encoded : alloc table object = .ok (wire, after)) :
+    after = table ∨ ∃ appended, after = table.push appended := by
+  unfold alloc at encoded
+  split at encoded
+  · exact Or.inr ⟨object, (Prod.mk.inj (Except.ok.inj encoded)).2.symm⟩
+  · contradiction
+
 def encode (table : Table) (value : Scalar) : Except Trap (Word × Table) :=
   match value with
   | .u64 v =>

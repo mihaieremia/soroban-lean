@@ -87,6 +87,52 @@ def marshalEntries (table : Table) : List VectorEntry → Except Trap (List Word
     let (wires, next) ← marshalEntries updated rest
     return (wire :: wires, next)
 
+private theorem returned_entry_table (table after : Table) (entry : VectorEntry) (wire : Word)
+    (encoded : returnEntry table entry = .ok (wire, after)) :
+    after = table ∨ ∃ appended, after = table.push appended := by
+  unfold returnEntry at encoded
+  split at encoded
+  · exact GuestInt256.encoded_table table after entry.value wire encoded
+  next _ source _ =>
+    split at encoded
+    · cases found : GuestObjects.lookup table source with
+      | error error => simp [found, Except.bind] at encoded
+      | ok object =>
+        exact GuestObjects.allocated_table table after object wire (by simpa [found, Except.bind] using encoded)
+    · exact Or.inl (Prod.mk.inj (Except.ok.inj encoded)).2.symm
+
+/-- Marshalling adds at most one object per entry and preserves all existing references. -/
+theorem marshalled_table (table after : Table) (entries : List VectorEntry) (words : List Word)
+    (marshalled : marshalEntries table entries = .ok (words, after)) :
+    (table.size ≤ after.size ∧ ∀ index, index < table.size → after[index]? = table[index]?) ∧
+      after.size ≤ table.size + entries.length := by
+  induction entries generalizing table after words with
+  | nil =>
+    have same := (Prod.mk.inj (Except.ok.inj marshalled)).2
+    subst after
+    exact ⟨⟨Nat.le_refl _, fun _ _ => rfl⟩, by simp⟩
+  | cons entry rest ih =>
+    rw [marshalEntries] at marshalled
+    cases first : returnEntry table entry with
+    | error error => simp [first, Bind.bind, Except.bind] at marshalled
+    | ok pair =>
+      obtain ⟨wire, updated⟩ := pair
+      cases tail : marshalEntries updated rest with
+      | error error => simp [first, tail, Bind.bind, Except.bind] at marshalled
+      | ok pair =>
+        obtain ⟨wires, final⟩ := pair
+        simp only [first, tail, Bind.bind, Except.bind, Pure.pure, Except.pure] at marshalled
+        have same : final = after := (Prod.mk.inj (Except.ok.inj marshalled)).2
+        subst final
+        obtain ⟨⟨size, kept⟩, upper⟩ := ih updated after wires tail
+        rcases returned_entry_table table updated entry wire first with rfl | ⟨object, rfl⟩
+        · exact ⟨⟨size, kept⟩, by simp only [List.length_cons]; omega⟩
+        · simp only [Array.size_push] at size kept upper
+          refine ⟨⟨by omega, fun index bound => (kept index (by omega)).trans ?_⟩, ?_⟩
+          · simp [Array.getElem?_push, bound, Nat.ne_of_lt bound]
+          · simp only [List.length_cons]
+            omega
+
 def unpackToMemory (table : Table) (memory : Option MemoryState) (entries : List VectorEntry)
     (start count : Nat) : Except Trap (MemoryState × Table) := do
   unless entries.length == count do throw (.hostError 4 9)

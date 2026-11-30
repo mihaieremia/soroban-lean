@@ -182,6 +182,36 @@ def encode (table : Table) : Val → Except Trap (Word × Table)
     validateDecodedValue (.map entries)
     GuestObjects.alloc table (.map (entries.map fun (key, value) => (⟨key, none⟩, ⟨value, none⟩)))
 
+/-- Successful value encoding leaves existing objects in place and allocates at most one new object. -/
+theorem encoded_table (table after : Table) (value : Val) (wire : Word)
+    (encoded : encode table value = .ok (wire, after)) :
+    after = table ∨ ∃ appended, after = table.push appended := by
+  cases value <;> simp only [encode, encodeI64, encodeInt128, encodeInt256, encodeTimepoint,
+    encodeDuration, encodeNumeric, GuestObjects.encode] at encoded
+  all_goals first
+    | exact GuestObjects.allocated_table table after _ wire encoded
+    | exact Or.inl (Prod.mk.inj (Except.ok.inj encoded)).2.symm
+    | split at encoded
+      · exact Or.inl (Prod.mk.inj (Except.ok.inj encoded)).2.symm
+      · exact GuestObjects.allocated_table table after _ wire encoded
+    | skip
+  case error value =>
+    cases result : GuestError.encode value <;> simp [result, Except.map] at encoded
+    exact Or.inl encoded.2.symm
+  case symbol bytes =>
+    cases result : SymbolCodec.encode bytes with
+    | error error => simp [result, Bind.bind, Except.bind] at encoded
+    | ok symbol =>
+      cases symbol <;> simp only [result, Bind.bind, Except.bind, Pure.pure, Except.pure] at encoded
+      · exact Or.inl (Prod.mk.inj (Except.ok.inj encoded)).2.symm
+      · exact GuestObjects.allocated_table table after _ wire encoded
+  case vector items =>
+    cases valid : validateDecodedValue (.vector items) <;> simp [valid, Bind.bind, Except.bind] at encoded
+    exact GuestObjects.allocated_table table after _ wire encoded
+  case map entries =>
+    cases valid : validateDecodedValue (.map entries) <;> simp [valid, Bind.bind, Except.bind] at encoded
+    exact GuestObjects.allocated_table table after _ wire encoded
+
 /-- The runtime vector encoder allocates an object with the Soroban vector tag. -/
 theorem encoded_vector_tag (table updated : GuestObjects.Table) (values : List RuntimeVal)
     (wire : Word) (encoded : encode table (.vector values) = .ok (wire, updated)) :
