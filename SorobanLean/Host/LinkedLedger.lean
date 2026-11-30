@@ -359,6 +359,16 @@ private def authorizeFrame (ctx : GuestLedger.Context) (runCheckAuth : Nested) :
       (signed.withEffects state) address args
     return { next.effects with signedAuthorization := some (next.withEffects ()) }
 
+private def delegatedCheckCallback (classicCheck : ClassicCheck) (runCheckAuth : Nested) :
+    GuestDelegatedAccountAuth.CheckCallback GuestLedger.State :=
+  fun check frame state =>
+    match check.target with
+    | .classicAccount id => ⟨classicCheck state.classic id check, frame, state⟩
+    | .customAccount id =>
+      let entered := { state with delegatedAuth := frame :: state.delegatedAuth.drop 1 }
+      let (result, next) := runCheckAuth ⟨id, "__check_auth", check.arguments⟩ entered
+      ⟨result, next.delegatedAuth.head?.getD frame, next⟩
+
 private def runChildFrame (registry : Registry protocol) (fuel : Nat)
     (classicCheck : ClassicCheck) : Nat → GuestLedger.Context → FrameMode →
     GuestCall.Request → GuestLedger.State → Except Trap RuntimeVal × GuestLedger.State
@@ -383,15 +393,8 @@ private def runChildFrame (registry : Registry protocol) (fuel : Nat)
           if request.args.isEmpty then (.ok .void, parent) else (.error GuestCall.invalidAction, parent)
         else
           let runNested := runChildFrame registry fuel classicCheck depth childContext .contract
-          let runCheck : GuestDelegatedAccountAuth.CheckCallback GuestLedger.State :=
-            fun check frame state =>
-              match check.target with
-              | .classicAccount id => ⟨classicCheck state.classic id check, frame, state⟩
-              | .customAccount id =>
-                let entered := { state with delegatedAuth := frame :: state.delegatedAuth.drop 1 }
-                let (result, next) := runChildFrame registry fuel classicCheck depth childContext
-                  .delegatedAuth ⟨id, "__check_auth", check.arguments⟩ entered
-                ⟨result, next.delegatedAuth.head?.getD frame, next⟩
+          let runCheck := delegatedCheckCallback classicCheck
+            (runChildFrame registry fuel classicCheck depth childContext .delegatedAuth)
           let authorize := authorizeFrame childContext
             (runChildFrame registry fuel classicCheck depth childContext .primaryAuth)
           let (value, child) := runFrame protocol executable childContext fuel request.functionName request.args argv
@@ -451,6 +454,51 @@ theorem contractFrameHost_ledger (protocol : UInt32) (wasm : Wasm.Module)
 def runChild (registry : Registry protocol) (ctx : GuestLedger.Context) (fuel depth : Nat) :
     Nested :=
   runChildFrame registry fuel inactiveClassicCheck depth ctx .contract
+
+/-- The import handler for an ordinary Wasm child entered by `runChild`.
+    Pass the child's context and its remaining allowance for nested calls. -/
+def wasmChildFrameHost (registry : Registry protocol) (wasm : Wasm.Module)
+    (ctx : GuestLedger.Context) (fuel depth : Nat) : VM.Host GuestLedger.State :=
+  wasmFrameHost protocol wasm ctx .contract (runChild registry ctx fuel depth)
+    (authorizeFrame ctx (runChildFrame registry fuel inactiveClassicCheck depth ctx .primaryAuth))
+    (delegatedCheckCallback inactiveClassicCheck
+      (runChildFrame registry fuel inactiveClassicCheck depth ctx .delegatedAuth))
+
+/-- An admitted non-constructor child runs the resolved Wasm in its own frame.
+    A successful, decoded return commits the child state to the caller. A
+    VM trap or return-decoding error rolls back from the caller's savepoint. -/
+theorem runChild_resolvedWasm (registry : Registry protocol) (ctx : GuestLedger.Context)
+    (fuel depth : Nat) (request : GuestCall.Request) (parent : GuestLedger.State)
+    (artifact : Artifact protocol) (instanceState : VM.Instance)
+    (argv : Array Wasm.Value) (objects : GuestObjects.Table)
+    (available : parent.auth.frames.any
+      (fun frame => frame.isContractCall && frame.contract == request.contractId) = false)
+    (resolved : resolve registry
+      { ctx with storage := { ctx.storage with currentContract := request.contractId } }
+      parent = .ok (.wasm artifact))
+    (linked : link artifact.loaded.core = .ok ())
+    (instantiated : VM.instantiate artifact.loaded.core = .ok instanceState)
+    (encoded : GuestLedger.encodeArgs request.args = .ok (argv, objects))
+    (ordinary : request.functionName ≠ "__constructor")
+    (checked : checkExport artifact.loaded.core request.functionName argv.size = .ok ()) :
+    let childContext := { ctx with storage := { ctx.storage with currentContract := request.contractId } }
+    let initial := enterChild parent request objects
+    let (result, next) := VM.runExportOnInstance artifact.loaded.core instanceState
+      (wasmChildFrameHost registry artifact.loaded.core childContext fuel depth)
+      initial request.functionName argv fuel
+    let returned := (result.mapError vmTrap).bind fun wire =>
+      (GuestLedger.finishInvocation wire next).map fun (invocation, _) => invocation.value
+    runChild registry ctx fuel (depth + 1) request parent =
+      match returned with
+      | .error trap => (.error trap, rollbackChild parent next)
+      | .ok value => (.ok value, leaveChild parent next request.contractId) := by
+  have ordinaryFlag : (request.functionName == "__constructor") = false :=
+    beq_eq_false_iff_ne.mpr ordinary
+  simp only [runChild, runChildFrame, reentryBlocked, ready, List.any_filter, available,
+    Bool.false_eq_true, ↓reduceIte, resolved, linked, instantiated, encoded,
+    Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure, runFrame,
+    runWasmFrame, ordinary, ordinaryFlag, decide_false, Bool.false_and, checked, FrameMode.authContext,
+    wasmChildFrameHost, checkAuthReturn]
 
 /-- The authorization callback used by a native asset child. The context is the
     child's context, and depth is the remaining allowance for its nested checks. -/
