@@ -395,13 +395,27 @@ private theorem apply_classic_preserves_store {ctx before after id quantity delt
   cases success
   rfl
 
-/-- Authorization, contract TTL renewal and classic-account adjustments
-preserve contract data. A successful transfer can write only its SAC
-contract-balance slots. -/
-theorem transfer_preserves_other_slots {ctx before after sender destination mux quantity}
-    (success : transfer ctx before sender destination mux quantity = .ok after)
+private theorem extend_preserves_store {ctx before after}
+    (success : extend ctx before = .ok after) : after.store = before.store := by
+  unfold extend at success
+  obtain ⟨_, _, projected⟩ := successfulBind success
+  cases projected
+  rfl
+
+theorem authorize_preserves_store {before after sender}
+    (success : authorize before sender = .ok after) : after.store = before.store := by
+  unfold authorize at success
+  obtain ⟨_, _, projected⟩ := successfulBind success
+  cases projected
+  rfl
+
+/-- A successful transfer changes only SAC balance slots and any effects
+of the supplied authentication callback. -/
+theorem transfer_preserves_other_slots_of_authorize {ctx before after sender destination mux quantity check}
+    (success : transfer ctx before sender destination mux quantity check = .ok after)
     (slot : Storage.Slot Auth.ContractId RuntimeVal)
-    (outside : ∀ owner, slot ≠ ctx.storage.slot .persistent (SacContractBalance.key owner)) :
+    (outside : ∀ owner, slot ≠ ctx.storage.slot .persistent (SacContractBalance.key owner))
+    (authFrame : ∀ checked, check before sender = .ok checked → checked.store slot = before.store slot) :
     after.store slot = before.store slot := by
   unfold transfer at success
   split at success
@@ -414,16 +428,7 @@ theorem transfer_preserves_other_slots {ctx before after sender destination mux 
     obtain ⟨_, _, success⟩ := successfulBind success
     simp only [Pure.pure, Except.pure, Except.ok.injEq] at success
     subst after
-    have authFrame : checked.store = before.store := by
-      unfold authorize at authorized
-      obtain ⟨_, _, projected⟩ := successfulBind authorized
-      cases projected
-      rfl
-    have ttlFrame : live.store = checked.store := by
-      unfold extend at extended
-      obtain ⟨_, _, projected⟩ := successfulBind extended
-      cases projected
-      rfl
+    have ttlFrame := extend_preserves_store extended
     have debitFrame : spent.store slot = live.store slot := by
       cases sender with
       | account id => rw [apply_classic_preserves_store debit]
@@ -448,7 +453,15 @@ theorem transfer_preserves_other_slots {ctx before after sender destination mux 
           simp [Except.map, executed] at credit
           subst received
           exact SacContractBalance.receive_preserves_other_slot _ _ _ _ _ _ _ _ executed slot (outside id)
-    exact creditFrame.trans (debitFrame.trans (by rw [ttlFrame, authFrame]))
+    exact creditFrame.trans (debitFrame.trans (by rw [ttlFrame, authFrame checked authorized]))
+
+theorem transfer_preserves_other_slots {ctx before after sender destination mux quantity}
+    (success : transfer ctx before sender destination mux quantity = .ok after)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (outside : ∀ owner, slot ≠ ctx.storage.slot .persistent (SacContractBalance.key owner)) :
+    after.store slot = before.store slot :=
+  transfer_preserves_other_slots_of_authorize success slot outside fun _ checked => by
+    rw [authorize_preserves_store checked]
 
 theorem spend_native_existing (ctx : GuestLedger.Context) (state : GuestLedger.State)
     (who : BitVec 256) (entry : SacClassic.Account) (quantity : Int) (bounds : Int × Int)
@@ -685,6 +698,60 @@ theorem balance_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
           cases rest with
           | nil => rfl
           | cons _ _ => rfl
+
+/-- The SDK balance call can renew instance and balance TTLs. It leaves
+every other contract-data slot as it was. -/
+theorem balance_call_preserves_other_slots {ctx before after check value}
+    (who : Address)
+    (success : invoke ctx before "balance" [who.value] check = .ok (value, after))
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (outside : ∀ owner, slot ≠ ctx.storage.slot .persistent (SacContractBalance.key owner)) :
+    after.store slot = before.store slot := by
+  rw [balance_result] at success
+  obtain ⟨decoded, decoding, success⟩ := successfulBind success
+  have decodedExact : decoded = who := by
+    cases who <;> simpa [Address.value, address] using decoding.symm
+  subst decoded
+  obtain ⟨live, extended, success⟩ := successfulBind success
+  obtain ⟨⟨amount, next⟩, read, success⟩ := successfulBind success
+  simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at success
+  obtain ⟨_, rfl⟩ := success
+  rw [← extend_preserves_store extended]
+  cases who with
+  | account id =>
+    simp only [balance, withAsset, Except.bind] at read
+    split at read
+    · contradiction
+    · rename_i asset _
+      cases ran : SacClassic.balance (classicContext ctx) asset live.classic id <;>
+        simp_all [Except.map]
+  | contract id =>
+    unfold balance at read
+    cases ran : SacContractBalance.balance ctx.storage ctx.time live.store id with
+    | error error => simp [ran, Except.map] at read
+    | ok output =>
+      obtain ⟨quantity, store⟩ := output
+      simp only [ran, Except.map, Except.ok.injEq, Prod.mk.injEq] at read
+      obtain ⟨_, rfl⟩ := read
+      unfold SacContractBalance.balance at ran
+      obtain ⟨entry, _, ran⟩ := successfulBind ran
+      cases entry with
+      | none =>
+        cases ran
+        rfl
+      | some raw =>
+        obtain ⟨nextStore, renewed, ran⟩ := successfulBind ran
+        obtain ⟨_, _, ran⟩ := successfulBind ran
+        simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at ran
+        rw [← ran.2]
+        unfold SacContractBalance.extend at renewed
+        cases direct : Storage.extendContractDataTtl ctx.storage live.store ctx.time .persistent
+              (SacContractBalance.key id) SacContractBalance.balanceThreshold SacContractBalance.balanceExtension with
+        | error error => simp [direct, Except.mapError] at renewed
+        | ok resulting =>
+          simp [direct, Except.mapError] at renewed
+          subst resulting
+          exact Storage.extend_contract_data_ttl_other_slot _ _ _ _ _ _ _ _ direct _ (outside id)
 
 theorem authorized_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
     (args : List RuntimeVal) (check : Authorize) :

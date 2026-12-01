@@ -237,4 +237,72 @@ def authorize (ctx : Context) (authenticate : Authenticate Effects) (state : Sta
       nonces
       trackers := authenticated.trackers.set index { tracker with verified := true } }
 
+private theorem tryInvoker_preserves_effects {before after : State Effects} {address args}
+    (ran : tryInvoker before address args = some after) : after.effects = before.effects := by
+  simp only [tryInvoker, Bind.bind, Option.bind] at ran
+  repeat' first | contradiction | split at ran
+  all_goals
+    simp only [Option.some.injEq] at ran
+    subst after
+    rfl
+
+/-- Authorization bookkeeping, including nonce consumption, preserves the
+caller's effects whenever the authentication callback preserves them. -/
+theorem authorize_preserves_effects {ctx authenticate address args} {before after : State Effects}
+    (ran : authorize ctx authenticate before address args = .ok after)
+    (preserves : ∀ pending request checked, authenticate pending request = .ok checked →
+      checked.effects = pending.effects) :
+    after.effects = before.effects := by
+  unfold authorize at ran
+  by_cases empty : before.frames.isEmpty = true
+  · simp [empty, Bind.bind, Except.bind, throw] at ran
+  cases invoker : tryInvoker before address args with
+  | some next =>
+    simp [empty, invoker, Pure.pure, Except.pure] at ran
+    subst after
+    exact tryInvoker_preserves_effects invoker
+  | none =>
+    cases selected : select before.source address
+        (!(before.trackers.any fun tracker =>
+          tracker.matches before.source address && SourceAccountAuth.blocksNewRoot tracker.matching))
+        args before.trackers.zipIdx with
+    | none => simp [empty, invoker, selected, throw] at ran
+    | some selectedTracker =>
+      obtain ⟨index, tracker⟩ := selectedTracker
+      by_cases verified : tracker.verified = true
+      · simp [empty, invoker, selected, verified, Pure.pure, Except.pure] at ran
+        subst after
+        rfl
+      · cases credential : tracker.grant.credential with
+        | source =>
+          simp [empty, invoker, selected, verified, credential, Pure.pure, Except.pure] at ran
+          subst after
+          rfl
+        | address credentialValue =>
+          cases requested : check ctx credentialValue tracker.grant.root with
+          | error error =>
+            simp [empty, invoker, selected, verified, credential, requested, Bind.bind, Except.bind,
+              Except.mapError] at ran
+          | ok request =>
+            let borrowed := { before with trackers :=
+              (before.trackers.set index tracker).set index { tracker with borrowed := true } }
+            cases authenticated : authenticate borrowed request with
+            | error error =>
+              simp [borrowed, verified] at authenticated
+              simp [empty, invoker, selected, verified, credential, requested, authenticated,
+                Bind.bind, Except.bind, Except.mapError] at ran
+            | ok checked =>
+              have preservesEffects := preserves borrowed request checked authenticated
+              simp [borrowed, verified] at authenticated
+              cases nonces : AuthNonce.consume ctx.nonceContext ctx.time checked.nonces
+                  ⟨credentialValue.address, credentialValue.nonce⟩ credentialValue.expiration with
+              | error error =>
+                simp [empty, invoker, selected, verified, credential, requested, authenticated,
+                  nonces, Bind.bind, Except.bind, Except.mapError] at ran
+              | ok updated =>
+                simp [empty, invoker, selected, verified, credential, requested, authenticated,
+                  nonces, Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure] at ran
+                subst after
+                exact preservesEffects
+
 end SorobanLean.Host.SignedAuthorization
