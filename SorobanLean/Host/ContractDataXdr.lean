@@ -5,19 +5,20 @@ namespace SorobanLean.Host.ContractDataXdr
 open ScValEncode (encode writeU32)
 open ScValDecode (Error Reader Cursor readU32 takeBytes readValue xdrDepthLimit)
 
-/-- The envelope of a contract-address LedgerEntry containing persistent contract
-data. The contract ID is the 32-byte XDR hash. The enclosing ledger extension
+/-- The envelope of a contract-address LedgerEntry containing contract data. The contract ID is the 32-byte XDR hash. The enclosing ledger extension
 is carried as admitted XDR so a value update can preserve it verbatim. -/
 structure Envelope where
   leading : ByteArray
   extension : ByteArray
 
-/-- The persistent contract-address row shape used by guest contract data. -/
+/-- The contract-address row shape used by guest contract data. -/
 structure PersistentEntry where
   contractId : ByteArray
   key : RuntimeVal
   value : RuntimeVal
   envelope : Envelope
+
+abbrev Entry := PersistentEntry
 
 private def persistentHeader (contractId : ByteArray) (key : RuntimeVal) : ByteArray :=
   writeU32 6 ++ writeU32 0 ++ writeU32 1 ++ contractId ++ encode key ++ writeU32 1
@@ -50,14 +51,14 @@ private def readScVal : Reader RuntimeVal := do
   | .ok value => return value
   | .error error => throw error
 
-private def readPersistent : Reader PersistentEntry := do
+private def readEntry (durability : Nat) : Reader Entry := do
   let _ ← readU32
   expectWord 6 .unsupportedType
   expectWord 0
   expectWord 1 .unsupportedType
   let contractId ← takeBytes 32
   let key ← readScVal
-  expectWord 1 .unsupportedType
+  expectWord durability .unsupportedType
   let beforeValue ← get
   let value ← readScVal
   let afterValue ← get
@@ -66,12 +67,20 @@ private def readPersistent : Reader PersistentEntry := do
   return ⟨contractId, key, value, ⟨beforeValue.bytes.extract 0 beforeValue.offset,
     afterValue.bytes.extract afterValue.offset endOfEntry.offset⟩⟩
 
-/-- Decode a complete persistent contract-data row independently of the
-queried key. Supports the V0 ledger extension and the V1 sponsorship form. -/
-def decodePersistent (bytes : ByteArray) : Except Error PersistentEntry := do
-  let (entry, cursor) ← readPersistent.run (⟨bytes, 0⟩ : Cursor)
+private def decodeEntry (durability : Nat) (bytes : ByteArray) : Except Error Entry := do
+  let (entry, cursor) ← (readEntry durability).run (⟨bytes, 0⟩ : Cursor)
   if cursor.offset = bytes.size then return entry
   else throw .invalidInput
+
+/-- Decode a complete persistent contract-data row independently of the
+queried key. Supports the V0 ledger extension and the V1 sponsorship form. -/
+def decodePersistent (bytes : ByteArray) : Except Error PersistentEntry :=
+  decodeEntry 1 bytes
+
+/-- Decode a complete temporary contract-data row, checking the XDR
+durability tag before reading its value. -/
+def decodeTemporary (bytes : ByteArray) : Except Error Entry :=
+  decodeEntry 0 bytes
 
 /-- Select the decoded envelope only when the stored row carries the
 queried canonical contract key. -/
