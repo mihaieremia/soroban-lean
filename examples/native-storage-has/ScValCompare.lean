@@ -173,4 +173,122 @@ mutual
   decreasing_by all_goals first | (subst_vars; simp_wf; done) | (subst_vars; simp_wf; omega)
 end
 
+open NativeStorageHas.Code.stellar_xdr.generated.ledger_key (LedgerKey)
+open NativeStorageHas.Code.stellar_xdr.generated.contract_data_durability (ContractDataDurability)
+
+abbrev ContractDataOrderKey := List Nat × RuntimeVal × Nat
+
+def contractDataOrderKey (contract : MapLookup.ContractId) (value : RuntimeVal)
+    (durability : ContractDataDurability) : ContractDataOrderKey :=
+  (contract.val.map (·.val), value, MapLookup.durabilityRank durability)
+
+section ContractDataOrder
+
+local instance : Ord RuntimeVal := ⟨ValueOrder.compareValues⟩
+local instance : Std.LawfulEqOrd RuntimeVal :=
+  inferInstanceAs (Std.LawfulEqCmp ValueOrder.compareValues)
+local instance : Std.TransOrd RuntimeVal :=
+  inferInstanceAs (Std.TransCmp ValueOrder.compareValues)
+attribute [local instance] lexOrd
+
+/-- Compare the contract owner, decoded ScVal and durability in XDR order. -/
+def compareContractDataOrder (a b : ContractDataOrderKey) : Ordering := compare a b
+
+instance : Std.LawfulEqCmp compareContractDataOrder :=
+  inferInstanceAs (Std.LawfulEqCmp (compare : ContractDataOrderKey → ContractDataOrderKey → Ordering))
+
+instance : Std.TransCmp compareContractDataOrder :=
+  inferInstanceAs (Std.TransCmp (compare : ContractDataOrderKey → ContractDataOrderKey → Ordering))
+
+private theorem contract_data_order_components (left right : MapLookup.ContractId)
+    (a b : RuntimeVal) (durA durB : ContractDataDurability) :
+    compareContractDataOrder (contractDataOrderKey left a durA) (contractDataOrderKey right b durB) =
+      (MapLookup.addressAgainstContract (.Contract left) right).then
+        ((ValueOrder.compareValues a b).then (compare (MapLookup.durabilityRank durA) (MapLookup.durabilityRank durB))) := by
+  have address :=
+    List.compareLex_map_map (fun byte : Aeneas.Std.U8 => byte.val)
+      (cmp' := compare) (cmp := fun a b => compare a.val b.val)
+      (fun _ _ => rfl) (l₁ := left.val) (l₂ := right.val)
+  unfold compareContractDataOrder contractDataOrderKey
+  change (List.compareLex compare _ _).then _ = _
+  rw [address]
+  rfl
+
+private theorem projected_comparison_success
+    (left : ScValDecode.decode rawLeft = .ok a) (right : ScValDecode.decode rawRight = .ok b)
+    (accepted : (compareProjected schedule depth remaining rawLeft rawRight meter).1 = .ok order) :
+    order = ValueOrder.compareValues a b := by
+  rw [projected_comparison_uses_decoded_values left right] at accepted
+  exact compare_value_success schedule depth a b meter _ order (Prod.ext accepted rfl)
+
+/-- The order result of a successful metered comparison is determined by
+the canonical decoded keys. Charges and comparison failures stay in the
+native execution. -/
+theorem contract_data_order_success
+    {schedule : Schedule} {depth : Nat} {remaining : MapLookup.ScValComparison}
+    {left right : MapLookup.ContractId} {rawLeft rawRight : ByteArray} {a b : RuntimeVal}
+    {durA durB : ContractDataDurability} {meter : Meter} {order : Ordering}
+    (leftDecoded : ScValDecode.decode rawLeft = .ok a)
+    (rightDecoded : ScValDecode.decode rawRight = .ok b)
+    (accepted : (MapLookup.compareContractData schedule (compareProjected schedule depth remaining)
+      right rawRight durB (NativeStorageHas.Bridge.contractDataKey (.Contract left) rawLeft durA) meter).1 =
+        .ok order) :
+    order = compareContractDataOrder (contractDataOrderKey left a durA) (contractDataOrderKey right b durB) := by
+  rw [contract_data_order_components]
+  refine MapLookup.contract_data_comparison_success (probe := ⟨.Contract left, rawLeft, durA⟩) ?_ accepted
+  exact fun _ _ compared => projected_comparison_success leftDecoded rightDecoded compared
+
+private theorem contract_id_bytes_injective {a b : MapLookup.ContractId}
+    (same : a.val.map (fun x => x.val) = b.val.map (fun x => x.val)) : a = b := by
+  apply Aeneas.Std.Array.ext
+  exact List.map_inj_right (fun x y same => by
+    exact Aeneas.Std.UScalar.eq_of_val_eq same) |>.mp same
+
+/-- An equal comparison of canonical contract-data keys identifies the
+same encoded ledger key, including temporary and persistent durability. -/
+private theorem contract_address_equal_identifies_key
+    {schedule : Schedule} {depth : Nat} {remaining : MapLookup.ScValComparison}
+    {left right : MapLookup.ContractId} {rawLeft rawRight : ByteArray} {a b : RuntimeVal}
+    {durA durB : ContractDataDurability} {meter : Meter}
+    (leftDecoded : ScValDecode.decode rawLeft = .ok a)
+    (rightDecoded : ScValDecode.decode rawRight = .ok b)
+    (leftEncoded : ScValEncode.encode a = rawLeft)
+    (rightEncoded : ScValEncode.encode b = rawRight)
+    (accepted : (MapLookup.compareContractData schedule (compareProjected schedule depth remaining)
+      right rawRight durB (NativeStorageHas.Bridge.contractDataKey (.Contract left) rawLeft durA) meter).1 =
+        .ok .eq) :
+    NativeStorageHas.Bridge.contractDataKey (.Contract left) rawLeft durA =
+      NativeStorageHas.Bridge.contractDataKey (.Contract right) rawRight durB := by
+  have order := contract_data_order_success leftDecoded rightDecoded accepted
+  have same := Std.LawfulEqCmp.eq_of_compare (cmp := compareContractDataOrder) order.symm
+  have owner := contract_id_bytes_injective (congrArg Prod.fst same)
+  have value : a = b := congrArg (fun key : ContractDataOrderKey => key.2.1) same
+  have rank : MapLookup.durabilityRank durA = MapLookup.durabilityRank durB :=
+    congrArg (fun key : ContractDataOrderKey => key.2.2) same
+  have durability : durA = durB := by cases durA <;> cases durB <;> simp_all [MapLookup.durabilityRank]
+  rw [owner, ← leftEncoded, ← rightEncoded, value, durability]
+
+/-- Equal comparison identifies the same canonical ledger row in both
+durabilities, even if the probe's owner address has a different XDR variant. -/
+theorem contract_data_equal_identifies_key
+    {schedule : Schedule} {depth : Nat} {remaining : MapLookup.ScValComparison}
+    {right : MapLookup.ContractId} {rawRight : ByteArray} {a b : RuntimeVal}
+    {probe : NativeStorageHas.Code.stellar_xdr.generated.ledger_key_contract_data.LedgerKeyContractData}
+    {durability : ContractDataDurability} {meter : Meter}
+    (leftDecoded : ScValDecode.decode probe.key = .ok a)
+    (rightDecoded : ScValDecode.decode rawRight = .ok b)
+    (leftEncoded : ScValEncode.encode a = probe.key)
+    (rightEncoded : ScValEncode.encode b = rawRight)
+    (accepted : (MapLookup.compareContractData schedule (compareProjected schedule depth remaining)
+      right rawRight durability (.ContractData probe) meter).1 = .ok .eq) :
+    LedgerKey.ContractData probe = NativeStorageHas.Bridge.contractDataKey (.Contract right) rawRight durability := by
+  rcases probe with ⟨owner, rawLeft, durA⟩
+  have observed := MapLookup.contract_data_comparison_success
+    (fun _ _ h => projected_comparison_success leftDecoded rightDecoded h) accepted
+  cases owner with
+  | Contract left => exact contract_address_equal_identifies_key leftDecoded rightDecoded leftEncoded rightEncoded accepted
+  | _ => simp [MapLookup.addressAgainstContract] at observed
+
+end ContractDataOrder
+
 end NativeStorageHas.ScValCompare

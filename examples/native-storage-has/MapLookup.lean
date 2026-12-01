@@ -124,6 +124,57 @@ def compareContractData (schedule : Schedule) (compareScVal : ScValComparison)
           (fun _ => durabilityOrder data.durability durability) compared
   | _ => (.error Bridge.internalError, meter)
 
+/-- Persistent data follows temporary data in the ledger-key tuple. -/
+def durabilityRank : ContractDataDurability → Nat
+  | .Temporary => 0
+  | .Persistent => 1
+
+private theorem fixed_compare_result {result : Ordering}
+    (accepted : (chargeCompare schedule size (fun _ => expected) meter).1 = .ok result) :
+    result = expected := by
+  unfold chargeCompare at accepted
+  split at accepted
+  · simp at accepted
+  · exact (Except.ok.inj accepted).symm
+
+private theorem then_if_equal_result (current : Except HostError Ordering × Meter)
+    (next : Meter → Except HostError Ordering × Meter) (first tail : Ordering)
+    (firstLaw : ∀ found, current.1 = .ok found → found = first)
+    (tailLaw : ∀ start found, (next start).1 = .ok found → found = tail)
+    (accepted : (thenIfEqual current next).1 = .ok result) :
+    result = first.then tail := by
+  rcases current with ⟨observed, charged⟩
+  cases observed with
+  | error error => contradiction
+  | ok observed =>
+    have exactFirst := firstLaw observed rfl
+    subst first
+    cases observed with
+    | lt => exact (Except.ok.inj accepted).symm
+    | eq => exact tailLaw charged result accepted
+    | gt => exact (Except.ok.inj accepted).symm
+
+/-- Each successful charged comparison of contract data returns the
+lexicographic order of address, key and durability. The key law applies
+only if execution reaches the ScVal comparison. -/
+theorem contract_data_comparison_success
+    {schedule : Schedule} {compareScVal : ScValComparison}
+    {contract : ContractId} {key : ByteArray} {durability : ContractDataDurability}
+    {probe : LedgerKeyContractData} {meter : Meter} {order scValOrder : Ordering}
+    (keyLaw : ∀ start found, (compareScVal probe.key key start).1 = .ok found → found = scValOrder)
+    (accepted : (compareContractData schedule compareScVal contract key durability (.ContractData probe) meter).1 =
+      .ok order) :
+    order = (addressAgainstContract probe.contract contract).then
+      (scValOrder.then (compare (durabilityRank probe.durability) (durabilityRank durability))) := by
+  have rank : durabilityOrder probe.durability durability =
+      compare (durabilityRank probe.durability) (durabilityRank durability) := by
+    cases probe.durability <;> cases durability <;> rfl
+  rw [← rank]
+  unfold compareContractData at accepted
+  refine then_if_equal_result _ _ _ _ (fun _ result => fixed_compare_result result) ?_ accepted
+  intro start result reached
+  exact then_if_equal_result _ _ _ _ (keyLaw start) (fun _ _ h => fixed_compare_result h) reached
+
 theorem unsupported_probe_is_uncharged (rejected : Bridge.supported probe = false) :
     compareContractData schedule compareScVal target key durability probe meter =
       (.error Bridge.internalError, meter) := by

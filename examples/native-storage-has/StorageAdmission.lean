@@ -409,21 +409,20 @@ theorem insert_success_chain {schedule : Schedule} {size : UInt64} {compare : Ke
     cases done
     exact rebuild_success_chain rebuilt
 
-private def ComparisonsIdentifyKeys (effects : Effects) : Prop :=
-  ∀ target probe meter, (effects.compare target probe meter).1 = .ok .eq → probe = target
-
 private theorem footprint_step_layout {schedule : Schedule} {effects : Effects}
     {rows next : Rows Bool} {item : LedgerKey × Bool}
-    (equal : ComparisonsIdentifyKeys effects)
+    (equal : ∀ probe ∈ rows.map Prod.fst, ∀ meter,
+      (effects.compare item.1 probe meter).1 = .ok .eq → probe = item.1)
     (ran : (addFootprint schedule effects rows item).run start = (.ok next, reached)) :
     (∀ candidate, candidate ∈ next.map Prod.fst ↔ candidate = item.1 ∨ candidate ∈ rows.map Prod.fst) ∧
       (next.map Prod.fst).toList.IsChain (ComparedLess effects.compare) := by
   rcases bind_success ran with ⟨_, _, _, inserted⟩
-  exact ⟨insert_success_keys (fun probe _ meter => equal item.1 probe meter) inserted, insert_success_chain inserted⟩
+  exact ⟨insert_success_keys equal inserted, insert_success_chain inserted⟩
 
 private theorem ledger_step_layout {schedule : Schedule} {effects : Effects}
     {rows next : Rows (Option Entry)} {item : LedgerKey × LedgerInput}
-    (equal : ComparisonsIdentifyKeys effects)
+    (equal : ∀ probe ∈ rows.map Prod.fst, ∀ meter,
+      (effects.compare item.1 probe meter).1 = .ok .eq → probe = item.1)
     (ran : (addLedger schedule effects ledgerNum rows item).run start = (.ok next, reached)) :
     (∀ candidate, candidate ∈ next.map Prod.fst ↔ candidate = item.1 ∨ candidate ∈ rows.map Prod.fst) ∧
       (next.map Prod.fst).toList.IsChain (ComparedLess effects.compare) := by
@@ -438,7 +437,7 @@ private theorem ledger_step_layout {schedule : Schedule} {effects : Effects}
       (∀ candidate, candidate ∈ next.map Prod.fst ↔ candidate = key ∨ candidate ∈ rows.map Prod.fst) ∧
         (next.map Prod.fst).toList.IsChain (ComparedLess effects.compare) := by
     rcases bind_success done with ⟨entry, _, _, wrote⟩
-    exact ⟨insert_success_keys (fun probe _ start => equal key probe start) wrote, insert_success_chain wrote⟩
+    exact ⟨insert_success_keys equal wrote, insert_success_chain wrote⟩
   split at ran
   · rcases bind_success ran with ⟨_, _, _, ran⟩
     rcases bind_success ran with ⟨_, _, _, ran⟩
@@ -447,10 +446,15 @@ private theorem ledger_step_layout {schedule : Schedule} {effects : Effects}
   · exact inserted ran
 
 private theorem folded_layout {compare : KeyOrder} {step : Rows α → LedgerKey × β → Step (Rows α)}
-    (one : ∀ rows item start next reached, (step rows item).run start = (.ok next, reached) →
+    {declared : List LedgerKey}
+    (one : ∀ rows item start next reached, item.1 ∈ declared →
+      (∀ key ∈ rows.map Prod.fst, key ∈ declared) →
+      (step rows item).run start = (.ok next, reached) →
       (∀ key, key ∈ next.map Prod.fst ↔ key = item.1 ∨ key ∈ rows.map Prod.fst) ∧
       (next.map Prod.fst).toList.IsChain (ComparedLess compare))
     (items : List (LedgerKey × β)) (rows : Rows α)
+    (itemKeys : ∀ item ∈ items, item.1 ∈ declared)
+    (rowKeys : ∀ key ∈ rows.map Prod.fst, key ∈ declared)
     (ordered : (rows.map Prod.fst).toList.IsChain (ComparedLess compare))
     (ran : (items.foldlM step rows).run start = (.ok next, reached)) :
     (∀ key, key ∈ next.map Prod.fst ↔ key ∈ items.map Prod.fst ∨ key ∈ rows.map Prod.fst) ∧
@@ -463,8 +467,15 @@ private theorem folded_layout {compare : KeyOrder} {step : Rows α → LedgerKey
   | cons item rest ih =>
     rw [List.foldlM_cons] at ran
     obtain ⟨updated, intermediate, stepped, continued⟩ := bind_success ran
-    obtain ⟨steppedKeys, steppedOrder⟩ := one rows item start updated intermediate stepped
-    obtain ⟨remainingKeys, finalOrder⟩ := ih updated steppedOrder continued
+    have current := itemKeys item List.mem_cons_self
+    obtain ⟨steppedKeys, steppedOrder⟩ := one rows item start updated intermediate current rowKeys stepped
+    have updatedKeys : ∀ key ∈ updated.map Prod.fst, key ∈ declared := by
+      intro key found
+      rcases (steppedKeys key).mp found with rfl | earlier
+      · exact current
+      · exact rowKeys key earlier
+    obtain ⟨remainingKeys, finalOrder⟩ := ih updated
+      (fun row mem => itemKeys row (List.mem_cons_of_mem _ mem)) updatedKeys steppedOrder continued
     refine ⟨fun key => ?_, finalOrder⟩
     rw [remainingKeys key, steppedKeys key]
     simp only [List.map_cons, List.mem_cons]
@@ -477,7 +488,8 @@ between consecutive keys. -/
 theorem build_success_layout {schedule : Schedule} {effects : Effects}
     {readOnly readWrite : List LedgerKey} {inputs : List LedgerInput}
     {start reached : Meter} {admitted : Admitted}
-    (equal : ∀ target probe meter, (effects.compare target probe meter).1 = .ok .eq → probe = target)
+    (equal : ∀ target ∈ readOnly ++ readWrite, ∀ probe ∈ readOnly ++ readWrite, ∀ meter,
+      (effects.compare target probe meter).1 = .ok .eq → probe = target)
     (ran : (build schedule effects ledgerNum readOnly readWrite inputs).run start =
       (.ok admitted, reached)) :
     (∀ key,
@@ -493,10 +505,24 @@ theorem build_success_layout {schedule : Schedule} {effects : Effects}
     change (Except.ok (⟨footprint, ledger, inputs.map (fun entry => entry.ttl.map (·.rentSize))⟩ :
       Admitted), afterLedger) = _ at ran
     cases ran
-    obtain ⟨foot, footOrdered⟩ :=
-      folded_layout (fun _ _ _ _ _ => footprint_step_layout equal) _ #[] (by simp) builtFootprint
-    obtain ⟨data, dataOrdered⟩ :=
-      folded_layout (fun _ _ _ _ _ => ledger_step_layout equal) _ #[] (by simp) builtLedger
+    have footDeclared : ∀ item ∈ (readWrite.map (·, true)) ++ (readOnly.map (·, false)),
+        item.1 ∈ readOnly ++ readWrite := by
+      intro row member
+      rcases List.mem_append.mp member with right | left
+      · obtain ⟨key, present, rfl⟩ := List.mem_map.mp right
+        exact List.mem_append.mpr (.inr present)
+      · obtain ⟨key, present, rfl⟩ := List.mem_map.mp left
+        exact List.mem_append.mpr (.inl present)
+    have ledgerDeclared : ∀ item ∈ (readOnly ++ readWrite).zip inputs, item.1 ∈ readOnly ++ readWrite :=
+      fun (key, entry) found => (List.of_mem_zip found).1
+    obtain ⟨foot, footOrdered⟩ := folded_layout
+      (fun _ item _ _ _ declared prior => footprint_step_layout
+        (fun probe found => equal item.1 declared probe (prior probe found)))
+      _ #[] footDeclared (by simp) (by simp) builtFootprint
+    obtain ⟨data, dataOrdered⟩ := folded_layout
+      (fun _ item _ _ _ declared prior => ledger_step_layout
+        (fun probe found => equal item.1 declared probe (prior probe found)))
+      _ #[] ledgerDeclared (by simp) (by simp) builtLedger
     refine ⟨fun key => ⟨?_, ?_⟩, footOrdered, dataOrdered⟩
     · simpa [List.map_append, List.map_map, Function.comp_def, or_comm] using foot key
     · simpa [List.map_fst_zip, count] using data key
