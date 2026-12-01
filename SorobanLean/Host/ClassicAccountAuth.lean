@@ -63,7 +63,7 @@ theorem signerWeight_le (who : SacClassic.AccountId) (account : SacClassic.Accou
     · omega
     · exact Nat.min_le_right _ _
 
-private def comparePublicKeys (before after : ByteArray) : Ordering :=
+def comparePublicKeys (before after : ByteArray) : Ordering :=
   ValueOrder.compareValues (.bytes before) (.bytes after)
 
 def checkSignature (who : SacClassic.AccountId) (account : SacClassic.Account)

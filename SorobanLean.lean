@@ -44,6 +44,8 @@ import SorobanLean.Host.ContractDataXdr
 import SorobanLean.Host.InvokeContractXdr
 import SorobanLean.Host.AuthorizationXdr
 import SorobanLean.Host.NativeDispatchArguments
+import SorobanLean.Host.NativeScValConversion
+import SorobanLean.Host.MeteredClassicAuth
 import SorobanLean.Host.LinkedLedger
 import SorobanLean.Host.LinkedArtifact
 import SorobanLean.Host.GuestMap

@@ -11,6 +11,9 @@ import sys
 import tempfile
 
 
+from test_native_budget import PROTOCOL_28_REVISION
+
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "soroban-env-host/src/ledger_info.rs"
 SOURCE_SHA256 = "5a7d202b945c0e639624746f926040eb873f640217652d55fb68fbc5acfb1f4c"
@@ -59,7 +62,7 @@ def archive_host(checkout, revision, directory):
 
 def check(args):
     inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
-    revision = inventory["host_revision"]
+    revision = PROTOCOL_28_REVISION if args.protocol == 28 else inventory["host_revision"]
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"choose an empty output directory: {output}")
@@ -71,7 +74,7 @@ def check(args):
         sys.executable, str(ROOT / "scripts/extract.py"),
         "--manifest", str(native / "Cargo.toml"),
         "--output", str(extraction),
-        "--name", "NativeLedgerTtl",
+        "--name", "NativeLedgerTtl", "--scope-lean-discriminants",
         "--root", "crate::native_ttl_entry", "--root", "crate::native_min_ttl_entry",
         "--cargo-arg=-p", "--cargo-arg=soroban-env-host", "--cargo-arg=--lib",
         "--cargo-arg=--locked",
@@ -105,7 +108,7 @@ def check(args):
 
     report = {
         "scope": "pinned-rust-native-method-model",
-        "protocol": inventory["protocol"],
+        "protocol": args.protocol,
         "host_revision": revision,
         "upstream_source": SOURCE,
         "upstream_source_sha256": SOURCE_SHA256,
@@ -122,6 +125,7 @@ def check(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--protocol", type=int, choices=(28, 30), default=30)
     parser.add_argument("--host", type=Path, required=True, help="checkout with the pinned host commit")
     parser.add_argument("--output", type=Path, required=True, help="empty evidence directory")
     parser.add_argument("--charon", type=Path)

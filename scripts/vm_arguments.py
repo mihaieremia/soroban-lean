@@ -24,6 +24,59 @@ BODIES = {
 }
 
 
+CONVERSION_BOUNDARY = {
+    "host::conversion::{Host}::scvals_to_val_vec":
+        "8f0a22064c37e58e756ff861937d8a2c1a8e4123922bb489c1865974578e5c08",
+    "host::conversion::{Host}::to_host_val":
+        "eb2cff18086dafea0d2a16230e46d6cbbf4d7bde1e2e04becdba953096691255",
+    "host::metered_clone::MeteredIterator::metered_collect":
+        "d10116809df5446c070275fe7542f6e1463e8ee73ce21c60d233ce4dd04a212b",
+}
+
+CONVERSION_BODY = {
+    **CONVERSION_BOUNDARY,
+    "host::conversion::{Host}::to_host_obj":
+        "63d67e61f59f981667fe5f51cbc8b9f0f28e3ae2bad630807dc0dfe7566c8481",
+}
+
+
+def translation_hash(output, aeneas, llbc, name, namespace):
+    translated = output / f"{name}-aeneas"
+    translated.mkdir()
+    with (output / f"{name}-aeneas.log").open("w") as log:
+        subprocess.run([aeneas, "-backend", "lean", "-dest", translated, "-namespace", namespace,
+                        "-emit-json", "-abort-on-error", llbc], stdout=log, stderr=subprocess.STDOUT, check=True)
+    return hashlib.sha256((translated / "translation.json").read_bytes()).hexdigest()
+
+
+def extract_scval_conversion(source, output, charon, aeneas, revision):
+    boundary = [
+        "--start-from", "crate::host::Host::scvals_to_val_vec",
+        "--start-from", "crate::host::Host::to_host_val",
+        "--opaque", "crate::host", "--opaque", "crate::budget", "--opaque", "stellar_xdr",
+        "--exclude", "ark_ff",
+        "--include", "crate::host::conversion::_::scvals_to_val_vec",
+        "--include", "crate::host::conversion::_::to_host_val",
+    ]
+    full = boundary + [
+        "--start-from", "crate::host::Host::to_host_obj",
+        "--include", "crate::host::conversion::_::to_host_obj",
+        "--include", "stellar_xdr::generated::sc_val::ScVal",
+        "--include", "stellar_xdr::generated::sc_address::ScAddress",
+    ]
+    raw, pretty = extract(source, output, charon, revision, "scval-object-conversion", full)
+    evidence = audit_bodies(raw, pretty, CONVERSION_BODY)
+    llbc, pretty = extract(source, output, charon, revision, "scval-conversion-boundary", boundary)
+    checked = audit_bodies(llbc, pretty, CONVERSION_BOUNDARY)
+    # Aeneas currently rejects the early returns in the native object conversion
+    # loops. Keep full LLBC evidence and translate the outer boundary separately.
+    return {
+        "native_bodies": evidence,
+        "outer_boundary": checked,
+        "translation_sha256": translation_hash(output, aeneas, llbc, "scval-conversion-boundary", "NativeScVal"),
+    }
+
+
 def extract_vm_arguments(source, output, charon, aeneas, revision):
     flags = [
         "--start-from", "crate::vm::Vm::invoke_function_raw",
@@ -53,10 +106,9 @@ def extract_vm_arguments(source, output, charon, aeneas, revision):
                      r"ContractCostType::InvokeVmFunction, None\)\?;", vm):
         raise ValueError("InvokeVmFunction charge no longer starts the export entry")
 
-    translated = output / "vm-arguments-aeneas"
-    translated.mkdir()
-    with (output / "vm-arguments-aeneas.log").open("w") as log:
-        subprocess.run([aeneas, "-backend", "lean", "-dest", translated, "-namespace", "NativeVmArguments",
-                        "-emit-json", "-abort-on-error", llbc], stdout=log, stderr=subprocess.STDOUT, check=True)
-    metadata = hashlib.sha256((translated / "translation.json").read_bytes()).hexdigest()
-    return {**evidence, "declared_sizes": sizes, "translation_sha256": metadata}
+    return {
+        **evidence,
+        "declared_sizes": sizes,
+        "translation_sha256": translation_hash(output, aeneas, llbc, "vm-arguments", "NativeVmArguments"),
+        "scval_conversion": extract_scval_conversion(source, output, charon, aeneas, revision),
+    }

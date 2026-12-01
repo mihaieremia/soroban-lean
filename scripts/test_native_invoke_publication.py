@@ -30,6 +30,7 @@ RESULT_HASH = "7f23a9f38da4fc06aaee76066e468d51d4da279f2325f44a8335186420f9ee6c"
 THEOREMS = [f"{NAME}.{theorem}" for theorem in (
     "publication_matches", "returned_host_failure_empty", "return_encoding_failure_empty",
     "completed_success_publishes", "finalization_errors_are_outer", "publication_errors_are_outer",
+    "fresh_durable_write_matches",
 )]
 NATIVE = [
     "commit return=u32:42 footprint_changes=3 data_write=u32:42 published_events=1",
@@ -54,6 +55,95 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
+def project_ledger_row(entry, spans):
+    source = entry.partition("fn get_ledger_changes<")[2].partition("\n}\n")[0]
+    original = source.partition("        let Some(maybe_new_entry_with_live_until_ledger) =")[2]
+    original = "        let Some(maybe_new_entry_with_live_until_ledger) =" + original
+    require(source, ENTRY, "changes.push(entry_change);", spans)
+    require(entry, ENTRY, """fn storage_internal_error() -> HostError {
+    HostError::from(Error::from_type_and_code(
+        ScErrorType::Storage,
+        ScErrorCode::InternalError,
+    ))
+}""", spans)
+    row = original.partition("        changes.push(entry_change);")[0]
+    row = replace_once(row, "storage.map.get::<LedgerKey>(key, budget)?", "lookup?")
+    row = replace_once(row, "continue;", "return Ok(None);")
+    row = replace_once(row, "LedgerEntryChange::default()", """LedgerEntryChange {
+            read_only: false, encoded_key: 0, old_entry_size_bytes_for_rent: 0,
+            encoded_new_value: None, new_entry_size_bytes_for_rent: 0, ttl_change: None,
+        }""")
+    row = replace_once(row, "metered_write_xdr(budget, key, &mut entry_change.encoded_key)?;",
+                       "entry_change.encoded_key = encode_key?;")
+    row = replace_once(row, "let durability = get_key_durability(key);", "")
+    row = replace_once(row, "sha256_hash_from_bytes(entry_change.encoded_key.as_slice(), budget)?",
+                       "hash_key?")
+    row = replace_once(row, "entry_type: key.discriminant(),", "entry_type,")
+    row = replace_once(row, "init_source.get_live_until_ledger(key, budget)?", "old_ttl?")
+    if row.count(".ok_or_else(storage_internal_error)?") != 3:
+        raise ValueError("the pinned ledger TTL checks changed")
+    row = re.sub(r"(\w+)\.ok_or_else\(storage_internal_error\)\?", r"require_ttl(\1)?", row)
+    row = replace_once(row, "#[cfg(any(test, feature = \"recording_mode\"))]", "")
+    row = replace_once(row, "if ttl_change.old_live_until_ledger < current_ledger_seq {",
+                       "if recording && ttl_change.old_live_until_ledger < current_ledger_seq {")
+    row = replace_once(row, "entry.decoded(budget)?", "decode_entry?")
+    row = replace_once(row, "if let Some((entry, _)) = maybe_new_entry_with_live_until_ledger {",
+                       "if maybe_new_entry_with_live_until_ledger.is_some() {")
+    row = replace_once(row, "let entry = decode_entry?;", "decode_entry?;")
+    row = replace_once(row, "let mut entry_buf = vec![];\n"
+                       "                    metered_write_xdr(budget, entry.as_ref(), &mut entry_buf)?;",
+                       "let entry_buf = encode_entry?;")
+    row = replace_once(row, """entry_size_for_rent(
+                        budget,
+                        &entry,
+                        saturating_usize_to_u32(entry_buf.len()),
+                    )?""", "rent_size?")
+    row = replace_once(row, "&restored_keys", "restored_keys")
+    row = replace_once(row, "restored_keys.contains_key::<LedgerKey>(key, budget)?", "restored_keys?")
+    row = replace_once(row, "if let Some((_, maybe_new_live_until_ledger)) = maybe_new_entry_with_live_until_ledger {",
+                       "if let Some(maybe_new_live_until_ledger) = maybe_new_entry_with_live_until_ledger {")
+    row = replace_once(row, "maybe_new_entry_with_live_until_ledger.is_some()",
+                       "matches!(maybe_new_entry_with_live_until_ledger, Some(_))")
+    if row.count("max(") != 2:
+        raise ValueError("the pinned ledger TTL clamps changed")
+    row = row.replace("max(", "larger(")
+    header = """
+pub enum AccessType { ReadOnly, ReadWrite }
+pub struct LedgerEntryLiveUntilChange {
+    pub key_hash: u64,
+    pub entry_type: u32,
+    pub durability: u32,
+    pub old_live_until_ledger: u32,
+    pub new_live_until_ledger: u32,
+}
+pub struct LedgerEntryChange {
+    pub read_only: bool,
+    pub encoded_key: u64,
+    pub old_entry_size_bytes_for_rent: u32,
+    pub encoded_new_value: Option<u64>,
+    pub new_entry_size_bytes_for_rent: u32,
+    pub ttl_change: Option<LedgerEntryLiveUntilChange>,
+}
+// Error discriminant and code in the projection's two-word representation.
+fn storage_internal_error() -> u64 { 0x3_0000_0007 }
+fn require_ttl(value: Option<u32>) -> Result<u32, u64> {
+    match value { Some(value) => Ok(value), None => Err(storage_internal_error()) }
+}
+fn larger(lhs: u32, rhs: u32) -> u32 { if lhs < rhs { rhs } else { lhs } }
+
+pub fn ledger_row(
+    access_type: AccessType, lookup: Result<Option<Option<Option<u32>>>, u64>,
+    encode_key: Result<u64, u64>, durability: Option<u32>, entry_type: u32,
+    hash_key: Result<u64, u64>, old_ttl: Result<Option<Option<u32>>, u64>,
+    initial_entry_size_for_rent: Option<u32>, decode_entry: Result<(), u64>,
+    encode_entry: Result<u64, u64>, rent_size: Result<u32, u64>,
+    restored_keys: Option<Result<bool, u64>>, min_live_until_ledger: u32,
+    recording: bool, current_ledger_seq: u32,
+) -> Result<Option<LedgerEntryChange>, u64> {
+"""
+    return header + row + "    Ok(Some(entry_change))\n}\n", original
+
+
 def project(args, source):
     sysroot = Path(subprocess.check_output([args.charon, "toolchain-path"], text=True).strip())
     result = sysroot / "lib/rustlib/src/rust/library" / RESULT_SOURCE
@@ -62,6 +152,9 @@ def project(args, source):
     spans = []
     require(result.read_text(), RESULT_SOURCE, "match self { Ok(t) => op(t), Err(e) => Err(e), }", spans)
     require(result.read_text(), RESULT_SOURCE, "pub const fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }", spans)
+    option = result.with_name("option.rs")
+    require(option.read_text(), "core/src/option.rs",
+            "match self { Some(v) => Ok(v), None => Err(err()), }", spans)
     entry = (source / ENTRY).read_text()
     marker = "pub fn invoke_host_function<T, I, LI>("
     marker_tail = "    if have_trace_hook {\n"
@@ -105,7 +198,9 @@ def project(args, source):
         "    -> Result<(Result<u64, u64>, Option<u64>, Option<u64>), u64> {\n"
         f"{projected}\n}}\n"
     )
-    return rust, {"original_publication_tail": tail, "library_excerpts": spans,
+    ledger_rust, ledger_source = project_ledger_row(entry, spans)
+    return rust + ledger_rust, {"original_publication_tail": tail, "original_ledger_row": ledger_source,
+                  "library_excerpts": spans,
                   "rust_result_source_sha256": RESULT_HASH}
 
 
@@ -120,7 +215,7 @@ def check_lean(args, output, rust):
     proof.mkdir()
     with (output / "translation.log").open("w") as log:
         subprocess.run([args.charon, "cargo", "--preset=aeneas", "--sysroot", "default", "--dest-file", llbc,
-                        "--start-from", "crate::publish", "--", "--lib"], cwd=project, stdout=log,
+                        "--start-from", "crate::publish", "--start-from", "crate::ledger_row", "--", "--lib"], cwd=project, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
         if json.loads(llbc.read_bytes())["has_errors"]:
             raise ValueError("Charon reported errors in the publication projection")
