@@ -57,19 +57,141 @@ def linkImport (wasm : Module) (imported : Import) : Except Trap Unit := do
 def compareKey (a b : VectorEntry) : Except Trap Ordering :=
   .ok (ValueOrder.compareValues a.value b.value)
 
+private theorem key_lt_transitive (a b c : VectorEntry)
+    (first : compareKey a b = .ok .lt) (second : compareKey b c = .ok .lt) :
+    compareKey a c = .ok .lt := by
+  simp only [compareKey, Except.ok.injEq] at first second ⊢
+  exact ValueOrder.compareValues_lt_trans a.value b.value c.value first second
+
+private theorem key_reverse (a b : VectorEntry) (increasing : compareKey a b = .ok .lt) :
+    compareKey b a = .ok .gt := by
+  simp only [compareKey, Except.ok.injEq] at increasing ⊢
+  rw [← ValueOrder.compareValues_swap, increasing]
+  rfl
+
+private theorem key_refl (a : VectorEntry) : compareKey a a = .ok .eq := by simp [compareKey]
+
 theorem lookup_after_put {entries next : Entries} {key value : VectorEntry}
     (updated : MapModel.put compareKey entries key value = .ok next) :
-    MapModel.get compareKey next key = .ok value := by
-  apply MapModel.get_put_same _ _ _ updated
-  · intro a b c first second
-    simp only [compareKey, Except.ok.injEq] at first second ⊢
-    exact ValueOrder.compareValues_lt_trans a.value b.value c.value first second
-  · intro key
-    simp [compareKey]
-  · intro a b increasing
-    simp only [compareKey, Except.ok.injEq] at increasing ⊢
-    rw [← ValueOrder.compareValues_swap, increasing]
-    rfl
+    MapModel.get compareKey next key = .ok value :=
+  MapModel.get_put_same key_lt_transitive key_refl key_reverse updated
+
+/-- SDK maps are ordered by guest values, independently of object handles. -/
+abbrev Ordered (entries : MapModel.Entries VectorEntry ν) :=
+  entries.Pairwise (MapModel.KeyLt compareKey)
+
+private theorem compare_equal_values {a b : VectorEntry} (equal : compareKey a b = .ok .eq) :
+    a.value = b.value :=
+  (ValueOrder.compareValues_eq_iff _ _).mp (Except.ok.inj equal)
+
+private theorem search_total (rows : Array (VectorEntry × ν)) (key : VectorEntry)
+    (base size : Nat) (bound : base + size ≤ rows.size) :
+    ∃ choice, VectorModel.binarySearchRange (fun row => compareKey row.1 key)
+      rows base size bound = .ok choice := by
+  rw [VectorModel.binarySearchRange]
+  split
+  · simp only [compareKey, Bind.bind, Except.bind]
+    split
+    · exact search_total rows key (base + size / 2 + 1) (size - (size / 2 + 1)) (by omega)
+    · exact ⟨_, rfl⟩
+    · exact search_total rows key base (size / 2) (by omega)
+  · exact ⟨_, rfl⟩
+termination_by size
+decreasing_by all_goals omega
+
+private theorem find_total (rows : MapModel.Entries VectorEntry ν) (key : VectorEntry) :
+    ∃ choice, MapModel.find compareKey rows key = .ok choice := by
+  obtain ⟨choice, found⟩ := search_total rows.toArray key 0 rows.length (by simp)
+  exact ⟨choice, by simp [MapModel.find, found, Except.mapError]⟩
+
+private theorem lookup_record {rows : MapModel.Entries VectorEntry ν} {key : VectorEntry}
+    (ordered : Ordered rows) (row : VectorEntry × ν) (member : row ∈ rows) (same : row.1.value = key.value) :
+    MapModel.get compareKey rows key = .ok row.2 := by
+  obtain ⟨index, valid, atIndex⟩ := List.mem_iff_getElem.mp member
+  have found := MapModel.get_by_ordered_pos ordered valid key_refl key_reverse
+  rw [atIndex] at found
+  simpa only [MapModel.get, MapModel.find, compareKey, same] using found
+
+private theorem retained_lookup {before after : MapModel.Entries VectorEntry ν} {query : VectorEntry}
+    (ordered : Ordered before) (orderedAfter : Ordered after)
+    (retained : ∀ row : VectorEntry × ν, row.1.value = query.value → (row ∈ before ↔ row ∈ after)) :
+    MapModel.get compareKey after query = MapModel.get compareKey before query := by
+  obtain ⟨choice, found⟩ := find_total before query
+  cases choice with
+  | found index =>
+    obtain ⟨valid, compared⟩ := MapModel.find_equal_key found
+    obtain ⟨_, read⟩ := MapModel.get_found found
+    have same := compare_equal_values compared
+    exact (lookup_record orderedAfter _ ((retained _ same).mp (List.getElem_mem valid)) same).trans read.symm
+  | missing index =>
+    rw [MapModel.get_missing found]
+    obtain ⟨choice, later⟩ := find_total after query
+    cases choice with
+    | missing index => exact MapModel.get_missing later
+    | found index =>
+      obtain ⟨valid, compared⟩ := MapModel.find_equal_key later
+      have same := compare_equal_values compared
+      have foundBefore := lookup_record ordered _ ((retained _ same).mpr (List.getElem_mem valid)) same
+      rw [MapModel.get_missing found] at foundBefore
+      contradiction
+
+private theorem split_at_index {rows : List α} {i : Nat} (valid : i < rows.length) :
+    rows.take i ++ rows[i] :: rows.drop (i + 1) = rows := by
+  have drop := List.drop_eq_getElem?_toList_append (l := rows) (i := i)
+  rw [getElem?_pos rows i valid] at drop
+  simp only [Option.toList_some, List.singleton_append] at drop
+  exact (congrArg (rows.take i ++ ·) drop.symm).trans (List.take_append_drop i rows)
+
+/-- Writing an SDK map key preserves reads of every distinct guest value. -/
+theorem lookup_after_put_other {before after : MapModel.Entries VectorEntry ν}
+    {key query : VectorEntry} {value : ν} (ordered : Ordered before)
+    (different : key.value ≠ query.value) (ran : MapModel.put compareKey before key value = .ok after) :
+    Ordered after ∧ MapModel.get compareKey after query = MapModel.get compareKey before query := by
+  have orderedAfter := MapModel.adjacent_sorted_pairwise key_lt_transitive _ (MapModel.put_preserves_order ran).2.1
+  refine ⟨orderedAfter, retained_lookup ordered orderedAfter ?_⟩
+  intro row matchQuery
+  have newDifferent : row ≠ (key, value) := fun equal =>
+    different (congrArg (fun (item : VectorEntry × ν) => item.1.value) equal ▸ matchQuery)
+  obtain ⟨choice, found⟩ := find_total before key
+  cases choice with
+  | missing index =>
+    obtain ⟨_, written, _, _⟩ := MapModel.put_inserts found ran
+    calc
+      row ∈ before ↔ row ∈ before.take index ++ before.drop index := by rw [List.take_append_drop]
+      _ ↔ row ∈ after := by simp only [written, List.mem_append, List.mem_cons, newDifferent, false_or]
+  | found index =>
+    obtain ⟨valid, compared⟩ := MapModel.find_equal_key found
+    obtain ⟨_, written, _⟩ := MapModel.put_replaces found ran
+    rw [List.set_eq_take_append_cons_drop, ite_eq_left valid] at written
+    have oldDifferent : row ≠ before[index] := fun equal =>
+      different ((compare_equal_values compared).symm.trans
+        ((congrArg (fun (item : VectorEntry × ν) => item.1.value) equal).symm.trans matchQuery))
+    calc
+      row ∈ before ↔ row ∈ before.take index ++ before[index] :: before.drop (index + 1) := by
+        rw [split_at_index valid]
+      _ ↔ row ∈ after := by simp only [written, List.mem_append, List.mem_cons, newDifferent, oldDifferent, false_or]
+
+/-- Deleting an SDK map key preserves reads of every distinct guest value. -/
+theorem lookup_after_del_other {before after : MapModel.Entries VectorEntry ν} {key query : VectorEntry}
+    (ordered : Ordered before) (different : key.value ≠ query.value)
+    (ran : MapModel.del compareKey before key = .ok after) :
+    Ordered after ∧ MapModel.get compareKey after query = MapModel.get compareKey before query := by
+  obtain ⟨choice, found⟩ := find_total before key
+  cases choice with
+  | missing index => rw [MapModel.del_missing found] at ran; contradiction
+  | found index =>
+    obtain ⟨valid, compared⟩ := MapModel.find_equal_key found
+    obtain ⟨_, removed, _, sorted⟩ := MapModel.del_removes found ran
+    have orderedAfter := MapModel.adjacent_sorted_pairwise key_lt_transitive _ sorted
+    refine ⟨orderedAfter, retained_lookup ordered orderedAfter ?_⟩
+    intro row matchQuery
+    have oldDifferent : row ≠ before[index] := fun equal =>
+      different ((compare_equal_values compared).symm.trans
+        ((congrArg (fun (item : VectorEntry × ν) => item.1.value) equal).symm.trans matchQuery))
+    calc
+      row ∈ before ↔ row ∈ before.take index ++ before[index] :: before.drop (index + 1) := by
+        rw [split_at_index valid]
+      _ ↔ row ∈ after := by simp only [removed, List.eraseIdx_eq_take_drop_succ, List.mem_append, List.mem_cons, oldDifferent, false_or]
 
 private def readIndex (wire : Word) : Except Trap Nat := (GuestStorage.decodeU32 wire).map UInt32.toNat
 
