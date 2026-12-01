@@ -25,6 +25,11 @@ def permit (declared : RustResult (Option AccessType)) (requested : AccessType) 
   | .Ok existing =>
     if (access requested).permits (existing.map access) then .Ok () else .Err footprintError
 
+/-- Either declared access permits an enforcing-mode presence read. -/
+theorem permit_read_on_declared (entry : AccessType) :
+    permit (.Ok (some entry)) .ReadOnly = .Ok () := by
+  cases entry <;> rfl
+
 def supported : LedgerKey → Bool
   | .Account _ | .Trustline _ | .ContractData _ | .ContractCode _ => true
   | _ => false

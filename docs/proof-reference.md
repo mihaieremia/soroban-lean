@@ -586,6 +586,23 @@ the release-specific Wasmi Core lock entry alongside the Host source hashes.
 The interpretation assumes live Rc referents, the checked RefCell
 normal-return projection, and the Wasmi host-error box payload.
 
+## Check native enforcing-mode storage presence
+
+Run `scripts/test_native_storage_has.py` with the Host checkout and tool
+paths below. It checks the typed `l/0` ABI from the pinned Host with either
+`--protocol 28` or the default Protocol 30. The extracted route derives
+durable key construction, enforcement order, native Bool packing, and
+instance lookup control. Footprint and entry lookups, XDR conversion,
+diagnostics, and borrow effects enter through the documented projections.
+
+On Protocol 28 the checker also extracts release-mode allocation of the
+durable ledger key. It checks the LLBC bodies for the allocation guard,
+reads the cost discriminant, count and declared size, and generates the
+Lean parameters for the `MemAlloc` checkpoint before storage lookup.
+The existing budget checker supplies the shared charge semantics. The
+Protocol 28 storage package scopes its generated projections so the
+same Lean file can import it and the native budget package.
+
 ## Prove the pinned Rust budget calculations
 
 ```sh

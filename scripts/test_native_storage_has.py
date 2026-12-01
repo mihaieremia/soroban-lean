@@ -12,6 +12,10 @@ import subprocess
 import tempfile
 
 from extract import ROOT, build_package, executable, install_external_models
+from test_native_budget import (
+    ENTRY as BUDGET, PROTOCOL_28_REVISION, PROTOCOL_28_SOURCE_HASHES as BUDGET_28_SOURCES,
+    SOURCE_HASHES as BUDGET_30_SOURCES,
+)
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
 
 
@@ -24,6 +28,7 @@ FRAME = "soroban-env-host/src/host/frame.rs"
 DATA_HELPER = "soroban-env-host/src/host/data_helper.rs"
 VAL = "soroban-env-common/src/val.rs"
 STORAGE_TYPE = "soroban-env-common/src/storage_type.rs"
+ABI = "soroban-env-common/env.json"
 SOURCES = {
     HOST: "29dab11703256fe8fa58cf1f76556540325a8ca55beec6f75b75539d0d74f44e",
     STORAGE: "03831101eefc0fa9957ec690152f932aec42b3f9b7282e4a60da813dd756e3aa",
@@ -32,13 +37,22 @@ SOURCES = {
     DATA_HELPER: "24f431604013d735654eec72c0fec8e41ff4dd9b3e353dbc0a641450062fa64b",
     CONVERSION: "bccb03358f834c0558e7b077de23643c2a5cb2bbf13b427612c63c34a59a93f4",
     "soroban-env-host/src/host/metered_clone.rs": "e987eab2736380414d73d6d353743c42410751fac027630a9172fd6e812c1469",
-    "soroban-env-host/src/budget.rs": "2ce3d7ba5c0c1ad1593a4e76c2ab1b7d88d5aede0501e875dd99902f8346fe80",
+    BUDGET: BUDGET_30_SOURCES[BUDGET],
     "soroban-env-host/src/host/metered_map.rs": "f81c4b76b8487f4f6d849751cd26353bf8778ecf0916266cf2e5fb09fd2e5b5c",
     "soroban-env-host/src/host/error.rs": "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
     STORAGE_TYPE: "056d61661c117c628f61dbc1307aa76a72254c69be680d9508f9e5598a977bc0",
     VAL: "c236111a028b7dcde91dfc1e816ed22f5eabe94b95499d03fccf089a73b6ef8e",
     "soroban-env-common/src/error.rs": "efd9f516f411d55dd01a22e33f3418068d82c715290382e98a5cba4f58bdc46e",
-    "soroban-env-common/env.json": "1d923c53304031a6d77a5f1a555f6aca75f91a123eb1f82e53f8dbf0d2efe534",
+    ABI: "1d923c53304031a6d77a5f1a555f6aca75f91a123eb1f82e53f8dbf0d2efe534",
+}
+PROTOCOL_28_SOURCES = {
+    **SOURCES,
+    HOST: "c1ea964df761be15b32de4842809df069209b4190cb6d53871cc47afed1ddd3c",
+    STORAGE: "0a994c02aad9e62b1deb94f4c59d84a1611d138a44a11791e4afeaf75067ba40",
+    CONVERSION: "f37900ebd42eec74d4bed2303c6d031799d42eca21f392ffb66ae376064c3af0",
+    "soroban-env-host/src/host/declared_size.rs": "9d4398a093cbe85806ce7b327b8837502c229fde3051ff303176255f822071f0",
+    BUDGET: BUDGET_28_SOURCES[BUDGET],
+    ABI: "70c8268ae8b09cda232cebfbc46196fb63edeb82e6b8959d4dffc32116a9618d",
 }
 OPAQUE = (
     "core::cell", "crate::host", "crate::budget", "crate::storage::_::decorate_storage_error",
@@ -72,7 +86,7 @@ XDR_ENUMS = {
     "sc_error_code": ("ScErrorCode", "18c4a7e43d080464a9c2f87726af3a466a1e43f92fc3bf9a1a2027bc76ed4e0e"),
 }
 THEOREMS = tuple(f"{NAME}.Bridge.{theorem}" for theorem in (
-    "enforce_access_matches", "supported_key_matches", "prepare_read_matches", "lookup_matches",
+    "enforce_access_matches", "permit_read_on_declared", "supported_key_matches", "prepare_read_matches", "lookup_matches",
     "has_matches", "denied_before_map", "initialized_slot", "missing_slot_is_internal_error",
     "storage_key_for_address_matches", "storage_key_from_scval_matches",
     "storage_key_from_val_matches", "durable_key_then_has_matches",
@@ -86,15 +100,21 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
-def archive(host, revision, source):
+def archive(host, revision, source, sources):
     source.mkdir(parents=True)
     with tempfile.TemporaryFile() as stream:
         subprocess.run(["git", "-C", host.resolve(), "archive", revision], stdout=stream, check=True)
         stream.seek(0)
         subprocess.run(["tar", "-xf", "-", "-C", source], stdin=stream, check=True)
-    for path, expected in SOURCES.items():
+    for path, expected in sources.items():
         if digest((source / path).read_bytes()) != expected:
             raise ValueError(f"unexpected pinned storage source: {path}")
+    exports = json.loads((source / ABI).read_bytes())
+    (module, fn), = ((module, fn) for module in exports["modules"] for fn in module["functions"]
+                      if fn["name"] == "has_contract_data")
+    signature = (module["export"], fn["export"], [arg["type"] for arg in fn["args"]], fn["return"])
+    if signature != ("l", "0", ["Val", "StorageType"], "Bool"):
+        raise ValueError(f"unexpected has_contract_data ABI: {signature}")
     host_file = source / HOST
     original = host_file.read_bytes()
     body, = re.findall(rb"(?ms)^    fn has_contract_data\(.*?^    \}", original)
@@ -126,7 +146,7 @@ def archive(host, revision, source):
     return digest(body), {"callback_sha256": digest(callback), "projection_sha256": digest(harness)}
 
 
-def verify_translation(translation, pretty_llbc):
+def verify_translation(translation, pretty_llbc, xdr_version):
     functions = {item["lean_name"]: item for item in translation["functions"]}
     bodies = {}
     methods = {
@@ -156,7 +176,7 @@ def verify_translation(translation, pretty_llbc):
         if not item or "External" in item["lean_file"]:
             raise ValueError(f"native XDR enum was not translated: {enum}")
         path = Path(item["source"]["file"])
-        suffix = f"stellar-xdr-30.0.0/src/generated/{module}.rs"
+        suffix = f"stellar-xdr-{xdr_version}/src/generated/{module}.rs"
         if not path.as_posix().endswith(f"/{suffix}"):
             raise ValueError(f"unexpected XDR enum source: {enum}")
         if path.is_relative_to("/cargo/registry/src"):
@@ -210,17 +230,130 @@ def normalize_generated_functions(path):
     return {"original_sha256": original, "compiled_sha256": digest(source.encode())}
 
 
+KEY_ALLOCATION_ENTRY = b"""
+#[allow(dead_code)]
+pub(crate) fn native_storage_key_allocation(
+    key: crate::xdr::LedgerKey,
+    host: &Host,
+) -> Result<std::rc::Rc<crate::xdr::LedgerKey>, HostError> {
+    <std::rc::Rc<crate::xdr::LedgerKey> as crate::host::metered_clone::MeteredAlloc<crate::xdr::LedgerKey>>::metered_new(key, host)
+}
+"""
+# Includes the early return before Rc creation and the disabled release debug check.
+KEY_ALLOCATION_BODIES = {
+    "host::native_storage_key_allocation": "8c4289256c5eddacfa6ecb9daad27c6e2aaa3711831db55a2233298898c5781f",
+    "host::metered_clone::{impl MeteredAlloc<T> for Rc<T>}::metered_new":
+        "acc40b2c571c8a03c1b329790f9851ee74b5d34ff8ab31356bdc23ff43e9e7d3",
+    "host::metered_clone::charge_heap_alloc": "086ca4c396ca759b85f5f8a4f14cc9617da4babc4f98c177770b09191a6055b8",
+    "host::declared_size::{impl DeclaredSizeForMetering for LedgerKey}::DECLARED_SIZE\npub fn":
+        "58a621f9847f56c7e315d393235f37b4b0e151f63426ee4c7d7fef8e3a0c0aef",
+}
+
+
+def extract_key_allocation(source, output, charon, revision):
+    # The presence extraction abstracts the allocator. Extract it separately with
+    # release debug assertions disabled and check the forwarded charge.
+    with (source / HOST).open("ab") as host_file:
+        host_file.write(KEY_ALLOCATION_ENTRY)
+    llbc = output / "key-allocation.llbc"
+    command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--inline-anon-consts",
+               "--sysroot", "default", "--dest-file", llbc,
+               "--start-from", "crate::host::native_storage_key_allocation"]
+    for item in ("metered_clone::charge_heap_alloc", "metered_clone::_::metered_new", "declared_size"):
+        command.extend(("--include", f"crate::host::{item}"))
+    for item in ("crate::budget", "crate::host::Host", "crate::host::error::DebugInfo"):
+        command.extend(("--opaque", item))
+    command.extend(("--", "-p", "soroban-env-host", "--lib", "--locked", "--release"))
+    with (output / "key-allocation-charon.log").open("w") as log:
+        subprocess.run(command, cwd=source, check=True, env={**os.environ, "GIT_REVISION": revision},
+                       stdout=log, stderr=subprocess.STDOUT)
+    pretty = subprocess.check_output(
+        [charon, "pretty-print", "--include-safety", "--hide-storage-statements", llbc], text=True,
+    )
+    (output / "key-allocation.llbc.txt").write_text(pretty)
+    return audit_key_allocation(source, output)
+
+
+def audit_key_allocation(source, output):
+    llbc = output / "key-allocation.llbc"
+    allocation_llbc = json.loads(llbc.read_bytes())
+    if allocation_llbc["has_errors"]:
+        raise ValueError("Charon reported errors in the storage key allocation LLBC")
+    pretty = (output / "key-allocation.llbc.txt").read_text()
+    bodies = {}
+    for method, expected in KEY_ALLOCATION_BODIES.items():
+        marker = f"// Full name: soroban_env_host::{method}" + ("" if "\n" in method else "\n")
+        body, close, _ = pretty.partition(marker)[2].partition("\n}\n")
+        if not close or pretty.count(marker) != 1 or digest((marker + body + close).encode()) != expected:
+            raise ValueError(f"reviewed storage allocation body drifted: {method}")
+        bodies[method] = body
+    size_body = next(body for method, body in bodies.items() if "::DECLARED_SIZE" in method)
+    declared_size, = re.findall(r"= const (\d+)u64", size_body)
+    allocator = next(body for method, body in bodies.items() if method.endswith("::metered_new"))
+    elements, = re.findall(r"charge_heap_alloc[^\n]*\(const (\d+)u64,", allocator)
+    heap = bodies["host::metered_clone::charge_heap_alloc"]
+    kind, = re.findall(r"= ContractCostType::(\w+) \{", heap)
+    enum_name = [{"Ident": [part, 0]} for part in
+                 ("stellar_xdr", "generated", "contract_cost_type", "ContractCostType")]
+    enum, = (item for item in allocation_llbc["translated"]["type_decls"]
+             if item and item["item_meta"]["name"] == enum_name)
+    variant, = (item for item in enum["kind"]["Enum"] if item["name"] == kind)
+    tag_type, discriminant = variant["discriminant"]["Signed"]
+    if kind != "MemAlloc" or tag_type != "I32" or int(discriminant) != 1:
+        raise ValueError("unexpected storage allocator charge kind")
+    iterations, = re.findall(
+        r"(?m)^    pub fn charge\(&self, ty: ContractCostType, input: Option<u64>\) -> Result<\(\), HostError> \{\n"
+        r"        self\.0\.try_borrow_mut_or_err\(\)\?\.charge\(ty, (\d+), input\)\n    \}",
+        (source / BUDGET).read_text(),
+    )
+    model = output / "proof" / NAME / "KeyAllocationMir.lean"
+    model.write_text(
+        "import SorobanLean.Host.BudgetDispatch\n\n"
+        "namespace NativeStorageHas.KeyAllocationMir\nopen SorobanLean.Host.Budget\n\n"
+        f"def kind : CostType := {discriminant}\ndef iterations : UInt64 := {iterations}\n"
+        f"def input : Option UInt64 := some (satMul {elements} {declared_size})\n\n"
+        "end NativeStorageHas.KeyAllocationMir\n"
+    )
+    return {"body_sha256": KEY_ALLOCATION_BODIES, "llbc_sha256": digest(llbc.read_bytes()),
+            "generated_lean_sha256": digest(model.read_bytes()), "kind": kind, "elements": int(elements),
+            "cost_discriminant": int(discriminant), "declared_size": int(declared_size),
+            "iterations": int(iterations)}
+
+
+def scope_protocol_28_proof(proof):
+    """Keep this extraction's Rust projections separate from NativeBudget."""
+    scope = "NativeStorageProtocol28"
+    directory = proof / NAME
+    files = ("Code/TypesExternal.lean", "Code/Types.lean", "Code/FunsExternal.lean",
+             "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean")
+    hashes = {}
+    for filename in files:
+        path = directory / filename
+        source = path.read_text()
+        # Aeneas generates root-level discriminant instances from the last
+        # component of the enum name. Keep the Rust provenance names intact.
+        source = re.sub(r"(?<!::)\bScError(Type|Code)\b", r"StorageScError\1", source)
+        header = list(re.finditer(
+            r"(?m)^(?:@\[expose\] public section|noncomputable section|(?:public )?import .+)\n", source
+        ))[-1].end()
+        source = source[:header] + f"\nnamespace {scope}\n" + source[header:] + f"\nend {scope}\n"
+        path.write_text(source)
+        hashes[filename] = digest(source.encode())
+    return scope, hashes
+
+
 def check(args):
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"choose an empty output directory: {output}")
-    inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
-    target, = (item for item in inventory["targets"] if item["id"] == "host:has_contract_data")
-    if (target["import"], target["parameters"], target["result"]) != (["l", "0"], ["Val", "StorageType"], "Bool"):
-        raise ValueError("the protocol-30 l/0 ABI changed")
-    revision = inventory["host_revision"]
+    protocol = args.protocol
+    if protocol == 28:
+        revision, sources = PROTOCOL_28_REVISION, PROTOCOL_28_SOURCES
+    else:
+        inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
+        revision, sources = inventory["host_revision"], SOURCES
     source = output / "source"
-    host_dispatch_digest, instance_callback = archive(args.host, revision, source)
+    host_dispatch_digest, instance_callback = archive(args.host, revision, source, sources)
     charon = executable(args.charon, "charon")
     aeneas = executable(args.aeneas, "aeneas")
     if subprocess.check_output([charon, "version"], text=True).strip() != CHARON_VERSION:
@@ -259,7 +392,7 @@ def check(args):
                        stdout=log, stderr=subprocess.STDOUT)
     translation_file = proof / "translation.json"
     translation = json.loads(translation_file.read_bytes())
-    bodies, xdr_sources = verify_translation(translation, pretty)
+    bodies, xdr_sources = verify_translation(translation, pretty, f"{protocol}.0.0")
     normalization = normalize_generated_functions(code / "Funs.lean")
     missing, models = install_external_models(code, EXAMPLE / "SourceModels")
     if missing:
@@ -270,16 +403,22 @@ def check(args):
     bridge = proof / NAME / "Bridge.lean"
     shutil.copyfile(EXAMPLE / "Bridge.lean", bridge)
     build_package(argparse.Namespace(name=NAME, aeneas_library=args.aeneas_library), proof)
+    allocation = extract_key_allocation(source, output, charon, revision) if protocol == 28 else None
+    allocation_import = f"import {NAME}.KeyAllocationMir\n" if allocation else ""
+    theorems = THEOREMS
+    if allocation:
+        scope, scoped_sources = scope_protocol_28_proof(proof)
+        theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"
-    target.write_text(f"import {NAME}.Bridge\nimport SorobanLean.ProofAudit\n\n" +
-                      "".join(f"#audit_soroban_theorem {name}\n" for name in THEOREMS))
+    target.write_text(allocation_import + f"import {NAME}.Bridge\nimport SorobanLean.ProofAudit\n\n" +
+                      "".join(f"#audit_soroban_theorem {name}\n" for name in theorems))
     subprocess.run(["lake", "build"], cwd=proof, check=True)
 
     report = {
         "scope": "normalized-host-presence-import-under-projected-inputs",
-        "protocol": inventory["protocol"],
+        "protocol": protocol,
         "host_revision": revision,
-        "upstream_sources_sha256": SOURCES,
+        "upstream_sources_sha256": sources,
         "host_dispatch_body_sha256": host_dispatch_digest,
         "instance_presence_callback_projection": instance_callback,
         "pinned_xdr_sources_sha256": xdr_sources,
@@ -290,7 +429,7 @@ def check(args):
         "llbc_sha256": digest(llbc.read_bytes()),
         "translation_sha256": digest(translation_file.read_bytes()),
         "bridge_sha256": digest(bridge.read_bytes()),
-        "checked_theorems": THEOREMS,
+        "checked_theorems": theorems,
         "assumptions": [
             "metered map results and budget effects are supplied for the selected key",
             "storage ScVal conversion, current contract ID, and key allocation charge supply their results",
@@ -307,6 +446,10 @@ def check(args):
         "expiry_boundary": "The enforcing lookup reads prepared slots without decoding or checking TTL. "
         "Backend XDR admission and recording-mode snapshot hydration remain separate.",
     }
+    if allocation:
+        report["key_allocation"] = allocation
+        report["lean_namespace"] = scope
+        report["scoped_lean_sources_sha256"] = scoped_sources
     evidence = output / "native-storage-has.json"
     evidence.write_text(json.dumps(report, indent=2) + "\n")
     print(evidence)
@@ -314,6 +457,7 @@ def check(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--protocol", type=int, choices=(28, 30), default=30)
     for name in ("host", "output", "charon", "aeneas", "aeneas-library"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     try:
