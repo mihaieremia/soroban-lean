@@ -19,6 +19,12 @@ BODIES = {
     f"// Full name: {PREFIX}native_storage_get\n": "2c9b157c167f84ee6b6e752d634531b68b64c824e105044ed5e7a63d5e5d37f3",
     f"// Full name: {PREFIX}native_footprint_entry_size\n": "c686b93edb4bb1c25413b8c27413d119680cf059e40e188ccd971290ace9e830",
     f"// Full name: {PREFIX}native_storage_entry_size\n": "087d7aa52ae0b1b561829bc1c153e3de1f0e08aee9feea759511c4f94152f4ac",
+    "// Full name: soroban_env_host::host::metered_vector::binary_search_by_pre_rust_182\n":
+        "5d231c6cb7f5160efc9e962e8483a59f14eb93343e3fbad964e2c9b09243d1cf",
+    f"// Full name: {IMPL}find::{{impl FnMut<(&'_3 (K, V),), Ordering> for "
+    f"{PREFIX}{{MeteredOrdMap<K, V, Ctx>[TraitClause4, TraitClause5, TraitClause6]}}::find::"
+    "{closure}<'_0, '_1, '_2, K, V, Ctx, Q>}::call_mut\n":
+        "125b1af9886b551e87fab5e0c03ab03a2ff4c397de470ac368fec680ed1a2b70",
 }
 
 
@@ -74,8 +80,9 @@ def extract_map_lookup(source, output, charon, revision, harness, lean):
         command.extend(("--start-from", f"crate::host::metered_map::{root}"))
     for method in ("get", "find", "charge_binsearch", "charge_access"):
         command.extend(("--include", f"crate::host::metered_map::_::{method}"))
-    command.extend(("--include", "crate::host::declared_size"))
-    for name in ("crate::host::metered_vector::binary_search_by_pre_rust_182", "crate::budget",
+    command.extend(("--include", "crate::host::declared_size",
+                    "--include", "crate::host::metered_vector::binary_search_by_pre_rust_182"))
+    for name in ("crate::budget",
                  "crate::host::Host", "crate::host::error::DebugInfo"):
         command.extend(("--opaque", name))
     command.extend(("--", "-p", "soroban-env-host", "--lib", "--locked", "--release"))

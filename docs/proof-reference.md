@@ -607,8 +607,11 @@ The Protocol 28 checker also audits `MeteredOrdMap::get` and `find` for the
 durable footprint and ledger tables. Charon resolves their declared entry
 sizes to 25 and 68 bytes. The search copy input is the declared size times
 one plus the bit length of the live table length. A hit charges a copy of
-one entry before reading it. The Lean model takes native key-comparison
-results and their meter effects as a callback.
+one entry before reading it. The checker audits the native binary search
+loop and the map's comparison wrapper. The Lean model computes the visited
+indices from the table length, passes the meter between comparisons, and
+returns immediately on a comparison error. Each individual key comparison
+and its charges enter through a callback.
 
 ## Prove the pinned Rust budget calculations
 

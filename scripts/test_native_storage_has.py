@@ -52,6 +52,7 @@ PROTOCOL_28_SOURCES = {
     STORAGE: "0a994c02aad9e62b1deb94f4c59d84a1611d138a44a11791e4afeaf75067ba40",
     CONVERSION: "f37900ebd42eec74d4bed2303c6d031799d42eca21f392ffb66ae376064c3af0",
     "soroban-env-host/src/host/declared_size.rs": "9d4398a093cbe85806ce7b327b8837502c229fde3051ff303176255f822071f0",
+    "soroban-env-host/src/host/metered_vector.rs": "01cb08e2b689a539d06d23518fb7f6507be48677e3b30919cd28151d8dd78da5",
     BUDGET: BUDGET_28_SOURCES[BUDGET],
     ABI: "70c8268ae8b09cda232cebfbc46196fb63edeb82e6b8959d4dffc32116a9618d",
 }
@@ -415,6 +416,8 @@ def check(args):
         scope, scoped_sources = scope_protocol_28_proof(proof)
         theorems += tuple(f"{NAME}.MapLookup.{name}" for name in (
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
+            "midpoint_error_stops_search", "search_visits_in_range", "search_matches_pure",
+            "keyed_search_error_skips_comparison", "keyed_comparison_error_skips_hit",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"
