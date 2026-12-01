@@ -212,30 +212,45 @@ private def tryInvoker (state : State Effects) (address : StrKey.Address)
     let invokerTrackers ← InvokerAuth.consumeFirst current.contract who args state.invokerTrackers
     some { state with invokerTrackers }
 
-/-- The first matching entry is decisive. Authentication runs before expiration
-    and nonce checks. The caller uses the returned state only on success. -/
-def authorize (ctx : Context) (authenticate : Authenticate Effects) (state : State Effects)
-    (address : StrKey.Address) (args : Auth.Args Value) : Except Trap (State Effects) := do
+/-- The nonce is requested only after the selected address credential
+authenticates successfully. Its tracker is marked verified on commit. -/
+inductive Decision (Effects : Type u) where
+  | ready (state : State Effects)
+  | consume (state : State Effects) (index : Nat) (tracker : Tracker)
+      (key : AuthNonce.Key) (expiration : UInt32)
+
+def Decision.finish (ctx : Context) : Decision Effects → Except Trap (State Effects)
+  | .ready state => .ok state
+  | .consume state index tracker key expiration => do
+    let nonces ← AuthNonce.consume ctx.nonceContext ctx.time state.nonces key expiration
+    return { state with
+      nonces
+      trackers := state.trackers.set index { tracker with verified := true } }
+
+/-- The first matching entry is decisive. Authentication runs before
+expiration and nonce checks. -/
+def authorizeBeforeNonce (ctx : Context) (authenticate : Authenticate Effects) (state : State Effects)
+    (address : StrKey.Address) (args : Auth.Args Value) : Except Trap (Decision Effects) := do
   if state.frames.isEmpty then throw internalError
-  if let some next := tryInvoker state address args then return next
+  if let some next := tryInvoker state address args then return .ready next
   let allowRoot := !(state.trackers.any fun tracker =>
     tracker.matches state.source address && SourceAccountAuth.blocksNewRoot tracker.matching)
   let some (index, tracker) := select state.source address allowRoot args state.trackers.zipIdx
     | throw invalidAction
   let matched := { state with trackers := state.trackers.set index tracker }
-  if tracker.verified then return matched
+  if tracker.verified then return .ready matched
   match tracker.grant.credential with
   | .source =>
-    return { matched with trackers := matched.trackers.set index { tracker with verified := true } }
+    return .ready { matched with trackers := matched.trackers.set index { tracker with verified := true } }
   | .address credential =>
     let borrowed := { matched with trackers := matched.trackers.set index { tracker with borrowed := true } }
     let request ← (check ctx credential tracker.grant.root).mapError authenticationTrap
     let authenticated ← (authenticate borrowed request).mapError authenticationTrap
-    let key : AuthNonce.Key := ⟨credential.address, credential.nonce⟩
-    let nonces ← AuthNonce.consume ctx.nonceContext ctx.time authenticated.nonces key credential.expiration
-    return { authenticated with
-      nonces
-      trackers := authenticated.trackers.set index { tracker with verified := true } }
+    return .consume authenticated index tracker ⟨credential.address, credential.nonce⟩ credential.expiration
+
+def authorize (ctx : Context) (authenticate : Authenticate Effects) (state : State Effects)
+    (address : StrKey.Address) (args : Auth.Args Value) : Except Trap (State Effects) :=
+  authorizeBeforeNonce ctx authenticate state address args >>= Decision.finish ctx
 
 private theorem tryInvoker_preserves_effects {before after : State Effects} {address args}
     (ran : tryInvoker before address args = some after) : after.effects = before.effects := by
@@ -253,12 +268,12 @@ theorem authorize_preserves_effects {ctx authenticate address args} {before afte
     (preserves : ∀ pending request checked, authenticate pending request = .ok checked →
       checked.effects = pending.effects) :
     after.effects = before.effects := by
-  unfold authorize at ran
+  unfold authorize authorizeBeforeNonce at ran
   by_cases empty : before.frames.isEmpty = true
   · simp [empty, Bind.bind, Except.bind, throw] at ran
   cases invoker : tryInvoker before address args with
   | some next =>
-    simp [empty, invoker, Pure.pure, Except.pure] at ran
+    simp [Decision.finish, Bind.bind, Except.bind, empty, invoker, Pure.pure, Except.pure] at ran
     subst after
     exact tryInvoker_preserves_effects invoker
   | none =>
@@ -266,22 +281,22 @@ theorem authorize_preserves_effects {ctx authenticate address args} {before afte
         (!(before.trackers.any fun tracker =>
           tracker.matches before.source address && SourceAccountAuth.blocksNewRoot tracker.matching))
         args before.trackers.zipIdx with
-    | none => simp [empty, invoker, selected, throw] at ran
+    | none => simp [Bind.bind, Except.bind, empty, invoker, selected, throw] at ran
     | some selectedTracker =>
       obtain ⟨index, tracker⟩ := selectedTracker
       by_cases verified : tracker.verified = true
-      · simp [empty, invoker, selected, verified, Pure.pure, Except.pure] at ran
+      · simp [Decision.finish, Bind.bind, Except.bind, empty, invoker, selected, verified, Pure.pure, Except.pure] at ran
         subst after
         rfl
       · cases credential : tracker.grant.credential with
         | source =>
-          simp [empty, invoker, selected, verified, credential, Pure.pure, Except.pure] at ran
+          simp [Decision.finish, Bind.bind, Except.bind, empty, invoker, selected, verified, credential, Pure.pure, Except.pure] at ran
           subst after
           rfl
         | address credentialValue =>
           cases requested : check ctx credentialValue tracker.grant.root with
           | error error =>
-            simp [empty, invoker, selected, verified, credential, requested, Bind.bind, Except.bind,
+            simp [Bind.bind, Except.bind, empty, invoker, selected, verified, credential, requested,
               Except.mapError] at ran
           | ok request =>
             let borrowed := { before with trackers :=
@@ -289,19 +304,19 @@ theorem authorize_preserves_effects {ctx authenticate address args} {before afte
             cases authenticated : authenticate borrowed request with
             | error error =>
               simp [borrowed, verified] at authenticated
-              simp [empty, invoker, selected, verified, credential, requested, authenticated,
-                Bind.bind, Except.bind, Except.mapError] at ran
+              simp [Bind.bind, Except.bind, empty, invoker, selected, verified, credential, requested, authenticated,
+                Except.mapError] at ran
             | ok checked =>
               have preservesEffects := preserves borrowed request checked authenticated
               simp [borrowed, verified] at authenticated
               cases nonces : AuthNonce.consume ctx.nonceContext ctx.time checked.nonces
                   ⟨credentialValue.address, credentialValue.nonce⟩ credentialValue.expiration with
               | error error =>
-                simp [empty, invoker, selected, verified, credential, requested, authenticated,
-                  nonces, Bind.bind, Except.bind, Except.mapError] at ran
+                simp [Decision.finish, Bind.bind, Except.bind, empty, invoker, selected, verified, credential, requested, authenticated,
+                  nonces, Except.mapError, Pure.pure, Except.pure] at ran
               | ok updated =>
-                simp [empty, invoker, selected, verified, credential, requested, authenticated,
-                  nonces, Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure] at ran
+                simp [Decision.finish, Bind.bind, Except.bind, empty, invoker, selected, verified, credential, requested, authenticated,
+                  nonces, Except.mapError, Pure.pure, Except.pure] at ran
                 subst after
                 exact preservesEffects
 
