@@ -51,6 +51,36 @@ private def alloc (schedule : Schedule) (size : UInt64) : Step Unit :=
 private def copy (schedule : Schedule) (size : UInt64) : Step Unit :=
   charged fun meter => bulkCharge schedule meter MapLookupMir.kind KeyAllocationMir.iterations (some size)
 
+/-- The enforcing invocation snapshots the admitted storage map before
+constructing the Host. The map header and buffer are copied, and its
+rows are shallow, so no ledger key or lazy entry referent is cloned. -/
+def cloneInitialSnapshot (schedule : Schedule) (admitted : Admitted) : Step (Rows (Option Entry)) :=
+  ExceptT.mk fun start =>
+    let bytes := satMul MapLookupMir.storageSize (UInt64.ofNat admitted.ledger.size)
+    match bulkCharge schedule start MapLookupMir.kind KeyAllocationMir.iterations
+      (some AdmissionMir.vectorHeaderSize) with
+    | (.error failure, reached) => (.error (MapLookup.meterError failure), reached)
+    | (.ok (), afterHeader) =>
+      match bulkCharge schedule afterHeader KeyAllocationMir.kind KeyAllocationMir.iterations (some bytes) with
+      | (.error failure, reached) => (.error (MapLookup.meterError failure), reached)
+      | (.ok (), afterAlloc) =>
+        match bulkCharge schedule afterAlloc MapLookupMir.kind KeyAllocationMir.iterations (some bytes) with
+        | (.error failure, reached) => (.error (MapLookup.meterError failure), reached)
+        | (.ok (), reached) => (.ok admitted.ledger, reached)
+
+theorem clone_initial_snapshot_preserves_rows
+    (cloned : (cloneInitialSnapshot schedule admitted).run start = (.ok snapshot, reached)) :
+    snapshot = admitted.ledger := by
+  simp only [cloneInitialSnapshot, ExceptT.run, ExceptT.mk] at cloned
+  split at cloned
+  · cases cloned
+  · split at cloned
+    · cases cloned
+    · split at cloned
+      · cases cloned
+      · cases cloned
+        rfl
+
 private def validateOrder (compare : KeyOrder) (previous : LedgerKey) :
     List (LedgerKey × α) → Step Unit
   | [] => pure ()

@@ -44,6 +44,10 @@ LAZY_ENTRY_BODIES = {
     "host::metered_clone::{impl MeteredAlloc<T> for Rc<T>}::metered_new":
         "acc40b2c571c8a03c1b329790f9851ee74b5d34ff8ab31356bdc23ff43e9e7d3",
 }
+SNAPSHOT_CLONE_BODIES = {
+    "host::metered_map::{impl MeteredClone for MeteredOrdMap<K, V, Ctx>}::charge_for_substructure":
+        "f07851c7c9330bb7936e5de0d2d3b84b41319c9dd9abd69f8916427e63eed1c2",
+}
 CLONE_BODIES = {
     "host::ledger_entry::ledger_entry_to_ledger_key":
         "ae6590bf7943e626fb7919d08e5ff5eed5fdc72d1d4a366b9cddfd286a42f9e5",
@@ -175,3 +179,11 @@ def extract_storage_clone(source, output, charon, revision):
              "--opaque", "crate::host::error::DebugInfo"]
     llbc, pretty = extract(source, output, charon, revision, "storage-clone", flags)
     return audit_bodies(llbc, pretty, CLONE_BODIES)
+
+
+def extract_snapshot_clone(source, output, charon, revision):
+    flags = ["--start-from", "crate::host::metered_map",
+             "--opaque", "crate::budget", "--opaque", "crate::host::Host",
+             "--opaque", "crate::host::error::DebugInfo"]
+    llbc, pretty = extract(source, output, charon, revision, "storage-snapshot", flags)
+    return audit_bodies(llbc, pretty, SNAPSHOT_CLONE_BODIES)

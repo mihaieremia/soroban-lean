@@ -17,7 +17,9 @@ from test_native_budget import (
     SOURCE_HASHES as BUDGET_30_SOURCES,
 )
 from storage_map_lookup import extract_map_lookup
-from storage_admission import extract_admission, extract_lazy_entry, extract_storage_clone, extract_ttl
+from storage_admission import (
+    extract_admission, extract_lazy_entry, extract_snapshot_clone, extract_storage_clone, extract_ttl,
+)
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
 
 
@@ -488,6 +490,7 @@ def check(args):
         ttl = extract_ttl(source, output, charon, revision)
         lazy_entry = extract_lazy_entry(source, output, charon, revision, proof / NAME / "LazyEntryMir.lean")
         storage_clone = extract_storage_clone(source, output, charon, revision)
+        snapshot_clone = extract_snapshot_clone(source, output, charon, revision)
         for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean",
                        "LazyEntry.lean", "StorageClone.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
@@ -516,6 +519,7 @@ def check(args):
             "contract_data_equal_identifies_key", "ledger_comparison_success", "ledger_order_key_injective",
         ))
         theorems += tuple(f"{NAME}.StorageAdmission.{name}" for name in (
+            "clone_initial_snapshot_preserves_rows",
             "count_mismatch_stops_before_ledger", "insert_found_replaces_row",
             "insert_success_search", "insert_success_replaces_ordered_row",
             "insert_success_keys", "insert_success_chain", "build_success_layout",
@@ -593,6 +597,7 @@ def check(args):
         report["storage_ttl"] = ttl
         report["storage_lazy_entry"] = lazy_entry
         report["storage_clone"] = storage_clone
+        report["snapshot_clone"] = snapshot_clone
         report["lazy_entry_boundary"] = (
             "The decoded-entry model meters deserialization and LedgerEntry allocation. "
             "The XDR decoder and native key reconstruction and comparison are supplied callbacks. "
