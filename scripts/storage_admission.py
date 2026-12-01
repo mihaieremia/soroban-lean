@@ -44,6 +44,30 @@ LAZY_ENTRY_BODIES = {
     "host::metered_clone::{impl MeteredAlloc<T> for Rc<T>}::metered_new":
         "acc40b2c571c8a03c1b329790f9851ee74b5d34ff8ab31356bdc23ff43e9e7d3",
 }
+CLONE_BODIES = {
+    "host::ledger_entry::ledger_entry_to_ledger_key":
+        "ae6590bf7943e626fb7919d08e5ff5eed5fdc72d1d4a366b9cddfd286a42f9e5",
+    **{f"host::metered_clone::{name}": fingerprint for name, fingerprint in {
+        "MeteredClone::metered_clone": "cfde66e7417bd8884010a8887a7974c569b012abe49c570e6d8147416177da30",
+        "charge_shallow_copy": "99e7787545f42240420ddf4202187d7456ae6fdac64ae0619df0d772c1854aa7",
+        "charge_heap_alloc": "086ca4c396ca759b85f5f8a4f14cc9617da4babc4f98c177770b09191a6055b8",
+    }.items()},
+    **{f"host::metered_clone::{{impl MeteredClone for {typ}}}::charge_for_substructure": fingerprint
+       for typ, fingerprint in {
+        "ScVal": "6fc66f68bcd464df9179fa492bee329afc25529cba6b94c324986016cbb99c89",
+        "ScMapEntry": "da1c03b697bc5cab5be28d6d9489db741456390e2ef1c88f75126bde9440bd92",
+        "ScVec": "ea535ca7e5a0f2bb47abbfb7419c8ef33cd711f86d3c290a45d050b00940bb04",
+        "ScMap": "3d39e64f0e0a082f75c26177fd5e866d4b644a6a0dbfa8bc3938c2f9e6afce5f",
+        "Vec<C>": "033a728e10d266ae93b2d4b1d9d9df843a7563eb194bcc2cad204054356e9442",
+        "BytesM<C>": "69e6deee11afc0ebfe894e33bc71f9e5636cca849493b2de7673172c6216f373",
+        "StringM<C>": "5d6aa43fbce0837b00046f1ad90cda4a44f05a18609316cd7c0c7a73904ffd52",
+        "LedgerEntry": "d17eedb98a8e673debea52deb5e3712e99673ec9f6ff5ca7a4ebfe66c942139c",
+    }.items()},
+    ("host::metered_clone::{impl MeteredClone for ScVal}::charge_for_substructure::"
+     "{impl FnOnce<(&'_1 mut Budget,), Result<(), HostError>> for "
+     "impl_MeteredClone_for_ScVal::charge_for_substructure::{closure}<'_0, T0>}::call_once"):
+        "39f1f61f0b46c5857d3b41a869d60d331f104ffe6ede24356a1eef22e63ad70b",
+}
 
 
 def audit_bodies(llbc, pretty, fingerprints):
@@ -140,3 +164,14 @@ def extract_lazy_entry(source, output, charon, revision, lean):
              "--opaque", "crate::storage::_::try_get_host_ledger_entry"]
     llbc, pretty = extract(source, output, charon, revision, "storage-lazy-entry", flags)
     return audit_lazy_entry(llbc, pretty, lean)
+
+
+def extract_storage_clone(source, output, charon, revision):
+    # Unrelated curve-scalar impls in this module use ark_ff GATs.
+    flags = ["--start-from", "crate::host::ledger_entry::ledger_entry_to_ledger_key",
+             "--start-from", "crate::host::metered_clone",
+             "--exclude", "ark_ff",
+             "--opaque", "crate::budget", "--opaque", "crate::host::Host",
+             "--opaque", "crate::host::error::DebugInfo"]
+    llbc, pretty = extract(source, output, charon, revision, "storage-clone", flags)
+    return audit_bodies(llbc, pretty, CLONE_BODIES)
