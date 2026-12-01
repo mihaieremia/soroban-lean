@@ -52,6 +52,50 @@ def put (schedule : Schedule) (compare : KeyOrder) (footprint : Rows Bool) (rows
     | (.ok _, checked) => ⟨.error footprintError, rows, checked⟩
   else ⟨.error internalError, rows, meter⟩
 
+/-- Success of the enforcing put of a value entails a writable footprint,
+lazy-entry allocation, and replacement at the ordered ledger position. -/
+theorem put_value_success_replaces_ordered_row {compareKey : KeyOrder}
+    (target : Nat) (inBounds : target < rows.size)
+    (ordered : ∀ i (inBounds : i < rows.size) initial order,
+      (compareKey key rows[i].1 initial).1 = .ok order → order = compare i target)
+    (accepted : (put schedule compareKey footprint rows key (some value) meter).result = .ok ()) :
+    (put schedule compareKey footprint rows key (some value) meter).rows =
+      rows.setIfInBounds target (key, some value.entry) := by
+  have supportedEntry : (supported key && (some value).all (·.supportedType)) = true := by
+    by_contra rejected
+    simp only [put, rejected, ite_false] at accepted
+    contradiction
+  simp only [put, supportedEntry, ite_true] at accepted ⊢
+  split at accepted <;> try contradiction
+  rename_i checked _
+  simp only [putWritable] at accepted ⊢
+  split at accepted <;> try contradiction
+  simp only [commitInsert] at accepted ⊢
+  split at accepted <;> try contradiction
+  rename_i inserted _ ran
+  exact StorageAdmission.insert_success_replaces_ordered_row schedule MapLookupMir.storageSize
+    compareKey rows key (some value.entry) target inBounds ordered ran
+
+theorem failed_put_preserves_rows {compareKey : KeyOrder}
+    (rejected : (put schedule compareKey footprint rows key value meter).result = .error error) :
+    (put schedule compareKey footprint rows key value meter).rows = rows := by
+  by_cases supportedEntry : (supported key && value.all (·.supportedType)) = true
+  · simp only [put, supportedEntry, ite_true] at rejected ⊢
+    split at rejected
+    · rfl
+    · cases value with
+      | none =>
+        simp only [putWritable, commitInsert] at rejected ⊢
+        split at rejected <;> first | contradiction | rfl
+      | some value =>
+        simp only [putWritable] at rejected ⊢
+        split at rejected
+        · rfl
+        · simp only [commitInsert] at rejected ⊢
+          split at rejected <;> first | contradiction | rfl
+    · rfl
+  · rw [put, ite_eq_right supportedEntry]
+
 /-- A reached TTL application uses the entry and old TTL read by the
 extension prelude. The row changes only to carry a strictly higher TTL. -/
 def applyTtl (schedule : Schedule) (compare : KeyOrder) (rows : LedgerRows)

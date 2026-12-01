@@ -446,6 +446,7 @@ def check(args):
         ))
         theorems += tuple(f"{NAME}.StorageMutation.{name}" for name in (
             "failed_insert_preserves_rows", "put_denial_precedes_allocation",
+            "put_value_success_replaces_ordered_row", "failed_put_preserves_rows",
             "put_allocation_failure_precedes_insert", "ttl_application_never_shortens",
             "ttl_invalid_threshold_precedes_reads", "ttl_read_failure_preserves_rows",
             "ttl_expired_precedes_deadline_calculation", "persistent_ttl_after_live_read",
