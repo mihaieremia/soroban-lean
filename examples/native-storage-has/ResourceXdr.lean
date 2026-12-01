@@ -8,6 +8,7 @@ open ScValDecode (Reader ReadsBytes readU32 readBE takeBytes readToEnd reads_pur
 open Code.host.error (HostError)
 open Code.stellar_xdr.generated.ledger_key (LedgerKey)
 open Code.stellar_xdr.generated.account_id (AccountId)
+open Code.stellar_xdr.generated.contract_data_durability (ContractDataDurability)
 open Code.stellar_xdr.generated.claimable_balance_id (ClaimableBalanceId)
 open Code.stellar_xdr.generated.sc_address (ScAddress)
 open Code.stellar_xdr.generated.trust_line_asset (TrustLineAsset)
@@ -53,39 +54,76 @@ private def readTrustLineAsset : Reader TrustLineAsset := do
   | 3 => return .PoolShare (← readArray 32#usize)
   | _ => throw .invalidInput
 
+private abbrev CanonicalScVal := { raw : ByteArray //
+  ∃ value, raw = ScValCompare.encodeKeyScVal value ∧ ScValCompare.decodeKeyScVal raw = some value }
+
+private def certifyGuestKey (value : RuntimeVal) : Reader CanonicalScVal :=
+  let encoded := ScValEncode.encode value
+  if canonical : ScValDecode.decode encoded = .ok value then
+    pure ⟨encoded, .intro (.guest value) ⟨rfl, by simp [ScValCompare.decodeKeyScVal, canonical]⟩⟩
+  else throw .unsupportedType
+
 /-- Resource, footprint, VecM, LedgerKey and its ContractData arm each
-consume one level before the SCVal field is parsed. The two storage-only
-keys have no guest value and use their canonical storage encoding. -/
-private def readKeyScVal : Reader ByteArray := do
+consume one level before the SCVal field is parsed. The proof on a returned
+key certifies the representation used by the pure admission comparator. -/
+private def readKeyScVal : Reader CanonicalScVal := do
   let before ← get
   let parsed ← ScValDecode.readValue (ScValDecode.xdrDepthLimit - 5)
   let after ← get
   let raw := before.bytes.extract before.offset after.offset
   match parsed with
-  | .ok value => return ScValEncode.encode value
+  | .ok value => certifyGuestKey value
   | .error _ =>
     match ScValCompare.decodeKeyScVal raw with
-    | some .instanceMarker | some (.nonce _) => return raw
+    | some .instanceMarker =>
+      return ⟨ScValCompare.encodeKeyScVal .instanceMarker,
+        .intro .instanceMarker ⟨rfl, ScValCompare.decode_storage_instance_marker⟩⟩
+    | some (.nonce bits) =>
+      return ⟨ScValCompare.encodeKeyScVal (.nonce bits),
+        .intro (.nonce bits) ⟨rfl, ScValCompare.decode_storage_nonce bits⟩⟩
     | _ => throw .unsupportedType
 
-/-- Account, Trustline, ContractData and ContractCode are the enforcing
-storage key kinds. Other XDR ledger-key variants remain a separate domain. -/
-def readLedgerKey : Reader LedgerKey := do
+private def CanonicalScVal.contractKey (key : CanonicalScVal) (owner : ScAddress)
+    (durability : ContractDataDurability) :
+    { key : LedgerKey // ScValCompare.CanonicalLedgerKey key } :=
+  ⟨Bridge.contractDataKey owner key.val durability, by
+    obtain ⟨value, encoded, accepted⟩ := key.property
+    rw [encoded] at accepted ⊢
+    exact .data owner value durability accepted⟩
+
+private def readCertifiedLedgerKey : Reader {key : LedgerKey // ScValCompare.CanonicalLedgerKey key} := do
   match ← readU32 with
-  | 0 => return .Account ⟨← readAccount⟩
+  | 0 => return ⟨.Account ⟨← readAccount⟩, .fixed rfl⟩
   | 1 =>
     let account ← readAccount
-    return .Trustline ⟨account, ← readTrustLineAsset⟩
+    return ⟨.Trustline ⟨account, ← readTrustLineAsset⟩, .fixed rfl⟩
   | 6 =>
     let owner ← readOwner
     let key ← readKeyScVal
     match ← readU32 with
-    | 0 => return .ContractData ⟨owner, key, .Temporary⟩
-    | 1 => return .ContractData ⟨owner, key, .Persistent⟩
+    | 0 => return key.contractKey owner .Temporary
+    | 1 => return key.contractKey owner .Persistent
     | _ => throw .invalidInput
-  | 7 => return .ContractCode ⟨← readArray 32#usize⟩
+  | 7 => return ⟨.ContractCode ⟨← readArray 32#usize⟩, .fixed rfl⟩
   | 2 | 3 | 4 | 5 | 8 | 9 => throw .unsupportedType
   | _ => throw .invalidInput
+
+/-- Account, Trustline, ContractData and ContractCode are the enforcing
+storage key kinds. Other XDR ledger-key variants remain a separate domain. -/
+def readLedgerKey : Reader LedgerKey :=
+  readCertifiedLedgerKey.map Subtype.val
+
+private theorem read_ledger_key_is_canonical
+    (accepted : readLedgerKey.run before = .ok (key, after)) :
+    ScValCompare.CanonicalLedgerKey key := by
+  change (readCertifiedLedgerKey.run before >>= fun row => Except.ok (row.1.val, row.2)) = _ at accepted
+  cases parsed : readCertifiedLedgerKey.run before with
+  | error failure => rw [parsed] at accepted; cases accepted
+  | ok pair =>
+    obtain ⟨⟨value, canonical⟩, cursor⟩ := pair
+    rw [parsed] at accepted
+    have same : value = key := congrArg Prod.fst (Except.ok.inj accepted)
+    exact same ▸ canonical
 
 private def readKeys : Nat → Reader (List LedgerKey)
   | 0 => pure []
@@ -111,6 +149,70 @@ def readResources : Reader ResourceFootprint := do
 
 def decode (bytes : ByteArray) : Except ScValDecode.Error ResourceFootprint :=
   readToEnd readResources bytes
+
+private theorem reader_bind_success
+    {first : Reader α} {next : α → Reader β}
+    (ran : (first >>= next).run before = .ok (result, reached)) :
+    ∃ value cursor, first.run before = .ok (value, cursor) ∧ (next value).run cursor = .ok (result, reached) := by
+  change (first.run before >>= _) = _ at ran
+  cases parsed : first.run before with
+  | error error => rw [parsed] at ran; cases ran
+  | ok row =>
+    obtain ⟨value, cursor⟩ := row
+    rw [parsed] at ran
+    exact ⟨value, cursor, rfl, ran⟩
+
+private theorem read_keys_are_canonical
+    (accepted : (readKeys count).run before = .ok (keys, reached)) :
+    ∀ key ∈ keys, ScValCompare.CanonicalLedgerKey key := by
+  induction count generalizing before keys reached with
+  | zero =>
+    change Except.ok ([], before) = .ok (keys, reached) at accepted
+    cases accepted
+    simp
+  | succ count ih =>
+    unfold readKeys at accepted
+    obtain ⟨head, _, headRead, tailRead⟩ := reader_bind_success accepted
+    obtain ⟨tail, _, tailRead, result⟩ := reader_bind_success tailRead
+    change Except.ok (head :: tail, _) = .ok (keys, reached) at result
+    cases result
+    intro key member
+    rcases List.mem_cons.mp member with rfl | inTail
+    · exact read_ledger_key_is_canonical headRead
+    · exact ih tailRead key inTail
+
+private theorem read_key_list_is_canonical
+    (accepted : readKeyList.run before = .ok (keys, reached)) :
+    ∀ key ∈ keys, ScValCompare.CanonicalLedgerKey key := by
+  obtain ⟨_, _, _, read⟩ := reader_bind_success accepted
+  exact read_keys_are_canonical read
+
+/-- The concrete resources decoder produces exactly the canonical key domain
+required by both the admission comparator and the ordered ledger lookup. -/
+theorem decoded_resources_are_canonical
+    (accepted : decode bytes = .ok footprint) :
+    ∀ key ∈ footprint.readOnly ++ footprint.readWrite, ScValCompare.CanonicalLedgerKey key := by
+  unfold decode readToEnd at accepted
+  cases parsed : readResources.run ⟨bytes, 0⟩ with
+  | error failure => simp [parsed, Bind.bind, Except.bind] at accepted
+  | ok row =>
+    obtain ⟨observed, cursor⟩ := row
+    simp only [parsed, Bind.bind, Except.bind] at accepted
+    split at accepted
+    · change Except.ok observed = .ok footprint at accepted
+      have footprintEq : footprint = observed := (Except.ok.inj accepted).symm
+      subst footprint
+      unfold readResources at parsed
+      obtain ⟨readOnly, _, ro, parsed⟩ := reader_bind_success parsed
+      obtain ⟨readWrite, _, rw, parsed⟩ := reader_bind_success parsed
+      obtain ⟨_, _, _, parsed⟩ := reader_bind_success parsed
+      change Except.ok (⟨readOnly, readWrite⟩, _) = .ok (observed, cursor) at parsed
+      cases parsed
+      intro key member
+      rcases List.mem_append.mp member with inReadOnly | inReadWrite
+      · exact read_key_list_is_canonical ro key inReadOnly
+      · exact read_key_list_is_canonical rw key inReadWrite
+    · cases accepted
 
 def decodeSourceAccount (bytes : ByteArray) : Except HostError AccountId :=
   (readToEnd readAccount bytes).mapError fun

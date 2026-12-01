@@ -22,6 +22,7 @@ from storage_admission import (
     extract_storage_clone, extract_ttl,
 )
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
+from vm_arguments import extract_vm_arguments
 
 
 NAME = "NativeStorageHas"
@@ -56,6 +57,8 @@ PROTOCOL_28_SOURCES = {
     STORAGE: "0a994c02aad9e62b1deb94f4c59d84a1611d138a44a11791e4afeaf75067ba40",
     CONVERSION: "f37900ebd42eec74d4bed2303c6d031799d42eca21f392ffb66ae376064c3af0",
     "soroban-env-host/src/host/declared_size.rs": "9d4398a093cbe85806ce7b327b8837502c229fde3051ff303176255f822071f0",
+    "soroban-env-host/src/host_object.rs": "8926312be0368c0fe503793a233cfef2782991f84936befd6dfb9844bff93e40",
+    "soroban-env-host/src/vm.rs": "dcaa075b50bb4aa900ef1dec78a715fcdcb2e189f80d61a85cc03aa9d5676ae0",
     "soroban-env-host/src/crypto/mod.rs": "5446e1a0a53ab30f83b89b632d7022b7551db3645607b5cb402ea0924d5a3281",
     "soroban-env-host/src/host/prng.rs": "eeed1bff44661301241a4bd31c87705cc202eb8efd829763646947091bb6de39",
     "soroban-env-host/src/host/metered_vector.rs": "01cb08e2b689a539d06d23518fb7f6507be48677e3b30919cd28151d8dd78da5",
@@ -497,6 +500,7 @@ def check(args):
         snapshot_clone = extract_snapshot_clone(source, output, charon, revision)
         resource_inputs = extract_resource_inputs(source, output, charon, revision)
         host_setup = extract_host_setup(source, output, charon, revision)
+        vm_arguments = extract_vm_arguments(source, output, charon, aeneas, revision)
         for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean",
                        "LazyEntry.lean", "StorageClone.lean", "ResourceXdr.lean", "HostSetup.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
@@ -537,11 +541,12 @@ def check(args):
             "live_durable_slot_preserves_lazy_bytes_and_ttl", "absent_slot_with_ttl_is_rejected",
         ))
         theorems += tuple(f"{NAME}.ResourceXdr.{name}" for name in (
-            "decoded_resources_bypass_projection", "decode_of_reads_resources", "decode_declared_resources",
+            "decoded_resources_bypass_projection", "decode_of_reads_resources", "decode_declared_resources", "decoded_resources_are_canonical",
         ))
         theorems += tuple(f"{NAME}.HostSetup.{name}" for name in (
             "invalid_seed_precedes_hash", "seed_hash_failure_skips_installation",
             "function_failure_precedes_source_and_dispatch", "prepared_dispatch_uses_decoded_inputs",
+            "collected_authorizations_in_order", "authorization_decode_failure_precedes_function",
         ))
         theorems += tuple(f"{NAME}.StorageMutation.{name}" for name in (
             "failed_insert_preserves_rows", "put_denial_precedes_allocation",
@@ -565,6 +570,11 @@ def check(args):
             "key_address_copy_failure_precedes_scval", "entry_copy_failure_precedes_substructure",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
+        allocation_import += "import SorobanLean.Host.NativeDispatchArguments\n"
+        theorems += tuple(f"SorobanLean.Host.NativeDispatchArguments.{name}" for name in (
+            "absolute_word_roundtrip", "projected_object_sdk_lookup", "translated_object_sdk_lookup",
+            "vm_arguments_rejection_skips_sdk", "vm_entry_charge_failure",
+        ))
     target = proof / f"{NAME}.lean"
     target.write_text(allocation_import + f"import {NAME}.Bridge\nimport SorobanLean.ProofAudit\n\n" +
                       "".join(f"#audit_soroban_theorem {name}\n" for name in theorems))
@@ -618,6 +628,7 @@ def check(args):
         report["snapshot_clone"] = snapshot_clone
         report["resource_inputs"] = resource_inputs
         report["host_setup"] = host_setup
+        report["vm_arguments"] = vm_arguments
         report["lazy_entry_boundary"] = (
             "The decoded-entry model meters deserialization and LedgerEntry allocation. "
             "The XDR decoder and native key reconstruction and comparison are supplied callbacks. "

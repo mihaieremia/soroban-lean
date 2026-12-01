@@ -33,7 +33,7 @@ def readBE (count : Nat) : Reader Nat :=
 
 def readU32 : Reader Nat := readBE 4
 
-private def requireDepth (remaining needed : Nat) : Reader Unit :=
+def requireDepth (remaining needed : Nat) : Reader Unit :=
   if needed ≤ remaining then pure () else throw .exceededLimit
 
 /-- Read a variable opaque object with a length prefix and zero padding.
@@ -72,7 +72,7 @@ private def combine (f : α → β → γ) (left : Parsed α) (right : Parsed β
   | .error err, _ | _, .error err => .error err
   | .ok x, .ok y => .ok (f x y)
 
-private def readAddress (depth : Nat) : Reader (Parsed RuntimeVal) := do
+def readAddress (depth : Nat) : Reader (Parsed RuntimeVal) := do
   requireDepth depth 3
   match ← readU32 with
   | 0 =>
