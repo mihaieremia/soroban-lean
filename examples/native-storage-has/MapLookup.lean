@@ -161,6 +161,141 @@ private theorem fixed_compare_result {result : Ordering}
   · simp at accepted
   · exact (Except.ok.inj accepted).symm
 
+open NativeStorageHas.Code.stellar_xdr.generated.trust_line_asset (TrustLineAsset)
+
+def keyBytes (bytes : Aeneas.Std.Array Aeneas.Std.U8 size) : List Nat :=
+  bytes.val.map (·.val)
+
+theorem key_bytes_injective {a b : Aeneas.Std.Array Aeneas.Std.U8 size}
+    (same : keyBytes a = keyBytes b) : a = b := by
+  apply Aeneas.Std.Array.ext
+  exact (List.map_inj_right (fun _ _ => Aeneas.Std.UScalar.eq_of_val_eq)).mp same
+
+def publicKeyBytes : AccountId → List Nat
+  | .PublicKeyTypeEd25519 bytes => keyBytes bytes
+
+theorem public_key_bytes_injective {a b : AccountId}
+    (same : publicKeyBytes a = publicKeyBytes b) : a = b := by
+  cases a
+  cases b
+  exact congrArg _ (key_bytes_injective same)
+
+private abbrev AssetFields := Nat × List Nat × List Nat
+
+private def trustlineAssetFields : TrustLineAsset → AssetFields
+  | .Native => (0, [], [])
+  | .CreditAlphanum4 asset => (1, keyBytes asset.asset_code, publicKeyBytes asset.issuer)
+  | .CreditAlphanum12 asset => (2, keyBytes asset.asset_code, publicKeyBytes asset.issuer)
+  | .PoolShare id => (3, keyBytes id, [])
+
+private theorem trustline_asset_fields_injective {a b : TrustLineAsset}
+    (same : trustlineAssetFields a = trustlineAssetFields b) : a = b := by
+  have tag := congrArg Prod.fst same
+  cases a <;> cases b <;> simp [trustlineAssetFields] at tag
+  · rfl
+  all_goals
+    first
+    | exact congrArg TrustLineAsset.PoolShare (key_bytes_injective (congrArg (fun x : AssetFields => x.2.1) same))
+    | rename_i left right
+      rcases left with ⟨leftCode, leftIssuer⟩
+      rcases right with ⟨rightCode, rightIssuer⟩
+      have code : leftCode = rightCode :=
+        key_bytes_injective (congrArg (fun x : AssetFields => x.2.1) same)
+      have issuer : leftIssuer = rightIssuer :=
+        public_key_bytes_injective (congrArg (fun x : AssetFields => x.2.2) same)
+      subst rightCode rightIssuer
+      rfl
+
+/-- The order on fixed-size XDR ledger keys and the discriminant of a
+contract-data key. The data fields have their own metered comparator. -/
+abbrev LedgerKeyFields := Nat × List Nat × AssetFields
+
+def ledgerKeyFields : LedgerKey → LedgerKeyFields
+  | .Account row => (0, publicKeyBytes row.account_id, (0, [], []))
+  | .Trustline row => (1, publicKeyBytes row.account_id, trustlineAssetFields row.asset)
+  | .ContractData _ => (6, [], (0, [], []))
+  | .ContractCode row => (7, keyBytes row.hash, (0, [], []))
+  | _ => (10, [], (0, [], []))
+
+def fixedLedgerKey : LedgerKey → Bool
+  | .Account _ | .Trustline _ | .ContractCode _ => true
+  | _ => false
+
+section FixedLedgerCompare
+
+attribute [local instance] lexOrd
+
+def compareLedgerKeyFields (probe target : LedgerKey) : Ordering :=
+  compare (ledgerKeyFields probe) (ledgerKeyFields target)
+
+def fixedLedgerComparisonSize : LedgerKey → LedgerKey → Option UInt64
+  | .Account _, .Account _ => some MapLookupMir.sizeLedgerKeyAccount
+  | .Trustline _, .Trustline _ => some MapLookupMir.sizeLedgerKeyTrustLine
+  | .ContractCode _, .ContractCode _ => some MapLookupMir.sizeLedgerKeyContractCode
+  | _, _ => none
+
+/-- The native fixed-record branches charge the declared size once.
+Different supported variants compare their discriminants without a charge. -/
+def compareFixedLedgerKey (schedule : Schedule) (target : LedgerKey) : KeyComparison LedgerKey := fun probe meter =>
+  if Bridge.supported probe && fixedLedgerKey target then
+    match fixedLedgerComparisonSize probe target with
+    | none => (.ok (compareLedgerKeyFields probe target), meter)
+    | some size => chargeCompare schedule size (fun _ => compareLedgerKeyFields probe target) meter
+  else (.error Bridge.internalError, meter)
+
+theorem fixed_ledger_comparison_charges_declared_size
+    (probeSupported : Bridge.supported probe = true) (targetFixed : fixedLedgerKey target = true)
+    (input : fixedLedgerComparisonSize probe target = some size) :
+    compareFixedLedgerKey schedule target probe meter =
+      (match fixedCompareCharge schedule meter size with
+       | (.error failure, charged) => (.error (meterError failure), charged)
+       | (.ok (), charged) => (.ok (compareLedgerKeyFields probe target), charged)) := by
+  simp [compareFixedLedgerKey, probeSupported, targetFixed, input, chargeCompare]
+
+theorem fixed_ledger_comparison_cross_variant_is_free
+    (probeSupported : Bridge.supported probe = true) (targetFixed : fixedLedgerKey target = true)
+    (different : fixedLedgerComparisonSize probe target = none) :
+    compareFixedLedgerKey schedule target probe meter = (.ok (compareLedgerKeyFields probe target), meter) := by
+  simp [compareFixedLedgerKey, probeSupported, targetFixed, different]
+
+theorem fixed_ledger_comparison_success
+    (accepted : (compareFixedLedgerKey schedule target probe meter).1 = .ok order) :
+    order = compareLedgerKeyFields probe target := by
+  unfold compareFixedLedgerKey at accepted
+  split at accepted
+  · split at accepted
+    · exact (Except.ok.inj accepted).symm
+    · exact fixed_compare_result accepted
+  · simp at accepted
+
+theorem fixed_ledger_key_fields_injective
+    (fixed : fixedLedgerKey target = true)
+    (same : ledgerKeyFields probe = ledgerKeyFields target) : probe = target := by
+  have tag := congrArg Prod.fst same
+  cases target <;> simp [fixedLedgerKey] at fixed
+  all_goals cases probe <;> simp [ledgerKeyFields] at tag
+  case Account.Account a b =>
+    rcases a with ⟨a⟩
+    rcases b with ⟨b⟩
+    have same := public_key_bytes_injective (congrArg (fun x : LedgerKeyFields => x.2.1) same)
+    cases same
+    rfl
+  case Trustline.Trustline b a =>
+    rcases a with ⟨a, aAsset⟩
+    rcases b with ⟨b, bAsset⟩
+    have sameAccount : a = b := public_key_bytes_injective (congrArg (fun x : LedgerKeyFields => x.2.1) same)
+    have sameAsset : aAsset = bAsset := trustline_asset_fields_injective (congrArg (fun x : LedgerKeyFields => x.2.2) same)
+    subst b bAsset
+    rfl
+  case ContractCode.ContractCode a b =>
+    rcases a with ⟨a⟩
+    rcases b with ⟨b⟩
+    have same := key_bytes_injective (congrArg (fun x : LedgerKeyFields => x.2.1) same)
+    cases same
+    rfl
+
+end FixedLedgerCompare
+
 private theorem then_if_equal_result (current : Except HostError Ordering × Meter)
     (next : Meter → Except HostError Ordering × Meter) (first tail : Ordering)
     (firstLaw : ∀ found, current.1 = .ok found → found = first)
@@ -220,6 +355,24 @@ theorem account_data_comparison_success
     (accepted : (compareAccountData schedule compareScVal account key durability (.ContractData probe) meter).1 =
       .ok order) :
     order = (addressAgainstAccount probe.contract account).then
+      (scValOrder.then (compare (durabilityRank probe.durability) (durabilityRank durability))) :=
+  contract_data_comparison_with_owner_success (fun _ result => fixed_compare_result result) keyLaw accepted
+
+def compareDataWithOwnerOrder (schedule : Schedule) (compareScVal : ScValComparison)
+    (ownerOrder : ScAddress → Ordering) (key : ByteArray) (durability : ContractDataDurability) :
+    KeyComparison LedgerKey :=
+  compareContractDataWithAddress schedule compareScVal
+    (fun probe => chargeCompare schedule MapLookupMir.addressSize (fun _ => ownerOrder probe.contract))
+    key durability
+
+theorem data_with_owner_order_comparison_success
+    {schedule : Schedule} {compareScVal : ScValComparison} {ownerOrder : ScAddress → Ordering}
+    {key : ByteArray} {durability : ContractDataDurability} {probe : LedgerKeyContractData}
+    {meter : Meter} {order scValOrder : Ordering}
+    (keyLaw : ∀ start found, (compareScVal probe.key key start).1 = .ok found → found = scValOrder)
+    (accepted : (compareDataWithOwnerOrder schedule compareScVal ownerOrder key durability
+      (.ContractData probe) meter).1 = .ok order) :
+    order = (ownerOrder probe.contract).then
       (scValOrder.then (compare (durabilityRank probe.durability) (durabilityRank durability))) :=
   contract_data_comparison_with_owner_success (fun _ result => fixed_compare_result result) keyLaw accepted
 

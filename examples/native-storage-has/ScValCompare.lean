@@ -397,91 +397,106 @@ private theorem contract_id_bytes_injective {a b : MapLookup.ContractId}
   exact List.map_inj_right (fun x y same => by
     exact Aeneas.Std.UScalar.eq_of_val_eq same) |>.mp same
 
-/-- Storage owners used by ordinary contract keys and classic authorization. -/
-inductive DataOwner where
-  | account (id : NativeStorageHas.Code.stellar_xdr.generated.account_id.AccountId)
-  | contract (id : MapLookup.ContractId)
+open NativeStorageHas.Code.stellar_xdr.generated.sc_address (ScAddress)
 
-def DataOwner.address (owner : DataOwner) :
-    NativeStorageHas.Code.stellar_xdr.generated.sc_address.ScAddress :=
-  match owner with
-  | .account id => .Account id
-  | .contract id => .Contract id
+/-- XDR address order compares the variant, then the payload fields in
+declaration order. Only muxed accounts have the leading integer field. -/
+abbrev AddressOrderKey := Nat × Nat × List Nat
 
-private def DataOwner.orderKey : DataOwner → Nat × List Nat
-  | .account (.PublicKeyTypeEd25519 id) => (0, id.val.map (·.val))
-  | .contract id => (1, id.val.map (·.val))
+private def claimableBalanceBytes :
+    NativeStorageHas.Code.stellar_xdr.generated.claimable_balance_id.ClaimableBalanceId → List Nat
+  | .ClaimableBalanceIdTypeV0 hash => MapLookup.keyBytes hash
 
-abbrev OwnedDataOrderKey := (Nat × List Nat) × KeyScValOrderKey × Nat
+private def addressOrderKey : ScAddress → AddressOrderKey
+  | .Account account => (0, 0, MapLookup.publicKeyBytes account)
+  | .Contract id => (1, 0, MapLookup.keyBytes id)
+  | .MuxedAccount muxed => (2, muxed.id.val, MapLookup.keyBytes muxed.ed25519)
+  | .ClaimableBalance id => (3, 0, claimableBalanceBytes id)
+  | .LiquidityPool hash => (4, 0, MapLookup.keyBytes hash)
 
-def ownedDataOrderKey (owner : DataOwner) (value : KeyScVal) (durability : ContractDataDurability) :
+abbrev OwnedDataOrderKey := AddressOrderKey × KeyScValOrderKey × Nat
+
+def ownedDataOrderKey (owner : ScAddress) (value : KeyScVal) (durability : ContractDataDurability) :
     OwnedDataOrderKey :=
-  (owner.orderKey, keyScValOrderKey value, MapLookup.durabilityRank durability)
+  (addressOrderKey owner, keyScValOrderKey value, MapLookup.durabilityRank durability)
 
 def compareOwnedDataOrder (a b : OwnedDataOrderKey) : Ordering := compare a b
 
 instance : Std.LawfulEqCmp compareOwnedDataOrder :=
   inferInstanceAs (Std.LawfulEqCmp (compare : OwnedDataOrderKey → OwnedDataOrderKey → Ordering))
 
-instance : Std.TransCmp compareOwnedDataOrder :=
-  inferInstanceAs (Std.TransCmp (compare : OwnedDataOrderKey → OwnedDataOrderKey → Ordering))
-
 def compareOwnedData (schedule : Schedule) (depth : Nat) (remaining : MapLookup.ScValComparison)
-    (owner : DataOwner) (raw : ByteArray) (durability : ContractDataDurability) : MapLookup.KeyComparison LedgerKey :=
+    (owner : ScAddress) (raw : ByteArray) (durability : ContractDataDurability) : MapLookup.KeyComparison LedgerKey :=
   match owner with
-  | .account id => MapLookup.compareAccountData schedule (compareProjected schedule depth remaining) id raw durability
-  | .contract id => MapLookup.compareContractData schedule (compareProjected schedule depth remaining) id raw durability
+  | .Account id => MapLookup.compareAccountData schedule (compareProjected schedule depth remaining) id raw durability
+  | .Contract id => MapLookup.compareContractData schedule (compareProjected schedule depth remaining) id raw durability
+  | _ => MapLookup.compareDataWithOwnerOrder schedule (compareProjected schedule depth remaining)
+      (fun probe => compare (addressOrderKey probe) (addressOrderKey owner)) raw durability
 
-private theorem compare_owner_key_components (left right : DataOwner) :
-    compare left.orderKey right.orderKey =
+private theorem compare_owner_key_components (left right : ScAddress) :
+    compare (addressOrderKey left) (addressOrderKey right) =
       match right with
-      | .account id => MapLookup.addressAgainstAccount left.address id
-      | .contract id => MapLookup.addressAgainstContract left.address id := by
+      | .Account id => MapLookup.addressAgainstAccount left id
+      | .Contract id => MapLookup.addressAgainstContract left id
+      | _ => compare (addressOrderKey left) (addressOrderKey right) := by
   have bytes (a b : MapLookup.ContractId) :
-      compare (a.val.map (·.val)) (b.val.map (·.val)) =
+      compare (MapLookup.keyBytes a) (MapLookup.keyBytes b) =
         List.compareLex (fun x y : Aeneas.Std.U8 => compare x.val y.val) a.val b.val :=
     List.compareLex_map_map (fun byte : Aeneas.Std.U8 => byte.val) (fun _ _ => rfl)
-  cases left <;> cases right
+  cases left <;> cases right <;> try rfl
   · rename_i a b
     cases a
     cases b
     exact bytes _ _
-  · rfl
-  · rfl
   · exact bytes _ _
 
-/-- All recognized storage keys use the same order across classic-account
-and contract owners, ordinary ScVals, instance markers, and nonces. -/
+/-- All recognized storage keys use the same order across XDR address
+variants, ordinary ScVals, instance markers, and nonces. -/
 theorem owned_data_key_order_success
     {schedule : Schedule} {depth : Nat} {remaining : MapLookup.ScValComparison}
-    {left right : DataOwner} {rawLeft rawRight : ByteArray} {a b : KeyScVal}
+    {left right : ScAddress} {rawLeft rawRight : ByteArray} {a b : KeyScVal}
     {durA durB : ContractDataDurability} {meter : Meter} {order : Ordering}
     (leftDecoded : decodeKeyScVal rawLeft = some a)
     (rightDecoded : decodeKeyScVal rawRight = some b)
     (accepted : (compareOwnedData schedule depth remaining right rawRight durB
-      (NativeStorageHas.Bridge.contractDataKey left.address rawLeft durA) meter).1 = .ok order) :
+      (NativeStorageHas.Bridge.contractDataKey left rawLeft durA) meter).1 = .ok order) :
     order = compareOwnedDataOrder (ownedDataOrderKey left a durA) (ownedDataOrderKey right b durB) := by
-  change order = (compare left.orderKey right.orderKey).then
+  change order = (compare (addressOrderKey left) (addressOrderKey right)).then
     ((compareKeyScValOrder (keyScValOrderKey a) (keyScValOrderKey b)).then
       (compare (MapLookup.durabilityRank durA) (MapLookup.durabilityRank durB)))
   rw [compare_owner_key_components]
   cases right
   · exact MapLookup.account_data_comparison_success
-      (probe := ⟨left.address, rawLeft, durA⟩)
+      (probe := ⟨left, rawLeft, durA⟩)
       (fun _ _ ran => projected_key_comparison_success leftDecoded rightDecoded ran) accepted
   · exact MapLookup.contract_data_comparison_success
-      (probe := ⟨left.address, rawLeft, durA⟩)
+      (probe := ⟨left, rawLeft, durA⟩)
+      (fun _ _ ran => projected_key_comparison_success leftDecoded rightDecoded ran) accepted
+  all_goals
+    exact MapLookup.data_with_owner_order_comparison_success
+      (probe := ⟨left, rawLeft, durA⟩)
       (fun _ _ ran => projected_key_comparison_success leftDecoded rightDecoded ran) accepted
 
-private theorem owner_order_key_injective {a b : DataOwner} (same : a.orderKey = b.orderKey) : a = b := by
-  cases a <;> cases b
+private theorem owner_order_key_injective {a b : ScAddress}
+    (same : addressOrderKey a = addressOrderKey b) : a = b := by
+  have tag := congrArg Prod.fst same
+  have bytes := congrArg (fun key : AddressOrderKey => key.2.2) same
+  cases a <;> cases b <;> simp [addressOrderKey] at tag
+  · exact congrArg ScAddress.Account (MapLookup.public_key_bytes_injective bytes)
+  · exact congrArg ScAddress.Contract (MapLookup.key_bytes_injective bytes)
+  · rename_i a b
+    rcases a with ⟨aId, aKey⟩
+    rcases b with ⟨bId, bKey⟩
+    have id : aId = bId := Aeneas.Std.UScalar.eq_of_val_eq
+      (congrArg (fun key : AddressOrderKey => key.2.1) same)
+    have key : aKey = bKey := MapLookup.key_bytes_injective bytes
+    subst bId bKey
+    rfl
   · rename_i a b
     cases a
     cases b
-    exact congrArg DataOwner.account (congrArg _ (contract_id_bytes_injective (congrArg Prod.snd same)))
-  · cases same
-  · cases same
-  · exact congrArg DataOwner.contract (contract_id_bytes_injective (congrArg Prod.snd same))
+    exact congrArg ScAddress.ClaimableBalance (congrArg _ (MapLookup.key_bytes_injective bytes))
+  · exact congrArg ScAddress.LiquidityPool (MapLookup.key_bytes_injective bytes)
 
 private theorem key_scval_order_key_injective {a b : KeyScVal}
     (same : keyScValOrderKey a = keyScValOrderKey b) : a = b := by
@@ -500,13 +515,13 @@ private theorem key_scval_order_key_injective {a b : KeyScVal}
 /-- Canonical recognized inputs compare equal exactly at the same row. -/
 theorem owned_data_key_equal_identifies_key
     {schedule : Schedule} {depth : Nat} {remaining : MapLookup.ScValComparison}
-    {left right : DataOwner} {a b : KeyScVal} {durA durB : ContractDataDurability} {meter : Meter}
+    {left right : ScAddress} {a b : KeyScVal} {durA durB : ContractDataDurability} {meter : Meter}
     (leftDecoded : decodeKeyScVal (encodeKeyScVal a) = some a)
     (rightDecoded : decodeKeyScVal (encodeKeyScVal b) = some b)
     (accepted : (compareOwnedData schedule depth remaining right (encodeKeyScVal b) durB
-      (NativeStorageHas.Bridge.contractDataKey left.address (encodeKeyScVal a) durA) meter).1 = .ok .eq) :
-    NativeStorageHas.Bridge.contractDataKey left.address (encodeKeyScVal a) durA =
-      NativeStorageHas.Bridge.contractDataKey right.address (encodeKeyScVal b) durB := by
+      (NativeStorageHas.Bridge.contractDataKey left (encodeKeyScVal a) durA) meter).1 = .ok .eq) :
+    NativeStorageHas.Bridge.contractDataKey left (encodeKeyScVal a) durA =
+      NativeStorageHas.Bridge.contractDataKey right (encodeKeyScVal b) durB := by
   have order := owned_data_key_order_success leftDecoded rightDecoded accepted
   have same := Std.LawfulEqCmp.eq_of_compare (cmp := compareOwnedDataOrder) order.symm
   have owner := owner_order_key_injective (congrArg Prod.fst same)
@@ -541,9 +556,127 @@ theorem contract_data_equal_identifies_key
       simp [decodeKeyScVal, encodeKeyScVal, leftEncoded, leftDecoded]
     have rightRoundTrip : decodeKeyScVal (encodeKeyScVal (.guest b)) = some (.guest b) := by
       simp [decodeKeyScVal, encodeKeyScVal, rightEncoded, rightDecoded]
-    exact owned_data_key_equal_identifies_key (left := .contract left) (right := .contract right)
+    exact owned_data_key_equal_identifies_key (left := .Contract left) (right := .Contract right)
       leftRoundTrip rightRoundTrip accepted
   | _ => simp [MapLookup.addressAgainstContract] at observed
+
+/-- A key represented by the native admission comparator. Contract data
+retain the canonical encoded ScVal as well as its decoded interpretation. -/
+inductive CanonicalLedgerKey : LedgerKey → Prop where
+  | fixed {key} (recognized : MapLookup.fixedLedgerKey key = true) : CanonicalLedgerKey key
+  | data (owner : ScAddress) (value : KeyScVal) (durability : ContractDataDurability)
+      (roundTrip : decodeKeyScVal (encodeKeyScVal value) = some value) :
+      CanonicalLedgerKey (NativeStorageHas.Bridge.contractDataKey owner (encodeKeyScVal value) durability)
+
+abbrev LedgerOrderKey := MapLookup.LedgerKeyFields × Option OwnedDataOrderKey
+
+private def dataOrderOf : LedgerKey → Option OwnedDataOrderKey
+  | .ContractData row =>
+    (decodeKeyScVal row.key).map (fun value => ownedDataOrderKey row.contract value row.durability)
+  | _ => none
+
+def ledgerOrderKey (key : LedgerKey) : LedgerOrderKey := (MapLookup.ledgerKeyFields key, dataOrderOf key)
+
+def compareLedgerOrder (a b : LedgerOrderKey) : Ordering := compare a b
+
+instance : Std.LawfulEqCmp compareLedgerOrder :=
+  inferInstanceAs (Std.LawfulEqCmp (compare : LedgerOrderKey → LedgerOrderKey → Ordering))
+
+instance : Std.TransCmp compareLedgerOrder :=
+  inferInstanceAs (Std.TransCmp (compare : LedgerOrderKey → LedgerOrderKey → Ordering))
+
+def compareLedger (schedule : Schedule) (depth : Nat) (remaining : MapLookup.ScValComparison)
+    (target : LedgerKey) : MapLookup.KeyComparison LedgerKey :=
+  if MapLookup.fixedLedgerKey target then MapLookup.compareFixedLedgerKey schedule target
+  else
+    match target with
+    | .ContractData row => compareOwnedData schedule depth remaining row.contract row.key row.durability
+    | _ => fun _ meter => (.error NativeStorageHas.Bridge.internalError, meter)
+
+private theorem fixed_key_data_order_empty (fixed : MapLookup.fixedLedgerKey key = true) :
+    dataOrderOf key = none := by
+  cases key <;> simp [MapLookup.fixedLedgerKey] at fixed <;> rfl
+
+private theorem decoded_data_order {owner : ScAddress} {value : KeyScVal}
+    (canonical : decodeKeyScVal (encodeKeyScVal value) = some value) :
+    dataOrderOf (NativeStorageHas.Bridge.contractDataKey owner (encodeKeyScVal value) durability) =
+      some (ownedDataOrderKey owner value durability) := by
+  simp [dataOrderOf, NativeStorageHas.Bridge.contractDataKey, canonical]
+
+private theorem compare_ledger_target_fixed (recognized : MapLookup.fixedLedgerKey target = true) :
+    compareLedgerOrder (ledgerOrderKey probe) (ledgerOrderKey target) =
+      MapLookup.compareLedgerKeyFields probe target := by
+  change (MapLookup.compareLedgerKeyFields probe target).then
+    (compare (dataOrderOf probe) (dataOrderOf target)) = _
+  rw [fixed_key_data_order_empty recognized]
+  cases probe with
+  | ContractData row =>
+    cases target <;> simp [MapLookup.fixedLedgerKey] at recognized <;> rfl
+  | _ => cases MapLookup.compareLedgerKeyFields _ _ <;> rfl
+
+private theorem compare_ledger_fixed_probe_for_data
+    (fixed : MapLookup.fixedLedgerKey probe = true) :
+    compareLedgerOrder (ledgerOrderKey probe)
+      (ledgerOrderKey (.ContractData row)) =
+        MapLookup.compareLedgerKeyFields probe (.ContractData row) := by
+  cases probe <;> simp [MapLookup.fixedLedgerKey] at fixed <;> rfl
+
+/-- All four enforcing ledger key variants share one order. The
+comparator can stop at depth and budget checks before returning an order. -/
+theorem ledger_comparison_success
+    (targetDomain : CanonicalLedgerKey target) (probeDomain : CanonicalLedgerKey probe)
+    (accepted : (compareLedger schedule depth remaining target probe meter).1 = .ok order) :
+    order = compareLedgerOrder (ledgerOrderKey probe) (ledgerOrderKey target) := by
+  cases targetDomain with
+  | fixed fixed =>
+    rw [compare_ledger_target_fixed fixed]
+    apply MapLookup.fixed_ledger_comparison_success
+    simpa [compareLedger, fixed] using accepted
+  | data right b durB rightDecoded =>
+    have ran : (compareOwnedData schedule depth remaining right (encodeKeyScVal b) durB probe meter).1 = .ok order := by
+      cases right <;> exact accepted
+    cases probeDomain with
+    | fixed fixed =>
+      unfold NativeStorageHas.Bridge.contractDataKey
+      rw [compare_ledger_fixed_probe_for_data fixed]
+      cases probe <;> simp [MapLookup.fixedLedgerKey] at fixed
+      all_goals
+        cases right
+        all_goals exact (Except.ok.inj ran).symm
+    | data left a durA leftDecoded =>
+      let leftKey := NativeStorageHas.Bridge.contractDataKey left (encodeKeyScVal a) durA
+      let rightKey := NativeStorageHas.Bridge.contractDataKey right (encodeKeyScVal b) durB
+      change order = (MapLookup.compareLedgerKeyFields leftKey rightKey).then
+        (compare (dataOrderOf leftKey) (dataOrderOf rightKey))
+      have leftPayload := decoded_data_order (owner := left) (durability := durA) leftDecoded
+      have rightPayload := decoded_data_order (owner := right) (durability := durB) rightDecoded
+      change dataOrderOf leftKey = _ at leftPayload
+      change dataOrderOf rightKey = _ at rightPayload
+      rw [leftPayload, rightPayload]
+      exact owned_data_key_order_success leftDecoded rightDecoded ran
+
+/-- The order projection is injective on the keys admitted to the model. -/
+theorem ledger_order_key_injective {probe target : LedgerKey}
+    (targetDomain : CanonicalLedgerKey target) (probeDomain : CanonicalLedgerKey probe)
+    (same : ledgerOrderKey probe = ledgerOrderKey target) : probe = target := by
+  cases targetDomain with
+  | fixed fixed => exact MapLookup.fixed_ledger_key_fields_injective fixed (congrArg Prod.fst same)
+  | data right b durB rightDecoded =>
+    cases probeDomain with
+    | fixed fixed =>
+      have payload := congrArg Prod.snd same
+      simp only [ledgerOrderKey, fixed_key_data_order_empty fixed, decoded_data_order rightDecoded] at payload
+      cases payload
+    | data left a durA leftDecoded =>
+      have payload := congrArg Prod.snd same
+      simp only [ledgerOrderKey, decoded_data_order leftDecoded, decoded_data_order rightDecoded] at payload
+      have values := Option.some.inj payload
+      have owner := owner_order_key_injective (congrArg Prod.fst values)
+      have key := key_scval_order_key_injective (congrArg (fun x : OwnedDataOrderKey => x.2.1) values)
+      have rank : MapLookup.durabilityRank durA = MapLookup.durabilityRank durB :=
+        congrArg (fun x : OwnedDataOrderKey => x.2.2) values
+      have durability : durA = durB := by cases durA <;> cases durB <;> simp_all [MapLookup.durabilityRank]
+      rw [owner, key, durability]
 
 end ContractDataOrder
 

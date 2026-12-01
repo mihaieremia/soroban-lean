@@ -30,23 +30,10 @@ structure Effects where
   compare : KeyOrder
   cloneKey : LedgerKey → Step Unit
 
-/-- Reuse the durable lookup comparator during construction when the
-target is a classic-account or contract-owned data key. Other targets
-stay projected. -/
+/-- Use native metered ordering for the represented enforcing ledger keys. -/
 def Effects.withContractComparison (effects : Effects) (schedule : Schedule) (depth : Nat)
     (remaining : MapLookup.ScValComparison) : Effects :=
-  { effects with compare := fun target =>
-      match target with
-      | .ContractData data =>
-        match data.contract with
-        | .Contract contract =>
-          MapLookup.compareContractData schedule (ScValCompare.compareProjected schedule depth remaining)
-            contract data.key data.durability
-        | .Account account =>
-          MapLookup.compareAccountData schedule (ScValCompare.compareProjected schedule depth remaining)
-            account data.key data.durability
-        | _ => effects.compare target
-      | _ => effects.compare target }
+  { effects with compare := ScValCompare.compareLedger schedule depth remaining }
 
 private def charged (effect : Meter → Except MeterError Unit × Meter) : Step Unit :=
   ExceptT.mk fun meter =>

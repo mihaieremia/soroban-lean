@@ -43,6 +43,9 @@ BODIES = {
 }
 COMPARISONS = {
     "LedgerKey": "9e559e8e281b8a8a87b12fba1546c4111709ee0db42167b7982a4e5b89c6670c",
+    "LedgerKeyAccount": "0acc876656b39806624062e60ea35871ebff991221385a3a2f82ff6e438bda7b",
+    "LedgerKeyTrustLine": "98fdb5fb1f644e38a05b493758e46f36cec5e46fe5b1ee23ef9d059efd72e4a7",
+    "LedgerKeyContractCode": "c7b7678e33fa349760adba4eac77cf3fe0e04d6b3caea452d15fbf10979aa158",
     "LedgerKeyContractData": "6cf705023df734b74f85fdb90521af34d319c4a7ed34f0d12bf405672d553d57",
     "ScAddress": "24c6bf800c9f3746930b9f05595d112234dec567abf6094a14765040d77301a2",
     "ScNonceKey": "37417269eb4544092147b2b0a251f235f775a3fc57c9bd71f902a5b20f4ba2e7",
@@ -62,6 +65,16 @@ BODIES.update({COMPARE_MARKER % name: fingerprint for name, fingerprint in COMPA
 XDR_ORDER_SOURCES = {
     "sc_address": "46c931fc65b9fced4f031d56bf11f8d24a4dc198f16d368eaa0f57598a25e09f",
     "ledger_entry_type": "e4eaef9fa0a0daeffb1b22bcdbe9bcfc3e9d4f968909575563972229bd2d6ff0",
+    "ledger_key": "84e8f2b735833983b7d02450043116006f84e3f14d8737ed697a11187da4615f",
+    "ledger_key_account": "cebef5cdc58db292c102e694742c80bb173cac8cf89febc0426aa2ae03432dfc",
+    "ledger_key_trust_line": "e5d1433dfee268c6232d9193999afdb0ffc79359d15b7bb7cca63adb9c42837c",
+    "ledger_key_contract_code": "aca5ebb34bf18c8a5c54023ee65490f2fc2781ccd5c8e0f9ebe2982a94f71706",
+    "trust_line_asset": "afccb3fdd11db8ce9680522be55209433cb64470e3e229a9bf19498208c543cd",
+    "alpha_num4": "e2501bdad563d66c18acdb0fa4167b76825147819da13a65595573c50f58bdb8",
+    "alpha_num12": "cfd8bee30291c4b86088360b3b601173c374337a4fb4326fa278993452e32785",
+    "public_key": "101be395d9c3938e812d09873c5d332547025d772180ab111e991237b1fe36f3",
+    "muxed_ed25519_account": "a3c1171f3f1b6ce7992a264049428ea166ab7b5abb81f93b188a7d5791cbb9c2",
+    "claimable_balance_id": "a20b72ee85967527b546c920723620868c70aca42d9c68cc3ef24f22c12704e4",
     "contract_data_durability": "128f224cf626a31d0a3c0aaf7ede9903aabbdc9bde66ac26ad540b4f7532b741",
     "contract_id": "b653bea72a087b230afe01312d36d18fb847d31dc54e1acdeaf11da4aa515952",
     "hash": "26fae68021c57e91cce0e57b2532d39e6aa938aa3bfc37e923f592acc3c5ab2d",
@@ -108,7 +121,8 @@ def audit_map_lookup(llbc, pretty, lean, source):
     comparison_sizes = {}
     for name in ("ScAddress", "ContractDataDurability", "ScVal", "ScMapEntry", "bool", "ScError", "ScNonceKey",
                  "u32", "i32", "u64", "i64", "TimePoint", "Duration",
-                 "Int128Parts", "UInt128Parts", "Int256Parts", "UInt256Parts"):
+                 "Int128Parts", "UInt128Parts", "Int256Parts", "UInt256Parts",
+                 "LedgerKeyAccount", "LedgerKeyTrustLine", "LedgerKeyContractCode"):
         size, = re.findall(rf"fn impl_DeclaredSizeForMetering_for_{name}::DECLARED_SIZE\(\) -> u64"
                            r"\n\{[^}]*= const (\d+)u64", pretty)
         comparison_sizes[name] = int(size)
