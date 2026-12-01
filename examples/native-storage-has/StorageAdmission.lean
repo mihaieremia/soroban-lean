@@ -1,5 +1,6 @@
 import NativeStorageHas.ScValCompare
 import NativeStorageHas.AdmissionMir
+import NativeStorageHas.LazyEntryMir
 import SorobanLean.Host.LedgerContext
 
 namespace NativeStorageHas.StorageAdmission
@@ -26,6 +27,12 @@ structure Admitted where
   footprint : Rows Bool
   ledger : Rows (Option Entry)
   rentSizes : List (Option U32)
+
+structure ResourceFootprint where
+  readOnly : List LedgerKey
+  readWrite : List LedgerKey
+
+abbrev RestoredKeys := Option (Rows Unit)
 
 structure Effects where
   compare : KeyOrder
@@ -238,6 +245,78 @@ private def addLedger (schedule : Schedule) (effects : Effects) (ledgerNum : U32
   let slot ← adopt fun meter => (admitEntry key ledgerNum input, meter)
   insert schedule MapLookupMir.storageSize effects.compare map key slot
 
+/-- The outer Host charges the complete input length before parsing XDR. -/
+def decodeResources (schedule : Schedule)
+    (decodeXdr : ByteArray → Except HostError ResourceFootprint) (bytes : ByteArray) : Step ResourceFootprint :=
+  adopt fun start =>
+    match bulkCharge schedule start LazyEntryMir.deserKind KeyAllocationMir.iterations
+      (some (UInt64.ofNat bytes.size)) with
+    | (.error failure, reached) => (.error (MapLookup.meterError failure), reached)
+    | (.ok (), reached) => (decodeXdr bytes, reached)
+
+private def insertRestoredKey (schedule : Schedule) (effects : Effects) (readWrite : List LedgerKey)
+    (keys : Rows Unit) (index : U32) : Step (Rows Unit) :=
+  match readWrite[index.val]? with
+  | none => throw internalError
+  | some key => do
+    effects.cloneKey key
+    -- Rc<LedgerKey> (16), unit (0), tuple overhead (8).
+    insert schedule 24 effects.compare keys key ()
+
+/-- Insertion follows the supplied indices, including repeated indices.
+Invalid indices fail before the corresponding key clone or insertion. -/
+def buildRestoredKeys (schedule : Schedule) (effects : Effects)
+    (readWrite : List LedgerKey) (indices : List U32) : Step RestoredKeys :=
+  match indices with
+  | [] => pure none
+  | _ :: _ => do
+    let rows ← indices.foldlM (insertRestoredKey schedule effects readWrite) #[]
+    return some rows
+
+theorem restored_index_out_of_bounds
+    (invalid : readWrite[index.val]? = none) :
+    (buildRestoredKeys schedule effects readWrite (index :: tail)).run start =
+      (.error internalError, start) := by
+  simp only [buildRestoredKeys, List.foldlM_cons, insertRestoredKey, invalid]
+  rfl
+
+def prepareResources (schedule : Schedule) (effects : Effects)
+    (decodeXdr : ByteArray → Except HostError ResourceFootprint) (bytes : ByteArray)
+    (restoredIndices : List U32) : Step (ResourceFootprint × RestoredKeys) := do
+  let declared ← decodeResources schedule decodeXdr bytes
+  let restored ← buildRestoredKeys schedule effects declared.readWrite restoredIndices
+  return (declared, restored)
+
+theorem resource_decode_failure_precedes_restored_keys
+    (rejected : (decodeResources schedule decodeXdr bytes).run start = (.error error, reached)) :
+    (prepareResources schedule effects decodeXdr bytes indices).run start = (.error error, reached) := by
+  change decodeResources schedule decodeXdr bytes start = _ at rejected
+  simp only [prepareResources, Bind.bind, ExceptT.bind, ExceptT.run, ExceptT.mk, StateT.bind, rejected]
+  rfl
+
+theorem restored_key_failure_preserves_meter
+    (decoded : (decodeResources schedule decodeXdr bytes).run start = (.ok declared, afterDecode))
+    (rejected : (buildRestoredKeys schedule effects declared.readWrite indices).run afterDecode =
+      (.error error, reached)) :
+    (prepareResources schedule effects decodeXdr bytes indices).run start = (.error error, reached) := by
+  change decodeResources schedule decodeXdr bytes start = _ at decoded
+  change buildRestoredKeys schedule effects declared.readWrite indices afterDecode = _ at rejected
+  simp only [prepareResources, Bind.bind, ExceptT.bind, ExceptT.run, ExceptT.mk, StateT.bind, decoded]
+  simp only [ExceptT.bindCont, StateT.bind, rejected]
+  rfl
+
+theorem resource_decoder_is_metered
+    (accepted : (decodeResources schedule decodeXdr bytes).run start = (.ok declared, reached)) :
+    bulkCharge schedule start LazyEntryMir.deserKind KeyAllocationMir.iterations
+      (some (UInt64.ofNat bytes.size)) = (.ok (), reached) ∧ decodeXdr bytes = .ok declared := by
+  simp only [decodeResources, adopt, ExceptT.run, ExceptT.mk] at accepted
+  split at accepted
+  · cases accepted
+  · rename_i afterCharge charged
+    have same : afterCharge = reached := congrArg Prod.snd accepted
+    rw [same] at charged
+    exact ⟨charged, congrArg Prod.fst accepted⟩
+
 def buildFootprint (schedule : Schedule) (effects : Effects)
     (readOnly readWrite : List LedgerKey) : Step (Rows Bool) :=
   let access := (readWrite.map (·, true)) ++ (readOnly.map (·, false))
@@ -395,6 +474,18 @@ private theorem bind_success {action : Step α} {nextStep : α → Step β}
   cases outcome with
   | error error => cases ran
   | ok value => exact ⟨value, next, rfl, ran⟩
+
+theorem prepare_resources_success
+    (ran : (prepareResources schedule effects decodeXdr bytes indices).run start =
+      (.ok (declared, restored), reached)) :
+    ∃ afterDecode,
+      (decodeResources schedule decodeXdr bytes).run start = (.ok declared, afterDecode) ∧
+      (buildRestoredKeys schedule effects declared.readWrite indices).run afterDecode = (.ok restored, reached) := by
+  unfold prepareResources at ran
+  obtain ⟨_, afterDecode, decoded, ran⟩ := bind_success ran
+  obtain ⟨_, _, restored, ran⟩ := bind_success ran
+  cases ran
+  exact ⟨afterDecode, decoded, restored⟩
 
 theorem build_with_minimum_ttl_success
     (ran : (buildWithMinimumTtl schedule effects ledgerNum minimumTtl readOnly readWrite inputs).run start =

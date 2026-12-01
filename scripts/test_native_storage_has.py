@@ -18,7 +18,8 @@ from test_native_budget import (
 )
 from storage_map_lookup import extract_map_lookup
 from storage_admission import (
-    extract_admission, extract_lazy_entry, extract_snapshot_clone, extract_storage_clone, extract_ttl,
+    extract_admission, extract_lazy_entry, extract_resource_inputs, extract_snapshot_clone,
+    extract_storage_clone, extract_ttl,
 )
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
 
@@ -491,6 +492,7 @@ def check(args):
         lazy_entry = extract_lazy_entry(source, output, charon, revision, proof / NAME / "LazyEntryMir.lean")
         storage_clone = extract_storage_clone(source, output, charon, revision)
         snapshot_clone = extract_snapshot_clone(source, output, charon, revision)
+        resource_inputs = extract_resource_inputs(source, output, charon, revision)
         for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean",
                        "LazyEntry.lean", "StorageClone.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
@@ -521,6 +523,8 @@ def check(args):
         theorems += tuple(f"{NAME}.StorageAdmission.{name}" for name in (
             "clone_initial_snapshot_preserves_rows",
             "build_minimum_ttl_overflow", "build_with_minimum_ttl_success",
+            "restored_index_out_of_bounds", "resource_decode_failure_precedes_restored_keys",
+            "restored_key_failure_preserves_meter", "resource_decoder_is_metered", "prepare_resources_success",
             "count_mismatch_stops_before_ledger", "insert_found_replaces_row",
             "insert_success_search", "insert_success_replaces_ordered_row",
             "insert_success_keys", "insert_success_chain", "build_success_layout",
@@ -599,6 +603,7 @@ def check(args):
         report["storage_lazy_entry"] = lazy_entry
         report["storage_clone"] = storage_clone
         report["snapshot_clone"] = snapshot_clone
+        report["resource_inputs"] = resource_inputs
         report["lazy_entry_boundary"] = (
             "The decoded-entry model meters deserialization and LedgerEntry allocation. "
             "The XDR decoder and native key reconstruction and comparison are supplied callbacks. "

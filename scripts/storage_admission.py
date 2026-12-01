@@ -51,6 +51,11 @@ SNAPSHOT_CLONE_BODIES = {
     "host::metered_map::{impl MeteredClone for MeteredOrdMap<K, V, Ctx>}::charge_for_substructure":
         "f07851c7c9330bb7936e5de0d2d3b84b41319c9dd9abd69f8916427e63eed1c2",
 }
+RESOURCE_INPUT_BODIES = {
+    "e2e_invoke::build_restored_key_set": "1cc4c8d7908fd8ccf2dfc8f585754c68ac1f2b06d1efb757966ceb6c85c685cb",
+    "host::metered_xdr::metered_from_xdr_with_budget":
+        "4ce3dd451c5479a3c74f8ac65c6b47a4f0f9c0ee3a68dc77e0df10f4a2ea56b2",
+}
 CLONE_BODIES = {
     "host::ledger_entry::ledger_entry_to_ledger_key":
         "ae6590bf7943e626fb7919d08e5ff5eed5fdc72d1d4a366b9cddfd286a42f9e5",
@@ -192,3 +197,12 @@ def extract_snapshot_clone(source, output, charon, revision):
              "--opaque", "crate::host::error::DebugInfo"]
     llbc, pretty = extract(source, output, charon, revision, "storage-snapshot", flags)
     return audit_bodies(llbc, pretty, SNAPSHOT_CLONE_BODIES)
+
+
+def extract_resource_inputs(source, output, charon, revision):
+    flags = ["--start-from", "crate::e2e_invoke::build_restored_key_set",
+             "--start-from", "crate::host::metered_xdr::metered_from_xdr_with_budget",
+             "--opaque", "crate::budget", "--opaque", "crate::host::Host",
+             "--opaque", "crate::host::error::DebugInfo"]
+    llbc, pretty = extract(source, output, charon, revision, "restored-input", flags)
+    return audit_bodies(llbc, pretty, RESOURCE_INPUT_BODIES)
