@@ -18,7 +18,7 @@ from test_native_budget import (
 )
 from storage_map_lookup import extract_map_lookup
 from storage_admission import (
-    extract_admission, extract_lazy_entry, extract_resource_inputs, extract_snapshot_clone,
+    extract_admission, extract_host_setup, extract_lazy_entry, extract_resource_inputs, extract_snapshot_clone,
     extract_storage_clone, extract_ttl,
 )
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
@@ -56,6 +56,8 @@ PROTOCOL_28_SOURCES = {
     STORAGE: "0a994c02aad9e62b1deb94f4c59d84a1611d138a44a11791e4afeaf75067ba40",
     CONVERSION: "f37900ebd42eec74d4bed2303c6d031799d42eca21f392ffb66ae376064c3af0",
     "soroban-env-host/src/host/declared_size.rs": "9d4398a093cbe85806ce7b327b8837502c229fde3051ff303176255f822071f0",
+    "soroban-env-host/src/crypto/mod.rs": "5446e1a0a53ab30f83b89b632d7022b7551db3645607b5cb402ea0924d5a3281",
+    "soroban-env-host/src/host/prng.rs": "eeed1bff44661301241a4bd31c87705cc202eb8efd829763646947091bb6de39",
     "soroban-env-host/src/host/metered_vector.rs": "01cb08e2b689a539d06d23518fb7f6507be48677e3b30919cd28151d8dd78da5",
     "soroban-env-host/src/host/comparison.rs": "58acd6130f38aa371d8bb78c7780314a1c3afdc05ee6b8fbe9e0ca19f3003382",
     "soroban-env-common/src/compare.rs": "a61b9a80f87ee4b47ec8fb731fe2352ab4152941de87c0c3a4d4d032fa2f155e",
@@ -397,7 +399,8 @@ def scope_protocol_28_proof(proof):
     files = ("Code/TypesExternal.lean", "Code/Types.lean", "Code/FunsExternal.lean",
              "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean", "MapLookupMir.lean",
              "MapLookup.lean", "ScValCompare.lean", "AdmissionMir.lean", "StorageAdmission.lean",
-             "StorageMutation.lean", "LazyEntryMir.lean", "LazyEntry.lean", "StorageClone.lean", "ResourceXdr.lean")
+             "StorageMutation.lean", "LazyEntryMir.lean", "LazyEntry.lean", "StorageClone.lean",
+             "ResourceXdr.lean", "HostSetup.lean")
     hashes = {}
     for filename in files:
         path = directory / filename
@@ -493,10 +496,11 @@ def check(args):
         storage_clone = extract_storage_clone(source, output, charon, revision)
         snapshot_clone = extract_snapshot_clone(source, output, charon, revision)
         resource_inputs = extract_resource_inputs(source, output, charon, revision)
+        host_setup = extract_host_setup(source, output, charon, revision)
         for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean",
-                       "LazyEntry.lean", "StorageClone.lean", "ResourceXdr.lean"):
+                       "LazyEntry.lean", "StorageClone.lean", "ResourceXdr.lean", "HostSetup.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
-        allocation_import = f"import {NAME}.StorageClone\nimport {NAME}.ResourceXdr\n"
+        allocation_import = f"import {NAME}.StorageClone\nimport {NAME}.HostSetup\n"
         scope, scoped_sources = scope_protocol_28_proof(proof)
         theorems += tuple(f"{NAME}.MapLookup.{name}" for name in (
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
@@ -524,7 +528,7 @@ def check(args):
             "clone_initial_snapshot_preserves_rows",
             "build_minimum_ttl_overflow", "build_with_minimum_ttl_success",
             "restored_index_out_of_bounds", "resource_decode_failure_precedes_restored_keys",
-            "restored_key_failure_preserves_meter", "resource_decoder_is_metered", "prepare_resources_success",
+            "restored_key_failure_preserves_meter", "metered_xdr_success", "prepare_resources_success",
             "count_mismatch_stops_before_ledger", "insert_found_replaces_row",
             "insert_success_search", "insert_success_replaces_ordered_row",
             "insert_success_keys", "insert_success_chain", "build_success_layout",
@@ -534,6 +538,9 @@ def check(args):
         ))
         theorems += tuple(f"{NAME}.ResourceXdr.{name}" for name in (
             "decoded_resources_bypass_projection", "decode_of_reads_resources", "decode_declared_resources",
+        ))
+        theorems += tuple(f"{NAME}.HostSetup.{name}" for name in (
+            "invalid_seed_precedes_hash", "seed_hash_failure_skips_installation", "prepared_dispatch_uses_decoded_inputs",
         ))
         theorems += tuple(f"{NAME}.StorageMutation.{name}" for name in (
             "failed_insert_preserves_rows", "put_denial_precedes_allocation",
@@ -609,6 +616,7 @@ def check(args):
         report["storage_clone"] = storage_clone
         report["snapshot_clone"] = snapshot_clone
         report["resource_inputs"] = resource_inputs
+        report["host_setup"] = host_setup
         report["lazy_entry_boundary"] = (
             "The decoded-entry model meters deserialization and LedgerEntry allocation. "
             "The XDR decoder and native key reconstruction and comparison are supplied callbacks. "

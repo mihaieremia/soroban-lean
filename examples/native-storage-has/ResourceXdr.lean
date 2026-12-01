@@ -109,11 +109,19 @@ def readResources : Reader ResourceFootprint := do
   readLimits
   return ⟨readOnly, readWrite⟩
 
-def decode (bytes : ByteArray) : Except ScValDecode.Error ResourceFootprint :=
-  match readResources.run ⟨bytes, 0⟩ with
+private def readToEnd (reader : Reader α) (bytes : ByteArray) : Except ScValDecode.Error α :=
+  match reader.run ⟨bytes, 0⟩ with
   | .error error => .error error
   | .ok (footprint, cursor) =>
     if cursor.offset = bytes.size then .ok footprint else .error .invalidInput
+
+def decode (bytes : ByteArray) : Except ScValDecode.Error ResourceFootprint :=
+  readToEnd readResources bytes
+
+def decodeSourceAccount (bytes : ByteArray) : Except HostError AccountId :=
+  (readToEnd readAccount bytes).mapError fun
+    | .exceededLimit => ⟨2, 5⟩
+    | _ => ⟨8, 2⟩
 
 /-- Keep the existing native projection for valid XDR variants outside this
 reader's domain, so a valid unsupported key is not treated as malformed. -/
@@ -134,7 +142,7 @@ theorem decode_of_reads_resources (read : ReadsBytes readResources bytes footpri
     decode bytes = .ok footprint := by
   have parsed := read ByteArray.empty ByteArray.empty
   simp [ByteArray.empty_append, ByteArray.append_empty] at parsed
-  simp [decode, parsed]
+  simp [decode, readToEnd, parsed]
 
 private def concat : List ByteArray → ByteArray
   | [] => ByteArray.empty

@@ -57,6 +57,15 @@ RESOURCE_INPUT_BODIES = {
     "host::metered_xdr::metered_from_xdr_with_budget":
         "4ce3dd451c5479a3c74f8ac65c6b47a4f0f9c0ee3a68dc77e0df10f4a2ea56b2",
 }
+HOST_SETUP_BODIES = {
+    "e2e_invoke::invoke_host_function": "e46375b63257db2722180f48cae86869cbfe442a3539d7ab706260cb8305540b",
+    "e2e_invoke::{Host}::build_auth_entries_from_xdr": "95ef2c048286bbe12bbde91a18ebed0b2fb692a643d0fd28368b2e91da255173",
+    "host::metered_xdr::{Host}::metered_from_xdr": "e8b092cacf60ac4e3e96c36593d9d9a25081551e8a6e85d77ad0d1ed5f7c7414",
+    "host::metered_clone::MeteredContainer::charge_bulk_init_cpy":
+        "79252663bf3caba9e928464cbf356d9828d6b253f159abb00222a9e471350e68",
+    "host::metered_clone::MeteredIterator::metered_collect":
+        "d10116809df5446c070275fe7542f6e1463e8ee73ce21c60d233ce4dd04a212b",
+}
 RESOURCE_XDR_SOURCES = {
     "soroban_resources.rs": "a12ac96b152d624410665add34f2e41cdba481d5a5df36ee3f5c1c9406e5bd1d",
     "ledger_footprint.rs": "578ad61e450b2b7d2f6ce27998f21fb16fbeb02a96382480f2574f8edccbc89a",
@@ -229,3 +238,11 @@ def extract_resource_inputs(source, output, charon, revision):
         if not sources or any(sha256(path.read_bytes()).hexdigest() != fingerprint for path in sources):
             raise ValueError(f"unexpected Protocol 28 resource XDR source: {name}")
     return {**evidence, "xdr_sources_sha256": RESOURCE_XDR_SOURCES}
+
+
+def extract_host_setup(source, output, charon, revision):
+    flags = ["--start-from", "crate::e2e_invoke::invoke_host_function",
+             "--opaque", "crate::host", "--opaque", "crate::budget", "--opaque", "crate::storage",
+             "--include", "crate::storage::AccessType", "--exclude", "ark_ff"]
+    llbc, pretty = extract(source, output, charon, revision, "host-entry", flags)
+    return audit_bodies(llbc, pretty, HOST_SETUP_BODIES)

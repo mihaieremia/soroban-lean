@@ -246,13 +246,15 @@ private def addLedger (schedule : Schedule) (effects : Effects) (ledgerNum : U32
   insert schedule MapLookupMir.storageSize effects.compare map key slot
 
 /-- The outer Host charges the complete input length before parsing XDR. -/
-def decodeResources (schedule : Schedule)
-    (decodeXdr : ByteArray → Except HostError ResourceFootprint) (bytes : ByteArray) : Step ResourceFootprint :=
+def meteredXdr (schedule : Schedule)
+    (decodeXdr : ByteArray → Except HostError α) (bytes : ByteArray) : Step α :=
   adopt fun start =>
     match bulkCharge schedule start LazyEntryMir.deserKind KeyAllocationMir.iterations
       (some (UInt64.ofNat bytes.size)) with
     | (.error failure, reached) => (.error (MapLookup.meterError failure), reached)
     | (.ok (), reached) => (decodeXdr bytes, reached)
+
+abbrev decodeResources := @meteredXdr ResourceFootprint
 
 private def insertRestoredKey (schedule : Schedule) (effects : Effects) (readWrite : List LedgerKey)
     (keys : Rows Unit) (index : U32) : Step (Rows Unit) :=
@@ -305,11 +307,11 @@ theorem restored_key_failure_preserves_meter
   simp only [ExceptT.bindCont, StateT.bind, rejected]
   rfl
 
-theorem resource_decoder_is_metered
-    (accepted : (decodeResources schedule decodeXdr bytes).run start = (.ok declared, reached)) :
+theorem metered_xdr_success
+    (accepted : (meteredXdr schedule decodeXdr bytes).run start = (.ok declared, reached)) :
     bulkCharge schedule start LazyEntryMir.deserKind KeyAllocationMir.iterations
       (some (UInt64.ofNat bytes.size)) = (.ok (), reached) ∧ decodeXdr bytes = .ok declared := by
-  simp only [decodeResources, adopt, ExceptT.run, ExceptT.mk] at accepted
+  simp only [meteredXdr, adopt, ExceptT.run, ExceptT.mk] at accepted
   split at accepted
   · cases accepted
   · rename_i afterCharge charged
@@ -464,7 +466,7 @@ theorem insert_success_keys {schedule : Schedule} {size : UInt64} {compare : Key
       · obtain ⟨row, old, rfl⟩ := Array.mem_map.mp member
         exact ⟨row, Array.mem_insertIdx.mpr (.inr old), rfl⟩
 
-private theorem bind_success {action : Step α} {nextStep : α → Step β}
+theorem bind_success {action : Step α} {nextStep : α → Step β}
     (ran : (action >>= nextStep).run start = (.ok result, reached)) :
     ∃ value next, action.run start = (.ok value, next) ∧
       (nextStep value).run next = (.ok result, reached) := by
