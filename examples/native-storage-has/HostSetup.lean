@@ -1,7 +1,9 @@
 import NativeStorageHas.ResourceXdr
+import SorobanLean.Host.InvokeContractXdr
 
 namespace NativeStorageHas.HostSetup
 
+open SorobanLean.Host
 open SorobanLean.Host.Budget
 open Code.host.error (HostError)
 open Code.stellar_xdr.generated.account_id (AccountId)
@@ -19,7 +21,6 @@ values are passed to their consumers in the native invocation order. -/
 structure Effects (Authorization Function Dispatch : Type) where
   begin : RestoredKeys → Rows (Option Bridge.Entry) → Step Unit
   decodeAuthorization : ByteArray → Except HostError Authorization
-  decodeFunction : ByteArray → Except HostError Function
   setSource : AccountId → Step Unit
   setLedger : Step Unit
   setAuthorization : List Authorization → Step Unit
@@ -29,6 +30,14 @@ structure Effects (Authorization Function Dispatch : Type) where
 def Effects.withDispatch (effects : Effects Authorization Function Dispatch)
     (dispatch : Function → Step Result) : Effects Authorization Function Result :=
   { effects with dispatch }
+
+/-- Host error conversion for the contract-invocation reader. Other public
+HostFunction arms are outside the contract-invocation model. -/
+def decodeInvocation (bytes : ByteArray) : Except HostError InvokeContractXdr.Invocation :=
+  (InvokeContractXdr.decode bytes).mapError fun
+    | .exceededLimit => ⟨2, 5⟩
+    | .invalidInput => ⟨8, 2⟩
+    | _ => ⟨8, 8⟩
 
 private def charge (schedule : Schedule) (kind : CostType) (iterations input : UInt64) : Step Unit :=
   ExceptT.mk fun start =>
@@ -53,10 +62,10 @@ def seedPrng (schedule : Schedule) (setPrng : ByteArray → Step Unit) (seed : B
 /-- Protocol 28's post-snapshot setup. Dispatch represents the remaining
 Host work after PRNG initialization, including optional hook changes. -/
 def prepare (schedule : Schedule) (input : Inputs) (effects : Effects Authorization Function Dispatch)
-    (restored : RestoredKeys) (snapshot : Rows (Option Bridge.Entry)) : Step Dispatch := do
+    (decodeFunction : ByteArray → Except HostError Function) (restored : RestoredKeys) (snapshot : Rows (Option Bridge.Entry)) : Step Dispatch := do
   effects.begin restored snapshot
   let authorization ← collectAuthorization schedule effects.decodeAuthorization input.authorizations
-  let hostFunction ← meteredXdr schedule effects.decodeFunction input.hostFunction
+  let hostFunction ← meteredXdr schedule decodeFunction input.hostFunction
   let source ← meteredXdr schedule ResourceXdr.decodeSourceAccount input.sourceAccount
   effects.setSource source
   effects.setLedger
@@ -76,12 +85,26 @@ theorem seed_hash_failure_skips_installation {failure : MeterError}
   simp [seedPrng, valid, charge, Bind.bind, ExceptT.bind, ExceptT.bindCont, ExceptT.run,
     ExceptT.mk, StateT.bind, StateT.pure, Pure.pure, failed, Except.mapError]
 
+theorem function_failure_precedes_source_and_dispatch
+    {effects : Effects Authorization Function Dispatch}
+    (begun : (effects.begin restored snapshot).run start = (.ok (), initialized))
+    (decoded : (collectAuthorization schedule effects.decodeAuthorization input.authorizations).run
+      initialized = (.ok entries, afterAuth))
+    (rejected : (meteredXdr schedule decodeFunction input.hostFunction).run afterAuth = (.error error, reached)) :
+    (prepare schedule input effects decodeFunction restored snapshot).run start = (.error error, reached) := by
+  change effects.begin restored snapshot start = _ at begun
+  change collectAuthorization schedule effects.decodeAuthorization input.authorizations initialized = _ at decoded
+  change meteredXdr schedule decodeFunction input.hostFunction afterAuth = _ at rejected
+  simp only [prepare, Bind.bind, ExceptT.bind, ExceptT.run, ExceptT.mk, StateT.bind, begun,
+    ExceptT.bindCont, decoded, rejected]
+  rfl
+
 theorem prepared_dispatch_uses_decoded_inputs
     {effects : Effects Authorization Function Dispatch}
-    (ran : (prepare schedule input effects restored snapshot).run start = (.ok result, reached)) :
+    (ran : (prepare schedule input effects decodeFunction restored snapshot).run start = (.ok result, reached)) :
     ∃ (source : AccountId) (hostFunction : Function) (dispatchMeter : Meter),
       ResourceXdr.decodeSourceAccount input.sourceAccount = .ok source ∧
-      effects.decodeFunction input.hostFunction = .ok hostFunction ∧
+      decodeFunction input.hostFunction = .ok hostFunction ∧
       (effects.dispatch hostFunction).run dispatchMeter = (.ok result, reached) := by
   unfold prepare at ran
   obtain ⟨_, _, _, ran⟩ := StorageAdmission.bind_success ran

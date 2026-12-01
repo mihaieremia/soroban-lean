@@ -540,7 +540,8 @@ def check(args):
             "decoded_resources_bypass_projection", "decode_of_reads_resources", "decode_declared_resources",
         ))
         theorems += tuple(f"{NAME}.HostSetup.{name}" for name in (
-            "invalid_seed_precedes_hash", "seed_hash_failure_skips_installation", "prepared_dispatch_uses_decoded_inputs",
+            "invalid_seed_precedes_hash", "seed_hash_failure_skips_installation",
+            "function_failure_precedes_source_and_dispatch", "prepared_dispatch_uses_decoded_inputs",
         ))
         theorems += tuple(f"{NAME}.StorageMutation.{name}" for name in (
             "failed_insert_preserves_rows", "put_denial_precedes_allocation",

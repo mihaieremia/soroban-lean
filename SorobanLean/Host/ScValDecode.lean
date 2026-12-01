@@ -201,6 +201,14 @@ mutual
     all_goals first | (apply Prod.Lex.left; omega) | (apply Prod.Lex.right; omega)
 end
 
+/-- Read the elements of a required XDR array after its enclosing count. -/
+def readValueList (depth count : Nat) : Reader (Parsed (List RuntimeVal)) :=
+  readValues depth count (.ok [])
+
+def readToEnd (reader : Reader α) (bytes : ByteArray) : Except Error α := do
+  let (value, cursor) ← reader.run ⟨bytes, 0⟩
+  if cursor.offset = bytes.size then return value else throw .invalidInput
+
 def xdrDepthLimit : Nat := 500
 
 def parsePrefix (bytes : ByteArray) : Except Error (Parsed RuntimeVal × Cursor) :=
@@ -337,6 +345,12 @@ def ReadsBytes (reader : Reader α) (encoded : ByteArray) (value : α) : Prop :=
   ∀ before after, reader.run ⟨before ++ encoded ++ after, before.size⟩ =
     .ok (value, ⟨before ++ encoded ++ after, before.size + encoded.size⟩)
 
+theorem read_to_end_of_reads (read : ReadsBytes reader bytes value) :
+    readToEnd reader bytes = .ok value := by
+  have parsed := read ByteArray.empty ByteArray.empty
+  simp [ByteArray.empty_append, ByteArray.append_empty] at parsed
+  simp [readToEnd, parsed, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
 theorem reads_pure (value : α) : ReadsBytes (pure value) ByteArray.empty value := by
   intro before after
   simp [Pure.pure, StateT.pure, StateT.run, Except.pure]
@@ -359,7 +373,7 @@ theorem reads_step {reader : Reader α} {next : α → Reader β}
     ReadsBytes (reader >>= next) encoded result :=
   assembled.symm ▸ reads_bind (next := next) first tail
 
-private theorem reads_be (width word : Nat) (fits : word < 256 ^ width) :
+theorem reads_be (width word : Nat) (fits : word < 256 ^ width) :
     ReadsBytes (readBE width) (writeBE width word) word := by
   intro before after
   simpa only [Nat.mod_eq_of_lt fits, write_be_size] using readBE_written before after width word
@@ -377,7 +391,7 @@ private theorem reads_after_depth {reader : Reader α} {depth need : Nat}
     ReadsBytes (do requireDepth depth need; reader) encoded result :=
   reads_step (next := fun _ => reader) (reads_depth_check room) ByteArray.empty_append.symm rest
 
-private theorem reads_map {reader : Reader α} {bytes : ByteArray} {value : α}
+theorem reads_map {reader : Reader α} {bytes : ByteArray} {value : α}
     (read : ReadsBytes reader bytes value) (convert : α → β) :
     ReadsBytes (do let observed ← reader; pure (convert observed)) bytes (convert value) := by
   simpa using reads_bind (next := fun observed => pure (convert observed)) read (reads_pure (convert value))
@@ -416,7 +430,7 @@ theorem reads_exact_bytes (bytes : ByteArray) : ReadsBytes (takeBytes bytes.size
   rw [show before.size + bytes.size = (before ++ bytes).size by simp]
   rw [ByteArray.extract_append_size_left, ByteArray.extract_append_eq_right rfl (by simp)]
 
-private theorem reads_opaque {depth maximum : Nat} (bytes : ByteArray)
+theorem reads_opaque {depth maximum : Nat} (bytes : ByteArray)
     (room : 3 ≤ depth) (length : bytes.size < 2 ^ 32) (bounded : bytes.size ≤ maximum) :
     ReadsBytes (readOpaque depth maximum) (encodeOpaque bytes) bytes := by
   let padding : ByteArray := ⟨Array.replicate (paddingLength bytes.size) 0⟩
@@ -555,6 +569,12 @@ private theorem reads_encoded_values {depth : Nat} (items : List RuntimeVal)
     have tail := ih (fun value member => all value (List.mem_cons_of_mem _ member)) (item :: acc)
     refine reads_step head rfl ?_
     simpa [combine, List.reverse_cons, List.append_assoc] using tail
+
+theorem reads_encoded_value_list {depth : Nat} (items : List RuntimeVal)
+    (all : ∀ value ∈ items, ReadsEncoding depth value) :
+    ReadsBytes (readValueList depth items.length) (appendVector items ByteArray.empty)
+      (.ok items) := by
+  simpa [readValueList] using reads_encoded_values items all []
 
 private theorem reads_encoded_map_entries {depth : Nat} (entries : List (RuntimeVal × RuntimeVal))
     (all : ∀ row ∈ entries, ReadsEncoding depth row.1 ∧ ReadsEncoding depth row.2)

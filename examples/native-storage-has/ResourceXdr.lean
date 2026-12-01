@@ -4,7 +4,7 @@ namespace NativeStorageHas.ResourceXdr
 
 open Aeneas.Std
 open SorobanLean.Host
-open ScValDecode (Reader ReadsBytes readU32 readBE takeBytes reads_pure reads_step reads_u32)
+open ScValDecode (Reader ReadsBytes readU32 readBE takeBytes readToEnd reads_pure reads_step reads_u32)
 open Code.host.error (HostError)
 open Code.stellar_xdr.generated.ledger_key (LedgerKey)
 open Code.stellar_xdr.generated.account_id (AccountId)
@@ -109,12 +109,6 @@ def readResources : Reader ResourceFootprint := do
   readLimits
   return ⟨readOnly, readWrite⟩
 
-private def readToEnd (reader : Reader α) (bytes : ByteArray) : Except ScValDecode.Error α :=
-  match reader.run ⟨bytes, 0⟩ with
-  | .error error => .error error
-  | .ok (footprint, cursor) =>
-    if cursor.offset = bytes.size then .ok footprint else .error .invalidInput
-
 def decode (bytes : ByteArray) : Except ScValDecode.Error ResourceFootprint :=
   readToEnd readResources bytes
 
@@ -139,10 +133,8 @@ theorem decoded_resources_bypass_projection
   simp [decodeOr, decoded]
 
 theorem decode_of_reads_resources (read : ReadsBytes readResources bytes footprint) :
-    decode bytes = .ok footprint := by
-  have parsed := read ByteArray.empty ByteArray.empty
-  simp [ByteArray.empty_append, ByteArray.append_empty] at parsed
-  simp [decode, readToEnd, parsed]
+    decode bytes = .ok footprint :=
+  ScValDecode.read_to_end_of_reads read
 
 private def concat : List ByteArray → ByteArray
   | [] => ByteArray.empty
