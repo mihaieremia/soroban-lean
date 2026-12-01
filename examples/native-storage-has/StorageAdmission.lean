@@ -31,7 +31,8 @@ structure Effects where
   cloneKey : LedgerKey → Step Unit
 
 /-- Reuse the durable lookup comparator during construction when the
-target is a contract's data key. Other ledger targets stay projected. -/
+target is a classic-account or contract-owned data key. Other targets
+stay projected. -/
 def Effects.withContractComparison (effects : Effects) (schedule : Schedule) (depth : Nat)
     (remaining : MapLookup.ScValComparison) : Effects :=
   { effects with compare := fun target =>
@@ -41,6 +42,9 @@ def Effects.withContractComparison (effects : Effects) (schedule : Schedule) (de
         | .Contract contract =>
           MapLookup.compareContractData schedule (ScValCompare.compareProjected schedule depth remaining)
             contract data.key data.durability
+        | .Account account =>
+          MapLookup.compareAccountData schedule (ScValCompare.compareProjected schedule depth remaining)
+            account data.key data.durability
         | _ => effects.compare target
       | _ => effects.compare target }
 

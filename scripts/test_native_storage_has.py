@@ -500,13 +500,17 @@ def check(args):
             "search_range_success_finds_target", "search_locates_key", "keyed_success_reads_target",
             "unsupported_probe_is_uncharged", "address_charge_error_stops_comparison",
             "scval_comparison_error_skips_durability", "durability_charge_error_is_returned",
-            "contract_data_comparison_success",
+            "contract_data_comparison_success", "account_data_comparison_success",
         ))
         theorems += tuple(f"{NAME}.ScValCompare.{name}" for name in (
             "projected_comparison_uses_decoded_values", "depth_exhaustion_precedes_comparison",
             "vector_copy_failure_precedes_elements", "map_copy_failure_precedes_entries",
             "element_error_precedes_tail", "compare_value_success", "compare_items_success",
-            "contract_data_order_success", "contract_data_equal_identifies_key",
+            "decode_storage_instance_marker", "decode_storage_nonce",
+            "projected_nonce_comparison", "projected_instance_marker_comparison",
+            "key_scval_comparison_success", "projected_key_comparison_success",
+            "owned_data_key_order_success", "owned_data_key_equal_identifies_key",
+            "contract_data_equal_identifies_key",
         ))
         theorems += tuple(f"{NAME}.StorageAdmission.{name}" for name in (
             "count_mismatch_stops_before_ledger", "insert_found_replaces_row",

@@ -45,6 +45,7 @@ COMPARISONS = {
     "LedgerKey": "9e559e8e281b8a8a87b12fba1546c4111709ee0db42167b7982a4e5b89c6670c",
     "LedgerKeyContractData": "6cf705023df734b74f85fdb90521af34d319c4a7ed34f0d12bf405672d553d57",
     "ScAddress": "24c6bf800c9f3746930b9f05595d112234dec567abf6094a14765040d77301a2",
+    "ScNonceKey": "37417269eb4544092147b2b0a251f235f775a3fc57c9bd71f902a5b20f4ba2e7",
     "ContractDataDurability": "1c33e07f5850f96e309e54fdaf2a12adb6983afce811910f454589dea9c474dc",
     "FixedSizeOrdType<'_0, T>": "51d7c593cbbffc24277e2c1bc697f1c94d314eddf9e594f68dfad85398f2fd21",
     "&'_0 [u8]": "bd8d96fabe4c3fe8a0b80d48cb294e9aee08c11ea1e4c3b9736472649d3e0b6b",
@@ -66,6 +67,7 @@ XDR_ORDER_SOURCES = {
     "hash": "26fae68021c57e91cce0e57b2532d39e6aa938aa3bfc37e923f592acc3c5ab2d",
     "sc_val": "77daef57e352c8c5c1fd519df773e94d626c913643635b3b615e45bd3527ddd9",
     "sc_val_type": "5914b5e812803f3ca51d5c36a964a7010d5dc4a296f5d06b85dcb5b134e71076",
+    "sc_nonce_key": "a78cc209954c07fad7bc25eb2c795e54a010835117b21042e4d0f3d990e5d109",
 }
 DEPTH_LIMITS = "soroban-env-host/src/budget/limits.rs"
 
@@ -104,7 +106,7 @@ def audit_map_lookup(llbc, pretty, lean, source):
     if (compare_tag_type, int(compare_tag)) != ("I32", 3):
         raise ValueError("unexpected native key comparison cost discriminant")
     comparison_sizes = {}
-    for name in ("ScAddress", "ContractDataDurability", "ScVal", "ScMapEntry", "bool", "ScError",
+    for name in ("ScAddress", "ContractDataDurability", "ScVal", "ScMapEntry", "bool", "ScError", "ScNonceKey",
                  "u32", "i32", "u64", "i64", "TimePoint", "Duration",
                  "Int128Parts", "UInt128Parts", "Int256Parts", "UInt256Parts"):
         size, = re.findall(rf"fn impl_DeclaredSizeForMetering_for_{name}::DECLARED_SIZE\(\) -> u64"
