@@ -333,11 +333,11 @@ theorem readBE_written (before after : ByteArray) (width value : Nat) :
 
 open ScValEncode
 
-private def ReadsBytes (reader : Reader α) (encoded : ByteArray) (value : α) : Prop :=
+def ReadsBytes (reader : Reader α) (encoded : ByteArray) (value : α) : Prop :=
   ∀ before after, reader.run ⟨before ++ encoded ++ after, before.size⟩ =
     .ok (value, ⟨before ++ encoded ++ after, before.size + encoded.size⟩)
 
-private theorem reads_pure (value : α) : ReadsBytes (pure value) ByteArray.empty value := by
+theorem reads_pure (value : α) : ReadsBytes (pure value) ByteArray.empty value := by
   intro before after
   simp [Pure.pure, StateT.pure, StateT.run, Except.pure]
 
@@ -353,7 +353,7 @@ private theorem reads_bind {reader : Reader α} {next : α → Reader β}
   change (next value).run ⟨before ++ head ++ rest ++ after, before.size + head.size⟩ = _
   simpa [ByteArray.size_append, Nat.add_assoc] using two
 
-private theorem reads_step {reader : Reader α} {next : α → Reader β}
+theorem reads_step {reader : Reader α} {next : α → Reader β}
     (first : ReadsBytes reader head value) (assembled : encoded = head ++ rest)
     (tail : ReadsBytes (next value) rest result) :
     ReadsBytes (reader >>= next) encoded result :=
@@ -364,7 +364,7 @@ private theorem reads_be (width word : Nat) (fits : word < 256 ^ width) :
   intro before after
   simpa only [Nat.mod_eq_of_lt fits, write_be_size] using readBE_written before after width word
 
-private theorem reads_u32 (word : Nat) (fits : word < 2 ^ 32) :
+theorem reads_u32 (word : Nat) (fits : word < 2 ^ 32) :
     ReadsBytes readU32 (writeU32 word) word :=
   reads_be 4 word fits
 
@@ -410,7 +410,7 @@ theorem decode_u32_word (bits : BitVec 32) :
     decode (encode (.u32 bits)) = .ok (.u32 bits) :=
   decode_of_reads_encoding (reads_encoding_u32 bits (by decide))
 
-private theorem reads_exact_bytes (bytes : ByteArray) : ReadsBytes (takeBytes bytes.size) bytes bytes := by
+theorem reads_exact_bytes (bytes : ByteArray) : ReadsBytes (takeBytes bytes.size) bytes bytes := by
   intro before after
   rw [takeBytes_slice _ _ (by simp)]
   rw [show before.size + bytes.size = (before ++ bytes).size by simp]
@@ -462,6 +462,37 @@ theorem reads_encoding_u64 (bits : BitVec 64) {depth : Nat} (fits : 3 ≤ depth)
     refine reads_step (reads_u32 5 (by decide)) rfl ?_
     simpa using reads_map (β := Parsed RuntimeVal) (reads_be 8 bits.toNat bits.isLt)
       (fun n => .ok (.u64 (BitVec.ofNat 64 n)))
+
+theorem reads_encoding_bool (value : Bool) {depth : Nat} (fits : 3 ≤ depth) :
+    ReadsEncoding depth (.bool value) := by
+  cases depth with
+  | zero => omega
+  | succ depth =>
+    have encoded : encode (.bool value) = writeU32 0 ++ writeU32 (if value then 1 else 0) := by
+      simp [encode, appendValue, ValueOrder.typeRank]
+    rw [ReadsEncoding, encoded, readValue]
+    apply reads_after_depth (by omega)
+    refine reads_step (reads_u32 0 (by decide)) rfl ?_
+    have bound : (if value then 1 else 0 : Nat) < 2 ^ 32 := by cases value <;> decide
+    cases value <;> exact reads_map (β := Parsed RuntimeVal) (reads_u32 _ bound) (fun n => .ok (.bool (n == 1)))
+
+theorem reads_encoding_int128 (sign : IntSign) (bits : BitVec 128) {depth : Nat} (fits : 3 ≤ depth) :
+    ReadsEncoding depth (.int128 sign bits) := by
+  cases depth with
+  | zero => omega
+  | succ depth =>
+    have encoded : encode (.int128 sign bits) =
+        writeU32 (if sign = .signed then 10 else 9) ++ writeBE 16 bits.toNat := by
+      cases sign <;> simp [encode, appendValue, ValueOrder.typeRank]
+    rw [ReadsEncoding, encoded, readValue]
+    apply reads_after_depth (by omega)
+    cases sign
+    · refine reads_step (reads_u32 9 (by decide)) rfl ?_
+      simpa using reads_map (β := Parsed RuntimeVal) (reads_be 16 bits.toNat bits.isLt)
+        (fun n => .ok (.int128 .unsigned (BitVec.ofNat 128 n)))
+    · refine reads_step (reads_u32 10 (by decide)) rfl ?_
+      simpa using reads_map (β := Parsed RuntimeVal) (reads_be 16 bits.toNat bits.isLt)
+        (fun n => .ok (.int128 .signed (BitVec.ofNat 128 n)))
 
 private theorem reads_zero : ReadsBytes (readZero 1) (writeU32 0) () := by
   unfold readZero
