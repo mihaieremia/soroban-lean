@@ -32,6 +32,18 @@ TTL_BODIES = {
     "ledger_info::{LedgerInfo}::max_live_until_ledger_checked":
         "3f19f17e4c2b2f6272646ec093dde5cf9dc8af63f9546d51260c0ed5cfa14285",
 }
+LAZY_ENTRY_BODIES = {
+    "host::ledger_entry::{LazyLedgerEntry}::decoded":
+        "24a764ae5efbd9f95fe4b817fe930b8c54a3db7eb726eb8617089c39e219434e",
+    "host::metered_xdr::metered_from_xdr_with_budget":
+        "6d8b168b38ed47c3e590e760d5a9018d59615ed983d4d9cbf2d72e0e149b202e",
+    "storage::{Storage}::try_get_full_helper":
+        "1b864c94b9709436200961ed3a25aabb581e541b963863ba830a9a1c390fe43c",
+    "host::metered_clone::charge_heap_alloc":
+        "086ca4c396ca759b85f5f8a4f14cc9617da4babc4f98c177770b09191a6055b8",
+    "host::metered_clone::{impl MeteredAlloc<T> for Rc<T>}::metered_new":
+        "acc40b2c571c8a03c1b329790f9851ee74b5d34ff8ab31356bdc23ff43e9e7d3",
+}
 
 
 def audit_bodies(llbc, pretty, fingerprints):
@@ -97,3 +109,34 @@ def extract_ttl(source, output, charon, revision):
              "--opaque", "crate::storage::_::try_get_host_ledger_entry"]
     llbc, pretty = extract(source, output, charon, revision, "storage-ttl", flags)
     return audit_bodies(llbc, pretty, TTL_BODIES)
+
+
+def audit_lazy_entry(llbc, pretty, lean):
+    evidence = audit_bodies(llbc, pretty, LAZY_ENTRY_BODIES)
+    size, = re.findall(r"fn impl_DeclaredSizeForMetering_for_LedgerEntry::DECLARED_SIZE\b"
+                       r"[^\n]*\n[^\{]*\{[^}]*= const (\d+)u64", pretty)
+    enum_name = [{"Ident": [part, 0]} for part in
+                 ("stellar_xdr", "generated", "contract_cost_type", "ContractCostType")]
+    enum, = (item for item in json.loads(llbc.read_bytes())["translated"]["type_decls"]
+             if item and item["item_meta"]["name"] == enum_name)
+    variant, = (item for item in enum["kind"]["Enum"] if item["name"] == "ValDeser")
+    tag_type, discriminant = variant["discriminant"]["Signed"]
+    if tag_type != "I32" or int(discriminant) != 7:
+        raise ValueError("unexpected ledger entry deserialization charge kind")
+    lean.write_text("import SorobanLean.Host.BudgetDispatch\n\n"
+                    "namespace NativeStorageHas.LazyEntryMir\nopen SorobanLean.Host.Budget\n\n"
+                    f"def deserKind : CostType := {discriminant}\ndef entrySize : UInt64 := {size}\n\n"
+                    "end NativeStorageHas.LazyEntryMir\n")
+    return {**evidence, "ledger_entry_size": int(size), "deser_cost_discriminant": int(discriminant),
+            "generated_lean_sha256": sha256(lean.read_bytes()).hexdigest()}
+
+
+def extract_lazy_entry(source, output, charon, revision, lean):
+    flags = ["--start-from", "crate::host::ledger_entry::_::decoded",
+             "--start-from", "crate::host::metered_xdr::metered_from_xdr_with_budget",
+             "--start-from", "crate::storage::_::try_get_full_helper",
+             "--opaque", "crate::budget", "--opaque", "crate::host::Host",
+             "--opaque", "crate::host::error::DebugInfo",
+             "--opaque", "crate::storage::_::try_get_host_ledger_entry"]
+    llbc, pretty = extract(source, output, charon, revision, "storage-lazy-entry", flags)
+    return audit_lazy_entry(llbc, pretty, lean)

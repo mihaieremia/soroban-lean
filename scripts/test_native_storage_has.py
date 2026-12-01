@@ -17,7 +17,7 @@ from test_native_budget import (
     SOURCE_HASHES as BUDGET_30_SOURCES,
 )
 from storage_map_lookup import extract_map_lookup
-from storage_admission import extract_admission, extract_ttl
+from storage_admission import extract_admission, extract_lazy_entry, extract_ttl
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
 
 
@@ -335,7 +335,7 @@ def scope_protocol_28_proof(proof):
     files = ("Code/TypesExternal.lean", "Code/Types.lean", "Code/FunsExternal.lean",
              "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean", "MapLookupMir.lean",
              "MapLookup.lean", "ScValCompare.lean", "AdmissionMir.lean", "StorageAdmission.lean",
-             "StorageMutation.lean")
+             "StorageMutation.lean", "LazyEntryMir.lean", "LazyEntry.lean")
     hashes = {}
     for filename in files:
         path = directory / filename
@@ -421,9 +421,11 @@ def check(args):
                                         proof / NAME / "MapLookupMir.lean")
         admission = extract_admission(source, output, charon, revision, proof / NAME / "AdmissionMir.lean")
         ttl = extract_ttl(source, output, charon, revision)
-        for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean"):
+        lazy_entry = extract_lazy_entry(source, output, charon, revision, proof / NAME / "LazyEntryMir.lean")
+        for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean",
+                       "LazyEntry.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
-        allocation_import = f"import {NAME}.StorageMutation\n"
+        allocation_import = f"import {NAME}.LazyEntry\n"
         scope, scoped_sources = scope_protocol_28_proof(proof)
         theorems += tuple(f"{NAME}.MapLookup.{name}" for name in (
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
@@ -454,6 +456,11 @@ def check(args):
             "checked_deadline_value",
             "persistent_ttl_clamps_and_reuses_read_payload",
             "persistent_ttl_overflow_precedes_threshold",
+        ))
+        theorems += tuple(f"{NAME}.LazyEntry.{name}" for name in (
+            "cached_read_skips_decode_and_key_check", "deser_failure_precedes_decode_allocation_and_key_check",
+            "invalid_xdr_precedes_allocation_and_key_check", "allocation_failure_keeps_uncached_entry",
+            "fresh_key_mismatch_follows_memoization", "fresh_key_success_memoizes",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"
@@ -498,6 +505,12 @@ def check(args):
         report["map_lookup"] = map_lookup
         report["storage_admission"] = admission
         report["storage_ttl"] = ttl
+        report["storage_lazy_entry"] = lazy_entry
+        report["lazy_entry_boundary"] = (
+            "The decoded-entry model meters deserialization and LedgerEntry allocation. "
+            "The XDR decoder and native key reconstruction and comparison are supplied callbacks. "
+            "Borrow lifecycles and diagnostic decoration are outside the model."
+        )
         report["lean_namespace"] = scope
         report["scoped_lean_sources_sha256"] = scoped_sources
     evidence = output / "native-storage-has.json"
