@@ -71,6 +71,8 @@ RESOURCE_XDR_SOURCES = {
     "trust_line_asset.rs": "afccb3fdd11db8ce9680522be55209433cb64470e3e229a9bf19498208c543cd",
 }
 CLONE_BODIES = {
+    "host::metered_clone::{impl MeteredClone for LedgerKey}::charge_for_substructure":
+        "23274080c95b6a4b46c8f2a4551defd02d47e2de6df06782fb50cb397c3a04f9",
     "host::ledger_entry::ledger_entry_to_ledger_key":
         "ae6590bf7943e626fb7919d08e5ff5eed5fdc72d1d4a366b9cddfd286a42f9e5",
     **{f"host::metered_clone::{name}": fingerprint for name, fingerprint in {
@@ -111,7 +113,8 @@ def audit_bodies(llbc, pretty, fingerprints):
 def audit_admission(llbc, pretty, lean):
     evidence = audit_bodies(llbc, pretty, BODIES)
     sizes = {}
-    for symbol, native in (("vectorHeaderSize", "Vec_Global"), ("lazyEntrySize", "LazyLedgerEntry")):
+    for symbol, native in (("vectorHeaderSize", "Vec_Global"), ("lazyEntrySize", "LazyLedgerEntry"),
+                           ("ledgerKeySize", "LedgerKey")):
         size, = re.findall(rf"fn impl_DeclaredSizeForMetering_for_{native}::DECLARED_SIZE\b"
                            r"[^\n]*\n[^\{]*\{[^}]*= const (\d+)u64", pretty)
         sizes[symbol] = int(size)

@@ -552,6 +552,8 @@ def check(args):
             "fresh_key_mismatch_follows_memoization", "fresh_key_success_memoizes",
         ))
         theorems += tuple(f"{NAME}.StorageClone.{name}" for name in (
+            "ledger_key_header_failure_precedes_substructure", "fixed_ledger_key_clone_charges_header",
+            "contract_data_ledger_key_clone_uses_scval",
             "key_address_copy_failure_precedes_scval", "entry_copy_failure_precedes_substructure",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
