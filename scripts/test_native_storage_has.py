@@ -17,7 +17,7 @@ from test_native_budget import (
     SOURCE_HASHES as BUDGET_30_SOURCES,
 )
 from storage_map_lookup import extract_map_lookup
-from storage_admission import extract_admission
+from storage_admission import extract_admission, extract_ttl
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
 
 
@@ -58,6 +58,7 @@ PROTOCOL_28_SOURCES = {
     "soroban-env-common/src/compare.rs": "a61b9a80f87ee4b47ec8fb731fe2352ab4152941de87c0c3a4d4d032fa2f155e",
     "soroban-env-host/src/budget/limits.rs": "0080964f53ec49d2df64306354887cc5565b2628584e64548126a4b95e2eca1e",
     "soroban-env-host/src/ledger_info.rs": "5a7d202b945c0e639624746f926040eb873f640217652d55fb68fbc5acfb1f4c",
+    "soroban-env-host/src/host/ledger_info_helper.rs": "9144a723b7119e868776cb21260b2f44ce286bc6a6485ada29c6133fc71e33ae",
     BUDGET: BUDGET_28_SOURCES[BUDGET],
     ABI: "70c8268ae8b09cda232cebfbc46196fb63edeb82e6b8959d4dffc32116a9618d",
 }
@@ -419,6 +420,7 @@ def check(args):
         map_lookup = extract_map_lookup(source, output, charon, revision, EXAMPLE / "MapLookup.rs",
                                         proof / NAME / "MapLookupMir.lean")
         admission = extract_admission(source, output, charon, revision, proof / NAME / "AdmissionMir.lean")
+        ttl = extract_ttl(source, output, charon, revision)
         for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
         allocation_import = f"import {NAME}.StorageMutation\n"
@@ -444,6 +446,9 @@ def check(args):
         theorems += tuple(f"{NAME}.StorageMutation.{name}" for name in (
             "failed_insert_preserves_rows", "put_denial_precedes_allocation",
             "put_allocation_failure_precedes_insert", "ttl_application_never_shortens",
+            "ttl_invalid_threshold_precedes_reads", "ttl_read_failure_preserves_rows",
+            "ttl_expired_precedes_deadline_calculation", "persistent_ttl_clamps_and_reuses_read_payload",
+            "persistent_ttl_overflow_precedes_threshold",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"
@@ -487,6 +492,7 @@ def check(args):
         report["key_allocation"] = allocation
         report["map_lookup"] = map_lookup
         report["storage_admission"] = admission
+        report["storage_ttl"] = ttl
         report["lean_namespace"] = scope
         report["scoped_lean_sources_sha256"] = scoped_sources
     evidence = output / "native-storage-has.json"

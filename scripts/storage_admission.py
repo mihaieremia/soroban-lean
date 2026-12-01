@@ -26,17 +26,28 @@ BODIES = {
     "storage::{Storage}::check_supported_ledger_entry_type": "4d2b570ecc17006c456790e0c0c3644ef260af0f0888518a3fd6a9b9c315e242",
     "host::ledger_entry::{LazyLedgerEntry}::from_decoded": "0e3bc41d1ee683d41e61bd6e01e1653fd04a54c3a9e2ecaaec7fb758115b4684",
 }
+TTL_BODIES = {
+    "storage::{Storage}::extend_ttl": "d9d3ad6bd783d37b738389cfa332df5c83e49c84a4ac7430d87b92c71069b0b6",
+    "storage::{Storage}::prepare_extend_ttl": "63b397a180935e846a24a2d8b9c1d78730f8b047127ca8dd357db53277783b92",
+    "ledger_info::{LedgerInfo}::max_live_until_ledger_checked":
+        "3f19f17e4c2b2f6272646ec093dde5cf9dc8af63f9546d51260c0ed5cfa14285",
+}
 
 
-def audit_admission(llbc, pretty, lean):
+def audit_bodies(llbc, pretty, fingerprints):
     encoded = llbc.read_bytes()
     if json.loads(encoded)["has_errors"]:
         raise ValueError("Charon reported errors in the native storage admission LLBC")
-    for name, fingerprint in BODIES.items():
+    for name, fingerprint in fingerprints.items():
         marker = f"// Full name: soroban_env_host::{name}\n"
         body, close, _ = pretty.partition(marker)[2].partition("\n}\n")
         if not close or pretty.count(marker) != 1 or sha256((marker + body + close).encode()).hexdigest() != fingerprint:
-            raise ValueError(f"reviewed native storage admission body drifted: {name}")
+            raise ValueError(f"reviewed native storage body drifted: {name}")
+    return {"body_sha256": fingerprints, "llbc_sha256": sha256(encoded).hexdigest()}
+
+
+def audit_admission(llbc, pretty, lean):
+    evidence = audit_bodies(llbc, pretty, BODIES)
     sizes = {}
     for symbol, native in (("vectorHeaderSize", "Vec_Global"), ("lazyEntrySize", "LazyLedgerEntry")):
         size, = re.findall(rf"fn impl_DeclaredSizeForMetering_for_{native}::DECLARED_SIZE\b"
@@ -45,28 +56,44 @@ def audit_admission(llbc, pretty, lean):
     lean.write_text("import Init\n\nnamespace NativeStorageHas.AdmissionMir\n\n"
                     + "".join(f"def {name} : UInt64 := {size}\n" for name, size in sizes.items())
                     + "\nend NativeStorageHas.AdmissionMir\n")
-    return {"body_sha256": BODIES, "llbc_sha256": sha256(encoded).hexdigest(),
+    return {**evidence,
             "declared_sizes": sizes, "generated_lean_sha256": sha256(lean.read_bytes()).hexdigest()}
 
 
-def extract_admission(source, output, charon, revision, lean):
-    llbc = output / "admission.llbc"
+def extract(source, output, charon, revision, name, flags):
+    llbc = output / f"{name}.llbc"
     command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--inline-anon-consts",
-               "--sysroot", "default", "--dest-file", llbc,
-               "--start-from", "crate::e2e_invoke::build_storage_footprint_from_xdr",
+               "--sysroot", "default", "--dest-file", llbc, *flags,
+               "--", "-p", "soroban-env-host", "--lib", "--locked", "--release"]
+    with (output / f"{name}-charon.log").open("w") as log:
+        subprocess.run(command, cwd=source, check=True, env={**os.environ, "GIT_REVISION": revision},
+                       stdout=log, stderr=subprocess.STDOUT)
+    pretty = subprocess.check_output(
+        [charon, "pretty-print", "--include-safety", "--hide-storage-statements", llbc], text=True,
+    )
+    (output / f"{name}.llbc.txt").write_text(pretty)
+    return llbc, pretty
+
+
+def extract_admission(source, output, charon, revision, lean):
+    flags = ["--start-from", "crate::e2e_invoke::build_storage_footprint_from_xdr",
                "--start-from", "crate::e2e_invoke::build_storage_map_from_xdr_ledger_entries",
                "--start-from", "crate::storage::_::put_opt_helper",
                "--start-from", "crate::storage::_::apply_ttl_extension",
                "--include", "crate::host::metered_map::_::insert",
                "--include", "crate::ledger_info::get_key_durability",
                "--opaque", "crate::budget", "--opaque", "crate::host::Host",
-               "--opaque", "crate::host::error::DebugInfo",
-               "--", "-p", "soroban-env-host", "--lib", "--locked", "--release"]
-    with (output / "admission-charon.log").open("w") as log:
-        subprocess.run(command, cwd=source, check=True, env={**os.environ, "GIT_REVISION": revision},
-                       stdout=log, stderr=subprocess.STDOUT)
-    pretty = subprocess.check_output(
-        [charon, "pretty-print", "--include-safety", "--hide-storage-statements", llbc], text=True,
-    )
-    (output / "admission.llbc.txt").write_text(pretty)
+               "--opaque", "crate::host::error::DebugInfo"]
+    llbc, pretty = extract(source, output, charon, revision, "admission", flags)
     return audit_admission(llbc, pretty, lean)
+
+
+def extract_ttl(source, output, charon, revision):
+    flags = ["--start-from", "crate::storage::_::extend_ttl",
+             "--start-from", "crate::storage::_::prepare_extend_ttl",
+             "--start-from", "crate::ledger_info::_::max_live_until_ledger_checked",
+             "--include", "crate::ledger_info::get_key_durability",
+             "--opaque", "crate::host", "--opaque", "crate::budget",
+             "--opaque", "crate::storage::_::try_get_host_ledger_entry"]
+    llbc, pretty = extract(source, output, charon, revision, "storage-ttl", flags)
+    return audit_bodies(llbc, pretty, TTL_BODIES)

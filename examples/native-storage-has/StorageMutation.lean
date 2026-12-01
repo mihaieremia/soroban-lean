@@ -61,6 +61,120 @@ def applyTtl (schedule : Schedule) (compare : KeyOrder) (rows : LedgerRows)
     commitInsert schedule compare rows key (some (bytes, some newLiveUntil)) meter
   else ⟨.ok (), rows, meter⟩
 
+structure TtlClock where
+  sequence : U32
+  maxEntryTtl : U32
+
+def checkedDeadline (sequence : U32) (distance : Nat) : Option U32 :=
+  let deadline := sequence.val + distance
+  if deadline < 2^32 then some ⟨BitVec.ofNat 32 deadline⟩ else none
+
+private def temporaryKey : LedgerKey → Bool
+  | .ContractData entry =>
+    match entry.durability with
+    | .Temporary => true
+    | .Persistent => false
+  | _ => false
+
+/-- Read the live lazy slot without decoding its payload. The footprint
+check is read-only, including when the final step extends the TTL. -/
+def readTtlSlot (schedule : Schedule) (compare : KeyOrder) (footprint : Rows Bool)
+    (rows : LedgerRows) (key : LedgerKey) (meter : Meter) : Except HostError Entry × Meter :=
+  match MapLookup.getByKey schedule MapLookupMir.footprintSize footprint (compare key) meter with
+  | (.error failure, checked) => (.error failure, checked)
+  | (.ok none, checked) => (.error footprintError, checked)
+  | (.ok (some _), checked) =>
+    match MapLookup.getByKey schedule MapLookupMir.storageSize rows (compare key) checked with
+    | (.error failure, charged) => (.error failure, charged)
+    | (.ok none, charged) => (.error internalError, charged)
+    | (.ok (some none), charged) => (.error ⟨3, 3⟩, charged)
+    | (.ok (some (some entry)), charged) => (.ok entry, charged)
+
+private def extendLiveTtl (schedule : Schedule) (compare : KeyOrder) (rows : LedgerRows)
+    (key : LedgerKey) (clock : TtlClock) (threshold extendTo : U32)
+    (bytes : ByteArray) (oldLiveUntil : U32) (meter : Meter) : MutationReceipt :=
+  if oldLiveUntil.val < clock.sequence.val then ⟨.error internalError, rows, meter⟩
+  else
+    match checkedDeadline clock.sequence (clock.maxEntryTtl.val - 1) with
+    | none => ⟨.error ⟨2, 7⟩, rows, meter⟩
+    | some maximum =>
+      if !StorageAdmission.hasDurability key then ⟨.error internalError, rows, meter⟩
+      else if temporaryKey key && decide (maximum.val - clock.sequence.val < extendTo.val) then
+        ⟨.error ⟨3, 6⟩, rows, meter⟩
+      else
+        match checkedDeadline clock.sequence extendTo.val with
+        | none => ⟨.error ⟨2, 7⟩, rows, meter⟩
+        | some candidate =>
+          if oldLiveUntil.val - clock.sequence.val ≤ threshold.val then
+            let deadline := if maximum.val < candidate.val then maximum else candidate
+            applyTtl schedule compare rows key bytes oldLiveUntil deadline meter
+          else ⟨.ok (), rows, meter⟩
+
+/-- The legacy durable TTL extension, starting after key construction
+and a successful storage and ledger-info borrow. Error payloads precede
+diagnostic decoration. Checked arithmetic precedes the threshold test. -/
+def extendTtl (schedule : Schedule) (compare : KeyOrder) (footprint : Rows Bool)
+    (rows : LedgerRows) (key : LedgerKey) (clock : TtlClock) (threshold extendTo : U32)
+    (meter : Meter) : MutationReceipt :=
+  if extendTo.val < threshold.val then ⟨.error ⟨3, 2⟩, rows, meter⟩
+  else if supported key then
+    match readTtlSlot schedule compare footprint rows key meter with
+    | (.error failure, charged) => ⟨.error failure, rows, charged⟩
+    | (.ok (_, none), charged) => ⟨.error internalError, rows, charged⟩
+    | (.ok (bytes, some previous), charged) =>
+      extendLiveTtl schedule compare rows key clock threshold extendTo bytes previous charged
+  else ⟨.error internalError, rows, meter⟩
+
+theorem ttl_invalid_threshold_precedes_reads {compare : KeyOrder}
+    (invalid : extendTo.val < threshold.val) :
+    extendTtl schedule compare footprint rows key clock threshold extendTo meter =
+      ⟨.error ⟨3, 2⟩, rows, meter⟩ := by
+  simp [extendTtl, invalid]
+
+theorem ttl_read_failure_preserves_rows {compare : KeyOrder}
+    (valid : threshold.val ≤ extendTo.val) (admitted : supported key = true)
+    (failed : readTtlSlot schedule compare footprint rows key meter = (.error error, charged)) :
+    extendTtl schedule compare footprint rows key clock threshold extendTo meter =
+      ⟨.error error, rows, charged⟩ := by
+  simp [extendTtl, Nat.not_lt_of_ge valid, admitted, failed]
+
+theorem ttl_expired_precedes_deadline_calculation {compare : KeyOrder}
+    (valid : threshold.val ≤ extendTo.val) (admitted : supported key = true)
+    (read : readTtlSlot schedule compare footprint rows key meter = (.ok (bytes, some old), charged))
+    (expired : old.val < clock.sequence.val) :
+    extendTtl schedule compare footprint rows key clock threshold extendTo meter =
+      ⟨.error internalError, rows, charged⟩ := by
+  simp [extendTtl, Nat.not_lt_of_ge valid, admitted, read, extendLiveTtl, expired]
+
+theorem persistent_ttl_clamps_and_reuses_read_payload {compare : KeyOrder}
+    (valid : threshold.val ≤ extendTo.val)
+    (read : readTtlSlot schedule compare footprint rows (.ContractData ⟨contract, raw, .Persistent⟩) meter =
+      (.ok (bytes, some old), charged))
+    (live : clock.sequence.val ≤ old.val)
+    (maxFits : checkedDeadline clock.sequence (clock.maxEntryTtl.val - 1) = some maximum)
+    (candidateFits : checkedDeadline clock.sequence extendTo.val = some candidate)
+    (reached : old.val - clock.sequence.val ≤ threshold.val)
+    (clamped : maximum.val < candidate.val) :
+    let key := LedgerKey.ContractData ⟨contract, raw, .Persistent⟩
+    extendTtl schedule compare footprint rows key clock threshold extendTo meter =
+      applyTtl schedule compare rows key bytes old maximum charged := by
+  simp [extendTtl, Nat.not_lt_of_ge valid, supported, read, extendLiveTtl, Nat.not_lt_of_ge live,
+    maxFits, StorageAdmission.hasDurability, temporaryKey, candidateFits, reached, clamped]
+
+theorem persistent_ttl_overflow_precedes_threshold {compare : KeyOrder}
+    (valid : threshold.val ≤ extendTo.val)
+    (read : readTtlSlot schedule compare footprint rows (.ContractData ⟨contract, raw, .Persistent⟩) meter =
+      (.ok (bytes, some old), charged))
+    (live : clock.sequence.val ≤ old.val)
+    (maxFits : checkedDeadline clock.sequence (clock.maxEntryTtl.val - 1) = some maximum)
+    (overflows : 2^32 ≤ clock.sequence.val + extendTo.val) :
+    extendTtl schedule compare footprint rows (.ContractData ⟨contract, raw, .Persistent⟩)
+      clock threshold extendTo meter = ⟨.error ⟨2, 7⟩, rows, charged⟩ := by
+  have candidate : checkedDeadline clock.sequence extendTo.val = none := by
+    simpa [checkedDeadline] using overflows
+  simp [extendTtl, Nat.not_lt_of_ge valid, supported, read, extendLiveTtl, Nat.not_lt_of_ge live,
+    maxFits, StorageAdmission.hasDurability, temporaryKey, candidate]
+
 theorem failed_insert_preserves_rows
     {compare : KeyOrder}
     (failed : (StorageAdmission.insert schedule MapLookupMir.storageSize compare rows key value).run meter =

@@ -652,8 +652,16 @@ allocation. A delete inserts an absent slot. The map is replaced only
 after a successful insertion, and a failure retains the old rows and
 the meter returned by the failing operation. The TTL application leaves
 both untouched when the proposed TTL cannot increase the old one.
-The model starts after the SDK has decoded the write payload or the
-Host has prepared the TTL extension.
+
+The legacy durable TTL path starts after key construction. It reads
+the footprint and lazy ledger row, then derives the deadline from the
+ledger sequence, the network TTL limit and the request. The checker
+audits the pinned Charon bodies for preparation, extension and network
+deadline arithmetic. Lean proves the invalid-threshold and expired-row
+error order, checked overflow before the threshold test, and that
+clamping passes the original lazy payload to insertion. The model
+assumes a successful storage and ledger-info borrow and reports the
+error before diagnostic decoration.
 
 ## Prove the pinned Rust budget calculations
 
