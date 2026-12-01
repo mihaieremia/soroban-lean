@@ -53,6 +53,8 @@ PROTOCOL_28_SOURCES = {
     CONVERSION: "f37900ebd42eec74d4bed2303c6d031799d42eca21f392ffb66ae376064c3af0",
     "soroban-env-host/src/host/declared_size.rs": "9d4398a093cbe85806ce7b327b8837502c229fde3051ff303176255f822071f0",
     "soroban-env-host/src/host/metered_vector.rs": "01cb08e2b689a539d06d23518fb7f6507be48677e3b30919cd28151d8dd78da5",
+    "soroban-env-host/src/host/comparison.rs": "58acd6130f38aa371d8bb78c7780314a1c3afdc05ee6b8fbe9e0ca19f3003382",
+    "soroban-env-common/src/compare.rs": "a61b9a80f87ee4b47ec8fb731fe2352ab4152941de87c0c3a4d4d032fa2f155e",
     BUDGET: BUDGET_28_SOURCES[BUDGET],
     ABI: "70c8268ae8b09cda232cebfbc46196fb63edeb82e6b8959d4dffc32116a9618d",
 }
@@ -418,6 +420,8 @@ def check(args):
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
             "midpoint_error_stops_search", "search_visits_in_range", "search_matches_pure",
             "keyed_search_error_skips_comparison", "keyed_comparison_error_skips_hit",
+            "unsupported_probe_is_uncharged", "address_charge_error_stops_comparison",
+            "scval_comparison_error_skips_durability", "durability_charge_error_is_returned",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"

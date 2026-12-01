@@ -610,8 +610,17 @@ one plus the bit length of the live table length. A hit charges a copy of
 one entry before reading it. The checker audits the native binary search
 loop and the map's comparison wrapper. The Lean model computes the visited
 indices from the table length, passes the meter between comparisons, and
-returns immediately on a comparison error. Each individual key comparison
-and its charges enter through a callback.
+returns immediately on a comparison error.
+
+For a ContractData lookup under a contract ID, the checker also audits the
+ledger-key guard, variant dispatch, tuple comparison and fixed-size charge.
+The model compares the probe's address and durability using the pinned
+XDR declarations. It charges one `MemCmp` with input 48 for the address
+and reaches `MemCmp` with input 4 for durability only once the address and
+ScVal compare equal. A different supported ledger-key variant returns its
+ordering without a comparison charge. A rejected probe or failed charge
+returns immediately. The ScVal comparison and its charges enter through
+a callback.
 
 ## Prove the pinned Rust budget calculations
 

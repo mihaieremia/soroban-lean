@@ -65,8 +65,92 @@ theorem hit_error_precedes_entry_read {schedule entrySize} {values : Array α}
   simp [get, paid, found, failed]
 
 open SorobanLean.Host
+open NativeStorageHas.Code.stellar_xdr.generated.ledger_key (LedgerKey)
+open NativeStorageHas.Code.stellar_xdr.generated.sc_address (ScAddress)
+open NativeStorageHas.Code.stellar_xdr.generated.contract_data_durability (ContractDataDurability)
+open NativeStorageHas.Code.stellar_xdr.generated.ledger_key_contract_data (LedgerKeyContractData)
 
 abbrev KeyComparison (Key : Type) := Key → Meter → Except HostError Ordering × Meter
+
+abbrev ContractId := Aeneas.Std.Array Aeneas.Std.U8 32#usize
+abbrev ScValComparison := ByteArray → KeyComparison ByteArray
+
+def fixedCompareCharge (schedule : Schedule) (meter : Meter) (size : UInt64) :
+    Except MeterError Unit × Meter :=
+  bulkCharge schedule meter MapLookupMir.compareKind KeyAllocationMir.iterations (some size)
+
+private def chargeCompare (schedule : Schedule) (size : UInt64) (order : Unit → Ordering) :
+    Meter → Except HostError Ordering × Meter := fun meter =>
+  match fixedCompareCharge schedule meter size with
+  | (.error failure, charged) => (.error (meterError failure), charged)
+  | (.ok (), charged) => (.ok (order ()), charged)
+
+/-- Rust derives address ordering from the XDR variant and, for two
+contract addresses, the unsigned bytes of the contract ID. -/
+def addressAgainstContract (probe : ScAddress) (target : ContractId) : Ordering :=
+  match probe with
+  | .Account _ => .lt
+  | .Contract id => List.compareLex (fun a b : Aeneas.Std.U8 => compare a.val b.val) id.val target.val
+  | .MuxedAccount _ | .ClaimableBalance _ | .LiquidityPool _ => .gt
+
+private def durabilityOrder : ContractDataDurability → ContractDataDurability → Ordering
+  | .Temporary, .Persistent => .lt
+  | .Persistent, .Temporary => .gt
+  | _, _ => .eq
+
+def addressCharge (schedule : Schedule) (probe : LedgerKeyContractData) (target : ContractId) :
+    Meter → Except HostError Ordering × Meter :=
+  chargeCompare schedule MapLookupMir.addressSize fun _ => addressAgainstContract probe.contract target
+
+private def thenIfEqual (current : Except HostError Ordering × Meter)
+    (next : Meter → Except HostError Ordering × Meter) : Except HostError Ordering × Meter :=
+  match current with
+  | (.ok .eq, charged) => next charged
+  | _ => current
+
+/-- The native comparator first admits the probe's ledger key type. The
+query is a supported ContractData key. Equal ContractData variants compare
+address, ScVal, and durability in order. Only the ScVal comparator is supplied. -/
+def compareContractData (schedule : Schedule) (compareScVal : ScValComparison)
+    (target : ContractId) (key : ByteArray) (durability : ContractDataDurability) :
+    KeyComparison LedgerKey := fun probe meter =>
+  match probe with
+  | .Account _ | .Trustline _ => (.ok .lt, meter)
+  | .ContractCode _ => (.ok .gt, meter)
+  | .ContractData data =>
+    thenIfEqual (addressCharge schedule data target meter) fun addressed =>
+      thenIfEqual (compareScVal data.key key addressed) fun compared =>
+        chargeCompare schedule MapLookupMir.durabilitySize
+          (fun _ => durabilityOrder data.durability durability) compared
+  | _ => (.error Bridge.internalError, meter)
+
+theorem unsupported_probe_is_uncharged (rejected : Bridge.supported probe = false) :
+    compareContractData schedule compareScVal target key durability probe meter =
+      (.error Bridge.internalError, meter) := by
+  cases probe <;> simp_all [Bridge.supported, compareContractData]
+
+theorem address_charge_error_stops_comparison
+    {failure : MeterError} {charged : Meter}
+    (failed : fixedCompareCharge schedule meter MapLookupMir.addressSize = (.error failure, charged)) :
+    compareContractData schedule compareScVal target key durability (.ContractData probe) meter =
+      (.error (meterError failure), charged) := by
+  simp [compareContractData, addressCharge, chargeCompare, failed, thenIfEqual]
+
+theorem scval_comparison_error_skips_durability
+    (addressed : addressCharge schedule probe target meter = (.ok .eq, afterAddress))
+    (rejected : compareScVal probe.key key afterAddress = (.error error, afterScVal)) :
+    compareContractData schedule compareScVal target key durability (.ContractData probe) meter =
+      (.error error, afterScVal) := by
+  simp [compareContractData, addressed, rejected, thenIfEqual]
+
+theorem durability_charge_error_is_returned
+    {failure : MeterError} {charged : Meter}
+    (addressed : addressCharge schedule probe target meter = (.ok .eq, afterAddress))
+    (equal : compareScVal probe.key key afterAddress = (.ok .eq, afterScVal))
+    (failed : fixedCompareCharge schedule afterScVal MapLookupMir.durabilitySize = (.error failure, charged)) :
+    compareContractData schedule compareScVal target key durability (.ContractData probe) meter =
+      (.error (meterError failure), charged) := by
+  simp [compareContractData, addressed, equal, thenIfEqual, chargeCompare, failed]
 
 structure SearchReceipt where
   result : Except HostError VectorModel.SearchResult

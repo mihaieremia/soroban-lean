@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 
@@ -25,6 +26,35 @@ BODIES = {
     f"{PREFIX}{{MeteredOrdMap<K, V, Ctx>[TraitClause4, TraitClause5, TraitClause6]}}::find::"
     "{closure}<'_0, '_1, '_2, K, V, Ctx, Q>}::call_mut\n":
         "125b1af9886b551e87fab5e0c03ab03a2ff4c397de470ac368fec680ed1a2b70",
+    "// Full name: soroban_env_common::compare::{impl Compare<Rc<T>, Clause0_Error> for C}::compare\n":
+        "7e01dd872103b56204a87fe6fe6aec44dbcb5186ffd4e247092f5cd1cdb48e34",
+    "// Full name: soroban_env_common::compare::{impl Compare<(T, U, V), E> for C}::compare\n":
+        "9fbc53f9a4084bccfde2da198327b2e060dec441b35576fad7d65982dd76d2a4",
+    "// Full name: soroban_env_common::compare::{impl Compare<&'_0 T, Clause0_Error> for C}::compare\n":
+        "36a661d6b3d98604cea7a727c3d030a9678c587c8926c555d538c9e7dd89fb67",
+    "// Full name: soroban_env_host::storage::{Storage}::check_supported_ledger_key_type\n":
+        "0762cfcd0d838cbe9a0fce5e361c7a4c844a73fec26a7c53dbc2906b3e813e61",
+    "\npub fn stellar_xdr::generated::ledger_key::{LedgerKey}::discriminant<":
+        "16da4a47bce544f79a81ab9f9dee5480fea81387728c75c955bcc3210cdfe9ef",
+}
+COMPARISONS = {
+    "LedgerKey": "9e559e8e281b8a8a87b12fba1546c4111709ee0db42167b7982a4e5b89c6670c",
+    "LedgerKeyContractData": "6cf705023df734b74f85fdb90521af34d319c4a7ed34f0d12bf405672d553d57",
+    "ScAddress": "24c6bf800c9f3746930b9f05595d112234dec567abf6094a14765040d77301a2",
+    "ContractDataDurability": "1c33e07f5850f96e309e54fdaf2a12adb6983afce811910f454589dea9c474dc",
+    "FixedSizeOrdType<'_0, T>": "51d7c593cbbffc24277e2c1bc697f1c94d314eddf9e594f68dfad85398f2fd21",
+}
+COMPARE_MARKER = "// Full name: soroban_env_host::host::comparison::{impl Compare<%s, HostError> for Budget}::compare\n"
+BODIES.update({COMPARE_MARKER % name: fingerprint for name, fingerprint in COMPARISONS.items()})
+
+# XDR Ord is a derived implementation and opaque in this LLBC extraction.
+# Pin the declarations used to interpret its variant and payload ordering.
+XDR_ORDER_SOURCES = {
+    "sc_address": "46c931fc65b9fced4f031d56bf11f8d24a4dc198f16d368eaa0f57598a25e09f",
+    "ledger_entry_type": "e4eaef9fa0a0daeffb1b22bcdbe9bcfc3e9d4f968909575563972229bd2d6ff0",
+    "contract_data_durability": "128f224cf626a31d0a3c0aaf7ede9903aabbdc9bde66ac26ad540b4f7532b741",
+    "contract_id": "b653bea72a087b230afe01312d36d18fb847d31dc54e1acdeaf11da4aa515952",
+    "hash": "26fae68021c57e91cce0e57b2532d39e6aa938aa3bfc37e923f592acc3c5ab2d",
 }
 
 
@@ -52,22 +82,42 @@ def audit_map_lookup(llbc, pretty, lean):
     enum_name = [{"Ident": [part, 0]} for part in
                  ("stellar_xdr", "generated", "contract_cost_type", "ContractCostType")]
     enum, = (item for item in data["translated"]["type_decls"] if item and item["item_meta"]["name"] == enum_name)
-    variant, = (item for item in enum["kind"]["Enum"] if item["name"] == kind)
-    tag_type, tag = variant["discriminant"]["Signed"]
-    if tag_type != "I32" or int(tag) != 2:
+    tags = {item["name"]: item["discriminant"]["Signed"] for item in enum["kind"]["Enum"]}
+    tag_type, tag = tags[kind]
+    comparison = bodies[COMPARE_MARKER % "FixedSizeOrdType<'_0, T>"]
+    compare_kind, = re.findall(r"= ContractCostType::(\w+) \{", comparison)
+    if (tag_type, int(tag)) != ("I32", 2) or compare_kind != "MemCmp":
         raise ValueError("unexpected map copy cost discriminant")
+    compare_tag_type, compare_tag = tags[compare_kind]
+    if (compare_tag_type, int(compare_tag)) != ("I32", 3):
+        raise ValueError("unexpected native key comparison cost discriminant")
+    comparison_sizes = {}
+    for name in ("ScAddress", "ContractDataDurability"):
+        size, = re.findall(rf"fn impl_DeclaredSizeForMetering_for_{name}::DECLARED_SIZE\(\) -> u64"
+                           r"\n\{[^}]*= const (\d+)u64", pretty)
+        comparison_sizes[name] = int(size)
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    for name, fingerprint in XDR_ORDER_SOURCES.items():
+        sources = list(cargo_home.glob(f"registry/src/*/stellar-xdr-28.0.0/src/generated/{name}.rs"))
+        if not sources or any(sha256(path.read_bytes()).hexdigest() != fingerprint for path in sources):
+            raise ValueError(f"unexpected Protocol 28 XDR order source: {name}")
     lean.write_text(
         "import SorobanLean.Host.BudgetDispatch\n\n"
         "namespace NativeStorageHas.MapLookupMir\nopen SorobanLean.Host.Budget\n\n"
         f"def kind : CostType := {tag}\ndef footprintSize : UInt64 := {footprint}\n"
         f"def storageSize : UInt64 := {storage}\ndef accessCount : UInt64 := {count}\n"
+        f"def compareKind : CostType := {compare_tag}\n"
+        f"def addressSize : UInt64 := {comparison_sizes['ScAddress']}\n"
+        f"def durabilitySize : UInt64 := {comparison_sizes['ContractDataDurability']}\n"
         f"def searchInput (entrySize length : UInt64) : Option UInt64 :=\n"
         f"  some (satMul entrySize (UInt64.ofNat ({width} - length.toBitVec.clz.toNat + {extra})))\n\n"
         "end NativeStorageHas.MapLookupMir\n"
     )
     return {"body_sha256": BODIES, "llbc_sha256": sha256(llbc.read_bytes()).hexdigest(),
             "generated_lean_sha256": sha256(lean.read_bytes()).hexdigest(), "kind": kind,
-            "footprint_size": int(footprint), "storage_size": int(storage), "access_count": int(count)}
+            "footprint_size": int(footprint), "storage_size": int(storage), "access_count": int(count),
+            "comparison_kind": compare_kind, "comparison_sizes": comparison_sizes,
+            "xdr_order_sources_sha256": XDR_ORDER_SOURCES}
 
 
 def extract_map_lookup(source, output, charon, revision, harness, lean):
