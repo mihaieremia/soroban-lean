@@ -586,14 +586,18 @@ the release-specific Wasmi Core lock entry alongside the Host source hashes.
 The interpretation assumes live Rc referents, the checked RefCell
 normal-return projection, and the Wasmi host-error box payload.
 
-## Check native enforcing-mode storage presence
+## Check native storage presence and the instance value read
 
 Run `scripts/test_native_storage_has.py` with the Host checkout and tool
 paths below. It checks the typed `l/0` ABI from the pinned Host with either
 `--protocol 28` or the default Protocol 30. The extracted route derives
 durable key construction, enforcement order, native Bool packing, and
-instance lookup control. Footprint and entry lookups, XDR conversion,
-diagnostics, and borrow effects enter through the documented projections.
+instance lookup control. It also checks the typed `l/1` ABI and extracts
+the instance arm of that import. Both instance operations use the same
+projected map lookup. Lean proves that `get` returns the selected Val,
+propagates the lookup error, or reports `Storage/MissingValue` for an
+absent entry. Footprint and entry lookups, XDR conversion, diagnostics,
+and borrow effects enter through the documented projections.
 
 On Protocol 28 the checker also extracts release-mode allocation of the
 durable ledger key. It checks the LLBC bodies for the allocation guard,

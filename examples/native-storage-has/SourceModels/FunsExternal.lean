@@ -5,6 +5,12 @@ public import NativeStorageHas.Code.Types
 
 open Aeneas.Std NativeStorageHas.Code
 
+/-- Shared references are projected to their referents. Copying an Ok
+referent or propagating an Err therefore preserves the projected result. -/
+def core.result.ResultShared0TE.copied {T E : Type _} (_ : core.marker.Copy T)
+    (result : core.result.Result T E) : Result (core.result.Result T E) :=
+  .ok result
+
 def core.cell.RefMut.Insts.CoreOpsDerefDerefMut.deref_mut {T : Type _}
     (value : core.cell.RefMut T) :
     Result (T × (T → core.cell.RefMut T) × (core.cell.RefMut T → core.cell.RefMut T)) :=

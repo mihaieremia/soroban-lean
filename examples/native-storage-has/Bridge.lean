@@ -402,6 +402,51 @@ theorem instance_presence_matches (env : Host) (key : U64) :
     exact instance_presence_kernel_matches env key values
   rw [callback]
 
+def valueFromLookup (lookup : HostCall (Option U64)) : HostCall U64 :=
+  bindHost lookup fun value => .ok (match value with
+    | none => .Err ⟨3, 3⟩
+    | some word => .Ok word)
+
+abbrev instanceValueClosure :=
+  Code.host.Host.native_get_instance_data.closure.Insts.CoreOpsFunctionFnOnceTupleShared2InstanceStorageMapResultValHostError
+
+theorem instance_value_kernel_matches (env : Host) (key : U64) (values : InstanceStorageMap) :
+    instanceValueClosure.call_once (key, env) values = valueFromLookup values.map := by
+  unfold instanceValueClosure
+    Code.host.Host.native_get_instance_data.closure.Insts.CoreOpsFunctionFnOnceTupleShared2InstanceStorageMapResultValHostError
+    Code.host.Host.native_get_instance_data.closure.Insts.CoreOpsFunctionFnOnceTupleShared2InstanceStorageMapResultValHostError.call_once
+    Code.host.native_instance_storage_lookup valueFromLookup bindHost
+  change Aeneas.Std.bind values.map _ = _
+  apply congrArg (Aeneas.Std.bind values.map)
+  funext lookup
+  cases lookup with
+  | Err error =>
+    simp [bind_ok, core.result.Result.Insts.CoreOpsTry.branch,
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+  | Ok value =>
+    cases value <;>
+      simp [bind_ok, core.result.Result.Insts.CoreOpsTry.branch, core.option.Option.ok_or_else,
+        core.result.ResultShared0TE.copied,
+        Code.host.Host.native_get_instance_data.closure.closure.Insts.CoreOpsFunctionFnOnceTupleHostError.call_once,
+        Code.host.error.Host.err, lift]
+    decide
+
+def instanceValue (env : Host) : HostCall U64 :=
+  bindHost env.currentContext fun input =>
+    Aeneas.Std.bind (readInstance env (Code.contextOfInput input)
+      (fun values => valueFromLookup values.map)) (fun output => .ok output.1)
+
+theorem instance_get_matches (env : Host) (key : U64) :
+    Code.host.Host.native_get_instance_data env key = instanceValue env := by
+  unfold Code.host.Host.native_get_instance_data
+  refine (with_instance_storage_matches instanceValueClosure env (key, env)).trans ?_
+  unfold instanceValue
+  have callback : instanceValueClosure.call_once (key, env) =
+      fun values => valueFromLookup values.map := by
+    funext values
+    exact instance_value_kernel_matches env key values
+  rw [callback]
+
 open Code.soroban_env_common.storage_type (StorageType)
 
 abbrev Caller := Code.soroban_env_common.vmcaller_env.VmCaller Host

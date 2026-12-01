@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract and verify the enforcing-mode ledger presence lookup."""
+"""Extract and verify Host storage presence and the instance value lookup."""
 
 import argparse
 from hashlib import sha256
@@ -81,6 +81,7 @@ INSTANCE_METHODS = {
     "host.frame.Host.maybe_init_instance_storage": (FRAME, "host::frame::{Host}::maybe_init_instance_storage"),
     "host.data_helper.Host.with_instance_storage": (DATA_HELPER, "host::data_helper::{Host}::with_instance_storage"),
     "host.Host.native_has_contract_data": (HOST, "host::{Host}::native_has_contract_data"),
+    "host.Host.native_get_instance_data": (HOST, "host::{Host}::native_get_instance_data"),
 }
 ABI_METHODS = {
     "soroban_env_common.val.Val.from_bool": (VAL, "val::{Val}::from_bool"),
@@ -100,6 +101,7 @@ THEOREMS = tuple(f"{NAME}.Bridge.{theorem}" for theorem in (
     "storage_key_from_val_matches", "durable_key_then_has_matches",
     "initialize_instance_matches", "instance_read_callback_matches", "with_instance_storage_matches",
     "instance_presence_kernel_matches", "instance_presence_matches",
+    "instance_value_kernel_matches", "instance_get_matches",
     "bool_val_matches", "presence_import_matches",
 ))
 
@@ -123,6 +125,11 @@ def archive(host, revision, source, sources):
     signature = (module["export"], fn["export"], [arg["type"] for arg in fn["args"]], fn["return"])
     if signature != ("l", "0", ["Val", "StorageType"], "Bool"):
         raise ValueError(f"unexpected has_contract_data ABI: {signature}")
+    (module, fn), = ((module, fn) for module in exports["modules"] for fn in module["functions"]
+                     if fn["name"] == "get_contract_data")
+    signature = (module["export"], fn["export"], [arg["type"] for arg in fn["args"]], fn["return"])
+    if signature != ("l", "1", ["Val", "StorageType"], "Val"):
+        raise ValueError(f"unexpected get_contract_data ABI: {signature}")
     host_file = source / HOST
     original = host_file.read_bytes()
     body, = re.findall(rb"(?ms)^    fn has_contract_data\(.*?^    \}", original)
@@ -138,6 +145,19 @@ def archive(host, revision, source, sources):
     projected = body.replace(b"fn has_contract_data(", b"fn native_has_contract_data(", 1).replace(
         lookup, b"native_instance_storage_lookup(s, &k, self)", 1
     )
+    get_body, = re.findall(rb"(?ms)^    fn get_contract_data\(.*?^    \}", original)
+    instance_get, = re.findall(
+        rb"(?ms)^            StorageType::Instance => (self\.with_instance_storage\(\|s\| \{.*?^            \}\)),",
+        get_body,
+    )
+    get_lookup = b"s.map\n                    .get(&k, self)"
+    if instance_get.count(get_lookup) != 1 or b"ScErrorCode::MissingValue" not in instance_get:
+        raise ValueError("get_contract_data instance value callback drifted")
+    projected_get = (
+        b"    fn native_get_instance_data(&self, k: Val) -> Result<Val, HostError> {\n        "
+        + instance_get.replace(get_lookup, b"native_instance_storage_lookup(s, &k, self)")
+        + b"\n    }"
+    )
     harness = (
         b"\n#[allow(dead_code)]\n"
         b"fn native_instance_storage_lookup<'a>(\n"
@@ -148,10 +168,15 @@ def archive(host, revision, source, sources):
         b"    values.map.get(key, env)\n"
         b"}\n\nimpl Host {\n    #[allow(dead_code)]\n"
         + projected
+        + b"\n\n    #[allow(dead_code)]\n"
+        + projected_get
         + b"\n}\n"
     )
     host_file.write_bytes(original + harness)
-    return digest(body), {"callback_sha256": digest(callback), "projection_sha256": digest(harness)}
+    return digest(body), {"callback_sha256": digest(callback), "projection_sha256": digest(harness)}, {
+        "dispatch_body_sha256": digest(get_body), "instance_arm_sha256": digest(instance_get),
+        "projection_sha256": digest(projected_get),
+    }
 
 
 def verify_translation(translation, pretty_llbc, xdr_version):
@@ -363,7 +388,7 @@ def check(args):
         inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
         revision, sources = inventory["host_revision"], SOURCES
     source = output / "source"
-    host_dispatch_digest, instance_callback = archive(args.host, revision, source, sources)
+    host_dispatch_digest, instance_callback, instance_get = archive(args.host, revision, source, sources)
     charon = executable(args.charon, "charon")
     aeneas = executable(args.aeneas, "aeneas")
     if subprocess.check_output([charon, "version"], text=True).strip() != CHARON_VERSION:
@@ -374,7 +399,9 @@ def check(args):
     llbc = output / "storage.llbc"
     command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--inline-anon-consts", "--sysroot", "default",
                "--dest-file", llbc, "--start-from", "crate::host::Host::native_has_contract_data",
+               "--start-from", "crate::host::Host::native_get_instance_data",
                "--include", "crate::host::_::native_has_contract_data",
+               "--include", "crate::host::_::native_get_instance_data",
                "--include", "soroban_env_common::storage_type", "--include", "soroban_env_common::val"]
     for item in OPAQUE:
         command.extend(("--opaque", item))
@@ -473,12 +500,13 @@ def check(args):
     subprocess.run(["lake", "build"], cwd=proof, check=True)
 
     report = {
-        "scope": "normalized-host-presence-import-under-projected-inputs",
+        "scope": "normalized-host-presence-import-and-instance-value-under-projected-inputs",
         "protocol": protocol,
         "host_revision": revision,
         "upstream_sources_sha256": sources,
         "host_dispatch_body_sha256": host_dispatch_digest,
         "instance_presence_callback_projection": instance_callback,
+        "instance_value_callback_projection": instance_get,
         "pinned_xdr_sources_sha256": xdr_sources,
         "native_bodies_sha256": bodies,
         "opaque_items": OPAQUE,
@@ -498,8 +526,10 @@ def check(args):
             "diagnostic callback and non-payload HostError fields are abstracted",
         ],
         "host_boundary": "The pinned l/0 body is copied to an inherent method in the extraction archive. "
-        "Only the instance map lookup is factored into an opaque typed helper. "
-        "The theorem covers all three storage routes, short-circuiting and the native Bool packing. "
+        "The instance arm of l/1 is copied to a separate inherent method. "
+        "Both instance branches use the same opaque typed map lookup helper. "
+        "The theorems cover all three presence routes, short-circuiting, native Bool packing, "
+        "and the instance value or its precise missing-value error. "
         "The native VM dispatcher, borrow lifecycles, and dynamic cost schedule remain separate.",
         "expiry_boundary": "The enforcing lookup reads prepared slots without decoding or checking TTL. "
         "Backend XDR admission and recording-mode snapshot hydration remain separate.",
