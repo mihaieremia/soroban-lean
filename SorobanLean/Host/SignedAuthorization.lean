@@ -178,12 +178,14 @@ end
 def authenticationTrap (trap : Trap) : Trap :=
   if (GuestCall.recoveryCode trap).isSome then invalidAction else trap
 
+def AddressCredential.domain (credential : AddressCredential) : AuthPayload.Domain :=
+  match credential.version with
+  | .legacy => .legacy
+  | .withAddress => .withAddress credential.address
+
 private def check (ctx : Context) (credential : AddressCredential)
     (root : AuthPayload.Invocation) : Except Trap Check := do
-  let domain := match credential.version with
-    | .legacy => AuthPayload.Domain.legacy
-    | .withAddress => .withAddress credential.address
-  let payload ← AuthPayload.digest ctx.network domain credential.nonce credential.expiration root
+  let payload ← AuthPayload.digest ctx.network credential.domain credential.nonce credential.expiration root
   return ⟨credential.address, payload, credential.signature, ← contexts root, credential.signers⟩
 
 private def Tracker.matches (tracker : Tracker) (source : SourceAccountAuth.Account)
@@ -230,7 +232,8 @@ def Decision.finish (ctx : Context) : Decision Effects → Except Trap (State Ef
 /-- The first matching entry is decisive. Authentication runs before
 expiration and nonce checks. -/
 def authorizeBeforeNonceWith {m : Type → Type v} [Monad m] [MonadExceptOf Trap m]
-    (ctx : Context) (prepare : Except Trap Check → (Check → m (Decision Effects)) → m (Decision Effects))
+    (ctx : Context) (prepare : AddressCredential → AuthPayload.Invocation → Except Trap Check →
+      (Check → m (Decision Effects)) → m (Decision Effects))
     (authenticate : State Effects → Check → m (State Effects)) (state : State Effects)
     (address : StrKey.Address) (args : Auth.Args Value) : m (Decision Effects) := do
   if state.frames.isEmpty then throw internalError
@@ -246,13 +249,13 @@ def authorizeBeforeNonceWith {m : Type → Type v} [Monad m] [MonadExceptOf Trap
     return .ready { matched with trackers := matched.trackers.set index { tracker with verified := true } }
   | .address credential =>
     let borrowed := { matched with trackers := matched.trackers.set index { tracker with borrowed := true } }
-    prepare (check ctx credential tracker.grant.root) fun request => do
+    prepare credential tracker.grant.root (check ctx credential tracker.grant.root) fun request => do
       let authenticated ← authenticate borrowed request
       return .consume authenticated index tracker ⟨credential.address, credential.nonce⟩ credential.expiration
 
 def authorizeBeforeNonce (ctx : Context) (authenticate : Authenticate Effects) (state : State Effects)
     (address : StrKey.Address) (args : Auth.Args Value) : Except Trap (Decision Effects) :=
-  authorizeBeforeNonceWith ctx (fun result next => result.mapError authenticationTrap >>= next)
+  authorizeBeforeNonceWith ctx (fun _ _ result next => result.mapError authenticationTrap >>= next)
     (fun pending request => (authenticate pending request).mapError authenticationTrap)
     state address args
 

@@ -1,5 +1,6 @@
 import SorobanLean.Host.SignedAuthorization
 import SorobanLean.Host.BudgetDispatch
+import SorobanLean.Host.MeteredAuthPayload
 
 namespace SorobanLean.Host.MeteredClassicAuth
 
@@ -302,16 +303,33 @@ theorem check_success_refines
         Bind.bind, Except.bind, Pure.pure, Except.pure, enough]
   · cases ran
 
-/-- Same selection and nonce decision as the pure authorizer. Inject the
-classic-account budgeted callback before making the nonce available to
-the storage layer. Digest and context preparation are projected here. -/
+/-- Meter the XDR writer, digest and digest object for represented contract
+invocation trees. Selection and context construction retain their existing
+typed projections. -/
+def meterPayload (schedule : Schedule) (ctx : SignedAuthorization.Context)
+    (credential : SignedAuthorization.AddressCredential) (root : AuthPayload.Invocation) : Step Unit := do
+  let domain := credential.domain
+  if let (some preparation, some chunks) :=
+      (MeteredAuthPayload.preparationCharges domain root, MeteredAuthPayload.writes domain root) then
+    MeteredAuthPayload.prepare schedule preparation
+    let bytes ← ExceptT.mk fun start =>
+      (AuthPayload.preimage ctx.network domain credential.nonce credential.expiration root, start)
+    MeteredAuthPayload.execute schedule chunks bytes.size
+
+/-- Same selection and nonce decision as the pure authorizer. A selected
+signed credential pays its payload stage before the signer runs. -/
 def beforeNonce (ctx : SignedAuthorization.Context)
     (authenticate : SignedAuthorization.State Effects → SignedAuthorization.Check →
       Step (SignedAuthorization.State Effects))
-    (state : SignedAuthorization.State Effects) (address : StrKey.Address) (args : Auth.Args RuntimeVal) :
+    (state : SignedAuthorization.State Effects) (address : StrKey.Address) (args : Auth.Args RuntimeVal)
+    (payloadMeter : SignedAuthorization.AddressCredential → AuthPayload.Invocation → Step Unit :=
+      fun _ _ => pure ()) :
     Step (SignedAuthorization.Decision Effects) :=
   SignedAuthorization.authorizeBeforeNonceWith ctx
-    (fun prepared next => (ExceptT.mk fun start => (prepared.mapError SignedAuthorization.authenticationTrap, start)) >>= next)
+    (fun credential root prepared next => do
+      (payloadMeter credential root).adapt SignedAuthorization.authenticationTrap
+      let request ← ExceptT.mk fun start => (prepared.mapError SignedAuthorization.authenticationTrap, start)
+      next request)
     (fun pending request => (authenticate pending request).adapt SignedAuthorization.authenticationTrap)
     state address args
 
@@ -335,7 +353,8 @@ theorem before_nonce_success_refines {Effects : Type}
     (agrees : ∀ pending request checked start reached,
       (metered pending request).run start = (.ok checked, reached) →
       authenticate pending request = .ok checked)
-    (ran : (beforeNonce ctx metered state address args).run start = (.ok decision, reached)) :
+    (ran : (beforeNonce ctx metered state address args (payloadMeter := payloadMeter)).run start =
+      (.ok decision, reached)) :
     SignedAuthorization.authorizeBeforeNonce ctx authenticate state address args = .ok decision := by
   unfold SignedAuthorization.authorizeBeforeNonce
   unfold beforeNonce at ran
@@ -357,7 +376,8 @@ theorem before_nonce_success_refines {Effects : Type}
           split at ran
           · cases ran
             rfl
-          · obtain ⟨request, _, prepared, ran⟩ := bindSuccess ran
+          · obtain ⟨_, _, _, ran⟩ := bindSuccess ran
+            obtain ⟨request, _, prepared, ran⟩ := bindSuccess ran
             obtain ⟨checked, _, authenticated, finished⟩ := bindSuccess ran
             have computed := congrArg Prod.fst prepared
             change (Except.mapError SignedAuthorization.authenticationTrap _ :

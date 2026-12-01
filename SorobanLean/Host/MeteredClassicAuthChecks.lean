@@ -38,7 +38,41 @@ private def rejectedAtNext (cpu memory : UInt64) (cut : Nat) : Bool :=
 #guard (List.range 30).all (fun n =>
   rejectedAtNext (UInt64.ofNat n) 1000 n && rejectedAtNext 1000 (UInt64.ofNat n) n)
 
+private def root : AuthPayload.Invocation :=
+  .node (.contract (.contract 9) "supply".toUTF8
+    [.address 7, .u64 0, .vector [.map [(.symbol "asset".toUTF8, .contractAddress 4),
+      (.symbol "hub_id".toUTF8, .u32 2)], .int128 .signed 11]])
+    [.node (.contract (.contract 4) "transfer".toUTF8 [.address 7, .contractAddress 9, .int128 .signed 11]) []]
+
+private def context : SignedAuthorization.Context :=
+  ⟨⟨Array.replicate 32 0, by simp⟩, ⟨3, 80⟩, ⟨(), fun _ => some .readWrite, 4, 0⟩⟩
+
+private def credential : SignedAuthorization.AddressCredential :=
+  ⟨.account 7, .withAddress, 5, 40, .vector [], none⟩
+
+private def stageCount : Nat :=
+  ((MeteredAuthPayload.preparationCharges (.withAddress (.account 7)) root).getD []).length +
+    ((MeteredAuthPayload.writes (.withAddress (.account 7)) root).getD []).length +
+    1 + MeteredAuthPayload.digestObjectCharges.length
+
+private def runPayload (cpu memory : UInt64) :=
+  (MeteredClassicAuth.meterPayload schedule context credential root).run (meter cpu memory)
+
+#guard match runPayload 1000 1000 with
+  | (.ok (), reached) => reached.meterCount.toNat == stageCount && (reached.tracker 8).iterations == 1
+  | (.error _, _) => false
+
+private def stoppedAt (cpu memory : UInt64) (cut : Nat) : Bool :=
+  match runPayload cpu memory with
+  | (.error (.hostError 7 5), reached) => reached.meterCount.toNat == cut + 1
+  | _ => false
+
+#guard (List.range stageCount).all (fun cut =>
+  stoppedAt (UInt64.ofNat cut) 1000 cut && stoppedAt 1000 (UInt64.ofNat cut) cut)
+
 #audit_soroban_theorem SorobanLean.Host.MeteredClassicAuth.check_success_refines
 #audit_soroban_theorem SorobanLean.Host.MeteredClassicAuth.before_nonce_success_refines
+#audit_soroban_theorem SorobanLean.Host.MeteredAuthPayload.serialization_stops_at_cutoff
+#audit_soroban_theorem SorobanLean.Host.MeteredAuthPayload.hashing_failure_skips_digest_allocation
 
 end SorobanLean.Host.MeteredClassicAuthChecks
