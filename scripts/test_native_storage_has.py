@@ -497,7 +497,7 @@ def check(args):
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
             "midpoint_error_stops_search", "search_visits_in_range", "search_matches_pure",
             "keyed_search_error_skips_comparison", "keyed_comparison_error_skips_hit",
-            "search_range_success_finds_target", "keyed_success_reads_target",
+            "search_range_success_finds_target", "search_locates_key", "keyed_success_reads_target",
             "unsupported_probe_is_uncharged", "address_charge_error_stops_comparison",
             "scval_comparison_error_skips_durability", "durability_charge_error_is_returned",
         ))
@@ -509,6 +509,7 @@ def check(args):
         theorems += tuple(f"{NAME}.StorageAdmission.{name}" for name in (
             "count_mismatch_stops_before_ledger", "insert_found_replaces_row",
             "insert_success_search", "insert_success_replaces_ordered_row",
+            "insert_success_keys", "insert_success_chain", "build_success_layout",
             "absent_slot_is_admitted", "expired_durable_slot_rejected",
             "live_durable_slot_preserves_lazy_bytes_and_ttl", "absent_slot_with_ttl_is_rejected",
         ))

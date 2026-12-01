@@ -263,4 +263,244 @@ theorem absent_slot_with_ttl_is_rejected (key : LedgerKey) (ledgerNum : U32) (tt
     admitEntry key ledgerNum ⟨none, some ttlMeta⟩ = .error internalError := by
   simp [admitEntry]
 
+private theorem insert_missing_inserts_row (schedule : Schedule) (size : UInt64) (compare : KeyOrder)
+    (rows : Rows α) (key : LedgerKey) (value : α)
+    (access : MapLookup.hitCharge schedule meter size = (.ok (), afterAccess))
+    (searchCharge : MapLookup.searchCharge schedule afterAccess size rows.size = (.ok (), afterSearch))
+    (missing : (MapLookup.search (compare key) (rows.map Prod.fst) afterSearch).result = .ok (.missing index))
+    (ran : (insert schedule size compare rows key value).run meter = (.ok next, chargedMeter)) :
+    next = rows.insertIdxIfInBounds index (key, value) := by
+  by_cases bound : rows.size = 4294967295
+  · simp only [bound] at searchCharge
+    simp [insert, charged, adopt, Bind.bind, ExceptT.bind, ExceptT.bindCont, ExceptT.run, ExceptT.mk,
+      StateT.bind, StateT.pure, Pure.pure, access, searchCharge, missing, Except.mapError,
+      bound, throw, throwThe, MonadExceptOf.throw, ExceptT.pure] at ran
+    cases ran
+  · cases rebuilt : (rebuild schedule size compare (rows.insertIdxIfInBounds index (key, value))).run
+        (MapLookup.search (compare key) (rows.map Prod.fst) afterSearch).meter with
+    | mk outcome rebuiltMeter =>
+      change rebuild schedule size compare (rows.insertIdxIfInBounds index (key, value))
+        (MapLookup.search (compare key) (rows.map Prod.fst) afterSearch).meter = _ at rebuilt
+      cases outcome <;> simp [insert, charged, adopt, Bind.bind, ExceptT.bind, ExceptT.bindCont,
+        ExceptT.run, ExceptT.mk, StateT.bind, StateT.pure, Pure.pure, ExceptT.pure,
+        access, searchCharge, missing, Except.mapError, bound, rebuilt] at ran
+      all_goals cases ran
+      rfl
+
+private theorem replaced_row_key_set {rows : Rows α} {key : LedgerKey} {value : α} {index : Nat}
+    (fits : index < rows.size) (same : rows[index].1 = key) :
+    (rows.setIfInBounds index (key, value)).map Prod.fst = rows.map Prod.fst := by
+  apply Array.ext
+  · simp
+  · intro j next old
+    have original : j < rows.size := by simpa using old
+    simp only [Array.getElem_map]
+    by_cases atReplacement : index = j
+    · subst j
+      rw [Array.getElem_setIfInBounds_self, same]
+    · rw [Array.getElem_setIfInBounds_ne original atReplacement]
+
+/-- Admission preserves the exact key set. A charged comparison may fail.
+When it returns equality, the comparator must identify the replaced key. -/
+theorem insert_success_keys {schedule : Schedule} {size : UInt64} {compare : KeyOrder}
+    {rows : Rows α} {key : LedgerKey} {value : α} {start reached : Meter} {next : Rows α}
+    (equal : ∀ probe ∈ rows.map Prod.fst, ∀ meter,
+      (compare key probe meter).1 = .ok .eq → probe = key)
+    (ran : (insert schedule size compare rows key value).run start = (.ok next, reached)) :
+    ∀ candidate, candidate ∈ next.map Prod.fst ↔ candidate = key ∨ candidate ∈ rows.map Prod.fst := by
+  obtain ⟨afterAccess, afterSearch, location, access, chargedSearch, located⟩ :=
+    insert_success_search schedule size compare rows key value ran
+  have reachedKey := MapLookup.search_locates_key (compare key) (rows.map Prod.fst) afterSearch located
+  intro candidate
+  cases location with
+  | found index =>
+    obtain ⟨inside, reached, hit⟩ := reachedKey
+    have fits : index < rows.size := by simpa using inside
+    have member : (rows.map Prod.fst)[index] ∈ rows.map Prod.fst :=
+      Array.mem_iff_getElem.mpr ⟨index, inside, rfl⟩
+    have same : rows[index].1 = key := by
+      simpa using equal _ member reached hit
+    rw [insert_found_replaces_row schedule size compare rows key value access chargedSearch located ran,
+      replaced_row_key_set fits same]
+    have present : key ∈ rows.map Prod.fst := same ▸ (by simpa using member)
+    exact ⟨Or.inr, fun h => h.elim (fun h => h.symm ▸ present) id⟩
+  | missing index =>
+    have inside : index ≤ rows.size := by simpa [MapLookup.LocatedKey] using reachedKey
+    rw [insert_missing_inserts_row schedule size compare rows key value access chargedSearch located ran]
+    have inserted : rows.insertIdxIfInBounds index (key, value) = rows.insertIdx index (key, value) inside := by
+      simp [Array.insertIdxIfInBounds, inside]
+    rw [inserted, Array.mem_map]
+    constructor
+    · rintro ⟨row, member, rfl⟩
+      rcases Array.mem_insertIdx.mp member with rfl | old
+      · exact .inl rfl
+      · exact .inr (Array.mem_map.mpr ⟨row, old, rfl⟩)
+    · rintro (same | member)
+      · subst candidate
+        exact ⟨(key, value), Array.mem_insertIdx.mpr (.inl rfl), rfl⟩
+      · obtain ⟨row, old, rfl⟩ := Array.mem_map.mp member
+        exact ⟨row, Array.mem_insertIdx.mpr (.inr old), rfl⟩
+
+private theorem bind_success {action : Step α} {nextStep : α → Step β}
+    (ran : (action >>= nextStep).run start = (.ok result, reached)) :
+    ∃ value next, action.run start = (.ok value, next) ∧
+      (nextStep value).run next = (.ok result, reached) := by
+  rcases stepped : action.run start with ⟨outcome, next⟩
+  change action start = _ at stepped
+  simp only [Bind.bind, ExceptT.bind, ExceptT.run, ExceptT.mk, StateT.bind, stepped] at ran
+  cases outcome with
+  | error error => cases ran
+  | ok value => exact ⟨value, next, rfl, ran⟩
+
+/-- A successful rebuild reaches a strict comparison for every adjacent pair. -/
+def ComparedLess (compare : KeyOrder) (probe target : LedgerKey) : Prop :=
+  ∃ (before after : Meter), compare target probe before = (.ok .lt, after)
+
+private theorem validate_order_chain {compare : KeyOrder} {previous : LedgerKey}
+    (rest : List (LedgerKey × α))
+    (ran : (validateOrder compare previous rest).run start = (.ok (), reached)) :
+    (previous :: rest.map Prod.fst).IsChain (ComparedLess compare) := by
+  induction rest generalizing previous start with
+  | nil => simp
+  | cons row rest ih =>
+    rw [validateOrder] at ran
+    obtain ⟨order, next, compared, ran⟩ := bind_success ran
+    change compare row.1 previous start = _ at compared
+    by_cases less : order = .lt
+    · simp only [less, ↓reduceIte] at ran compared
+      exact List.isChain_cons_cons.mpr ⟨⟨start, next, compared⟩, ih ran⟩
+    · simp only [less, ↓reduceIte] at ran
+      cases ran
+
+private theorem rebuild_success_chain {schedule : Schedule} {size : UInt64} {compare : KeyOrder}
+    {rows : Rows α}
+    (ran : (rebuild schedule size compare rows).run start = (.ok (), reached)) :
+    (rows.map Prod.fst).toList.IsChain (ComparedLess compare) := by
+  unfold rebuild at ran
+  by_cases bound : rows.size < 2 ^ 32
+  · simp only [bound, ↓reduceIte] at ran
+    obtain ⟨_, _, _, ran⟩ := bind_success ran
+    obtain ⟨_, _, _, ran⟩ := bind_success ran
+    obtain ⟨_, _, _, ran⟩ := bind_success ran
+    obtain ⟨_, _, _, ran⟩ := bind_success ran
+    rw [Array.toList_map]
+    cases listed : rows.toList with
+    | nil => simp
+    | cons first rest =>
+      rw [listed] at ran
+      exact validate_order_chain rest ran
+  · simp only [bound, ↓reduceIte] at ran
+    obtain ⟨_, _, rejected, _⟩ := bind_success ran
+    cases rejected
+
+theorem insert_success_chain {schedule : Schedule} {size : UInt64} {compare : KeyOrder}
+    {rows : Rows α} {key : LedgerKey} {value : α} {start reached : Meter} {next : Rows α}
+    (ran : (insert schedule size compare rows key value).run start = (.ok next, reached)) :
+    (next.map Prod.fst).toList.IsChain (ComparedLess compare) := by
+  unfold insert at ran
+  obtain ⟨_, _, _, ran⟩ := bind_success ran
+  obtain ⟨_, _, _, ran⟩ := bind_success ran
+  obtain ⟨_, _, _, ran⟩ := bind_success ran
+  split at ran <;> split at ran
+  all_goals
+    obtain ⟨_, _, _, ran⟩ := bind_success ran
+    obtain ⟨accepted, _, rebuilt, done⟩ := bind_success ran
+    cases accepted
+    cases done
+    exact rebuild_success_chain rebuilt
+
+private def ComparisonsIdentifyKeys (effects : Effects) : Prop :=
+  ∀ target probe meter, (effects.compare target probe meter).1 = .ok .eq → probe = target
+
+private theorem footprint_step_layout {schedule : Schedule} {effects : Effects}
+    {rows next : Rows Bool} {item : LedgerKey × Bool}
+    (equal : ComparisonsIdentifyKeys effects)
+    (ran : (addFootprint schedule effects rows item).run start = (.ok next, reached)) :
+    (∀ candidate, candidate ∈ next.map Prod.fst ↔ candidate = item.1 ∨ candidate ∈ rows.map Prod.fst) ∧
+      (next.map Prod.fst).toList.IsChain (ComparedLess effects.compare) := by
+  rcases bind_success ran with ⟨_, _, _, inserted⟩
+  exact ⟨insert_success_keys (fun probe _ meter => equal item.1 probe meter) inserted, insert_success_chain inserted⟩
+
+private theorem ledger_step_layout {schedule : Schedule} {effects : Effects}
+    {rows next : Rows (Option Entry)} {item : LedgerKey × LedgerInput}
+    (equal : ComparisonsIdentifyKeys effects)
+    (ran : (addLedger schedule effects ledgerNum rows item).run start = (.ok next, reached)) :
+    (∀ candidate, candidate ∈ next.map Prod.fst ↔ candidate = item.1 ∨ candidate ∈ rows.map Prod.fst) ∧
+      (next.map Prod.fst).toList.IsChain (ComparedLess effects.compare) := by
+  rcases item with ⟨key, input⟩
+  unfold addLedger at ran
+  rcases bind_success ran with ⟨_, _, _, ran⟩
+  have inserted {meter : Meter}
+      (done : (do
+        let slot ← adopt fun meter => (admitEntry key ledgerNum input, meter)
+        insert schedule MapLookupMir.storageSize effects.compare rows key slot).run meter =
+          (.ok next, reached)) :
+      (∀ candidate, candidate ∈ next.map Prod.fst ↔ candidate = key ∨ candidate ∈ rows.map Prod.fst) ∧
+        (next.map Prod.fst).toList.IsChain (ComparedLess effects.compare) := by
+    rcases bind_success done with ⟨entry, _, _, wrote⟩
+    exact ⟨insert_success_keys (fun probe _ start => equal key probe start) wrote, insert_success_chain wrote⟩
+  split at ran
+  · rcases bind_success ran with ⟨_, _, _, ran⟩
+    rcases bind_success ran with ⟨_, _, _, ran⟩
+    rcases bind_success ran with ⟨_, _, _, ran⟩
+    exact inserted ran
+  · exact inserted ran
+
+private theorem folded_layout {compare : KeyOrder} {step : Rows α → LedgerKey × β → Step (Rows α)}
+    (one : ∀ rows item start next reached, (step rows item).run start = (.ok next, reached) →
+      (∀ key, key ∈ next.map Prod.fst ↔ key = item.1 ∨ key ∈ rows.map Prod.fst) ∧
+      (next.map Prod.fst).toList.IsChain (ComparedLess compare))
+    (items : List (LedgerKey × β)) (rows : Rows α)
+    (ordered : (rows.map Prod.fst).toList.IsChain (ComparedLess compare))
+    (ran : (items.foldlM step rows).run start = (.ok next, reached)) :
+    (∀ key, key ∈ next.map Prod.fst ↔ key ∈ items.map Prod.fst ∨ key ∈ rows.map Prod.fst) ∧
+      (next.map Prod.fst).toList.IsChain (ComparedLess compare) := by
+  induction items generalizing rows start with
+  | nil =>
+    change (Except.ok rows, start) = _ at ran
+    cases ran
+    simpa using ordered
+  | cons item rest ih =>
+    rw [List.foldlM_cons] at ran
+    obtain ⟨updated, intermediate, stepped, continued⟩ := bind_success ran
+    obtain ⟨steppedKeys, steppedOrder⟩ := one rows item start updated intermediate stepped
+    obtain ⟨remainingKeys, finalOrder⟩ := ih updated steppedOrder continued
+    refine ⟨fun key => ?_, finalOrder⟩
+    rw [remainingKeys key, steppedKeys key]
+    simp only [List.map_cons, List.mem_cons]
+    tauto
+
+/-- On success both admission maps contain exactly the declared keys,
+independent of insertion order or metering. Empty ledger values still
+retain their declared keys. Both maps have witnessed strict comparisons
+between consecutive keys. -/
+theorem build_success_layout {schedule : Schedule} {effects : Effects}
+    {readOnly readWrite : List LedgerKey} {inputs : List LedgerInput}
+    {start reached : Meter} {admitted : Admitted}
+    (equal : ∀ target probe meter, (effects.compare target probe meter).1 = .ok .eq → probe = target)
+    (ran : (build schedule effects ledgerNum readOnly readWrite inputs).run start =
+      (.ok admitted, reached)) :
+    (∀ key,
+      (key ∈ admitted.footprint.map Prod.fst ↔ key ∈ readOnly ++ readWrite) ∧
+      (key ∈ admitted.ledger.map Prod.fst ↔ key ∈ readOnly ++ readWrite)) ∧
+    (admitted.footprint.map Prod.fst).toList.IsChain (ComparedLess effects.compare) ∧
+    (admitted.ledger.map Prod.fst).toList.IsChain (ComparedLess effects.compare) := by
+  unfold build at ran
+  obtain ⟨footprint, afterFootprint, builtFootprint, ran⟩ := bind_success ran
+  by_cases count : (readOnly ++ readWrite).length = inputs.length
+  · simp only [count, ↓reduceIte] at ran
+    obtain ⟨ledger, afterLedger, builtLedger, ran⟩ := bind_success ran
+    change (Except.ok (⟨footprint, ledger, inputs.map (fun entry => entry.ttl.map (·.rentSize))⟩ :
+      Admitted), afterLedger) = _ at ran
+    cases ran
+    obtain ⟨foot, footOrdered⟩ :=
+      folded_layout (fun _ _ _ _ _ => footprint_step_layout equal) _ #[] (by simp) builtFootprint
+    obtain ⟨data, dataOrdered⟩ :=
+      folded_layout (fun _ _ _ _ _ => ledger_step_layout equal) _ #[] (by simp) builtLedger
+    refine ⟨fun key => ⟨?_, ?_⟩, footOrdered, dataOrdered⟩
+    · simpa [List.map_append, List.map_map, Function.comp_def, or_comm] using foot key
+    · simpa [List.map_fst_zip, count] using data key
+  · simp only [count, ↓reduceIte] at ran
+    cases ran
+
 end NativeStorageHas.StorageAdmission

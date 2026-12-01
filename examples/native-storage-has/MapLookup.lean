@@ -367,4 +367,46 @@ theorem keyed_comparison_error_skips_hit {schedule entrySize} {rows : Array (Key
       (.error error, (search compare (rows.map Prod.fst) charged).meter) := by
   simp [getByKey, get, paid, failed, Except.map]
 
+def LocatedKey (cmp : KeyComparison α) (keys : Array α) :
+    SorobanLean.Host.VectorModel.SearchResult → Prop
+  | .found index => ∃ (fits : index < keys.size) (reached : Meter), (cmp keys[index] reached).1 = .ok .eq
+  | .missing index => index ≤ keys.size
+
+private theorem searchRange_locates_key (cmp : KeyComparison α) (keys : Array α)
+    (base size : Nat) (bounds : base + size ≤ keys.size) (meter : Meter)
+    (returned : (searchRange cmp keys base size bounds meter).result = .ok location) :
+    LocatedKey cmp keys location := by
+  by_cases positive : 0 < size
+  · rw [searchRange, dite_eq_left positive] at returned
+    dsimp only at returned
+    have fits : base + size / 2 < keys.size := by omega
+    rcases compared : cmp keys[base + size / 2] meter with ⟨result, reached⟩
+    rw [compared] at returned
+    cases result with
+    | error error => contradiction
+    | ok order =>
+      cases order with
+      | eq =>
+        change Except.ok (SorobanLean.Host.VectorModel.SearchResult.found (base + size / 2)) =
+          Except.ok location at returned
+        cases returned
+        exact ⟨fits, meter, congrArg Prod.fst compared⟩
+      | lt =>
+        exact searchRange_locates_key cmp keys (base + size / 2 + 1)
+          (size - (size / 2 + 1)) (by omega) reached returned
+      | gt => exact searchRange_locates_key cmp keys base (size / 2) (by omega) reached returned
+  · rw [searchRange, dite_eq_right positive] at returned
+    cases returned
+    change base ≤ keys.size
+    omega
+termination_by size
+decreasing_by all_goals omega
+
+/-- A successful search hit records the comparison that found it. A miss
+returns an insertion index within the array bounds. -/
+theorem search_locates_key (cmp : KeyComparison α) (keys : Array α) (meter : Meter)
+    (returned : (search cmp keys meter).result = .ok location) :
+    LocatedKey cmp keys location :=
+  searchRange_locates_key cmp keys 0 keys.size (by simp) meter returned
+
 end NativeStorageHas.MapLookup
