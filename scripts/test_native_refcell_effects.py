@@ -120,11 +120,12 @@ def check_effects(args, output, budget):
     for item in opaque_items:
         command.extend(("--opaque", item))
     command.extend(("--", "-p", "soroban-env-host", "--lib", "--locked"))
+    # Precise drops uses a different sysroot from the budget extraction.
+    # Compile into a separate Cargo target so its std metadata cannot be reused.
+    env = {**os.environ, "GIT_REVISION": revision, "CARGO_TARGET_DIR": str(output / "refcell-target")}
     with (output / "charon-extraction.log").open("w") as log:
-        subprocess.run(
-            command, cwd=budget / "source", check=True, env={**os.environ, "GIT_REVISION": revision},
-            stdout=log, stderr=subprocess.STDOUT,
-        )
+        subprocess.run(command, cwd=budget / "source", check=True, env=env,
+                       stdout=log, stderr=subprocess.STDOUT)
 
     llbc = output / "refcell.llbc"
     if json.loads(llbc.read_bytes())["has_errors"]:
@@ -157,6 +158,7 @@ def check_effects(args, output, budget):
     report = {
         "scope": "reviewed-llbc-normal-path-effect-interpretation",
         "host_revision": revision,
+        "protocol": budget_report["protocol"],
         "rust_toolchain": RUST_TOOLCHAIN,
         "charon_version": CHARON_VERSION,
         "opaque_items": opaque_items,
@@ -188,6 +190,7 @@ def check(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--protocol", type=int, choices=(28, 30), default=30)
     for name in ("host", "output", "charon", "aeneas", "aeneas-library"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()

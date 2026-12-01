@@ -621,6 +621,10 @@ python3 scripts/test_native_refcell_effects.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
+Pass `--protocol 28` for the same Host 28.0.2 reference as the native budget
+checker. The checker uses a separate Cargo target for the precise-drop
+extraction because it needs a different sysroot.
+
 The checker also requires the pinned Rust toolchain's `rust-src` component. Charon extracts the exact host call, standard-library acquisition, mutable dereference, and guard destruction. The checker verifies their reviewed LLBC bodies and reads the counter operations from the extraction. Lean checks that the interpreted payload has the exact proved charge state while the guard still holds the borrow and that destruction restores the idle counter. The interpretation uses the Rust pointer and `UnsafeCell` projection laws for a live `Rc` referent on normal return paths. The report includes the direct Aeneas diagnostic for these standard-library bodies.
 
 ## Check shared Host state across dispatch
