@@ -331,26 +331,248 @@ theorem readBE_written (before after : ByteArray) (width value : Nat) :
   rw [ByteArray.extract_append_size_left, ByteArray.extract_append_eq_right rfl ByteArray.size_append,
     ScValEncode.write_be_nat]
 
+open ScValEncode
+
+private def ReadsBytes (reader : Reader α) (encoded : ByteArray) (value : α) : Prop :=
+  ∀ before after, reader.run ⟨before ++ encoded ++ after, before.size⟩ =
+    .ok (value, ⟨before ++ encoded ++ after, before.size + encoded.size⟩)
+
+private theorem reads_pure (value : α) : ReadsBytes (pure value) ByteArray.empty value := by
+  intro before after
+  simp [Pure.pure, StateT.pure, StateT.run, Except.pure]
+
+private theorem reads_bind {reader : Reader α} {next : α → Reader β}
+    (first : ReadsBytes reader head value) (tail : ReadsBytes (next value) rest result) :
+    ReadsBytes (reader >>= next) (head ++ rest) result := by
+  intro before after
+  have one := first before (rest ++ after)
+  have two := tail (before ++ head) after
+  change (reader.run _ >>= _) = _
+  simp only [← ByteArray.append_assoc] at one ⊢
+  rw [one]
+  change (next value).run ⟨before ++ head ++ rest ++ after, before.size + head.size⟩ = _
+  simpa [ByteArray.size_append, Nat.add_assoc] using two
+
+private theorem reads_step {reader : Reader α} {next : α → Reader β}
+    (first : ReadsBytes reader head value) (assembled : encoded = head ++ rest)
+    (tail : ReadsBytes (next value) rest result) :
+    ReadsBytes (reader >>= next) encoded result :=
+  assembled.symm ▸ reads_bind (next := next) first tail
+
+private theorem reads_be (width word : Nat) (fits : word < 256 ^ width) :
+    ReadsBytes (readBE width) (writeBE width word) word := by
+  intro before after
+  simpa only [Nat.mod_eq_of_lt fits, write_be_size] using readBE_written before after width word
+
+private theorem reads_u32 (word : Nat) (fits : word < 2 ^ 32) :
+    ReadsBytes readU32 (writeU32 word) word :=
+  reads_be 4 word fits
+
+private theorem reads_depth_check {need depth : Nat} (fits : need ≤ depth) :
+    ReadsBytes (requireDepth depth need) ByteArray.empty () := by
+  simpa [requireDepth, fits] using reads_pure ()
+
+private theorem reads_after_depth {reader : Reader α} {depth need : Nat}
+    (room : need ≤ depth) (rest : ReadsBytes reader encoded result) :
+    ReadsBytes (do requireDepth depth need; reader) encoded result :=
+  reads_step (next := fun _ => reader) (reads_depth_check room) ByteArray.empty_append.symm rest
+
+private theorem reads_map {reader : Reader α} {bytes : ByteArray} {value : α}
+    (read : ReadsBytes reader bytes value) (convert : α → β) :
+    ReadsBytes (do let observed ← reader; pure (convert observed)) bytes (convert value) := by
+  simpa using reads_bind (next := fun observed => pure (convert observed)) read (reads_pure (convert value))
+
+/-- The SDK may place an ScVal inside a larger ledger key. The parser
+reads the value at the cursor and leaves the suffix available. -/
+def ReadsEncoding (depth : Nat) (value : RuntimeVal) : Prop :=
+  ReadsBytes (readValue depth) (encode value) (.ok value)
+
+theorem decode_of_reads_encoding {value : RuntimeVal} (read : ReadsEncoding xdrDepthLimit value) :
+    decode (encode value) = .ok value := by
+  apply decode_consumed_input _ _ ⟨encode value, (encode value).size⟩
+  · simpa [parsePrefix] using read ByteArray.empty ByteArray.empty
+  · rfl
+
+theorem reads_encoding_u32 (bits : BitVec 32) {depth : Nat} (fits : 3 ≤ depth) :
+    ReadsEncoding depth (.u32 bits) := by
+  cases depth with
+  | zero => omega
+  | succ depth =>
+    have encoded : encode (.u32 bits) = writeU32 3 ++ writeU32 bits.toNat := by
+      simp [encode, appendValue, ValueOrder.typeRank]
+    rw [ReadsEncoding, encoded, readValue]
+    apply reads_after_depth (by omega)
+    refine reads_step (reads_u32 3 (by decide)) rfl ?_
+    simpa using reads_map (β := Parsed RuntimeVal) (reads_u32 bits.toNat bits.isLt)
+      (fun n => .ok (.u32 (BitVec.ofNat 32 n)))
+
 theorem decode_u32_word (bits : BitVec 32) :
-    decode (ScValEncode.encode (.u32 bits)) = .ok (.u32 bits) := by
-  have encoded : ScValEncode.encode (.u32 bits) =
-      ScValEncode.writeU32 3 ++ ScValEncode.writeU32 bits.toNat := by
-    simp [ScValEncode.encode, ScValEncode.appendValue, ValueOrder.typeRank]
-  rw [encoded]
-  let bytes := ScValEncode.writeU32 3 ++ ScValEncode.writeU32 bits.toNat
-  change decode bytes = .ok (.u32 bits)
-  have tagRead : readU32 ⟨bytes, 0⟩ = .ok (3, ⟨bytes, 4⟩) := by
-    simpa [bytes, readU32, StateT.run, ScValEncode.writeU32] using
-      (readBE_written ByteArray.empty (ScValEncode.writeU32 bits.toNat) 4 3)
-  have bodyRead : readU32 ⟨bytes, 4⟩ = .ok (bits.toNat, ⟨bytes, 8⟩) := by
-    simpa [bytes, readU32, StateT.run, ScValEncode.writeU32, Nat.mod_eq_of_lt bits.isLt]
-      using (readBE_written (ScValEncode.writeU32 3) ByteArray.empty 4 bits.toNat)
-  have parsed : parsePrefix bytes = .ok (.ok (.u32 bits), ⟨bytes, 8⟩) := by
-    unfold parsePrefix xdrDepthLimit
-    change (readValue (499 + 1)).run ⟨bytes, 0⟩ = _
-    rw [readValue]
-    simp [StateT.run, requireDepth, StateT.bind, StateT.pure, tagRead, bodyRead,
-      Bind.bind, Except.bind, Pure.pure, Except.pure]
-  exact decode_consumed_input bytes _ _ parsed (by simp [bytes])
+    decode (encode (.u32 bits)) = .ok (.u32 bits) :=
+  decode_of_reads_encoding (reads_encoding_u32 bits (by decide))
+
+private theorem reads_exact_bytes (bytes : ByteArray) : ReadsBytes (takeBytes bytes.size) bytes bytes := by
+  intro before after
+  rw [takeBytes_slice _ _ (by simp)]
+  rw [show before.size + bytes.size = (before ++ bytes).size by simp]
+  rw [ByteArray.extract_append_size_left, ByteArray.extract_append_eq_right rfl (by simp)]
+
+private theorem reads_opaque {depth maximum : Nat} (bytes : ByteArray)
+    (room : 3 ≤ depth) (length : bytes.size < 2 ^ 32) (bounded : bytes.size ≤ maximum) :
+    ReadsBytes (readOpaque depth maximum) (encodeOpaque bytes) bytes := by
+  let padding : ByteArray := ⟨Array.replicate (paddingLength bytes.size) 0⟩
+  have paddingSize : padding.size = paddingLength bytes.size := by
+    change (Array.replicate (paddingLength bytes.size) (0 : UInt8)).size = _
+    rw [Array.size_replicate]
+  have zeros : padding.data.all (· == 0) = true := by
+    change (Array.replicate (paddingLength bytes.size) (0 : UInt8)).all (· == 0) = true
+    rw [Array.all_replicate]
+    split <;> rfl
+  have pad := reads_exact_bytes padding
+  rw [paddingSize] at pad
+  unfold readOpaque encodeOpaque
+  apply reads_after_depth room
+  rw [ByteArray.append_assoc]
+  refine reads_step (reads_u32 bytes.size length) rfl ?_
+  simp only [Nat.not_lt_of_ge bounded, ↓reduceIte]
+  refine reads_step (reads_exact_bytes bytes) rfl ?_
+  refine reads_step pad ByteArray.append_empty.symm ?_
+  simpa only [zeros, ↓reduceIte] using reads_pure bytes
+
+theorem reads_encoding_symbol (bytes : ByteArray) {depth : Nat}
+    (room : 4 ≤ depth) (bounded : bytes.size ≤ 32) : ReadsEncoding depth (.symbol bytes) := by
+  cases depth with
+  | zero => omega
+  | succ depth =>
+    rw [ReadsEncoding, encode_symbol, readValue]
+    apply reads_after_depth (by omega)
+    refine reads_step (reads_u32 15 (by decide)) rfl ?_
+    exact reads_map (β := Parsed RuntimeVal)
+      (reads_opaque bytes (depth := depth) (maximum := 32) (by omega) (by omega) bounded)
+      (fun bytes => .ok (.symbol bytes))
+
+theorem reads_encoding_u64 (bits : BitVec 64) {depth : Nat} (fits : 3 ≤ depth) :
+    ReadsEncoding depth (.u64 bits) := by
+  cases depth with
+  | zero => omega
+  | succ depth =>
+    have encoded : encode (.u64 bits) = writeU32 5 ++ writeBE 8 bits.toNat := by
+      simp [encode, appendValue, ValueOrder.typeRank]
+    rw [ReadsEncoding, encoded, readValue]
+    apply reads_after_depth (by omega)
+    refine reads_step (reads_u32 5 (by decide)) rfl ?_
+    simpa using reads_map (β := Parsed RuntimeVal) (reads_be 8 bits.toNat bits.isLt)
+      (fun n => .ok (.u64 (BitVec.ofNat 64 n)))
+
+private theorem reads_zero : ReadsBytes (readZero 1) (writeU32 0) () := by
+  unfold readZero
+  apply reads_after_depth (by decide)
+  refine reads_step (reads_u32 0 (by decide)) ByteArray.append_empty.symm ?_
+  simpa using reads_pure ()
+
+theorem reads_encoding_contract_address (bits : BitVec 256) {depth : Nat} (fits : 5 ≤ depth) :
+    ReadsEncoding depth (.contractAddress bits) := by
+  cases depth with
+  | zero => omega
+  | succ depth =>
+    rw [ReadsEncoding, encode_contract_address, readValue, ByteArray.append_assoc]
+    apply reads_after_depth (by omega)
+    refine reads_step (reads_u32 18 (by decide)) rfl ?_
+    unfold readAddress
+    apply reads_after_depth (by omega)
+    refine reads_step (reads_u32 1 (by decide)) rfl ?_
+    apply reads_after_depth (by omega)
+    simpa using reads_map (β := Parsed RuntimeVal) (reads_be 32 bits.toNat bits.isLt)
+      (fun n => .ok (.contractAddress (BitVec.ofNat 256 n)))
+
+theorem reads_encoding_account_address (bits : BitVec 256) {depth : Nat} (fits : 6 ≤ depth) :
+    ReadsEncoding depth (.address bits) := by
+  cases depth with
+  | zero => omega
+  | succ depth =>
+    rw [ReadsEncoding, encode_account, readValue]
+    simp only [ByteArray.append_assoc]
+    apply reads_after_depth (by omega)
+    refine reads_step (reads_u32 18 (by decide)) rfl ?_
+    unfold readAddress
+    apply reads_after_depth (by omega)
+    refine reads_step (reads_u32 0 (by decide)) rfl ?_
+    apply reads_after_depth (by omega)
+    refine reads_step reads_zero rfl ?_
+    simpa using reads_map (β := Parsed RuntimeVal) (reads_be 32 bits.toNat bits.isLt)
+      (fun n => .ok (.address (BitVec.ofNat 256 n)))
+
+
+private theorem reads_optional_length {depth length : Nat}
+    (room : 4 ≤ depth) (fits : length < 2 ^ 32) :
+    ReadsBytes (readOptionalLength depth) (writeU32 1 ++ writeU32 length) (some length) := by
+  unfold readOptionalLength
+  apply reads_after_depth (by omega)
+  refine reads_step (reads_u32 1 (by decide)) rfl ?_
+  apply reads_after_depth room
+  exact reads_map (reads_u32 length fits) some
+
+private theorem reads_encoded_values {depth : Nat} (items : List RuntimeVal)
+    (all : ∀ value ∈ items, ReadsEncoding depth value) (acc : List RuntimeVal) :
+    ReadsBytes (readValues depth items.length (.ok acc)) (appendVector items ByteArray.empty)
+      (.ok (acc.reverse ++ items)) := by
+  induction items generalizing acc with
+  | nil => simpa [appendVector, readValues, Except.map] using reads_pure (Except.ok (ε := Error) acc.reverse)
+  | cons item rest ih =>
+    simp only [List.length_cons, appendVector]
+    rw [readValues, append_value_spec item ByteArray.empty, ByteArray.empty_append, append_vector_spec]
+    have head := all item (by simp)
+    have tail := ih (fun value member => all value (List.mem_cons_of_mem _ member)) (item :: acc)
+    refine reads_step head rfl ?_
+    simpa [combine, List.reverse_cons, List.append_assoc] using tail
+
+private theorem reads_encoded_map_entries {depth : Nat} (entries : List (RuntimeVal × RuntimeVal))
+    (all : ∀ row ∈ entries, ReadsEncoding depth row.1 ∧ ReadsEncoding depth row.2)
+    (acc : List (RuntimeVal × RuntimeVal)) :
+    ReadsBytes (readEntries (depth + 1) entries.length (.ok acc)) (appendMap entries ByteArray.empty)
+      (.ok (acc.reverse ++ entries)) := by
+  induction entries generalizing acc with
+  | nil => simpa [appendMap, readEntries, Except.map] using reads_pure (Except.ok (ε := Error) acc.reverse)
+  | cons row rest ih =>
+    rcases row with ⟨key, value⟩
+    simp only [List.length_cons, appendMap]
+    rw [readEntries, append_value_spec key ByteArray.empty, ByteArray.empty_append, append_value_spec, append_map_spec]
+    obtain ⟨readKey, readValue⟩ := all (key, value) (by simp)
+    have tail := ih (fun row member => all row (List.mem_cons_of_mem _ member)) ((key, value) :: acc)
+    simp only [ByteArray.append_assoc]
+    refine reads_step readKey rfl ?_
+    refine reads_step readValue rfl ?_
+    simpa [combine, List.reverse_cons, List.append_assoc] using tail
+
+/-- Vector lengths use an unsigned XDR word. Each element is read at the
+same remaining depth, and the original element order is retained. -/
+theorem reads_encoding_vector (items : List RuntimeVal) {depth : Nat}
+    (room : 4 ≤ depth) (fits : items.length < 2 ^ 32)
+    (all : ∀ item ∈ items, ReadsEncoding (depth - 3) item) :
+    ReadsEncoding (depth + 1) (.vector items) := by
+  rw [ReadsEncoding, encode_vector, append_vector_spec, readValue]
+  have payload := reads_encoded_values items all []
+  simp only [List.reverse_nil, List.nil_append] at payload
+  apply reads_after_depth (by omega)
+  refine reads_step (rest := (writeU32 1 ++ writeU32 items.length) ++ appendVector items ByteArray.empty)
+    (reads_u32 16 (by decide)) (by simp only [ByteArray.append_assoc]) ?_
+  refine reads_step (reads_optional_length room fits) rfl ?_
+  exact reads_map payload (fun values => values.map RuntimeVal.vector)
+
+/-- XDR map entries spend one level on the entry wrapper. Each key and
+value is then read at the same depth, in the encoded order. -/
+theorem reads_encoding_map (entries : List (RuntimeVal × RuntimeVal)) {depth : Nat}
+    (room : 4 ≤ depth) (fits : entries.length < 2 ^ 32)
+    (all : ∀ row ∈ entries, ReadsEncoding (depth - 4) row.1 ∧ ReadsEncoding (depth - 4) row.2) :
+    ReadsEncoding (depth + 1) (.map entries) := by
+  rw [ReadsEncoding, encode_map, append_map_spec, readValue]
+  have payload := reads_encoded_map_entries entries all []
+  simp only [List.reverse_nil, List.nil_append] at payload
+  have framed : depth - 4 + 1 = depth - 3 := by omega
+  rw [framed] at payload
+  apply reads_after_depth (by omega)
+  refine reads_step (rest := (writeU32 1 ++ writeU32 entries.length) ++ appendMap entries ByteArray.empty)
+    (reads_u32 17 (by decide)) (by simp only [ByteArray.append_assoc]) ?_
+  refine reads_step (reads_optional_length room fits) rfl ?_
+  exact reads_map payload (fun values => values.map RuntimeVal.map)
 
 end SorobanLean.Host.ScValDecode
