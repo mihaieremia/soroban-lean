@@ -10,6 +10,14 @@ abbrev alloc.rc.Rc (T : Type _) := T
 @[rust_type "core::cell::RefMut" (mutRegions := #[0])]
 abbrev core.cell.RefMut (T : Type _) := T
 
+/-- The context stack's Rust RefCell boundary retains its borrow counter
+and the live vector. A RefMut is projected to the borrowed contents. -/
+structure core.cell.RefCell (T : Type _) where
+  borrowCount : Int
+  contents : T
+
+abbrev core.cell.BorrowMutError := Unit
+
 abbrev soroban_wasmi.func.caller.Caller (_ : Type _) := U64
 
 structure NativeStorageHas.Code.ErrorPayload where

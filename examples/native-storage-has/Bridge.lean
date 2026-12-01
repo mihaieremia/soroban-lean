@@ -279,6 +279,59 @@ open Code.storage (InstanceStorageMap)
 
 def contextError : HostError := ⟨2, 7⟩
 
+abbrev ContextStack := core.cell.RefCell (alloc.vec.Vec Context)
+
+/-- Track the top-frame writeback and release the projected mutable
+borrow on both the successful and HostError callback paths. -/
+def applyContextStack {T : Type} (stack : ContextStack)
+    (read : Context → Result (RustResult T × Context)) :
+    Result (RustResult T × ContextStack) := do
+  let (borrowed, _) ← core.cell.RefCell.try_borrow_mut stack
+  match borrowed with
+  | .Err _ => .ok (.Err contextError, stack)
+  | .Ok guard =>
+    let (slice, rebuild) := alloc.vec.Vec.deref_mut guard
+    let (top, writeTop) ← core.slice.Slice.last_mut slice
+    match top with
+    | none => .ok (.Err contextError, stack)
+    | some context =>
+      let (response, updated) ← read context
+      .ok (response, { stack with contents := rebuild (writeTop (some updated)) })
+
+theorem context_stack_apply_matches {F T : Type}
+    (callback : core.ops.function.FnOnce F Context (RustResult T × Context))
+    (env : Host) (stack : ContextStack) (payload : F) :
+    Code.host.frame.Host.native_with_current_context_mut callback env stack payload =
+      Aeneas.Std.bind (applyContextStack stack (callback.call_once payload))
+        (fun outcome => .ok outcome.1) := by
+  unfold Code.host.frame.Host.native_with_current_context_mut applyContextStack
+  by_cases available : stack.borrowCount = 0
+  · cases top : stack.contents.slice.val.getLast? <;>
+      simp [core.cell.RefCell.try_borrow_mut, available, bind_ok,
+        core.cell.RefMut.Insts.CoreOpsDerefDerefMut.deref_mut, alloc.vec.Vec.deref_mut,
+        core.slice.Slice.last_mut, top, core.mem.drop, Code.host.error.Host.err, contextError, lift]
+    · decide
+    · rename_i selected
+      apply congrArg (Aeneas.Std.bind (callback.call_once payload selected))
+      funext outcome
+      cases outcome
+      simp [bind_ok]
+  · simp [core.cell.RefCell.try_borrow_mut, available, bind_ok, Code.host.error.Host.err, contextError, lift]
+    decide
+
+theorem context_stack_writes_only_top {T : Type} {response : RustResult T}
+    {earlier : List Context} {top updated : Context} (stack : ContextStack)
+    (read : Context → Result (RustResult T × Context))
+    (available : stack.borrowCount = 0) (frames : stack.contents.val = earlier ++ [top])
+    (ran : read top = .ok (response, updated)) :
+    ∃ next, applyContextStack stack read = .ok (response, next) ∧
+      next.borrowCount = 0 ∧ next.contents.val = earlier ++ [updated] := by
+  unfold applyContextStack
+  change stack.contents.slice.val = earlier ++ [top] at frames
+  simp [core.cell.RefCell.try_borrow_mut, available, bind_ok,
+    alloc.vec.Vec.deref_mut, core.slice.Slice.last_mut, frames, ran]
+  exact Slice.from_val _ _
+
 def initializeInstance (env : Host) (ctx : Context) : Result (RustResult Unit × Context) :=
   match ctx.storage, ctx.frame with
   | some _, _ => .ok (.Ok (), ctx)

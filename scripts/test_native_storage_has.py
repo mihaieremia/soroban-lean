@@ -82,6 +82,7 @@ INSTANCE_METHODS = {
     "host.data_helper.Host.with_instance_storage": (DATA_HELPER, "host::data_helper::{Host}::with_instance_storage"),
     "host.Host.native_has_contract_data": (HOST, "host::{Host}::native_has_contract_data"),
     "host.Host.native_get_instance_data": (HOST, "host::{Host}::native_get_instance_data"),
+    "host.frame.Host.native_with_current_context_mut": (FRAME, "host::frame::{Host}::native_with_current_context_mut"),
 }
 ABI_METHODS = {
     "soroban_env_common.val.Val.from_bool": (VAL, "val::{Val}::from_bool"),
@@ -99,6 +100,7 @@ THEOREMS = tuple(f"{NAME}.Bridge.{theorem}" for theorem in (
     "has_matches", "denied_before_map", "initialized_slot", "missing_slot_is_internal_error",
     "storage_key_for_address_matches", "storage_key_from_scval_matches",
     "storage_key_from_val_matches", "durable_key_then_has_matches",
+    "context_stack_apply_matches", "context_stack_writes_only_top",
     "initialize_instance_matches", "instance_read_callback_matches", "with_instance_storage_matches",
     "instance_presence_kernel_matches", "instance_presence_matches",
     "instance_value_kernel_matches", "instance_get_matches",
@@ -173,10 +175,34 @@ def archive(host, revision, source, sources):
         + b"\n}\n"
     )
     host_file.write_bytes(original + harness)
+    frame_file = source / FRAME
+    frames = frame_file.read_bytes()
+    context_body, = re.findall(rb"(?ms)^    pub\(super\) fn with_current_context_mut<.*?^    \}", frames)
+    stack_borrow = b"self.0.context_stack.try_borrow_mut()"
+    if context_body.count(stack_borrow) != 1 or b"context_guard.last_mut()" not in context_body:
+        raise ValueError("with_current_context_mut no longer selects the top of the borrowed stack")
+    signature = b"with_current_context_mut<F, U>(&self, f: F)"
+    if context_body.count(signature) != 1:
+        raise ValueError("with_current_context_mut signature drifted")
+    projected_context = context_body.replace(signature,
+        b"native_with_current_context_mut<F, U>(&self, stack: &std::cell::RefCell<Vec<Context>>, f: F)"
+    ).replace(stack_borrow, b"stack.try_borrow_mut()")
+    # Keep the mutable loan out of the empty branch at the Aeneas join.
+    selected, = re.findall(rb"(?ms)^        if let Some\(context\) = context_guard\.last_mut\(\) \{\n"
+                            rb"            f\(context\)\n        \} else \{\n(.*?)^        \}", projected_context)
+    if selected.count(b"            Err(self.err(") != 1 or not selected.endswith(b"            ))\n"):
+        raise ValueError("with_current_context_mut empty-stack branch drifted")
+    projected_context = re.sub(
+        rb"(?ms)^        if let Some\(context\) = context_guard\.last_mut\(\) \{.*?^        \}$",
+        b"        let Some(context) = context_guard.last_mut() else {\n"
+        + selected.replace(b"            Err", b"            return Err", 1)[:-1] + b";\n"
+        + b"        };\n        f(context)", projected_context, count=1,
+    )
+    frame_file.write_bytes(frames + b"\nimpl Host {\n    #[allow(dead_code)]\n" + projected_context + b"\n}\n")
     return digest(body), {"callback_sha256": digest(callback), "projection_sha256": digest(harness)}, {
         "dispatch_body_sha256": digest(get_body), "instance_arm_sha256": digest(instance_get),
         "projection_sha256": digest(projected_get),
-    }
+    }, {"body_sha256": digest(context_body), "projection_sha256": digest(projected_context)}
 
 
 def verify_translation(translation, pretty_llbc, xdr_version):
@@ -248,6 +274,14 @@ def normalize_generated_functions(path):
     if source.count(callback) != 1:
         raise ValueError("generated instance-storage FnOnce dictionary shape drifted")
     source = source.replace(callback, callback.replace("HostError)", "HostError × host.frame.Context)"))
+    stack_callback = (
+        "core.ops.function.FnOnce F host.frame.Context (core.result.Result U\n"
+        "  host.error.HostError)) (self : host.Host)\n"
+        "  (stack : core.cell.RefCell"
+    )
+    if source.count(stack_callback) != 1:
+        raise ValueError("generated context-stack FnOnce signature drifted")
+    source = source.replace(stack_callback, stack_callback.replace("HostError)", "HostError × host.frame.Context)"))
     # The shared Try model projects RefMut to its referent. The generated
     # branches discard the region writeback, leaving just the ControlFlow.
     branches = "let (cf2, _) ← core.result.Result.Insts.CoreOpsTry.branch r2"
@@ -388,7 +422,9 @@ def check(args):
         inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
         revision, sources = inventory["host_revision"], SOURCES
     source = output / "source"
-    host_dispatch_digest, instance_callback, instance_get = archive(args.host, revision, source, sources)
+    host_dispatch_digest, instance_callback, instance_get, context_stack = archive(
+        args.host, revision, source, sources
+    )
     charon = executable(args.charon, "charon")
     aeneas = executable(args.aeneas, "aeneas")
     if subprocess.check_output([charon, "version"], text=True).strip() != CHARON_VERSION:
@@ -400,6 +436,7 @@ def check(args):
     command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--inline-anon-consts", "--sysroot", "default",
                "--dest-file", llbc, "--start-from", "crate::host::Host::native_has_contract_data",
                "--start-from", "crate::host::Host::native_get_instance_data",
+               "--start-from", "crate::host::Host::native_with_current_context_mut",
                "--include", "crate::host::_::native_has_contract_data",
                "--include", "crate::host::_::native_get_instance_data",
                "--include", "soroban_env_common::storage_type", "--include", "soroban_env_common::val"]
@@ -407,7 +444,8 @@ def check(args):
         command.extend(("--opaque", item))
     for method in KEY_METHODS:
         command.extend(("--include", f"crate::host::conversion::_::{method}"))
-    for method in ("data_helper::_::with_instance_storage", "frame::_::maybe_init_instance_storage", "frame::Context"):
+    for method in ("data_helper::_::with_instance_storage", "frame::_::maybe_init_instance_storage",
+                   "frame::_::native_with_current_context_mut", "frame::Context"):
         command.extend(("--include", f"crate::host::{method}"))
     command.extend(("--", "-p", "soroban-env-host", "--lib", "--locked"))
     with (output / "charon.log").open("w") as log:
@@ -507,6 +545,7 @@ def check(args):
         "host_dispatch_body_sha256": host_dispatch_digest,
         "instance_presence_callback_projection": instance_callback,
         "instance_value_callback_projection": instance_get,
+        "context_stack_projection": context_stack,
         "pinned_xdr_sources_sha256": xdr_sources,
         "native_bodies_sha256": bodies,
         "opaque_items": OPAQUE,
@@ -520,6 +559,7 @@ def check(args):
             "metered map results and budget effects are supplied for the selected key",
             "storage ScVal conversion, current contract ID, and key allocation charge supply their results",
             "the current-context borrow and decoded instance map supply their results",
+            "the separate context-stack projection supplies a live RefCell and models its Rust library operations",
             "the durable storage borrow supplies the projected guard and lookup responses",
             "VmCaller is projected as an unchanged token",
             "live Rc referents, with reference-count effects abstracted",
@@ -528,6 +568,7 @@ def check(args):
         "host_boundary": "The pinned l/0 body is copied to an inherent method in the extraction archive. "
         "The instance arm of l/1 is copied to a separate inherent method. "
         "Both instance branches use the same opaque typed map lookup helper. "
+        "The context-stack accessor takes a projected RefCell and returns early on an empty stack for Aeneas. "
         "The theorems cover all three presence routes, short-circuiting, native Bool packing, "
         "and the instance value or its precise missing-value error. "
         "The native VM dispatcher, borrow lifecycles, and dynamic cost schedule remain separate.",

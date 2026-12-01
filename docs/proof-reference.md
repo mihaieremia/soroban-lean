@@ -599,6 +599,17 @@ propagates the lookup error, or reports `Storage/MissingValue` for an
 absent entry. Footprint and entry lookups, XDR conversion, diagnostics,
 and borrow effects enter through the documented projections.
 
+The checker also extracts the top-frame accessor with a projected
+context-stack `RefCell`. Lean relates its return to the modeled stack
+effect. A blocked borrow or empty stack reports `Context/InternalError`
+without calling the callback. With a live top frame, the effect writes
+the callback's updated context back to that frame and preserves every
+lower frame, including when the callback returns a Host error. The
+projection represents RefCell and slice operations explicitly and uses
+an early return for the empty stack so Aeneas can translate the body.
+Host field access, nested borrow effects, and diagnostics remain
+projected.
+
 On Protocol 28 the checker also extracts release-mode allocation of the
 durable ledger key. It checks the LLBC bodies for the allocation guard,
 reads the cost discriminant, count and declared size, and generates the

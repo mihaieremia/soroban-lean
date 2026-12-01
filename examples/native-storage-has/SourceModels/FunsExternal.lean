@@ -11,6 +11,22 @@ def core.result.ResultShared0TE.copied {T E : Type _} (_ : core.marker.Copy T)
     (result : core.result.Result T E) : Result (core.result.Result T E) :=
   .ok result
 
+def core.cell.RefCell.try_borrow_mut {T : Type _} (cell : core.cell.RefCell T) :
+    let Borrow := core.result.Result (core.cell.RefMut T) core.cell.BorrowMutError
+    Result (Borrow × (Borrow → Unit)) :=
+  .ok ((if cell.borrowCount = 0 then .Ok cell.contents else .Err ()), fun _ => ())
+
+/-- Select the last slice element and expose only its mutable writeback. -/
+def core.slice.Slice.last_mut {T : Type _} (slice : Slice T) :
+    Result (Option T × (Option T → Slice T)) :=
+  .ok (slice.val.getLast?, fun updated =>
+    match slice.val.getLast?, updated with
+    | some _, some value =>
+      Slice.from (slice.val.set (slice.val.length - 1) value) (by simp)
+    | _, _ => slice)
+
+def core.mem.drop {T : Type _} (_ : T) : Result Unit := .ok ()
+
 def core.cell.RefMut.Insts.CoreOpsDerefDerefMut.deref_mut {T : Type _}
     (value : core.cell.RefMut T) :
     Result (T × (T → core.cell.RefMut T) × (core.cell.RefMut T → core.cell.RefMut T)) :=
