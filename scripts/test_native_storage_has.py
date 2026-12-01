@@ -333,7 +333,8 @@ def scope_protocol_28_proof(proof):
     directory = proof / NAME
     files = ("Code/TypesExternal.lean", "Code/Types.lean", "Code/FunsExternal.lean",
              "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean", "MapLookupMir.lean",
-             "MapLookup.lean", "ScValCompare.lean", "AdmissionMir.lean", "StorageAdmission.lean")
+             "MapLookup.lean", "ScValCompare.lean", "AdmissionMir.lean", "StorageAdmission.lean",
+             "StorageMutation.lean")
     hashes = {}
     for filename in files:
         path = directory / filename
@@ -418,14 +419,15 @@ def check(args):
         map_lookup = extract_map_lookup(source, output, charon, revision, EXAMPLE / "MapLookup.rs",
                                         proof / NAME / "MapLookupMir.lean")
         admission = extract_admission(source, output, charon, revision, proof / NAME / "AdmissionMir.lean")
-        for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean"):
+        for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
-        allocation_import = f"import {NAME}.StorageAdmission\n"
+        allocation_import = f"import {NAME}.StorageMutation\n"
         scope, scoped_sources = scope_protocol_28_proof(proof)
         theorems += tuple(f"{NAME}.MapLookup.{name}" for name in (
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
             "midpoint_error_stops_search", "search_visits_in_range", "search_matches_pure",
             "keyed_search_error_skips_comparison", "keyed_comparison_error_skips_hit",
+            "search_range_success_finds_target", "keyed_success_reads_target",
             "unsupported_probe_is_uncharged", "address_charge_error_stops_comparison",
             "scval_comparison_error_skips_durability", "durability_charge_error_is_returned",
         ))
@@ -438,6 +440,10 @@ def check(args):
             "count_mismatch_stops_before_ledger",
             "absent_slot_is_admitted", "expired_durable_slot_rejected",
             "live_durable_slot_preserves_lazy_bytes_and_ttl", "absent_slot_with_ttl_is_rejected",
+        ))
+        theorems += tuple(f"{NAME}.StorageMutation.{name}" for name in (
+            "failed_insert_preserves_rows", "put_denial_precedes_allocation",
+            "put_allocation_failure_precedes_insert", "ttl_application_never_shortens",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"

@@ -270,6 +270,45 @@ theorem search_matches_pure (compare : KeyComparison Key) (pureCompare : Key →
 termination_by size
 decreasing_by all_goals omega
 
+/-- A successful search for a known key returns its ordered position.
+Comparison errors can occur at any probe and are excluded by success. -/
+theorem search_range_success_finds_target (cmp : KeyComparison Key) (values : Array Key)
+    (target : Nat)
+    (ordered : ∀ i (inBounds : i < values.size) initial order,
+      (cmp values[i] initial).1 = .ok order → order = compare i target)
+    (base size : Nat) (bound : base + size ≤ values.size) (meter : Meter)
+    (inside : base ≤ target ∧ target < base + size)
+    (success : (searchRange cmp values base size bound meter).result = .ok result) :
+    result = .found target := by
+  have positive : 0 < size := by omega
+  rw [searchRange, dite_eq_left positive] at success
+  dsimp only at success
+  let mid := base + size / 2
+  have fits : mid < values.size := by dsimp [mid]; omega
+  cases checked : cmp values[mid] meter with
+  | mk outcome compared =>
+    change cmp (getElem values (base + size / 2) (by omega)) meter = _ at checked
+    rw [checked] at success
+    cases outcome with
+    | error error => simp [recordProbe] at success
+    | ok order =>
+      have orderAt := ordered mid fits meter order (congrArg Prod.fst checked)
+      cases order with
+      | eq =>
+        have same := Nat.compare_eq_eq.mp orderAt.symm
+        change base + size / 2 = target at same
+        simpa [recordProbe, same] using success.symm
+      | lt =>
+        have later : base + size / 2 < target := Nat.compare_eq_lt.mp orderAt.symm
+        exact search_range_success_finds_target cmp values target ordered (mid + 1)
+          (size - (size / 2 + 1)) (by dsimp [mid]; omega) compared (by dsimp [mid]; omega) success
+      | gt =>
+        have earlier : target < base + size / 2 := Nat.compare_eq_gt.mp orderAt.symm
+        exact search_range_success_finds_target cmp values target ordered base
+          (size / 2) (by omega) compared (by omega) success
+termination_by size
+decreasing_by all_goals omega
+
 /-- The metered lookup derives the search report from its actual key array.
 A callback supplies only one key comparison and its own meter effects. -/
 def getByKey (schedule : Schedule) (entrySize : UInt64) (rows : Array (Key × α))
@@ -279,6 +318,39 @@ def getByKey (schedule : Schedule) (entrySize : UInt64) (rows : Array (Key × α
     (receipt.result.map (fun result => match result with
       | .found index => some index
       | .missing _ => none), receipt.meter)) meter
+
+theorem keyed_success_reads_target (schedule : Schedule) (entrySize : UInt64)
+    (rows : Array (Key × α)) (cmp : KeyComparison Key) (meter : Meter)
+    (target : Nat) (inBounds : target < rows.size)
+    (ordered : ∀ i (fits : i < rows.size) initial order,
+      (cmp rows[i].1 initial).1 = .ok order → order = compare i target)
+    (read : (getByKey schedule entrySize rows cmp meter).1 = .ok value) :
+    value = some rows[target].2 := by
+  cases paid : searchCharge schedule meter entrySize rows.size with
+  | mk check charged =>
+    cases check with
+    | error failure => simp [getByKey, get, paid] at read
+    | ok paidUnit =>
+      cases paidUnit
+      let receipt := search cmp (rows.map Prod.fst) charged
+      cases found : receipt.result with
+      | error error =>
+        change (search cmp (rows.map Prod.fst) charged).result = _ at found
+        simp [getByKey, get, paid, found, Except.map] at read
+      | ok position =>
+        have index := search_range_success_finds_target cmp (rows.map Prod.fst) target
+          (by simpa using ordered) 0 (rows.map Prod.fst).size (by simp) charged
+          (by simpa using inBounds) found
+        subst position
+        change (search cmp (rows.map Prod.fst) charged).result = _ at found
+        cases hit : hitCharge schedule receipt.meter entrySize with
+        | mk checkHit afterRead =>
+          change hitCharge schedule (search cmp (rows.map Prod.fst) charged).meter entrySize = _ at hit
+          cases checkHit with
+          | error failure => simp [getByKey, get, paid, found, hit, Except.map] at read
+          | ok readUnit =>
+            cases readUnit
+            simpa [getByKey, get, paid, found, hit, Except.map, getElem?_pos rows target inBounds] using read.symm
 
 theorem keyed_search_error_skips_comparison {schedule entrySize} {rows : Array (Key × α)}
     {compare meter failure charged}

@@ -646,6 +646,15 @@ Key cloning and comparisons outside the supported ContractData path
 remain projected. The outer invocation's resource decoding, minimum TTL
 guard and initial snapshot clone are separate.
 
+The same insertion model is used for enforcing-mode writes and reached
+TTL applications. A write checks the footprint before the lazy-entry
+allocation. A delete inserts an absent slot. The map is replaced only
+after a successful insertion, and a failure retains the old rows and
+the meter returned by the failing operation. The TTL application leaves
+both untouched when the proposed TTL cannot increase the old one.
+The model starts after the SDK has decoded the write payload or the
+Host has prepared the TTL extension.
+
 ## Prove the pinned Rust budget calculations
 
 ```sh

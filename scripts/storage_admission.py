@@ -1,4 +1,4 @@
-"""Audit the Protocol 28 enforcing-mode footprint and ledger constructors."""
+"""Audit the Protocol 28 enforcing-mode storage constructors and mutation paths."""
 
 from hashlib import sha256
 import json
@@ -21,6 +21,10 @@ BODIES = {
     "host::metered_clone::{impl MeteredAlloc<T> for Rc<T>}::metered_new":
         "acc40b2c571c8a03c1b329790f9851ee74b5d34ff8ab31356bdc23ff43e9e7d3",
     "host::ledger_entry::{LazyLedgerEntry}::from_encoded": "807001cbe83ca005d51e18adf97fcf25ceadd050dd1a4c6b9ab90fabf1ac681a",
+    "storage::{Storage}::put_opt_helper": "765dc0c065290e7277419107f4be6c3b3d4769fe9917ab74589aaa1af1b9bc87",
+    "storage::{Storage}::apply_ttl_extension": "1337c2a003e72e1570ce9299667839b4ae5f606c645fac8a11ff2c6e1c4716d6",
+    "storage::{Storage}::check_supported_ledger_entry_type": "4d2b570ecc17006c456790e0c0c3644ef260af0f0888518a3fd6a9b9c315e242",
+    "host::ledger_entry::{LazyLedgerEntry}::from_decoded": "0e3bc41d1ee683d41e61bd6e01e1653fd04a54c3a9e2ecaaec7fb758115b4684",
 }
 
 
@@ -51,6 +55,8 @@ def extract_admission(source, output, charon, revision, lean):
                "--sysroot", "default", "--dest-file", llbc,
                "--start-from", "crate::e2e_invoke::build_storage_footprint_from_xdr",
                "--start-from", "crate::e2e_invoke::build_storage_map_from_xdr_ledger_entries",
+               "--start-from", "crate::storage::_::put_opt_helper",
+               "--start-from", "crate::storage::_::apply_ttl_extension",
                "--include", "crate::host::metered_map::_::insert",
                "--include", "crate::ledger_info::get_key_durability",
                "--opaque", "crate::budget", "--opaque", "crate::host::Host",
