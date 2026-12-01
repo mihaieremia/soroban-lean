@@ -519,6 +519,7 @@ def check(args):
             "count_mismatch_stops_before_ledger", "insert_found_replaces_row",
             "insert_success_search", "insert_success_replaces_ordered_row",
             "insert_success_keys", "insert_success_chain", "build_success_layout",
+            "admit_entry_preserves_input", "build_success_inputs", "build_success_contains_distinct_input",
             "absent_slot_is_admitted", "expired_durable_slot_rejected",
             "live_durable_slot_preserves_lazy_bytes_and_ttl", "absent_slot_with_ttl_is_rejected",
         ))
