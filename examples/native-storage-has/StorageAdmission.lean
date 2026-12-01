@@ -123,6 +123,57 @@ theorem insert_found_replaces_row (schedule : Schedule) (size : UInt64) (compare
       all_goals cases ran
       rfl
 
+/-- Insertion success entails success of the two charges and the live
+search that precede the rebuild. -/
+theorem insert_success_search (schedule : Schedule) (size : UInt64) (compare : KeyOrder)
+    (rows : Rows α) (key : LedgerKey) (value : α)
+    (ran : (insert schedule size compare rows key value).run meter = (.ok next, chargedMeter)) :
+    ∃ afterAccess afterSearch position,
+      MapLookup.hitCharge schedule meter size = (.ok (), afterAccess) ∧
+      MapLookup.searchCharge schedule afterAccess size rows.size = (.ok (), afterSearch) ∧
+      (MapLookup.search (compare key) (rows.map Prod.fst) afterSearch).result = .ok position := by
+  cases access : MapLookup.hitCharge schedule meter size with
+  | mk outcome afterAccess =>
+    cases outcome with
+    | error failure =>
+      simp [insert, charged, Bind.bind, ExceptT.bind, ExceptT.bindCont, ExceptT.run, ExceptT.mk,
+        StateT.bind, StateT.pure, Pure.pure, access, Except.mapError] at ran
+      cases ran
+    | ok accepted =>
+      cases accepted
+      cases charge : MapLookup.searchCharge schedule afterAccess size rows.size with
+      | mk outcome afterSearch =>
+        cases outcome with
+        | error failure =>
+          simp [insert, charged, Bind.bind, ExceptT.bind, ExceptT.bindCont, ExceptT.run, ExceptT.mk,
+            StateT.bind, StateT.pure, Pure.pure, access, charge, Except.mapError] at ran
+          cases ran
+        | ok accepted =>
+          cases accepted
+          cases found : (MapLookup.search (compare key) (rows.map Prod.fst) afterSearch).result with
+          | error failure =>
+            simp [insert, charged, adopt, Bind.bind, ExceptT.bind, ExceptT.bindCont, ExceptT.run,
+              ExceptT.mk, StateT.bind, StateT.pure, Pure.pure, access, charge, found, Except.mapError] at ran
+            cases ran
+          | ok position => exact ⟨afterAccess, afterSearch, position, rfl, charge, found⟩
+
+/-- For an existing target in an ordered ledger, a successful insertion
+updates the original position independently of which probes were charged. -/
+theorem insert_success_replaces_ordered_row (schedule : Schedule) (size : UInt64)
+    (compareKey : KeyOrder) (rows : Rows α) (key : LedgerKey) (value : α)
+    (target : Nat) (inBounds : target < rows.size)
+    (ordered : ∀ i (inBounds : i < rows.size) initial order,
+      (compareKey key rows[i].1 initial).1 = .ok order → order = compare i target)
+    (ran : (insert schedule size compareKey rows key value).run meter = (.ok next, chargedMeter)) :
+    next = rows.setIfInBounds target (key, value) := by
+  obtain ⟨afterAccess, afterSearch, position, access, charge, found⟩ :=
+    insert_success_search schedule size compareKey rows key value ran
+  have whereFound := MapLookup.search_range_success_finds_target (compareKey key)
+    (rows.map Prod.fst) target (by simpa using ordered) 0 (rows.map Prod.fst).size (by simp)
+    afterSearch (by simpa using inBounds) found
+  subst position
+  exact insert_found_replaces_row schedule size compareKey rows key value access charge found ran
+
 def hasDurability : LedgerKey → Bool
   | .ContractData _ | .ContractCode _ => true
   | _ => false

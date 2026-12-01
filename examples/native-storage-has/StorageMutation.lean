@@ -90,6 +90,28 @@ def readTtlSlot (schedule : Schedule) (compare : KeyOrder) (footprint : Rows Boo
     | (.ok (some none), charged) => (.error ⟨3, 3⟩, charged)
     | (.ok (some (some entry)), charged) => (.ok entry, charged)
 
+/-- A successful TTL read returns the payload and deadline at the ordered
+position of the requested ledger key. -/
+theorem read_ttl_success_reads_ordered_row {compareKey : KeyOrder}
+    (target : Nat) (inBounds : target < rows.size)
+    (ordered : ∀ i (inBounds : i < rows.size) initial order,
+      (compareKey key rows[i].1 initial).1 = .ok order → order = compare i target)
+    (read : readTtlSlot schedule compareKey footprint rows key meter = (.ok entry, charged)) :
+    rows[target].2 = some entry := by
+  unfold readTtlSlot at read
+  split at read
+  · cases read
+  · cases read
+  · split at read
+    · cases read
+    · cases read
+    · cases read
+    · rename_i readRow
+      cases read
+      have result := MapLookup.keyed_success_reads_target schedule MapLookupMir.storageSize
+        rows (compareKey key) _ target inBounds ordered (congrArg Prod.fst readRow)
+      exact (Option.some.inj result).symm
+
 private def extendLiveTtl (schedule : Schedule) (compare : KeyOrder) (rows : LedgerRows)
     (key : LedgerKey) (clock : TtlClock) (threshold extendTo : U32)
     (bytes : ByteArray) (oldLiveUntil : U32) (meter : Meter) : MutationReceipt :=
@@ -164,6 +186,49 @@ theorem persistent_ttl_after_live_read {compare : KeyOrder}
       else ⟨.ok (), rows, charged⟩ := by
   simp [extendTtl, Nat.not_lt_of_ge valid, supported, read, extendLiveTtl, Nat.not_lt_of_ge live,
     maxFits, StorageAdmission.hasDurability, temporaryKey, candidateFits]
+
+/-- Every successful persistent renewal has already read a live TTL and
+checked both deadlines, even when it did not enter the update branch. -/
+theorem persistent_ttl_success_reads_and_checks {compare : KeyOrder}
+    (valid : threshold.val ≤ extendTo.val)
+    (accepted : (extendTtl schedule compare footprint rows (.ContractData ⟨contract, raw, .Persistent⟩)
+      clock threshold extendTo meter).result = .ok ()) :
+    ∃ bytes old charged maximum candidate,
+      readTtlSlot schedule compare footprint rows (.ContractData ⟨contract, raw, .Persistent⟩) meter =
+        (.ok (bytes, some old), charged) ∧
+      clock.sequence.val ≤ old.val ∧
+      checkedDeadline clock.sequence (clock.maxEntryTtl.val - 1) = some maximum ∧
+      checkedDeadline clock.sequence extendTo.val = some candidate := by
+  unfold extendTtl at accepted
+  simp only [Nat.not_lt_of_ge valid, ite_false, supported, ite_true]
+    at accepted
+  split at accepted
+  · contradiction
+  · contradiction
+  · rename_i bytes old charged read
+    by_cases expired : old.val < clock.sequence.val
+    · simp [extendLiveTtl, expired] at accepted
+    · cases maxFits : checkedDeadline clock.sequence (clock.maxEntryTtl.val - 1) with
+      | none => simp [extendLiveTtl, expired, maxFits] at accepted
+      | some maximum =>
+        cases candidateFits : checkedDeadline clock.sequence extendTo.val with
+        | none =>
+          simp [extendLiveTtl, expired, maxFits, StorageAdmission.hasDurability, temporaryKey,
+            candidateFits] at accepted
+        | some candidate =>
+          exact ⟨bytes, old, charged, maximum, candidate, read, Nat.le_of_not_gt expired, rfl, rfl⟩
+
+theorem checked_deadline_value {sequence deadline : U32} {distance : Nat}
+    (checked : checkedDeadline sequence distance = some deadline) :
+    deadline.val = sequence.val + distance := by
+  unfold checkedDeadline at checked
+  dsimp only at checked
+  split at checked
+  · rename_i fits
+    cases checked
+    change (sequence.val + distance) % 2^32 = sequence.val + distance
+    exact Nat.mod_eq_of_lt fits
+  · contradiction
 
 theorem persistent_ttl_clamps_and_reuses_read_payload {compare : KeyOrder}
     (valid : threshold.val ≤ extendTo.val)
