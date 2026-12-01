@@ -40,6 +40,7 @@ import SorobanLean.Host.GuestExecutableUpdate
 import SorobanLean.Host.GuestHash
 import SorobanLean.Host.GuestInt256
 import SorobanLean.Host.GuestLedger
+import SorobanLean.Host.ContractDataXdr
 import SorobanLean.Host.LinkedLedger
 import SorobanLean.Host.LinkedArtifact
 import SorobanLean.Host.GuestMap
