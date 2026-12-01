@@ -1,5 +1,6 @@
 import NativeStorageHas.ScValCompare
 import NativeStorageHas.AdmissionMir
+import SorobanLean.Host.LedgerContext
 
 namespace NativeStorageHas.StorageAdmission
 
@@ -242,23 +243,45 @@ def buildFootprint (schedule : Schedule) (effects : Effects)
   let access := (readWrite.map (·, true)) ++ (readOnly.map (·, false))
   access.foldlM (addFootprint schedule effects) #[]
 
+private def buildLedger (schedule : Schedule) (effects : Effects) (ledgerNum : U32)
+    (footprint : Rows Bool) (keys : List LedgerKey) (inputs : List LedgerInput) : Step Admitted := do
+  if keys.length = inputs.length then
+    let ledger ← (keys.zip inputs).foldlM (addLedger schedule effects ledgerNum) #[]
+    return ⟨footprint, ledger, inputs.map (fun entry => entry.ttl.map (·.rentSize))⟩
+  else throw internalError
+
 /-- Ledger entry inputs and rent metadata follow RO then RW. The
 footprint inserts RW then RO, using the same two lists of declared keys. -/
 def build (schedule : Schedule) (effects : Effects) (ledgerNum : U32)
     (readOnly readWrite : List LedgerKey) (inputs : List LedgerInput) : Step Admitted := do
   let footprint ← buildFootprint schedule effects readOnly readWrite
-  let keys := readOnly ++ readWrite
-  if keys.length = inputs.length then
-    let ledger ← (keys.zip inputs).foldlM (addLedger schedule effects ledgerNum) #[]
-    return ⟨footprint, ledger, inputs.map (fun entry => entry.ttl.map (·.rentSize))⟩
-  else throw internalError
+  buildLedger schedule effects ledgerNum footprint (readOnly ++ readWrite) inputs
+
+/-- Enforcing invocation validates the persistent minimum deadline after
+the footprint charges and before any ledger-row validation or charges. -/
+def buildWithMinimumTtl (schedule : Schedule) (effects : Effects) (ledgerNum minimumTtl : U32)
+    (readOnly readWrite : List LedgerKey) (inputs : List LedgerInput) : Step Admitted := do
+  let footprint ← buildFootprint schedule effects readOnly readWrite
+  match SorobanLean.Host.LedgerContext.checkedLiveUntilLedger ledgerNum.bv minimumTtl.bv with
+  | none => throw ⟨2, 7⟩
+  | some _ => buildLedger schedule effects ledgerNum footprint (readOnly ++ readWrite) inputs
+
+theorem build_minimum_ttl_overflow
+    (ready : (buildFootprint schedule effects readOnly readWrite).run start = (.ok footprint, afterFootprint))
+    (overflow : SorobanLean.Host.LedgerContext.checkedLiveUntilLedger ledgerNum.bv minimumTtl.bv = none) :
+    (buildWithMinimumTtl schedule effects ledgerNum minimumTtl readOnly readWrite inputs).run start =
+      (.error ⟨2, 7⟩, afterFootprint) := by
+  change buildFootprint schedule effects readOnly readWrite start = _ at ready
+  simp only [buildWithMinimumTtl, Bind.bind, ExceptT.bind, ExceptT.run, ExceptT.mk, StateT.bind, ready]
+  simp only [ExceptT.bindCont, overflow]
+  rfl
 
 theorem count_mismatch_stops_before_ledger (schedule : Schedule)
     (ready : (buildFootprint schedule effects readOnly readWrite).run start = (.ok footprint, afterFootprint))
     (mismatch : (readOnly ++ readWrite).length ≠ inputs.length) :
     (build schedule effects ledgerNum readOnly readWrite inputs).run start =
       (.error internalError, afterFootprint) := by
-  simp only [build, Bind.bind, ExceptT.bind, ExceptT.run, ExceptT.mk] at ⊢
+  simp only [build, buildLedger, Bind.bind, ExceptT.bind, ExceptT.run, ExceptT.mk] at ⊢
   change (buildFootprint schedule effects readOnly readWrite) start = _ at ready
   rw [StateT.bind]
   rw [ready]
@@ -372,6 +395,20 @@ private theorem bind_success {action : Step α} {nextStep : α → Step β}
   cases outcome with
   | error error => cases ran
   | ok value => exact ⟨value, next, rfl, ran⟩
+
+theorem build_with_minimum_ttl_success
+    (ran : (buildWithMinimumTtl schedule effects ledgerNum minimumTtl readOnly readWrite inputs).run start =
+      (.ok admitted, reached)) :
+    (∃ deadline, SorobanLean.Host.LedgerContext.checkedLiveUntilLedger ledgerNum.bv minimumTtl.bv = some deadline) ∧
+      (build schedule effects ledgerNum readOnly readWrite inputs).run start = (.ok admitted, reached) := by
+  cases checked : SorobanLean.Host.LedgerContext.checkedLiveUntilLedger ledgerNum.bv minimumTtl.bv with
+  | none =>
+    unfold buildWithMinimumTtl at ran
+    obtain ⟨_, _, _, failed⟩ := bind_success ran
+    rw [checked] at failed
+    cases failed
+  | some deadline =>
+    exact ⟨⟨deadline, rfl⟩, by simpa only [buildWithMinimumTtl, checked, build] using ran⟩
 
 private theorem insert_row_origin
     {schedule : Schedule} {size : UInt64} {compare : KeyOrder} {rows next : Rows α}
@@ -572,7 +609,7 @@ private theorem build_success_stages {schedule : Schedule} {effects : Effects}
       (((readOnly ++ readWrite).zip inputs).foldlM (addLedger schedule effects ledgerNum) #[]).run afterFootprint =
         (.ok admitted.ledger, reached) ∧
       admitted.rentSizes = inputs.map (fun entry => entry.ttl.map (·.rentSize)) := by
-  unfold build at ran
+  unfold build buildLedger at ran
   obtain ⟨footprint, afterFootprint, builtFootprint, ran⟩ := bind_success ran
   by_cases count : (readOnly ++ readWrite).length = inputs.length
   · simp only [count, ↓reduceIte] at ran

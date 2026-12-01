@@ -31,6 +31,9 @@ TTL_BODIES = {
     "storage::{Storage}::prepare_extend_ttl": "63b397a180935e846a24a2d8b9c1d78730f8b047127ca8dd357db53277783b92",
     "ledger_info::{LedgerInfo}::max_live_until_ledger_checked":
         "3f19f17e4c2b2f6272646ec093dde5cf9dc8af63f9546d51260c0ed5cfa14285",
+    "ledger_info::{LedgerInfo}::min_live_until_ledger_checked":
+        "2b7d81b546e46bec149993b99aa8be2a7c3c5e41e1f9e669732402bb2a5f0498",
+    "e2e_invoke::context_internal_error": "b8ce48d4bab0eca748a22539279800c6b0a3dbaa2b9af7aa60fecc625f7b1a22",
 }
 LAZY_ENTRY_BODIES = {
     "host::ledger_entry::{LazyLedgerEntry}::decoded":
@@ -132,6 +135,8 @@ def extract_ttl(source, output, charon, revision):
     flags = ["--start-from", "crate::storage::_::extend_ttl",
              "--start-from", "crate::storage::_::prepare_extend_ttl",
              "--start-from", "crate::ledger_info::_::max_live_until_ledger_checked",
+             "--start-from", "crate::ledger_info::_::min_live_until_ledger_checked",
+             "--start-from", "crate::e2e_invoke::context_internal_error",
              "--include", "crate::ledger_info::get_key_durability",
              "--opaque", "crate::host", "--opaque", "crate::budget",
              "--opaque", "crate::storage::_::try_get_host_ledger_entry"]

@@ -520,6 +520,7 @@ def check(args):
         ))
         theorems += tuple(f"{NAME}.StorageAdmission.{name}" for name in (
             "clone_initial_snapshot_preserves_rows",
+            "build_minimum_ttl_overflow", "build_with_minimum_ttl_success",
             "count_mismatch_stops_before_ledger", "insert_found_replaces_row",
             "insert_success_search", "insert_success_replaces_ordered_row",
             "insert_success_keys", "insert_success_chain", "build_success_layout",
