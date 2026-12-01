@@ -603,6 +603,13 @@ The existing budget checker supplies the shared charge semantics. The
 Protocol 28 storage package scopes its generated projections so the
 same Lean file can import it and the native budget package.
 
+The Protocol 28 checker also audits `MeteredOrdMap::get` and `find` for the
+durable footprint and ledger tables. Charon resolves their declared entry
+sizes to 25 and 68 bytes. The search copy input is the declared size times
+one plus the bit length of the live table length. A hit charges a copy of
+one entry before reading it. The Lean model takes native key-comparison
+results and their meter effects as a callback.
+
 ## Prove the pinned Rust budget calculations
 
 ```sh

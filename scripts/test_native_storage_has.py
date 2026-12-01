@@ -16,6 +16,7 @@ from test_native_budget import (
     ENTRY as BUDGET, PROTOCOL_28_REVISION, PROTOCOL_28_SOURCE_HASHES as BUDGET_28_SOURCES,
     SOURCE_HASHES as BUDGET_30_SOURCES,
 )
+from storage_map_lookup import extract_map_lookup
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
 
 
@@ -325,7 +326,7 @@ def scope_protocol_28_proof(proof):
     scope = "NativeStorageProtocol28"
     directory = proof / NAME
     files = ("Code/TypesExternal.lean", "Code/Types.lean", "Code/FunsExternal.lean",
-             "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean")
+             "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean", "MapLookupMir.lean", "MapLookup.lean")
     hashes = {}
     for filename in files:
         path = directory / filename
@@ -404,10 +405,17 @@ def check(args):
     shutil.copyfile(EXAMPLE / "Bridge.lean", bridge)
     build_package(argparse.Namespace(name=NAME, aeneas_library=args.aeneas_library), proof)
     allocation = extract_key_allocation(source, output, charon, revision) if protocol == 28 else None
-    allocation_import = f"import {NAME}.KeyAllocationMir\n" if allocation else ""
+    allocation_import = ""
     theorems = THEOREMS
     if allocation:
+        map_lookup = extract_map_lookup(source, output, charon, revision, EXAMPLE / "MapLookup.rs",
+                                        proof / NAME / "MapLookupMir.lean")
+        shutil.copyfile(EXAMPLE / "MapLookup.lean", proof / NAME / "MapLookup.lean")
+        allocation_import = f"import {NAME}.MapLookup\n"
         scope, scoped_sources = scope_protocol_28_proof(proof)
+        theorems += tuple(f"{NAME}.MapLookup.{name}" for name in (
+            "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
+        ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"
     target.write_text(allocation_import + f"import {NAME}.Bridge\nimport SorobanLean.ProofAudit\n\n" +
@@ -448,6 +456,7 @@ def check(args):
     }
     if allocation:
         report["key_allocation"] = allocation
+        report["map_lookup"] = map_lookup
         report["lean_namespace"] = scope
         report["scoped_lean_sources_sha256"] = scoped_sources
     evidence = output / "native-storage-has.json"
