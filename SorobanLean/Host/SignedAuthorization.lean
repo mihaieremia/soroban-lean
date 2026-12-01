@@ -261,6 +261,93 @@ private theorem tryInvoker_preserves_effects {before after : State Effects} {add
     subst after
     rfl
 
+def Decision.reached : Decision Effects → State Effects
+  | .ready state | .consume state _ _ _ _ => state
+
+theorem authorize_before_nonce_preserves_nonces {ctx authenticate address args} {before : State Effects}
+    (ran : authorizeBeforeNonce ctx authenticate before address args = .ok decision)
+    (preserves : ∀ pending request checked, authenticate pending request = .ok checked →
+      checked.nonces = pending.nonces) :
+    decision.reached.nonces = before.nonces := by
+  unfold authorizeBeforeNonce at ran
+  by_cases empty : before.frames.isEmpty = true
+  · simp [empty, Bind.bind, Except.bind, throw] at ran
+  cases invoker : tryInvoker before address args with
+  | some next =>
+    simp [empty, invoker, Pure.pure, Except.pure] at ran
+    subst decision
+    unfold tryInvoker at invoker
+    simp only [Bind.bind, Option.bind] at invoker
+    repeat' first | contradiction | split at invoker
+    all_goals
+      simp only [Option.some.injEq] at invoker
+      subst next
+      rfl
+  | none =>
+    cases selected : select before.source address
+        (!(before.trackers.any fun tracker =>
+          tracker.matches before.source address && SourceAccountAuth.blocksNewRoot tracker.matching))
+        args before.trackers.zipIdx with
+    | none => simp [empty, invoker, selected, throw] at ran
+    | some selectedTracker =>
+      obtain ⟨index, tracker⟩ := selectedTracker
+      by_cases verified : tracker.verified = true
+      · simp [empty, invoker, selected, verified, Pure.pure, Except.pure] at ran
+        subst decision
+        rfl
+      · cases credential : tracker.grant.credential with
+        | source =>
+          simp [empty, invoker, selected, verified, credential, Pure.pure, Except.pure] at ran
+          subst decision
+          rfl
+        | address value =>
+          cases requested : check ctx value tracker.grant.root with
+          | error error =>
+            simp [empty, invoker, selected, verified, credential, requested, Bind.bind, Except.bind,
+              Except.mapError] at ran
+          | ok request =>
+            let borrowed := { before with trackers :=
+              (before.trackers.set index tracker).set index { tracker with borrowed := true } }
+            cases authenticated : authenticate borrowed request with
+            | error error =>
+              simp [borrowed, verified] at authenticated
+              simp [empty, invoker, selected, verified, credential, requested, authenticated,
+                Bind.bind, Except.bind, Except.mapError] at ran
+            | ok checked =>
+              have same := preserves borrowed request checked authenticated
+              simp [borrowed, verified] at authenticated
+              simp [empty, invoker, selected, verified, credential, requested, authenticated,
+                Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure] at ran
+              subst decision
+              exact same
+
+theorem decision_preserves_present_nonce {ctx} {decision : Decision Effects}
+    (finished : decision.finish ctx = .ok after)
+    (present : decision.reached.nonces slot = some entry) : after.nonces slot = some entry := by
+  cases decision with
+  | ready state =>
+    cases finished
+    exact present
+  | consume state index tracker key expiration =>
+    cases wrote : AuthNonce.consume ctx.nonceContext ctx.time state.nonces key expiration with
+    | error failure => simp [Decision.finish, wrote, Bind.bind, Except.bind] at finished
+    | ok nonces =>
+      simp [Decision.finish, wrote, Bind.bind, Except.bind, Pure.pure, Except.pure] at finished
+      subst after
+      exact AuthNonce.consume_preserves_present wrote present
+
+theorem finished_address_writes_nonce {ctx} {state after : State Effects}
+    (finished : (Decision.consume state index tracker key expiration).finish ctx = .ok after) :
+    after.nonces (ctx.nonceContext.slot .temporary key) =
+      some ⟨(), some (max expiration ctx.nonceContext.temporaryMinLiveUntil)⟩ := by
+  cases wrote : AuthNonce.consume ctx.nonceContext ctx.time state.nonces key expiration with
+  | error failure => simp [Decision.finish, wrote, Bind.bind, Except.bind] at finished
+  | ok nonces =>
+    simp [Decision.finish, wrote, Bind.bind, Except.bind, Pure.pure, Except.pure] at finished
+    subst after
+    rw [(AuthNonce.consume_success_entry wrote).2]
+    exact Storage.update_slot_same _ _ _
+
 /-- Authorization bookkeeping, including nonce consumption, preserves the
 caller's effects whenever the authentication callback preserves them. -/
 theorem authorize_preserves_effects {ctx authenticate address args} {before after : State Effects}

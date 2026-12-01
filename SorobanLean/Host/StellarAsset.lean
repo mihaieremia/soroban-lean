@@ -387,13 +387,56 @@ private theorem successfulBind {act : Except ε α} {next : α → Except ε β}
   | error error => cases success
   | ok observed => exact ⟨observed, rfl, success⟩
 
-private theorem apply_classic_preserves_store {ctx before after id quantity delta}
+private theorem apply_classic_preserves_fields {ctx before after id quantity delta}
     (success : applyClassic ctx before id quantity delta = .ok after) :
-    after.store = before.store := by
+    after.store = before.store ∧ after.signedAuthorization = before.signedAuthorization := by
   simp only [applyClassic, withAsset, updateClassic, Bind.bind, Except.bind, Pure.pure, Except.pure] at success
   repeat' first | contradiction | split at success
   cases success
+  exact ⟨rfl, rfl⟩
+
+private theorem apply_classic_preserves_store {ctx before after id quantity delta}
+    (success : applyClassic ctx before id quantity delta = .ok after) : after.store = before.store :=
+  (apply_classic_preserves_fields success).1
+
+private theorem extended_signed_authorization {ctx before after}
+    (ran : extend ctx before = .ok after) : after.signedAuthorization = before.signedAuthorization := by
+  unfold extend at ran
+  obtain ⟨_, _, done⟩ := successfulBind ran
+  cases done
   rfl
+
+private theorem mapped_store_preserves_signed_authorization {state after : GuestLedger.State}
+    {changeStore : Except Trap GuestLedger.FrameStore}
+    (ran : changeStore.map (fun store => { state with store }) = .ok after) :
+    after.signedAuthorization = state.signedAuthorization := by
+  cases changeStore <;> cases ran
+  rfl
+
+/-- Only the authorization callback can change signed authorization
+during a successful transfer. Balance, TTL and event updates preserve it. -/
+theorem transfer_signed_authorization {ctx before after sender destination mux quantity check}
+    (ran : transfer ctx before sender destination mux quantity check = .ok after) :
+    ∃ checked, check before sender = .ok checked ∧ after.signedAuthorization = checked.signedAuthorization := by
+  unfold transfer at ran
+  split at ran
+  · contradiction
+  · obtain ⟨checked, authorized, ran⟩ := successfulBind ran
+    obtain ⟨live, extended, ran⟩ := successfulBind ran
+    unfold moveBalances at ran
+    obtain ⟨spent, debit, ran⟩ := successfulBind ran
+    obtain ⟨received, credit, ran⟩ := successfulBind ran
+    obtain ⟨_, _, done⟩ := successfulBind ran
+    cases done
+    have debitFrame : spent.signedAuthorization = live.signedAuthorization := by
+      cases sender with
+      | account _ => exact (apply_classic_preserves_fields debit).2
+      | contract _ => exact mapped_store_preserves_signed_authorization debit
+    have creditFrame : received.signedAuthorization = spent.signedAuthorization := by
+      cases destination with
+      | account _ => exact (apply_classic_preserves_fields credit).2
+      | contract _ => exact mapped_store_preserves_signed_authorization credit
+    exact ⟨checked, authorized, creditFrame.trans (debitFrame.trans (extended_signed_authorization extended))⟩
 
 private theorem extend_preserves_store {ctx before after}
     (success : extend ctx before = .ok after) : after.store = before.store := by
@@ -701,6 +744,34 @@ theorem balance_result (ctx : GuestLedger.Context) (state : GuestLedger.State)
 
 /-- The SDK balance call can renew instance and balance TTLs. It leaves
 every other contract-data slot as it was. -/
+theorem balance_call_preserves_signed_authorization {ctx before after check value}
+    (who : Address) (ran : invoke ctx before "balance" [who.value] check = .ok (value, after)) :
+    after.signedAuthorization = before.signedAuthorization := by
+  rw [balance_result] at ran
+  obtain ⟨decoded, _, ran⟩ := successfulBind ran
+  obtain ⟨live, extended, ran⟩ := successfulBind ran
+  obtain ⟨⟨_, next⟩, read, done⟩ := successfulBind ran
+  cases done
+  have observed : after.signedAuthorization = live.signedAuthorization := by
+    cases decoded with
+    | account id =>
+      simp only [balance, withAsset, Except.bind] at read
+      split at read
+      · contradiction
+      · rename_i asset _
+        cases executed : SacClassic.balance (classicContext ctx) asset live.classic id <;>
+          simp [executed, Except.map] at read
+        rw [← read.2]
+    | contract id =>
+      unfold balance at read
+      cases executed : SacContractBalance.balance ctx.storage ctx.time live.store id with
+      | error error => simp [executed, Except.map] at read
+      | ok pair =>
+        obtain ⟨_, _⟩ := pair
+        simp [executed, Except.map] at read
+        rw [← read.2]
+  exact observed.trans (extended_signed_authorization extended)
+
 theorem balance_call_preserves_other_slots {ctx before after check value}
     (who : Address)
     (success : invoke ctx before "balance" [who.value] check = .ok (value, after))

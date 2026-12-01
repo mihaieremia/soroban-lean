@@ -29,6 +29,41 @@ def consume (ctx : Context) (time : Storage.LedgerTime) (state : State)
       return Storage.updateSlot state slot (some ⟨(), some (max expiration ctx.temporaryMinLiveUntil)⟩)
   else .error invalidExpiration
 
+theorem consume_success_entry {ctx time state key expiration after}
+    (ran : consume ctx time state key expiration = .ok after) :
+    state (ctx.slot .temporary key) = none ∧
+      after = Storage.updateSlot state (ctx.slot .temporary key)
+        (some ⟨(), some (max expiration ctx.temporaryMinLiveUntil)⟩) := by
+  unfold consume at ran
+  split at ran
+  · cases allowed : Storage.enforce ctx (ctx.slot .temporary key) .readOnly with
+    | error failure => simp [Storage.hasContractData, allowed, Bind.bind, Except.bind, Except.mapError] at ran
+    | ok granted =>
+      cases stored : state (ctx.slot .temporary key) with
+      | some entry =>
+        simp [Storage.hasContractData, allowed, Storage.valueAt, stored, Bind.bind, Except.bind,
+          Except.mapError, Pure.pure, Except.pure] at ran
+      | none =>
+        cases visible : Storage.enforce ctx (ctx.slot .temporary key) .readWrite with
+        | error failure =>
+          simp [Storage.hasContractData, allowed, Storage.valueAt, stored, visible, Bind.bind, Except.bind,
+            Except.mapError, Pure.pure, Except.pure] at ran
+        | ok permitted =>
+          simp [Storage.hasContractData, allowed, Storage.valueAt, stored, visible, Bind.bind, Except.bind,
+            Except.mapError, Pure.pure, Except.pure] at ran
+          exact ⟨rfl, ran.symm⟩
+  · cases ran
+
+theorem consume_preserves_present {ctx time state key expiration after slot entry}
+    (ran : consume ctx time state key expiration = .ok after)
+    (present : state slot = some entry) : after slot = some entry := by
+  obtain ⟨fresh, rfl⟩ := consume_success_entry ran
+  have other : slot ≠ ctx.slot .temporary key := by
+    rintro rfl
+    rw [fresh] at present
+    cases present
+  simpa only [Storage.update_slot_other _ _ _ _ other] using present
+
 theorem consume_expired (ctx : Context) (time : Storage.LedgerTime) (state : State)
     (key : Key) (expiration : UInt32) (expired : expiration < time.sequence) :
     consume ctx time state key expiration = .error invalidExpiration := by
