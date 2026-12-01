@@ -380,6 +380,76 @@ theorem transfer_effect (ctx : GuestLedger.Context) (state checked live spent re
   simp [transfer, moveBalances, Int.not_lt.mpr nonnegative, authentication, ttl, debit, credit, emitted,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+private theorem successfulBind {act : Except ε α} {next : α → Except ε β} {value : β}
+    (success : act >>= next = .ok value) :
+    ∃ observed, act = .ok observed ∧ next observed = .ok value := by
+  cases act with
+  | error error => cases success
+  | ok observed => exact ⟨observed, rfl, success⟩
+
+private theorem apply_classic_preserves_store {ctx before after id quantity delta}
+    (success : applyClassic ctx before id quantity delta = .ok after) :
+    after.store = before.store := by
+  simp only [applyClassic, withAsset, updateClassic, Bind.bind, Except.bind, Pure.pure, Except.pure] at success
+  repeat' first | contradiction | split at success
+  cases success
+  rfl
+
+/-- Authorization, contract TTL renewal and classic-account adjustments
+preserve contract data. A successful transfer can write only its SAC
+contract-balance slots. -/
+theorem transfer_preserves_other_slots {ctx before after sender destination mux quantity}
+    (success : transfer ctx before sender destination mux quantity = .ok after)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (outside : ∀ owner, slot ≠ ctx.storage.slot .persistent (SacContractBalance.key owner)) :
+    after.store slot = before.store slot := by
+  unfold transfer at success
+  split at success
+  · contradiction
+  · obtain ⟨checked, authorized, success⟩ := successfulBind success
+    obtain ⟨live, extended, success⟩ := successfulBind success
+    unfold moveBalances at success
+    obtain ⟨spent, debit, success⟩ := successfulBind success
+    obtain ⟨received, credit, success⟩ := successfulBind success
+    obtain ⟨_, _, success⟩ := successfulBind success
+    simp only [Pure.pure, Except.pure, Except.ok.injEq] at success
+    subst after
+    have authFrame : checked.store = before.store := by
+      unfold authorize at authorized
+      obtain ⟨_, _, projected⟩ := successfulBind authorized
+      cases projected
+      rfl
+    have ttlFrame : live.store = checked.store := by
+      unfold extend at extended
+      obtain ⟨_, _, projected⟩ := successfulBind extended
+      cases projected
+      rfl
+    have debitFrame : spent.store slot = live.store slot := by
+      cases sender with
+      | account id => rw [apply_classic_preserves_store debit]
+      | contract id =>
+        simp only [spend] at debit
+        cases executed : SacContractBalance.spend ctx.storage ctx.time live.store id quantity
+            (policy SacClassic.authRequired ctx live) with
+        | error error => simp [Except.map, executed] at debit
+        | ok store =>
+          simp [Except.map, executed] at debit
+          subst spent
+          exact SacContractBalance.spend_preserves_other_slot _ _ _ _ _ _ _ executed slot (outside id)
+    have creditFrame : received.store slot = spent.store slot := by
+      cases destination with
+      | account id => rw [apply_classic_preserves_store credit]
+      | contract id =>
+        simp only [receive] at credit
+        cases executed : SacContractBalance.receive ctx.storage ctx.time spent.store id quantity
+            (policy SacClassic.authRequired ctx spent) (policy SacClassic.clawbackEnabled ctx spent) with
+        | error error => simp [Except.map, executed] at credit
+        | ok store =>
+          simp [Except.map, executed] at credit
+          subst received
+          exact SacContractBalance.receive_preserves_other_slot _ _ _ _ _ _ _ _ executed slot (outside id)
+    exact creditFrame.trans (debitFrame.trans (by rw [ttlFrame, authFrame]))
+
 theorem spend_native_existing (ctx : GuestLedger.Context) (state : GuestLedger.State)
     (who : BitVec 256) (entry : SacClassic.Account) (quantity : Int) (bounds : Int × Int)
     (asset : SacMetadata.asset ctx.storage state.store = .ok .native)

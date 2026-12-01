@@ -255,6 +255,67 @@ private theorem write_effect (ctx : StorageContext) (time : Storage.LedgerTime)
     exact (Storage.extend_contract_data_ttl_other_slot _ _ _ _ _ _ _ _ extended _ notBalance).trans
       (unchanged other notBalance)
 
+/-- A successful balance debit only changes the owner's SAC balance slot. -/
+theorem spend_preserves_other_slot (ctx : StorageContext) (time : Storage.LedgerTime)
+    (store next : FrameStore) (owner : Auth.ContractId) (quantity : Int) (authRequired : IssuerFlag)
+    (success : spend ctx time store owner quantity authRequired = .ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (outside : slot ≠ ctx.slot .persistent (key owner)) :
+    next slot = store slot := by
+  cases allowed : requireAuthorized ctx store owner authRequired with
+  | error error => simp [spend, allowed, Bind.bind, Except.bind] at success
+  | ok approved =>
+    cases found : read ctx store owner with
+    | error error =>
+      simp [spend, spendWithoutAuthorization, allowed, found, Bind.bind, Except.bind] at success
+    | ok row =>
+      cases row with
+      | none =>
+        by_cases positive : 0 < quantity
+        · simp [spend, spendWithoutAuthorization, allowed, found, positive, Bind.bind, Except.bind, throw] at success
+        · simp [spend, spendWithoutAuthorization, allowed, found, positive, Bind.bind, Except.bind,
+            Pure.pure, Except.pure] at success
+          subst next
+          rfl
+      | some balance =>
+        by_cases insufficient : balance.amount < quantity
+        · simp [spend, spendWithoutAuthorization, allowed, found, insufficient, Bind.bind, Except.bind,
+            throw] at success
+        · by_cases fits : Fits (balance.amount - quantity)
+          · simp [spend, spendWithoutAuthorization, allowed, found, insufficient, fits, Bind.bind, Except.bind] at success
+            exact (write_effect ctx time store next owner _ success).2 slot outside
+          · simp [spend, spendWithoutAuthorization, allowed, found, insufficient, fits, Bind.bind, Except.bind,
+              throw] at success
+
+
+/-- A successful balance credit only changes the recipient's SAC balance slot. -/
+theorem receive_preserves_other_slot (ctx : StorageContext) (time : Storage.LedgerTime)
+    (store next : FrameStore) (owner : Auth.ContractId) (quantity : Int)
+    (authRequired clawbackEnabled : IssuerFlag)
+    (success : receive ctx time store owner quantity authRequired clawbackEnabled = .ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (outside : slot ≠ ctx.slot .persistent (key owner)) :
+    next slot = store slot := by
+  cases allowed : requireAuthorized ctx store owner authRequired with
+  | error error => simp [receive, allowed, Bind.bind, Except.bind] at success
+  | ok approved =>
+    cases found : read ctx store owner with
+    | error error => simp [receive, allowed, found, Bind.bind, Except.bind] at success
+    | ok row =>
+      cases row with
+      | some balance =>
+        by_cases fits : Fits (balance.amount + quantity)
+        · simp [receive, allowed, found, fits, Bind.bind, Except.bind, Pure.pure, Except.pure] at success
+          exact (write_effect ctx time store next owner _ success).2 slot outside
+        · simp [receive, allowed, found, fits, Bind.bind, Except.bind, Pure.pure, Except.pure, throw] at success
+      | none =>
+        cases flag : clawbackEnabled () with
+        | error error => simp [receive, allowed, found, flag, Bind.bind, Except.bind, Except.map] at success
+        | ok inherited =>
+          by_cases fits : Fits quantity
+          · simp [receive, allowed, found, flag, fits, Bind.bind, Except.bind, Except.map] at success
+            exact (write_effect ctx time store next owner _ success).2 slot outside
+          · simp [receive, allowed, found, flag, fits, Bind.bind, Except.bind, Except.map, throw] at success
+
+
 theorem spend_existing_effect (ctx : StorageContext) (time : Storage.LedgerTime)
     (store next : FrameStore) (owner : Auth.ContractId) (amount : Int)
     (authRequired : IssuerFlag) (value : BalanceValue)
