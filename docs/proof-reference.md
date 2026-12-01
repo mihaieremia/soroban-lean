@@ -575,6 +575,17 @@ The checker links the pinned getters for protocol version, ledger sequence, and 
 
 Run `scripts/test_native_dispatch_control.py` with the same options and a fresh output directory to audit the extracted dispatcher for `x/2`, `x/3`, and `x/8`. The checker specializes the pinned Rust macro to those three nullary U32 imports with tracing disabled. Lean proves that the translated wrappers and `ImportDispatch.run` agree on the return word or trap and the projected caller state, including when a refill failure replaces a pending return or host error. Shared `Host` writeback and diagnostic effects remain modeled interfaces. `scripts/extract_native_dispatch.py` still produces the raw, unproved wrapper extraction.
 
+Run `scripts/test_native_dispatch_charge.py` with the native budget checker's
+arguments to check the dispatcher's charge forwarding and Wasmi error payload.
+It defaults to Protocol 30 and accepts `--protocol 28` for Host 28.0.2.
+The checker reads the charge kind and iteration count from the reviewed
+Charon LLBC and checks the absent input. Lean proves the returned trap,
+updated meter, and unchanged cost schedule for an exclusively borrowable
+cell, and checks that borrow contention skips the charge. The report records
+the release-specific Wasmi Core lock entry alongside the Host source hashes.
+The interpretation assumes live Rc referents, the checked RefCell
+normal-return projection, and the Wasmi host-error box payload.
+
 ## Prove the pinned Rust budget calculations
 
 ```sh

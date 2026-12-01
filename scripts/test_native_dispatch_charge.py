@@ -10,7 +10,10 @@ import subprocess
 import tempfile
 import tomllib
 
-from test_native_budget import digest
+from test_native_budget import (
+    ENTRY as BUDGET_SOURCE, PROTOCOL_28_SOURCE_HASHES as BUDGET_28_SOURCES,
+    SOURCE_HASHES as BUDGET_30_SOURCES, digest,
+)
 from test_native_refcell_effects import check as check_refcell
 
 
@@ -19,12 +22,25 @@ DISPATCH = "soroban-env-host/src/vm/dispatch.rs"
 SOURCES = {
     DISPATCH: "6814aed8a87857b728a4a0dcffd959df516bad781875fe874ecc035e232e0eae",
     "soroban-env-host/src/host.rs": "29dab11703256fe8fa58cf1f76556540325a8ca55beec6f75b75539d0d74f44e",
-    "soroban-env-host/src/budget.rs": "2ce3d7ba5c0c1ad1593a4e76c2ab1b7d88d5aede0501e875dd99902f8346fe80",
+    BUDGET_SOURCE: BUDGET_30_SOURCES[BUDGET_SOURCE],
 }
 WASMI_CORE = {
     "name": "wasmi_core",
     "version": "0.13.0",
     "checksum": "dcf1a7db34bff95b85c261002720c00c3a6168256dcb93041d3fa2054d19856a",
+}
+PROTOCOL_28_SOURCES = {
+    **SOURCES,
+    "soroban-env-host/src/host.rs": "c1ea964df761be15b32de4842809df069209b4190cb6d53871cc47afed1ddd3c",
+    BUDGET_SOURCE: BUDGET_28_SOURCES[BUDGET_SOURCE],
+}
+PROTOCOL_28_WASMI_CORE = {
+    "name": WASMI_CORE["name"],
+    "version": WASMI_CORE["version"],
+    "source": (
+        "git+https://github.com/stellar/wasmi?rev=0ed3f3dee30dc41ebe21972399e0a73a41944aa0"
+        "#0ed3f3dee30dc41ebe21972399e0a73a41944aa0"
+    ),
 }
 EXPRESSION = b"host.charge_budget(ContractCostType::DispatchHostFunction, None)?;"
 OPAQUE = ("crate::host::error::DebugInfo", "crate::host::metered_clone", "crate::host::HostImpl",
@@ -49,17 +65,17 @@ THEOREMS = [
 ]
 
 
-def archive(host, revision, source):
+def archive(host, revision, source, sources, wasmi_core):
     source.mkdir(parents=True)
     with tempfile.TemporaryFile() as data:
         subprocess.run(["git", "-C", host, "archive", "--format=tar", revision], stdout=data, check=True)
         data.seek(0)
         subprocess.run(["tar", "-xf", "-", "-C", source], stdin=data, check=True)
-    for file, expected in SOURCES.items():
+    for file, expected in sources.items():
         if digest((source / file).read_bytes()) != expected:
             raise ValueError(f"unexpected pinned host source: {file}")
     lock = (source / "Cargo.lock").read_text()
-    if not any(all(pkg.get(key) == value for key, value in WASMI_CORE.items())
+    if not any(all(pkg.get(key) == value for key, value in wasmi_core.items())
                for pkg in tomllib.loads(lock)["package"]):
         raise ValueError("the pinned Wasmi Core Trap crate was absent from the lockfile")
     dispatch = source / DISPATCH
@@ -97,9 +113,15 @@ def check(args):
     refcell = output / "refcell"
     check_refcell(argparse.Namespace(**{**vars(args), "output": refcell}))
     refcell_report = refcell / "refcell-effects.json"
-    revision = json.loads(refcell_report.read_text())["host_revision"]
+    lifecycle = json.loads(refcell_report.read_text())
+    protocol = lifecycle["protocol"]
+    revision = lifecycle["host_revision"]
+    if protocol == 28:
+        sources, wasmi_core = PROTOCOL_28_SOURCES, PROTOCOL_28_WASMI_CORE
+    else:
+        sources, wasmi_core = SOURCES, WASMI_CORE
     source = output / "source"
-    entry_hash = archive(args.host.resolve(), revision, source)
+    entry_hash = archive(args.host.resolve(), revision, source, sources, wasmi_core)
     charon = args.charon.resolve()
     llbc = output / "charge.llbc"
     command = [charon, "cargo", "--preset=aeneas", "--precise-drops", "--sysroot", "default",
@@ -141,10 +163,11 @@ def check(args):
 
     report = {
         "scope": "reviewed-llbc-dispatch-charge-and-trap-projection",
+        "protocol": protocol,
         "host_revision": revision,
-        "upstream_sources_sha256": SOURCES,
+        "upstream_sources_sha256": sources,
         "extraction_entry_sha256": entry_hash,
-        "wasmi_core_lock": WASMI_CORE,
+        "wasmi_core_lock": wasmi_core,
         "reviewed_bodies_sha256": REVIEWED,
         "llbc_sha256": digest(llbc.read_bytes()),
         "pretty_llbc_sha256": digest(pretty.encode()),
@@ -164,6 +187,7 @@ def check(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--protocol", type=int, choices=(28, 30), default=30)
     for name in ("host", "output", "charon", "aeneas", "aeneas-library"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     try:
