@@ -619,8 +619,20 @@ XDR declarations. It charges one `MemCmp` with input 48 for the address
 and reaches `MemCmp` with input 4 for durability only once the address and
 ScVal compare equal. A different supported ledger-key variant returns its
 ordering without a comparison charge. A rejected probe or failed charge
-returns immediately. The ScVal comparison and its charges enter through
-a callback.
+returns immediately.
+
+For ScVals representable as `RuntimeVal`, the recursive model derives
+the native comparison's depth checks, scalar and byte inputs, and
+container copy charges. Vectors charge 96 times the shorter length
+and maps charge 192 times the shorter entry count before comparing
+children. A map entry compares its key before its value. Lean proves
+that a successful comparison agrees with the shared value order and
+that a rejected charge or element stops subsequent comparisons.
+The model interprets the audited Charon bodies and the pinned depth
+implementation, assuming successful budget borrows. XDR decoding is
+the projection of already constructed ScVals. ScVal forms outside
+`RuntimeVal`, such as nonce keys and absent containers, still use a
+projected comparator.
 
 ## Prove the pinned Rust budget calculations
 

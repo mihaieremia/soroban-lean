@@ -36,6 +36,10 @@ BODIES = {
         "0762cfcd0d838cbe9a0fce5e361c7a4c844a73fec26a7c53dbc2906b3e813e61",
     "\npub fn stellar_xdr::generated::ledger_key::{LedgerKey}::discriminant<":
         "16da4a47bce544f79a81ab9f9dee5480fea81387728c75c955bcc3210cdfe9ef",
+    "// Full name: soroban_env_common::compare::{impl Compare<Vec<T>, Clause0_Error> for C}::compare\n":
+        "ff7c1037c7055cb4ab473baef6fe873fc351707e1f834ab22c21d469e9a2368d",
+    "// Full name: soroban_env_host::host::comparison::{impl Compare<ScVal, HostError> for Budget}::compare::{closure}\n":
+        "6a0a5010489e71a3e7e466f11921beff654d441e5d26c859d89215feb6daa33c",
 }
 COMPARISONS = {
     "LedgerKey": "9e559e8e281b8a8a87b12fba1546c4111709ee0db42167b7982a4e5b89c6670c",
@@ -43,6 +47,11 @@ COMPARISONS = {
     "ScAddress": "24c6bf800c9f3746930b9f05595d112234dec567abf6094a14765040d77301a2",
     "ContractDataDurability": "1c33e07f5850f96e309e54fdaf2a12adb6983afce811910f454589dea9c474dc",
     "FixedSizeOrdType<'_0, T>": "51d7c593cbbffc24277e2c1bc697f1c94d314eddf9e594f68dfad85398f2fd21",
+    "&'_0 [u8]": "bd8d96fabe4c3fe8a0b80d48cb294e9aee08c11ea1e4c3b9736472649d3e0b6b",
+    "ScVec": "85e27e214dad6ee46c37227bef349c479638ba1de4d4f813f63158a255f0d83a",
+    "ScMap": "5e6a75a623b850f655008fc2a00c7c5cb23d86ec02664a6854e22bde513d93d1",
+    "ScMapEntry": "01840d509fe5e3182cb9de6d63beb688c7b5457dfa67e5028df6aae241e0e9a7",
+    "ScVal": "86db2c1f9b016d35cad79597e71b9da4af24268b3d2d1aaee60634d10f0f8683",
 }
 COMPARE_MARKER = "// Full name: soroban_env_host::host::comparison::{impl Compare<%s, HostError> for Budget}::compare\n"
 BODIES.update({COMPARE_MARKER % name: fingerprint for name, fingerprint in COMPARISONS.items()})
@@ -55,10 +64,13 @@ XDR_ORDER_SOURCES = {
     "contract_data_durability": "128f224cf626a31d0a3c0aaf7ede9903aabbdc9bde66ac26ad540b4f7532b741",
     "contract_id": "b653bea72a087b230afe01312d36d18fb847d31dc54e1acdeaf11da4aa515952",
     "hash": "26fae68021c57e91cce0e57b2532d39e6aa938aa3bfc37e923f592acc3c5ab2d",
+    "sc_val": "77daef57e352c8c5c1fd519df773e94d626c913643635b3b615e45bd3527ddd9",
+    "sc_val_type": "5914b5e812803f3ca51d5c36a964a7010d5dc4a296f5d06b85dcb5b134e71076",
 }
+DEPTH_LIMITS = "soroban-env-host/src/budget/limits.rs"
 
 
-def audit_map_lookup(llbc, pretty, lean):
+def audit_map_lookup(llbc, pretty, lean, source):
     data = json.loads(llbc.read_bytes())
     if data["has_errors"]:
         raise ValueError("Charon reported errors in the native storage map LLBC")
@@ -92,10 +104,14 @@ def audit_map_lookup(llbc, pretty, lean):
     if (compare_tag_type, int(compare_tag)) != ("I32", 3):
         raise ValueError("unexpected native key comparison cost discriminant")
     comparison_sizes = {}
-    for name in ("ScAddress", "ContractDataDurability"):
+    for name in ("ScAddress", "ContractDataDurability", "ScVal", "ScMapEntry", "bool", "ScError",
+                 "u32", "i32", "u64", "i64", "TimePoint", "Duration",
+                 "Int128Parts", "UInt128Parts", "Int256Parts", "UInt256Parts"):
         size, = re.findall(rf"fn impl_DeclaredSizeForMetering_for_{name}::DECLARED_SIZE\(\) -> u64"
                            r"\n\{[^}]*= const (\d+)u64", pretty)
         comparison_sizes[name] = int(size)
+    depth, = re.findall(r"pub const DEFAULT_HOST_DEPTH_LIMIT: u32 = (\d+);",
+                        (source / DEPTH_LIMITS).read_text())
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     for name, fingerprint in XDR_ORDER_SOURCES.items():
         sources = list(cargo_home.glob(f"registry/src/*/stellar-xdr-28.0.0/src/generated/{name}.rs"))
@@ -109,6 +125,9 @@ def audit_map_lookup(llbc, pretty, lean):
         f"def compareKind : CostType := {compare_tag}\n"
         f"def addressSize : UInt64 := {comparison_sizes['ScAddress']}\n"
         f"def durabilitySize : UInt64 := {comparison_sizes['ContractDataDurability']}\n"
+        + "".join(f"def size{name} : UInt64 := {size}\n" for name, size in comparison_sizes.items()
+                  if name not in ("ScAddress", "ContractDataDurability"))
+        + f"def defaultDepth : Nat := {depth}\n"
         f"def searchInput (entrySize length : UInt64) : Option UInt64 :=\n"
         f"  some (satMul entrySize (UInt64.ofNat ({width} - length.toBitVec.clz.toNat + {extra})))\n\n"
         "end NativeStorageHas.MapLookupMir\n"
@@ -117,6 +136,7 @@ def audit_map_lookup(llbc, pretty, lean):
             "generated_lean_sha256": sha256(lean.read_bytes()).hexdigest(), "kind": kind,
             "footprint_size": int(footprint), "storage_size": int(storage), "access_count": int(count),
             "comparison_kind": compare_kind, "comparison_sizes": comparison_sizes,
+            "default_depth": int(depth),
             "xdr_order_sources_sha256": XDR_ORDER_SOURCES}
 
 
@@ -143,4 +163,4 @@ def extract_map_lookup(source, output, charon, revision, harness, lean):
         [charon, "pretty-print", "--include-safety", "--hide-storage-statements", llbc], text=True,
     )
     (output / "map-lookup.llbc.txt").write_text(pretty)
-    return audit_map_lookup(llbc, pretty, lean)
+    return audit_map_lookup(llbc, pretty, lean, source)

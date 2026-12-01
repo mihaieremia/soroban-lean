@@ -55,6 +55,7 @@ PROTOCOL_28_SOURCES = {
     "soroban-env-host/src/host/metered_vector.rs": "01cb08e2b689a539d06d23518fb7f6507be48677e3b30919cd28151d8dd78da5",
     "soroban-env-host/src/host/comparison.rs": "58acd6130f38aa371d8bb78c7780314a1c3afdc05ee6b8fbe9e0ca19f3003382",
     "soroban-env-common/src/compare.rs": "a61b9a80f87ee4b47ec8fb731fe2352ab4152941de87c0c3a4d4d032fa2f155e",
+    "soroban-env-host/src/budget/limits.rs": "0080964f53ec49d2df64306354887cc5565b2628584e64548126a4b95e2eca1e",
     BUDGET: BUDGET_28_SOURCES[BUDGET],
     ABI: "70c8268ae8b09cda232cebfbc46196fb63edeb82e6b8959d4dffc32116a9618d",
 }
@@ -329,7 +330,8 @@ def scope_protocol_28_proof(proof):
     scope = "NativeStorageProtocol28"
     directory = proof / NAME
     files = ("Code/TypesExternal.lean", "Code/Types.lean", "Code/FunsExternal.lean",
-             "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean", "MapLookupMir.lean", "MapLookup.lean")
+             "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean", "MapLookupMir.lean",
+             "MapLookup.lean", "ScValCompare.lean")
     hashes = {}
     for filename in files:
         path = directory / filename
@@ -413,8 +415,9 @@ def check(args):
     if allocation:
         map_lookup = extract_map_lookup(source, output, charon, revision, EXAMPLE / "MapLookup.rs",
                                         proof / NAME / "MapLookupMir.lean")
-        shutil.copyfile(EXAMPLE / "MapLookup.lean", proof / NAME / "MapLookup.lean")
-        allocation_import = f"import {NAME}.MapLookup\n"
+        for module in ("MapLookup.lean", "ScValCompare.lean"):
+            shutil.copyfile(EXAMPLE / module, proof / NAME / module)
+        allocation_import = f"import {NAME}.ScValCompare\n"
         scope, scoped_sources = scope_protocol_28_proof(proof)
         theorems += tuple(f"{NAME}.MapLookup.{name}" for name in (
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
@@ -422,6 +425,11 @@ def check(args):
             "keyed_search_error_skips_comparison", "keyed_comparison_error_skips_hit",
             "unsupported_probe_is_uncharged", "address_charge_error_stops_comparison",
             "scval_comparison_error_skips_durability", "durability_charge_error_is_returned",
+        ))
+        theorems += tuple(f"{NAME}.ScValCompare.{name}" for name in (
+            "projected_comparison_uses_decoded_values", "depth_exhaustion_precedes_comparison",
+            "vector_copy_failure_precedes_elements", "map_copy_failure_precedes_entries",
+            "element_error_precedes_tail", "compare_value_success", "compare_items_success",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"
