@@ -179,13 +179,17 @@ open Code.stellar_xdr.generated.sc_error_code (ScErrorCode)
 private def costIndex (kind : ContractCostType) : Usize :=
   IScalar.hcast .Usize (read_discriminant kind)
 
-private theorem costIndex_bound (kind : ContractCostType) : (costIndex kind).val < 95 := by
+private def arrayCapacity {α β : Type} {size : Usize} (_ : β → Array α size) : Usize := size
+
+private abbrev nativeCostCount : Nat := (arrayCapacity BudgetDimension.cost_models).val
+
+private theorem costIndex_bound (kind : ContractCostType) : (costIndex kind).val < nativeCostCount := by
   have range : 0 ≤ (read_discriminant kind : I32).val ∧
-      (read_discriminant kind : I32).val < 95 := by
+      (read_discriminant kind : I32).val < nativeCostCount := by
     cases kind <;> decide
   rw [costIndex, IScalar.hcast_val_eq]
-  change ((read_discriminant kind : I32).val % (2 ^ System.Platform.numBits)).toNat < 95
-  have size : (95 : Int) ≤ 2 ^ System.Platform.numBits := by
+  change ((read_discriminant kind : I32).val % (2 ^ System.Platform.numBits)).toNat < nativeCostCount
+  have size : (nativeCostCount : Int) ≤ 2 ^ System.Platform.numBits := by
     rcases System.Platform.numBits_eq with bits | bits <;> rw [bits] <;> decide
   rw [Int.emod_eq_of_lt range.1 (lt_of_lt_of_le range.2 size)]
   omega
@@ -196,7 +200,7 @@ def costModelAt (dimension : BudgetDimension) (kind : ContractCostType) :
     rw [Array.property]
     exact costIndex_bound kind)
 
-/-- Every Protocol 30 XDR cost discriminant indexes the native model table. -/
+/-- Every native XDR cost discriminant indexes the native model table. -/
 theorem get_cost_model_spec (dimension : BudgetDimension) (kind : ContractCostType) :
     BudgetDimension.get_cost_model dimension kind = .ok (.Ok (costModelAt dimension kind)) := by
   unfold BudgetDimension.get_cost_model
@@ -334,7 +338,7 @@ private theorem lookup_tracker (budget : BudgetImpl) (kind : ContractCostType) :
   rfl
 
 private def trackerWriteback (budget : BudgetImpl) (kind : ContractCostType)
-    (entry : Code.budget.CostTracker) : Array Code.budget.CostTracker 95#usize :=
+    (entry : Code.budget.CostTracker) :=
   let entries := budget.tracker.cost_trackers
   Array.from_slice entries ((Array.to_slice entries).set_opt (costIndex kind) (some entry))
 
@@ -467,15 +471,17 @@ theorem impl_charge_normal_projection (budget : BudgetImpl) (kind : ContractCost
   all_goals
     split <;> simp_all [-UInt64.not_lt]
 
-/-- The universal projection uses the Protocol 30 cost-table index. -/
+/-- Native discriminants embed into the shared cost-table index. -/
 def costType (kind : ContractCostType) : CostType :=
-  ⟨(costIndex kind).val, costIndex_bound kind⟩
+  ⟨(costIndex kind).val, Nat.lt_of_lt_of_le (costIndex_bound kind) (by decide : nativeCostCount ≤ 95)⟩
 
 private def toWord32 (x : U32) : UInt32 := ⟨x.bv⟩
 
 private def projectCostModel (dimension : BudgetDimension) (kind : CostType) : CostModel :=
-  let entry := dimension.cost_models.val[kind.val]'(by rw [Array.property]; exact kind.isLt)
-  ⟨toWord entry.const_term, toWord entry.lin_term⟩
+  if h : kind.val < dimension.cost_models.val.length then
+    let entry := dimension.cost_models.val[kind.val]'h
+    ⟨toWord entry.const_term, toWord entry.lin_term⟩
+  else ⟨0, 0⟩
 
 def schedule (budget : BudgetImpl) : Schedule :=
   ⟨projectCostModel budget.cpu_insns, projectCostModel budget.mem_bytes⟩
@@ -483,14 +489,17 @@ def schedule (budget : BudgetImpl) : Schedule :=
 private def projectTracker (entry : Code.budget.CostTracker) : CostTracker :=
   ⟨toWord entry.iterations, entry.inputs.map toWord, toWord entry.cpu, toWord entry.mem⟩
 
+private def projectTrackerTable (table : List Code.budget.CostTracker) (kind : CostType) : CostTracker :=
+  (table[kind.val]?.map projectTracker).getD
+    { inputs := if kind.takesInput then some 0 else none }
+
 def meter (budget : BudgetImpl) : Meter := {
   normal := normalBudget budget
   shadowCpu := ⟨toWord budget.cpu_insns.shadow_limit, toWord budget.cpu_insns.shadow_net_count⟩
   shadowMemory := ⟨toWord budget.mem_bytes.shadow_limit, toWord budget.mem_bytes.shadow_net_count⟩
   inShadowMode := budget.is_in_shadow_mode
   meterCount := toWord32 budget.tracker.meter_count
-  tracker := fun kind =>
-    projectTracker (budget.tracker.cost_trackers.val[kind.val]'(by rw [Array.property]; exact kind.isLt))
+  tracker := projectTrackerTable budget.tracker.cost_trackers.val
 }
 
 @[simp] theorem costType_wasmInsnExec : costType .WasmInsnExec = CostType.wasmInsnExec := by
@@ -510,10 +519,20 @@ def meter (budget : BudgetImpl) : Meter := {
 private theorem evaluate_projectCostModel (dimension : BudgetDimension) (kind : ContractCostType)
     (iterations : U64) (input : Option U64) :
     evaluate (projectCostModel dimension (costType kind)) (toWord iterations) (input.map toWord) =
-      chargeAmount dimension kind iterations input := rfl
+      chargeAmount dimension kind iterations input := by
+  have within : (costType kind).val < dimension.cost_models.val.length := by
+    rw [Array.property]
+    exact costIndex_bound kind
+  simp only [projectCostModel, dite_eq_left within]
+  rfl
 
 private theorem meter_tracker (budget : BudgetImpl) (kind : ContractCostType) :
-    (meter budget).tracker (costType kind) = projectTracker (trackerAt budget kind) := rfl
+    (meter budget).tracker (costType kind) = projectTracker (trackerAt budget kind) := by
+  have within : (costType kind).val < budget.tracker.cost_trackers.val.length := by
+    rw [Array.property]
+    exact costIndex_bound kind
+  simp only [meter, projectTrackerTable, List.getElem?_eq_getElem within, Option.map_some, Option.getD_some]
+  rfl
 
 private theorem meter_putTracker (budget : BudgetImpl) (kind : ContractCostType) (count : U32)
     (entry : Code.budget.CostTracker) :
@@ -523,14 +542,16 @@ private theorem meter_putTracker (budget : BudgetImpl) (kind : ContractCostType)
   simp only [putTracker, meter]
   congr 1
   funext other
-  simp only [trackerWriteback, Array.from_slice, Slice.set_opt_val_eq, Array.to_slice,
-    Slice.from_val, set_opt_some, List.length_set, Array.property, ↓reduceDIte, Array.from_val]
-  rw [List.getElem_set]
+  simp only [projectTrackerTable, trackerWriteback, Array.from_slice, Slice.set_opt_val_eq,
+    Array.to_slice, Slice.from_val, set_opt_some, List.length_set, Array.property, ↓reduceDIte, Array.from_val]
   by_cases same : other = costType kind
   · subst other
-    simp [costType]
+    have inRange : (costIndex kind).val < budget.tracker.cost_trackers.val.length := by
+      rw [Array.property]
+      exact costIndex_bound kind
+    simp [costType, List.getElem?_set_self inRange]
   · have distinct : (costIndex kind).val ≠ other.val := fun equal => same (Fin.ext equal.symm)
-    simp [same, distinct]
+    simp only [ite_eq_right same, List.getElem?_set_ne distinct]
 
 private theorem meterCount_step (x : U32) :
     toWord32 (core.num.U32.saturating_add x 1#u32) = nextMeterCount (toWord32 x) := by
@@ -620,7 +641,7 @@ private theorem implCharge_meter (budget : BudgetImpl) (kind : ContractCostType)
     · simp_all [toWord_fromWord]
       split <;> simp_all [ofMeterResult]
 
-/-- Results and the complete Lean meter agree for any Protocol 30 cost type,
+/-- Results and the complete Lean meter agree for any native cost type,
 including retained writes on input mismatch and resource-limit failures. -/
 theorem impl_charge_meter_projection (budget : BudgetImpl) (kind : ContractCostType)
     (iterations : U64) (input : Option U64) :
@@ -692,6 +713,26 @@ theorem bulk_charge_releases_and_writes_back (cell : core.cell.RefCell BudgetImp
     bulkChargeWithRefCell cell kind iterations input =
       (charged.1, ⟨0, charged.2⟩) := by
   simp [bulkChargeWithRefCell, core.cell.RefCell.acquireMut, core.cell.RefCell.releaseMut, free]
+
+/-- The native outer return, modeled guard writeback, and shared meter agree
+on every exclusive charge, including rejection after partial charging. -/
+theorem bulk_charge_meter_projection (cell : core.cell.RefCell BudgetImpl)
+    (kind : ContractCostType) (iterations : U64) (input : Option U64) (free : cell.borrowCount = 0) :
+    let expected := bulkCharge (schedule cell.contents) (meter cell.contents)
+      (costType kind) (toWord iterations) (input.map toWord)
+    ∃ next, Budget.bulk_charge cell kind iterations input = .ok (ofMeterResult expected.1) ∧
+      bulkChargeWithRefCell cell kind iterations input = (ofMeterResult expected.1, ⟨0, next⟩) ∧
+      meter next = expected.2 ∧ schedule next = schedule cell.contents := by
+  dsimp only
+  obtain ⟨next, returned, metered, unchanged⟩ :=
+    impl_charge_meter_projection cell.contents kind iterations input
+  rw [impl_charge_spec] at returned
+  have charged := Result.ok_injective returned
+  have released := bulk_charge_releases_and_writes_back cell kind iterations input free
+  dsimp only at released
+  rw [charged] at released
+  exact ⟨next, (bulk_charge_result_projection cell kind iterations input).trans
+    (congrArg (fun result => Result.ok result.1) released), released, metered, unchanged⟩
 
 /-- The outer fuel query borrows the same budget cell exclusively. The
 translated result exposes a borrow failure without evaluating the fuel quote. -/

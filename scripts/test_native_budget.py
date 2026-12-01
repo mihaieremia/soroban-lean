@@ -22,6 +22,11 @@ SOURCE_HASHES = {
     ENTRY: "2ce3d7ba5c0c1ad1593a4e76c2ab1b7d88d5aede0501e875dd99902f8346fe80",
     HOST_ERROR_SOURCE: "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
 }
+PROTOCOL_28_REVISION = "5061e9c40ce6fc74ade9b9b3b49465b0cf7fdccb"
+PROTOCOL_28_SOURCE_HASHES = {
+    **SOURCE_HASHES,
+    ENTRY: "b341c6f2104379c435358bcdab1c9d6cb26c93cee2b43df872ddd46f3b3abc18",
+}
 OPAQUE_ITEMS = ("crate::host::error::DebugInfo", "crate::host::metered_clone", "crate::host::Host")
 EXTERNAL_FUNCTIONS = {
     "alloc::rc::{impl core::ops::deref::Deref<T> for alloc::rc::Rc<T>}::deref",
@@ -163,7 +168,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def archive_host(checkout, revision, directory):
+def archive_host(checkout, revision, directory, source_hashes):
     directory.mkdir(parents=True)
     with tempfile.TemporaryFile() as archive:
         subprocess.run(
@@ -172,7 +177,7 @@ def archive_host(checkout, revision, directory):
         )
         archive.seek(0)
         subprocess.run(["tar", "-xf", "-", "-C", str(directory)], stdin=archive, check=True)
-    for source, expected in SOURCE_HASHES.items():
+    for source, expected in source_hashes.items():
         if digest((directory / source).read_bytes()) != expected:
             raise ValueError(f"unexpected file hash for {revision}:{source}")
 
@@ -182,14 +187,22 @@ def archive_host(checkout, revision, directory):
 
 
 def check(args):
-    inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
-    revision = inventory["host_revision"]
+    protocol = getattr(args, "protocol", 30)
+    if protocol == 28:
+        revision = PROTOCOL_28_REVISION
+        source_hashes = PROTOCOL_28_SOURCE_HASHES
+    elif protocol == 30:
+        inventory = json.loads((ROOT / "coverage/protocol-30.json").read_text())
+        revision = inventory["host_revision"]
+        source_hashes = SOURCE_HASHES
+    else:
+        raise ValueError(f"unreviewed budget protocol: {protocol}")
     output = args.output.resolve()
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"choose an empty output directory: {output}")
 
     native = output / "source"
-    archive_host(args.host, revision, native)
+    archive_host(args.host, revision, native, source_hashes)
     extraction = output / "proof"
     command = [
         sys.executable, str(ROOT / "scripts/extract.py"),
@@ -223,7 +236,7 @@ def check(args):
     ]
     lifecycle_theorems = [
         f"NativeBudget.Bridge.{theorem}"
-        for theorem in ("bulk_charge_contended_cell", "bulk_charge_releases_and_writes_back")
+        for theorem in ("bulk_charge_contended_cell", "bulk_charge_releases_and_writes_back", "bulk_charge_meter_projection")
     ]
     for theorem in theorems + lifecycle_theorems:
         command.extend(("--theorem", theorem))
@@ -237,7 +250,7 @@ def check(args):
     if not set(theorems + lifecycle_theorems) <= set(evidence["checked_theorems"]):
         raise ValueError("extraction did not audit all requested budget theorems")
     entry_hash = digest((native / ENTRY).read_bytes())
-    for source, expected in {**SOURCE_HASHES, ENTRY: entry_hash}.items():
+    for source, expected in {**source_hashes, ENTRY: entry_hash}.items():
         if evidence["translated_local_sources_sha256"].get(source) != expected:
             raise ValueError(f"extraction did not use the pinned native source: {source}")
 
@@ -313,9 +326,9 @@ def check(args):
 
     report = {
         "scope": "pinned-rust-native-method-model",
-        "protocol": inventory["protocol"],
+        "protocol": protocol,
         "host_revision": revision,
-        "upstream_sources_sha256": SOURCE_HASHES,
+        "upstream_sources_sha256": source_hashes,
         "extraction_entry": ENTRY,
         "extraction_entry_sha256": entry_hash,
         "checked_theorems": theorems + lifecycle_theorems,
@@ -339,6 +352,7 @@ def check(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--protocol", type=int, choices=(28, 30), default=30)
     parser.add_argument("--host", type=Path, required=True, help="checkout with the pinned host commit")
     parser.add_argument("--output", type=Path, required=True, help="empty evidence directory")
     parser.add_argument("--charon", type=Path)

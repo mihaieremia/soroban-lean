@@ -586,11 +586,29 @@ python3 scripts/test_native_budget.py \
 	--aeneas-library /path/to/release/backends/lean
 ```
 
-Lean checks the translated cost evaluator, fixed-point helpers, remaining budget, and refunds. The dimension charge proof covers all 95 Protocol 30 cost types in normal and shadow mode. The limit check proves that usage at or below the selected limit succeeds and usage above it returns `Budget/ExceededLimit`. The fuel query agrees with `BudgetFuel.availableWasmiFuel` under the CPU limit, net usage, and fuel-rate projection. The report records the pinned source hashes, the Lean models for external Rust definitions, and the single Boolean type annotation applied to the generated limit check.
+The checker defaults to Protocol 30. Pass `--protocol 28` to check the Host
+`28.0.2` source revision `5061e9c40ce6fc74ade9b9b3b49465b0cf7fdccb`. The same
+proof infers the native table width from the generated Rust types and
+projects all 86 Protocol 28 or 95 Protocol 30 cost types onto the shared
+meter. The report records the selected revision, the pinned source hashes,
+and the Lean models for external Rust definitions.
+
+Lean checks the translated cost evaluator, fixed-point helpers, remaining
+budget, and refunds. The dimension charge proof covers normal and shadow
+mode. Usage at or below the selected limit succeeds and usage above it
+returns `Budget/ExceededLimit`. The fuel query agrees with
+`BudgetFuel.availableWasmiFuel` under the CPU limit, net usage, and fuel-rate
+projection.
 
 The `BudgetImpl::charge` proof starts with the budget already mutably borrowed. A CPU limit error returns after recording CPU usage and before charging memory. A memory limit error retains both charges. In normal mode, invalid input shape retains the meter count and iteration updates. Shadow charges update shadow usage counters. Well-shaped normal charges agree with the Lean CPU and memory budget transition. The extraction audit records the two generated call sites that use mutable Option and Result models for tracker writeback.
 
 The extracted `Budget::bulk_charge` returns `Context/InternalError` on borrow contention and otherwise returns the inner charge result. Its Aeneas translation projects away shared-cell updates and guard destruction. A separate model of one live `RefCell` exposes the borrow counter and publishes the proved inner budget state when the guard releases, including when a charge returns an error.
+
+`bulk_charge_meter_projection` combines the extracted return, the modeled
+guard writeback, and the complete meter projection for an exclusively
+borrowable cell. The projection preserves the resolved cost schedule on
+success and failure. Native pointer, guard, and shared-cell effects retain
+the scope of the modeled lifecycle and the separate checks below.
 
 ## Check the pinned RefCell borrow and drop paths
 
