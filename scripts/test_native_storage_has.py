@@ -397,7 +397,7 @@ def scope_protocol_28_proof(proof):
     files = ("Code/TypesExternal.lean", "Code/Types.lean", "Code/FunsExternal.lean",
              "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean", "MapLookupMir.lean",
              "MapLookup.lean", "ScValCompare.lean", "AdmissionMir.lean", "StorageAdmission.lean",
-             "StorageMutation.lean", "LazyEntryMir.lean", "LazyEntry.lean", "StorageClone.lean")
+             "StorageMutation.lean", "LazyEntryMir.lean", "LazyEntry.lean", "StorageClone.lean", "ResourceXdr.lean")
     hashes = {}
     for filename in files:
         path = directory / filename
@@ -494,9 +494,9 @@ def check(args):
         snapshot_clone = extract_snapshot_clone(source, output, charon, revision)
         resource_inputs = extract_resource_inputs(source, output, charon, revision)
         for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean", "StorageMutation.lean",
-                       "LazyEntry.lean", "StorageClone.lean"):
+                       "LazyEntry.lean", "StorageClone.lean", "ResourceXdr.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
-        allocation_import = f"import {NAME}.StorageClone\n"
+        allocation_import = f"import {NAME}.StorageClone\nimport {NAME}.ResourceXdr\n"
         scope, scoped_sources = scope_protocol_28_proof(proof)
         theorems += tuple(f"{NAME}.MapLookup.{name}" for name in (
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
@@ -531,6 +531,9 @@ def check(args):
             "admit_entry_preserves_input", "build_success_inputs", "build_success_contains_distinct_input",
             "absent_slot_is_admitted", "expired_durable_slot_rejected",
             "live_durable_slot_preserves_lazy_bytes_and_ttl", "absent_slot_with_ttl_is_rejected",
+        ))
+        theorems += tuple(f"{NAME}.ResourceXdr.{name}" for name in (
+            "decoded_resources_bypass_projection", "decode_of_reads_resources", "decode_declared_resources",
         ))
         theorems += tuple(f"{NAME}.StorageMutation.{name}" for name in (
             "failed_insert_preserves_rows", "put_denial_precedes_allocation",

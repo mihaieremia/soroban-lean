@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 
@@ -55,6 +56,19 @@ RESOURCE_INPUT_BODIES = {
     "e2e_invoke::build_restored_key_set": "1cc4c8d7908fd8ccf2dfc8f585754c68ac1f2b06d1efb757966ceb6c85c685cb",
     "host::metered_xdr::metered_from_xdr_with_budget":
         "4ce3dd451c5479a3c74f8ac65c6b47a4f0f9c0ee3a68dc77e0df10f4a2ea56b2",
+}
+RESOURCE_XDR_SOURCES = {
+    "soroban_resources.rs": "a12ac96b152d624410665add34f2e41cdba481d5a5df36ee3f5c1c9406e5bd1d",
+    "ledger_footprint.rs": "578ad61e450b2b7d2f6ce27998f21fb16fbeb02a96382480f2574f8edccbc89a",
+    "ledger_key.rs": "84e8f2b735833983b7d02450043116006f84e3f14d8737ed697a11187da4615f",
+    "ledger_key_account.rs": "cebef5cdc58db292c102e694742c80bb173cac8cf89febc0426aa2ae03432dfc",
+    "ledger_key_contract_data.rs": "224fcd9ade76821fd42426e375065f1b95c78d6d8abd8ed814dd658117671a2e",
+    "ledger_key_trust_line.rs": "e5d1433dfee268c6232d9193999afdb0ffc79359d15b7bb7cca63adb9c42837c",
+    "ledger_key_contract_code.rs": "aca5ebb34bf18c8a5c54023ee65490f2fc2781ccd5c8e0f9ebe2982a94f71706",
+    "contract_data_durability.rs": "128f224cf626a31d0a3c0aaf7ede9903aabbdc9bde66ac26ad540b4f7532b741",
+    "sc_address.rs": "46c931fc65b9fced4f031d56bf11f8d24a4dc198f16d368eaa0f57598a25e09f",
+    "public_key.rs": "101be395d9c3938e812d09873c5d332547025d772180ab111e991237b1fe36f3",
+    "trust_line_asset.rs": "afccb3fdd11db8ce9680522be55209433cb64470e3e229a9bf19498208c543cd",
 }
 CLONE_BODIES = {
     "host::ledger_entry::ledger_entry_to_ledger_key":
@@ -205,4 +219,10 @@ def extract_resource_inputs(source, output, charon, revision):
              "--opaque", "crate::budget", "--opaque", "crate::host::Host",
              "--opaque", "crate::host::error::DebugInfo"]
     llbc, pretty = extract(source, output, charon, revision, "restored-input", flags)
-    return audit_bodies(llbc, pretty, RESOURCE_INPUT_BODIES)
+    evidence = audit_bodies(llbc, pretty, RESOURCE_INPUT_BODIES)
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    for name, fingerprint in RESOURCE_XDR_SOURCES.items():
+        sources = list(cargo_home.glob(f"registry/src/*/stellar-xdr-28.0.0/src/generated/{name}"))
+        if not sources or any(sha256(path.read_bytes()).hexdigest() != fingerprint for path in sources):
+            raise ValueError(f"unexpected Protocol 28 resource XDR source: {name}")
+    return {**evidence, "xdr_sources_sha256": RESOURCE_XDR_SOURCES}
