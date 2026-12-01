@@ -17,6 +17,7 @@ from test_native_budget import (
     SOURCE_HASHES as BUDGET_30_SOURCES,
 )
 from storage_map_lookup import extract_map_lookup
+from storage_admission import extract_admission
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
 
 
@@ -56,6 +57,7 @@ PROTOCOL_28_SOURCES = {
     "soroban-env-host/src/host/comparison.rs": "58acd6130f38aa371d8bb78c7780314a1c3afdc05ee6b8fbe9e0ca19f3003382",
     "soroban-env-common/src/compare.rs": "a61b9a80f87ee4b47ec8fb731fe2352ab4152941de87c0c3a4d4d032fa2f155e",
     "soroban-env-host/src/budget/limits.rs": "0080964f53ec49d2df64306354887cc5565b2628584e64548126a4b95e2eca1e",
+    "soroban-env-host/src/ledger_info.rs": "5a7d202b945c0e639624746f926040eb873f640217652d55fb68fbc5acfb1f4c",
     BUDGET: BUDGET_28_SOURCES[BUDGET],
     ABI: "70c8268ae8b09cda232cebfbc46196fb63edeb82e6b8959d4dffc32116a9618d",
 }
@@ -331,7 +333,7 @@ def scope_protocol_28_proof(proof):
     directory = proof / NAME
     files = ("Code/TypesExternal.lean", "Code/Types.lean", "Code/FunsExternal.lean",
              "Code/Funs.lean", "Bridge.lean", "KeyAllocationMir.lean", "MapLookupMir.lean",
-             "MapLookup.lean", "ScValCompare.lean")
+             "MapLookup.lean", "ScValCompare.lean", "AdmissionMir.lean", "StorageAdmission.lean")
     hashes = {}
     for filename in files:
         path = directory / filename
@@ -415,9 +417,10 @@ def check(args):
     if allocation:
         map_lookup = extract_map_lookup(source, output, charon, revision, EXAMPLE / "MapLookup.rs",
                                         proof / NAME / "MapLookupMir.lean")
-        for module in ("MapLookup.lean", "ScValCompare.lean"):
+        admission = extract_admission(source, output, charon, revision, proof / NAME / "AdmissionMir.lean")
+        for module in ("MapLookup.lean", "ScValCompare.lean", "StorageAdmission.lean"):
             shutil.copyfile(EXAMPLE / module, proof / NAME / module)
-        allocation_import = f"import {NAME}.ScValCompare\n"
+        allocation_import = f"import {NAME}.StorageAdmission\n"
         scope, scoped_sources = scope_protocol_28_proof(proof)
         theorems += tuple(f"{NAME}.MapLookup.{name}" for name in (
             "search_error_skips_comparison", "comparison_result_skips_hit", "hit_error_precedes_entry_read",
@@ -430,6 +433,11 @@ def check(args):
             "projected_comparison_uses_decoded_values", "depth_exhaustion_precedes_comparison",
             "vector_copy_failure_precedes_elements", "map_copy_failure_precedes_entries",
             "element_error_precedes_tail", "compare_value_success", "compare_items_success",
+        ))
+        theorems += tuple(f"{NAME}.StorageAdmission.{name}" for name in (
+            "count_mismatch_stops_before_ledger",
+            "absent_slot_is_admitted", "expired_durable_slot_rejected",
+            "live_durable_slot_preserves_lazy_bytes_and_ttl", "absent_slot_with_ttl_is_rejected",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)
     target = proof / f"{NAME}.lean"
@@ -472,6 +480,7 @@ def check(args):
     if allocation:
         report["key_allocation"] = allocation
         report["map_lookup"] = map_lookup
+        report["storage_admission"] = admission
         report["lean_namespace"] = scope
         report["scoped_lean_sources_sha256"] = scoped_sources
     evidence = output / "native-storage-has.json"

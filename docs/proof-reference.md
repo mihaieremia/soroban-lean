@@ -634,6 +634,18 @@ the projection of already constructed ScVals. ScVal forms outside
 `RuntimeVal`, such as nonce keys and absent containers, still use a
 projected comparator.
 
+The Protocol 28 checker also extracts both production enforcing-map
+constructors. The Lean model builds the footprint in RW-then-RO order and
+associates lazy entry bytes and TTLs in RO-then-RW order. It models the
+access and search charges, row insertion or replacement, and the vector
+clone and strict-order scan after each insertion. It preserves empty
+slots through successful admission and checks the present-row TTL before
+insertion. The constructor proof uses the audited Charon bodies. The
+pinned Aeneas translator rejects the constructors' nested-loop returns.
+Key cloning and comparisons outside the supported ContractData path
+remain projected. The outer invocation's resource decoding, minimum TTL
+guard and initial snapshot clone are separate.
+
 ## Prove the pinned Rust budget calculations
 
 ```sh
