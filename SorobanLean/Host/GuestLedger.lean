@@ -328,14 +328,18 @@ def invoke (ctx : Context) : VM.Host State := fun imported args memory state =>
     { result := reply.result, memory := reply.memory, state := { state with objects := reply.state } }
   | none => { result := .error .unsupportedImport, memory, state }
 
-def encodeArgs (args : List RuntimeVal) : Except Trap (Array Wasm.Value × GuestObjects.Table) := do
+def encodeArgumentWords (args : List RuntimeVal) (initial : GuestObjects.Table := #[]) :
+    Except Trap (Array Word × GuestObjects.Table) := do
   let mut argv := #[]
-  let mut objects := #[]
+  let mut objects := initial
   for arg in args do
     let (wire, next) ← GuestInt256.encode objects arg
     objects := next
-    argv := argv.push (.i64 wire)
+    argv := argv.push wire
   return (argv, objects)
+
+def encodeArgs (args : List RuntimeVal) : Except Trap (Array Wasm.Value × GuestObjects.Table) :=
+  (encodeArgumentWords args).map fun (words, objects) => (words.map Wasm.Value.i64, objects)
 
 def prepare (ctx : Context) (store : Store) (request : Request)
     (contractTtl : ContractTtl.State := fun _ => none) (classic : SacClassic.State := {}) :

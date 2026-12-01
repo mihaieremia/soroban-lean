@@ -16,7 +16,7 @@ structure Inputs where
 
 /-- Parsers and state transitions outside the metered setup model. Decoded
 values are passed to their consumers in the native invocation order. -/
-structure Effects (Authorization Function : Type) where
+structure Effects (Authorization Function Dispatch : Type) where
   begin : RestoredKeys → Rows (Option Bridge.Entry) → Step Unit
   decodeAuthorization : ByteArray → Except HostError Authorization
   decodeFunction : ByteArray → Except HostError Function
@@ -24,7 +24,11 @@ structure Effects (Authorization Function : Type) where
   setLedger : Step Unit
   setAuthorization : List Authorization → Step Unit
   setPrng : ByteArray → Step Unit
-  dispatch : Function → Step Unit
+  dispatch : Function → Step Dispatch
+
+def Effects.withDispatch (effects : Effects Authorization Function Dispatch)
+    (dispatch : Function → Step Result) : Effects Authorization Function Result :=
+  { effects with dispatch }
 
 private def charge (schedule : Schedule) (kind : CostType) (iterations input : UInt64) : Step Unit :=
   ExceptT.mk fun start =>
@@ -48,8 +52,8 @@ def seedPrng (schedule : Schedule) (setPrng : ByteArray → Step Unit) (seed : B
 
 /-- Protocol 28's post-snapshot setup. Dispatch represents the remaining
 Host work after PRNG initialization, including optional hook changes. -/
-def prepare (schedule : Schedule) (input : Inputs) (effects : Effects Authorization Function)
-    (restored : RestoredKeys) (snapshot : Rows (Option Bridge.Entry)) : Step Unit := do
+def prepare (schedule : Schedule) (input : Inputs) (effects : Effects Authorization Function Dispatch)
+    (restored : RestoredKeys) (snapshot : Rows (Option Bridge.Entry)) : Step Dispatch := do
   effects.begin restored snapshot
   let authorization ← collectAuthorization schedule effects.decodeAuthorization input.authorizations
   let hostFunction ← meteredXdr schedule effects.decodeFunction input.hostFunction
@@ -73,12 +77,12 @@ theorem seed_hash_failure_skips_installation {failure : MeterError}
     ExceptT.mk, StateT.bind, StateT.pure, Pure.pure, failed, Except.mapError]
 
 theorem prepared_dispatch_uses_decoded_inputs
-    {effects : Effects Authorization Function}
-    (ran : (prepare schedule input effects restored snapshot).run start = (.ok (), reached)) :
+    {effects : Effects Authorization Function Dispatch}
+    (ran : (prepare schedule input effects restored snapshot).run start = (.ok result, reached)) :
     ∃ (source : AccountId) (hostFunction : Function) (dispatchMeter : Meter),
       ResourceXdr.decodeSourceAccount input.sourceAccount = .ok source ∧
       effects.decodeFunction input.hostFunction = .ok hostFunction ∧
-      (effects.dispatch hostFunction).run dispatchMeter = (.ok (), reached) := by
+      (effects.dispatch hostFunction).run dispatchMeter = (.ok result, reached) := by
   unfold prepare at ran
   obtain ⟨_, _, _, ran⟩ := StorageAdmission.bind_success ran
   obtain ⟨_, _, _, ran⟩ := StorageAdmission.bind_success ran
