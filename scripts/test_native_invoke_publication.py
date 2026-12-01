@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
-from extract import ROOT, digest
+from extract import ROOT, digest, scope_generated_discriminants
 from test_native_linker_x2 import packages
 from test_native_refcell_effects import CHARON_VERSION, RUST_TOOLCHAIN
 from test_native_wasmi_dispatch import require
@@ -222,6 +222,8 @@ def check_lean(args, output, rust):
         subprocess.run([args.aeneas, "-backend", "lean", "-dest", proof, "-namespace", f"{NAME}.Code",
                         "-subdir", f"{NAME}/Code", "-use-lean-modules", "false", "-split-files",
                         "-abort-on-error", llbc], stdout=log, stderr=subprocess.STDOUT, check=True)
+    types = proof / NAME / "Code/Types.lean"
+    qualification = scope_generated_discriminants(types, f"{NAME}.Code")
     bridge = proof / f"{NAME}/Bridge.lean"
     shutil.copyfile(EXAMPLE / "Bridge.lean", bridge)
     audits = [line.removeprefix("#audit_soroban_theorem ") for line in bridge.read_text().splitlines()
@@ -235,6 +237,7 @@ def check_lean(args, output, rust):
             subprocess.run(["lake", "env", "lean", f"--root={proof}", "-o", file.with_suffix(".olean"), file],
                            cwd=args.lean_env, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     return {"projection_sha256": digest(lib), "llbc_sha256": digest(llbc), "checked_theorems": audits,
+            "discriminant_qualification": qualification,
             "lean_sources_sha256": {file.relative_to(proof).as_posix(): digest(file) for file in files}}
 
 
