@@ -146,6 +146,25 @@ theorem ttl_expired_precedes_deadline_calculation {compare : KeyOrder}
       ⟨.error internalError, rows, charged⟩ := by
   simp [extendTtl, Nat.not_lt_of_ge valid, admitted, read, extendLiveTtl, expired]
 
+/-- Once a persistent row has been read and both deadline checks fit, the
+legacy import applies the clamped candidate if the threshold is reached.
+The low-level apply charges an insertion only if the deadline increases. -/
+theorem persistent_ttl_after_live_read {compare : KeyOrder}
+    (valid : threshold.val ≤ extendTo.val)
+    (read : readTtlSlot schedule compare footprint rows (.ContractData ⟨contract, raw, .Persistent⟩) meter =
+      (.ok (bytes, some old), charged))
+    (live : clock.sequence.val ≤ old.val)
+    (maxFits : checkedDeadline clock.sequence (clock.maxEntryTtl.val - 1) = some maximum)
+    (candidateFits : checkedDeadline clock.sequence extendTo.val = some candidate) :
+    let key := LedgerKey.ContractData ⟨contract, raw, .Persistent⟩
+    extendTtl schedule compare footprint rows key clock threshold extendTo meter =
+      if old.val - clock.sequence.val ≤ threshold.val then
+        applyTtl schedule compare rows key bytes old (if maximum.val < candidate.val then maximum else candidate)
+          charged
+      else ⟨.ok (), rows, charged⟩ := by
+  simp [extendTtl, Nat.not_lt_of_ge valid, supported, read, extendLiveTtl, Nat.not_lt_of_ge live,
+    maxFits, StorageAdmission.hasDurability, temporaryKey, candidateFits]
+
 theorem persistent_ttl_clamps_and_reuses_read_payload {compare : KeyOrder}
     (valid : threshold.val ≤ extendTo.val)
     (read : readTtlSlot schedule compare footprint rows (.ContractData ⟨contract, raw, .Persistent⟩) meter =
@@ -158,8 +177,7 @@ theorem persistent_ttl_clamps_and_reuses_read_payload {compare : KeyOrder}
     let key := LedgerKey.ContractData ⟨contract, raw, .Persistent⟩
     extendTtl schedule compare footprint rows key clock threshold extendTo meter =
       applyTtl schedule compare rows key bytes old maximum charged := by
-  simp [extendTtl, Nat.not_lt_of_ge valid, supported, read, extendLiveTtl, Nat.not_lt_of_ge live,
-    maxFits, StorageAdmission.hasDurability, temporaryKey, candidateFits, reached, clamped]
+  simp [persistent_ttl_after_live_read valid read live maxFits candidateFits, reached, clamped]
 
 theorem persistent_ttl_overflow_precedes_threshold {compare : KeyOrder}
     (valid : threshold.val ≤ extendTo.val)

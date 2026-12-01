@@ -439,7 +439,7 @@ def check(args):
             "element_error_precedes_tail", "compare_value_success", "compare_items_success",
         ))
         theorems += tuple(f"{NAME}.StorageAdmission.{name}" for name in (
-            "count_mismatch_stops_before_ledger",
+            "count_mismatch_stops_before_ledger", "insert_found_replaces_row",
             "absent_slot_is_admitted", "expired_durable_slot_rejected",
             "live_durable_slot_preserves_lazy_bytes_and_ttl", "absent_slot_with_ttl_is_rejected",
         ))
@@ -447,7 +447,8 @@ def check(args):
             "failed_insert_preserves_rows", "put_denial_precedes_allocation",
             "put_allocation_failure_precedes_insert", "ttl_application_never_shortens",
             "ttl_invalid_threshold_precedes_reads", "ttl_read_failure_preserves_rows",
-            "ttl_expired_precedes_deadline_calculation", "persistent_ttl_clamps_and_reuses_read_payload",
+            "ttl_expired_precedes_deadline_calculation", "persistent_ttl_after_live_read",
+            "persistent_ttl_clamps_and_reuses_read_payload",
             "persistent_ttl_overflow_precedes_threshold",
         ))
         theorems = tuple(f"{scope}.{name}" for name in theorems)

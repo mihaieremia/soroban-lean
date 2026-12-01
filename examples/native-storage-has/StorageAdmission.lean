@@ -98,6 +98,31 @@ def insert (schedule : Schedule) (size : UInt64) (compare : KeyOrder)
   rebuild schedule size compare next
   return next
 
+/-- Once the charged search finds a row, any successful rebuild returns
+the replacement at that index. The rebuild's charges may still fail. -/
+theorem insert_found_replaces_row (schedule : Schedule) (size : UInt64) (compare : KeyOrder)
+    (rows : Rows α) (key : LedgerKey) (value : α)
+    (access : MapLookup.hitCharge schedule meter size = (.ok (), afterAccess))
+    (searchCharge : MapLookup.searchCharge schedule afterAccess size rows.size = (.ok (), afterSearch))
+    (found : (MapLookup.search (compare key) (rows.map Prod.fst) afterSearch).result = .ok (.found index))
+    (ran : (insert schedule size compare rows key value).run meter = (.ok next, chargedMeter)) :
+    next = rows.setIfInBounds index (key, value) := by
+  by_cases bound : index = 18446744073709551614
+  · simp [insert, charged, adopt, Bind.bind, ExceptT.bind, ExceptT.bindCont, ExceptT.run, ExceptT.mk,
+      StateT.bind, StateT.pure, Pure.pure, access, searchCharge, found, Except.mapError,
+      bound, throw, throwThe, MonadExceptOf.throw, ExceptT.pure] at ran
+    cases ran
+  · cases rebuilt : (rebuild schedule size compare (rows.setIfInBounds index (key, value))).run
+        (MapLookup.search (compare key) (rows.map Prod.fst) afterSearch).meter with
+    | mk outcome rebuiltMeter =>
+      change rebuild schedule size compare (rows.setIfInBounds index (key, value))
+        (MapLookup.search (compare key) (rows.map Prod.fst) afterSearch).meter = _ at rebuilt
+      cases outcome <;> simp [insert, charged, adopt, Bind.bind, ExceptT.bind, ExceptT.bindCont,
+        ExceptT.run, ExceptT.mk, StateT.bind, StateT.pure, Pure.pure, ExceptT.pure,
+        access, searchCharge, found, Except.mapError, bound, rebuilt] at ran
+      all_goals cases ran
+      rfl
+
 def hasDurability : LedgerKey → Bool
   | .ContractData _ | .ContractCode _ => true
   | _ => false
