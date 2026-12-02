@@ -151,6 +151,103 @@ theorem selected_envelope_has_decoded_key
       exact ⟨entry, rfl, matchesKey.1, matchesKey.2.1, Option.some.inj selected⟩
     · contradiction
 
+private theorem successful_step {first : Reader α} {next : α → Reader β}
+    {before after : Cursor} {result : β}
+    (ran : ((first >>= next).run before) = .ok (result, after)) :
+    ∃ value reached, first.run before = .ok (value, reached) ∧ (next value).run reached = .ok (result, after) := by
+  change (first.run before >>= fun (value, reached) => (next value).run reached) = _ at ran
+  cases stepped : first.run before with
+  | error error => simp [stepped, Bind.bind, Except.bind] at ran
+  | ok pair =>
+    obtain ⟨value, reached⟩ := pair
+    exact ⟨value, reached, rfl, by simpa [stepped, Bind.bind, Except.bind] using ran⟩
+
+private theorem expected_word_consumes {word : Nat} {error : Error} {before after : Cursor}
+    (ran : (expectWord word error).run before = .ok ((), after)) :
+    ScValDecode.Consumes before after (writeU32 word) := by
+  unfold expectWord at ran
+  obtain ⟨observed, middle, read, accepted⟩ := successful_step ran
+  by_cases same : observed = word
+  · subst observed
+    have sameCursor : middle = after := by
+      simpa [Pure.pure, StateT.pure, StateT.run, Except.pure] using accepted
+    subst middle
+    exact (ScValDecode.read_be_consumes read).2
+  · simp only [Ne, same, not_false_eq_true, ite_true] at accepted
+    change Except.error error = Except.ok ((), after) at accepted
+    contradiction
+
+private theorem persistent_header_consumed
+    {bytes : ByteArray} {contractId : ByteArray} {key : RuntimeVal} {after : Cursor}
+    (canonicalKey : ScValDecode.ConsumesEncoding (xdrDepthLimit - 3) key)
+    (ran : (readHeader 1).run ⟨bytes, 0⟩ = .ok ((contractId, key), after)) :
+    after.bytes = bytes ∧ bytes.extract 4 after.offset = persistentHeader contractId key ∧
+      after.offset ≤ bytes.size := by
+  unfold readHeader at ran
+  obtain ⟨_, sequenceEnd, sequence, ran⟩ := successful_step ran
+  obtain ⟨⟨⟩, afterType, entryType, ran⟩ := successful_step ran
+  obtain ⟨⟨⟩, afterExt, dataExt, ran⟩ := successful_step ran
+  obtain ⟨⟨⟩, afterKind, ownerKind, ran⟩ := successful_step ran
+  obtain ⟨owner, afterOwner, ownerRead, ran⟩ := successful_step ran
+  obtain ⟨observed, afterKey, keyRead, ran⟩ := successful_step ran
+  obtain ⟨⟨⟩, afterDurability, durability, ran⟩ := successful_step ran
+  simp only [Pure.pure, StateT.pure, StateT.run, Except.pure, Except.ok.injEq, Prod.mk.injEq] at ran
+  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := ran
+  unfold readScVal at keyRead
+  obtain ⟨parsed, reached, read, keyRead⟩ := successful_step keyRead
+  cases parsed with
+  | error error =>
+    change Except.error error = Except.ok (observed, afterKey) at keyRead
+    contradiction
+  | ok value =>
+    simp only [Pure.pure, StateT.pure, StateT.run, Except.pure, Except.ok.injEq, Prod.mk.injEq] at keyRead
+    obtain ⟨rfl, rfl⟩ := keyRead
+    have sequenceSpan := (ScValDecode.read_be_consumes sequence).2
+    have header := (((((expected_word_consumes entryType).append (expected_word_consumes dataExt)).append
+      (expected_word_consumes ownerKind)).append (ScValDecode.take_bytes_consumes ownerRead).2).append
+      (canonicalKey _ _ read)).append (expected_word_consumes durability)
+    have sequenceOffset : sequenceEnd.offset = 4 := by simpa using sequenceSpan.nextOffset
+    exact ⟨header.sameBuffer.trans sequenceSpan.sameBuffer, by
+      simpa [sequenceOffset, sequenceSpan.sameBuffer, persistentHeader] using header.slice,
+      by simpa [sequenceSpan.sameBuffer] using header.inBounds⟩
+
+/-- A decoded persistent row with a canonical key parse selects its original
+envelope. All other header bytes are determined by the successful parser. -/
+theorem select_decoded_persistent_envelope {bytes : ByteArray} {entry : PersistentEntry}
+    (decoded : decodePersistent bytes = .ok entry)
+    (canonicalKey : ScValDecode.ConsumesEncoding (xdrDepthLimit - 3) entry.key) :
+    readPersistentEnvelope entry.contractId entry.key bytes = some entry.envelope := by
+  have original := decoded
+  unfold decodePersistent decodeEntry at decoded
+  rcases read : (readEntry 1).run ⟨bytes, 0⟩ with error | ⟨parsed, endOfEntry⟩
+  · simp [read, Bind.bind, Except.bind] at decoded
+  simp only [read, Bind.bind, Except.bind] at decoded
+  have exactEntry : parsed = entry := by
+    by_cases complete : endOfEntry.offset = bytes.size
+    · simpa [complete, Pure.pure, Except.pure] using decoded
+    · simp [complete, throw, throwThe, MonadExceptOf.throw] at decoded
+  subst parsed
+  unfold readEntry at read
+  obtain ⟨⟨owner, key⟩, afterHeader, headerRead, read⟩ := successful_step read
+  obtain ⟨beforeValue, atValue, cursorRead, read⟩ := successful_step read
+  obtain ⟨value, afterRead, _, read⟩ := successful_step read
+  obtain ⟨afterValue, atExtension, _, read⟩ := successful_step read
+  obtain ⟨⟨⟩, _, _, read⟩ := successful_step read
+  obtain ⟨endCursor, finalCursor, _, returned⟩ := successful_step read
+  change Except.ok (afterHeader, afterHeader) = .ok (beforeValue, atValue) at cursorRead
+  obtain ⟨sameBefore, _⟩ := Prod.mk.inj (Except.ok.inj cursorRead)
+  subst beforeValue
+  change Except.ok ((⟨owner, key, value, ⟨afterHeader.bytes.extract 0 afterHeader.offset,
+    afterValue.bytes.extract afterValue.offset endCursor.offset⟩⟩ : PersistentEntry), finalCursor) =
+    .ok (entry, endOfEntry) at returned
+  have sameEntry := (Prod.mk.inj (Except.ok.inj returned)).1
+  subst entry
+  obtain ⟨buffer, header, inBounds⟩ := persistent_header_consumed canonicalKey headerRead
+  rw [readPersistentEnvelope, original]
+  simp only [Except.toOption, Bind.bind, Option.bind, true_and]
+  rw [buffer, ByteArray.extract_extract, ByteArray.size_extract]
+  simp [Nat.min_eq_left inBounds, header]
+
 /-- Existing contract-data writes replace only the value. -/
 def Envelope.withValue (envelope : Envelope) (value : RuntimeVal) : ByteArray :=
   envelope.leading ++ encode value ++ envelope.extension

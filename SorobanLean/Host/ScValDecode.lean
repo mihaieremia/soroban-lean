@@ -355,6 +355,56 @@ theorem readBE_written (before after : ByteArray) (width value : Nat) :
 
 open ScValEncode
 
+/-- The bytes consumed by a successful parser step along one input cursor. -/
+structure Consumes (before after : Cursor) (chunk : ByteArray) : Prop where
+  sameBuffer : after.bytes = before.bytes
+  nextOffset : after.offset = before.offset + chunk.size
+  inBounds : after.offset ≤ before.bytes.size
+  slice : before.bytes.extract before.offset after.offset = chunk
+
+theorem Consumes.append {before middle after : Cursor} {head tail : ByteArray}
+    (first : Consumes before middle head) (rest : Consumes middle after tail) :
+    Consumes before after (head ++ tail) := by
+  refine ⟨rest.sameBuffer.trans first.sameBuffer, ?_, first.sameBuffer ▸ rest.inBounds, ?_⟩
+  · rw [rest.nextOffset, first.nextOffset, ByteArray.size_append, Nat.add_assoc]
+  · rw [ByteArray.extract_eq_extract_append_extract middle.offset (by rw [first.nextOffset]; omega)
+      (by rw [rest.nextOffset]; omega), first.slice, ← first.sameBuffer, rest.slice]
+
+theorem take_bytes_consumes {count : Nat} {before after : Cursor} {value : ByteArray}
+    (ran : (takeBytes count).run before = .ok (value, after)) :
+    value.size = count ∧ Consumes before after value := by
+  change takeBytes count before = .ok (value, after) at ran
+  unfold takeBytes at ran
+  split at ran
+  · rename_i fits
+    cases ran
+    have size : (before.bytes.extract before.offset (before.offset + count)).size = count := by
+      simp [ByteArray.size_extract, Nat.min_eq_left fits]
+    exact ⟨size, rfl, by simp only [size], fits, rfl⟩
+  · contradiction
+
+theorem read_be_consumes {width : Nat} {before after : Cursor} {word : Nat}
+    (ran : (readBE width).run before = .ok (word, after)) :
+    word < 256 ^ width ∧ Consumes before after (writeBE width word) := by
+  change ((takeBytes width).run before >>= fun (bytes, next) =>
+    Except.ok (Int256Codec.bigEndianNat bytes, next)) = .ok (word, after) at ran
+  rcases step : (takeBytes width).run before with failure | ⟨bytes, next⟩
+  · rw [step] at ran
+    contradiction
+  · rw [step] at ran
+    cases ran
+    obtain ⟨size, consumed⟩ := take_bytes_consumes step
+    have restored := write_be_of_bytes bytes
+    rw [size] at restored
+    rw [restored]
+    have bound := Int256Codec.bigEndianNat_lt bytes
+    exact ⟨size ▸ bound, consumed⟩
+
+/-- Every successful parse of this value consumes its canonical bytes. -/
+def ConsumesEncoding (depth : Nat) (value : RuntimeVal) : Prop :=
+  ∀ before after, (readValue depth).run before = .ok (.ok value, after) →
+    Consumes before after (encode value)
+
 def ReadsBytes (reader : Reader α) (encoded : ByteArray) (value : α) : Prop :=
   ∀ before after, reader.run ⟨before ++ encoded ++ after, before.size⟩ =
     .ok (value, ⟨before ++ encoded ++ after, before.size + encoded.size⟩)

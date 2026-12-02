@@ -96,7 +96,8 @@ theorem obj_to_i256_lo_lo_spec (word : Word) :
 def bigEndianNat (bytes : ByteArray) : Nat :=
   Wasm.Memory.assembleLE (bytes.data.toList.map UInt8.toBitVec).reverse
 
-private theorem bigEndianNat_lt (bytes : ByteArray) : bigEndianNat bytes < 256^bytes.size := by
+/-- An unsigned big-endian value fits in the width of its input. -/
+theorem bigEndianNat_lt (bytes : ByteArray) : bigEndianNat bytes < 256^bytes.size := by
   simpa [bigEndianNat, ByteArray.size_data] using
     Wasm.Memory.assembleLE_lt (bytes.data.toList.map UInt8.toBitVec).reverse
 
@@ -177,7 +178,8 @@ theorem i256_be_bytes_roundtrip (word : Word) :
     i256_val_from_be_bytes (i256_val_to_be_bytes word) = .ok word :=
   fromBytes_toBytes word
 
-private theorem disassemble_assemble (bytes : List Wasm.Memory.Byte) :
+/-- Assembling and disassembling at the same width preserves every byte. -/
+theorem disassemble_assemble (bytes : List Wasm.Memory.Byte) :
     Wasm.Memory.disassembleLE (Wasm.Memory.assembleLE bytes) bytes.length = bytes := by
   induction bytes with
   | nil => rfl

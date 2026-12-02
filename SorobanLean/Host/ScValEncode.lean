@@ -73,6 +73,17 @@ theorem write_be_nat (width value : Nat) :
   simpa [Int256Codec.bigEndianNat, writeBE, List.map_map, Function.comp_def]
     using Wasm.Memory.assemble_disassemble value width
 
+/-- Writing exactly the width of a byte array recovers the original
+bytes from their unsigned big-endian value. -/
+theorem write_be_of_bytes (bytes : ByteArray) :
+    writeBE bytes.size (Int256Codec.bigEndianNat bytes) = bytes := by
+  have length : (bytes.data.toList.map UInt8.toBitVec).reverse.length = bytes.size := by
+    simp [ByteArray.size_data]
+  unfold writeBE Int256Codec.bigEndianNat
+  rw [← length, Int256Codec.disassemble_assemble]
+  cases bytes
+  simp [List.map_map, Function.comp_def]
+
 theorem write_be_index (width value index : Nat) (inBounds : index < width) :
     (writeBE width value).data.toList[index]? = some (UInt8.ofNat (value / 256 ^ (width - 1 - index))) := by
   have inside : index < (Wasm.Memory.disassembleLE value width).length := by simpa using inBounds
