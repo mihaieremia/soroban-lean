@@ -108,6 +108,8 @@ ledger entry. A missing map remains distinct from a present empty map. -/
 structure InstanceStorage where
   contractId : ByteArray
   rows : Option (List (RuntimeVal × RuntimeVal))
+  /-- Present when the executable directly names a Wasm code entry. -/
+  wasmHash : Option ByteArray
 
 private def readContractInstance : Reader InstanceStorage := do
   let _ ← readU32
@@ -117,9 +119,9 @@ private def readContractInstance : Reader InstanceStorage := do
   let contractId ← takeBytes 32
   expectWord 20 .unsupportedType
   expectWord 1 .unsupportedType
-  let rows ← ScValDecode.readContractInstanceStorage (xdrDepthLimit - 3)
+  let (wasmHash, rows) ← ScValDecode.readContractInstanceStorage (xdrDepthLimit - 3)
   readLedgerExtension
-  return ⟨contractId, rows⟩
+  return ⟨contractId, rows, wasmHash⟩
 
 /-- Validate the complete contract-instance row and keep its XDR storage
 order for the Host's instance-map initialization. -/

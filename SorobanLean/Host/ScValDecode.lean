@@ -103,18 +103,16 @@ def readAddress (depth : Nat) : Reader (Parsed RuntimeVal) := do
     return .ok (.muxedContract (BitVec.ofNat 256 hash) (BitVec.ofNat 64 id))
   | _ => throw .invalidInput
 
-private def readContractExecutable (depth : Nat) : Reader Unit := do
+private def readContractExecutable (depth : Nat) : Reader (Option ByteArray) := do
   requireDepth depth 3
   match ← readU32 with
-  | 0 =>
-    let _ ← takeBytes 32
-    return ()
-  | 1 => return ()
+  | 0 => return some (← takeBytes 32)
+  | 1 => return none
   | 2 =>
     requireDepth depth 2
     let _ ← readAddress (depth - 2)
     let _ ← readOpaque (depth - 2)
-    return ()
+    return none
   | _ => throw .invalidInput
 
 private def readScError (depth : Nat) : Reader ScError := do
@@ -164,7 +162,7 @@ mutual
       | 18 => readAddress depth
       | 19 =>
         requireDepth depth 1
-        readContractExecutable (depth - 1)
+        let _ ← readContractExecutable (depth - 1)
         if let some count ← readOptionalLength (depth - 1) then
           let _ ← readEntries (depth - 4) count (.ok [])
           pure ()
@@ -205,21 +203,20 @@ end
 def readValueList (depth count : Nat) : Reader (Parsed (List RuntimeVal)) :=
   readValues depth count (.ok [])
 
-/-- Read the storage projection of an XDR `ScVal::ContractInstance`.
-Its executable is checked by the same reader as `readValue`, but the
-instance itself is not a guest `RuntimeVal`. -/
-def readContractInstanceStorage : Nat → Reader (Option (List (RuntimeVal × RuntimeVal)))
+/-- Read the storage and any direct Wasm hash from an XDR
+`ScVal::ContractInstance` using the regular ScVal readers. -/
+def readContractInstanceStorage : Nat → Reader (Option ByteArray × Option (List (RuntimeVal × RuntimeVal)))
   | 0 => throw .exceededLimit
   | depth + 1 => do
     requireDepth depth 2
     if (← readU32) ≠ 19 then throw .unexpectedType
     requireDepth depth 1
-    readContractExecutable (depth - 1)
+    let wasmHash ← readContractExecutable (depth - 1)
     match ← readOptionalLength (depth - 1) with
-    | none => pure none
+    | none => pure (wasmHash, none)
     | some count =>
       match ← readEntries (depth - 4) count (.ok []) with
-      | .ok entries => pure (some entries)
+      | .ok entries => pure (wasmHash, some entries)
       | .error error => throw error
 
 def readToEnd (reader : Reader α) (bytes : ByteArray) : Except Error α := do
