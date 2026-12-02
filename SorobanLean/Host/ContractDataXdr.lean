@@ -103,6 +103,29 @@ durability tag before reading its value. -/
 def decodeTemporary (bytes : ByteArray) : Except Error Entry :=
   decodeEntry 0 bytes
 
+/-- The typed instance storage read from a persistent contract-instance
+ledger entry. A missing map remains distinct from a present empty map. -/
+structure InstanceStorage where
+  contractId : ByteArray
+  rows : Option (List (RuntimeVal × RuntimeVal))
+
+private def readContractInstance : Reader InstanceStorage := do
+  let _ ← readU32
+  expectWord 6 .unsupportedType
+  expectWord 0
+  expectWord 1 .unsupportedType
+  let contractId ← takeBytes 32
+  expectWord 20 .unsupportedType
+  expectWord 1 .unsupportedType
+  let rows ← ScValDecode.readContractInstanceStorage (xdrDepthLimit - 3)
+  readLedgerExtension
+  return ⟨contractId, rows⟩
+
+/-- Validate the complete contract-instance row and keep its XDR storage
+order for the Host's instance-map initialization. -/
+def decodeContractInstance (bytes : ByteArray) : Except Error InstanceStorage :=
+  ScValDecode.readToEnd readContractInstance bytes
+
 /-- Select the decoded envelope only when the stored row carries the
 queried canonical contract key. -/
 def readPersistentEnvelope (contractId : ByteArray) (key : RuntimeVal) (bytes : ByteArray) :

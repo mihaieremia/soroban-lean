@@ -205,6 +205,23 @@ end
 def readValueList (depth count : Nat) : Reader (Parsed (List RuntimeVal)) :=
   readValues depth count (.ok [])
 
+/-- Read the storage projection of an XDR `ScVal::ContractInstance`.
+Its executable is checked by the same reader as `readValue`, but the
+instance itself is not a guest `RuntimeVal`. -/
+def readContractInstanceStorage : Nat → Reader (Option (List (RuntimeVal × RuntimeVal)))
+  | 0 => throw .exceededLimit
+  | depth + 1 => do
+    requireDepth depth 2
+    if (← readU32) ≠ 19 then throw .unexpectedType
+    requireDepth depth 1
+    readContractExecutable (depth - 1)
+    match ← readOptionalLength (depth - 1) with
+    | none => pure none
+    | some count =>
+      match ← readEntries (depth - 4) count (.ok []) with
+      | .ok entries => pure (some entries)
+      | .error error => throw error
+
 def readToEnd (reader : Reader α) (bytes : ByteArray) : Except Error α := do
   let (value, cursor) ← reader.run ⟨bytes, 0⟩
   if cursor.offset = bytes.size then return value else throw .invalidInput
