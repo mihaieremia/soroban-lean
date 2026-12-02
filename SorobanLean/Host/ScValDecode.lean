@@ -405,6 +405,381 @@ def ConsumesEncoding (depth : Nat) (value : RuntimeVal) : Prop :=
   ∀ before after, (readValue depth).run before = .ok (.ok value, after) →
     Consumes before after (encode value)
 
+private theorem successful_step {first : Reader α} {next : α → Reader β}
+    {before after : Cursor} {result : β}
+    (ran : ((first >>= next).run before) = .ok (result, after)) :
+    ∃ value reached, first.run before = .ok (value, reached) ∧ (next value).run reached = .ok (result, after) := by
+  change (first.run before >>= fun (value, reached) => (next value).run reached) = _ at ran
+  cases stepped : first.run before with
+  | error error => simp [stepped, Bind.bind, Except.bind] at ran
+  | ok pair =>
+    obtain ⟨value, reached⟩ := pair
+    exact ⟨value, reached, rfl, by simpa [stepped, Bind.bind, Except.bind] using ran⟩
+
+private theorem depth_read_keeps_cursor {before after : Cursor}
+    (ran : (requireDepth depth needed).run before = .ok ((), after)) : before = after := by
+  unfold requireDepth at ran
+  split at ran
+  · exact (Prod.mk.inj (Except.ok.inj ran)).2
+  · contradiction
+
+private theorem run_read_step {α β : Type} {first : Reader α} {next : α → Reader β}
+    {before after : Cursor} {value : α} (ran : first.run before = .ok (value, after)) :
+    ((first >>= next).run before) = (next value).run after := by
+  change (first.run before >>= _) = _
+  rw [ran]
+  rfl
+
+private theorem parsed_address_tag {before after : Cursor} {value : RuntimeVal}
+    (ran : (readAddress depth).run before = .ok (.ok value, after)) :
+    ValueOrder.typeRank value = 18 := by
+  unfold readAddress at ran
+  obtain ⟨⟨⟩, middle, _, ran⟩ := successful_step ran
+  obtain ⟨tag, start, _, ran⟩ := successful_step ran
+  split at ran <;> try contradiction
+  all_goals
+    repeat first | obtain ⟨_, _, _, ran⟩ := successful_step ran
+    try change Except.error _ = _ at ran
+    simp only [Pure.pure, StateT.pure, StateT.run, Except.pure, Except.ok.injEq, Prod.mk.injEq] at ran
+    try contradiction
+    rcases ran with ⟨same, _⟩
+    first | contradiction | rw [← same]; rfl
+
+private theorem parsed_value_tag {before after : Cursor} {value : RuntimeVal}
+    (ran : (readValue (depth + 1)).run before = .ok (.ok value, after)) :
+    (requireDepth depth 2).run before = .ok ((), before) ∧
+    ∃ payload, readU32.run before = .ok (ValueOrder.typeRank value, payload) := by
+  rw [readValue] at ran
+  obtain ⟨⟨⟩, checked, depths, ran⟩ := successful_step ran
+  have same := depth_read_keeps_cursor depths
+  subst checked
+  obtain ⟨tag, payload, read, ran⟩ := successful_step ran
+  suffices tag = ValueOrder.typeRank value by exact ⟨depths, payload, this ▸ read⟩
+  split at ran <;> try contradiction
+  all_goals
+    first
+    | exact (parsed_address_tag ran).symm
+    | (
+      repeat first | obtain ⟨_, _, _, ran⟩ := successful_step ran
+      try change Except.error _ = _ at ran
+      simp only [Pure.pure, StateT.pure, StateT.run, Except.pure, Except.ok.injEq, Prod.mk.injEq] at ran
+      try contradiction
+      try (rcases ran with ⟨same, _⟩; first | contradiction | rw [← same]; rfl))
+  case h_17 =>
+    split at ran
+    · change Except.ok (Except.error _, _) = _ at ran
+      cases ran
+    · obtain ⟨parsed, _, _, returned⟩ := successful_step ran
+      cases parsed <;> simp [Pure.pure, StateT.pure, StateT.run, Except.pure, Except.map] at returned
+      rw [← returned.1]
+      rfl
+  case h_18 =>
+    split at ran
+    · change Except.ok (Except.error _, _) = _ at ran
+      cases ran
+    · obtain ⟨parsed, _, _, returned⟩ := successful_step ran
+      cases parsed <;> simp [Pure.pure, StateT.pure, StateT.run, Except.pure, Except.map] at returned
+      rw [← returned.1]
+      rfl
+  case h_20 =>
+    split at ran
+    · obtain ⟨_, _, _, returned⟩ := successful_step ran
+      change Except.ok (Except.error _, _) = _ at returned
+      cases returned
+    · change Except.ok (Except.error _, _) = _ at ran
+      cases ran
+
+private theorem read_optional_length_consumes {before after : Cursor}
+    (ran : (readOptionalLength depth).run before = .ok (some count, after)) :
+    Consumes before after (writeU32 1 ++ writeU32 count) := by
+  unfold readOptionalLength at ran
+  obtain ⟨⟨⟩, checked, depths, ran⟩ := successful_step ran
+  have same := depth_read_keeps_cursor depths
+  subst checked
+  obtain ⟨tag, payload, read, ran⟩ := successful_step ran
+  split at ran
+  · have impossible : Except.ok (none, payload) = Except.ok (some count, after) := ran
+    cases impossible
+  · obtain ⟨⟨⟩, checked, depths, ran⟩ := successful_step ran
+    have same := depth_read_keeps_cursor depths
+    subst checked
+    obtain ⟨length, reached, body, returned⟩ := successful_step ran
+    have parsed : (some length, reached) = (some count, after) := Except.ok.inj returned
+    obtain ⟨equal, rfl⟩ := Prod.mk.inj parsed
+    cases equal
+    exact (read_be_consumes read).2.append (read_be_consumes body).2
+  · change Except.error _ = _ at ran
+    cases ran
+
+private theorem read_opaque_consumes {before after : Cursor} {bytes : ByteArray}
+    (ran : (readOpaque depth maximum).run before = .ok (bytes, after)) :
+    Consumes before after (encodeOpaque bytes) := by
+  unfold readOpaque at ran
+  obtain ⟨⟨⟩, checked, depths, ran⟩ := successful_step ran
+  have same := depth_read_keeps_cursor depths
+  subst checked
+  obtain ⟨count, payload, length, ran⟩ := successful_step ran
+  split at ran
+  · change Except.error _ = _ at ran
+    cases ran
+  · obtain ⟨body, padding, bodyRead, ran⟩ := successful_step ran
+    obtain ⟨pad, reached, padRead, ran⟩ := successful_step ran
+    split at ran
+    · rename_i allZero
+      have parsed : (body, reached) = (bytes, after) := Except.ok.inj ran
+      obtain ⟨rfl, rfl⟩ := parsed
+      obtain ⟨bodySize, bodySpan⟩ := take_bytes_consumes bodyRead
+      obtain ⟨padSize, padSpan⟩ := take_bytes_consumes padRead
+      have zeroBytes : pad = ⟨Array.replicate (paddingLength bytes.size) 0⟩ := by
+        apply ByteArray.ext_iff.mpr
+        apply Array.ext
+        · simpa [ByteArray.size_data, paddingLength, bodySize] using padSize
+        · intro i inPad inZero
+          simpa using (Array.all_eq_true.mp allZero i inPad)
+      simpa only [encodeOpaque, writeU32, ← bodySize, zeroBytes] using
+        ((read_be_consumes length).2.append bodySpan).append padSpan
+    · change Except.error _ = _ at ran
+      cases ran
+
+/-- Successful parsing of a symbol consumes its exact XDR length, contents,
+and zero padding. -/
+theorem consumes_encoding_symbol (bytes : ByteArray) (depth : Nat) :
+    ConsumesEncoding depth (.symbol bytes) := by
+  intro before after ran
+  cases depth with
+  | zero => rw [readValue] at ran; contradiction
+  | succ depth =>
+    obtain ⟨admitted, payload, tag⟩ := parsed_value_tag ran
+    change readU32.run before = .ok (15, payload) at tag
+    rw [readValue, run_read_step admitted, run_read_step tag] at ran
+    obtain ⟨decoded, reached, body, returned⟩ := successful_step ran
+    have same : (Except.ok (RuntimeVal.symbol decoded), reached) = (Except.ok (.symbol bytes), after) :=
+      Except.ok.inj returned
+    obtain ⟨exactSymbol, rfl⟩ := Prod.mk.inj same
+    cases exactSymbol
+    rw [encode_symbol]
+    exact (read_be_consumes tag).2.append (read_opaque_consumes body)
+
+/-- A fixed-width unsigned ScVal preserves the exact bytes it consumed. -/
+theorem consumes_encoding_u32 (bits : BitVec 32) (depth : Nat) :
+    ConsumesEncoding depth (.u32 bits) := by
+  intro before after ran
+  cases depth with
+  | zero => rw [readValue] at ran; contradiction
+  | succ depth =>
+    obtain ⟨admitted, payload, tag⟩ := parsed_value_tag ran
+    change readU32.run before = .ok (3, payload) at tag
+    rw [readValue, run_read_step admitted, run_read_step tag] at ran
+    obtain ⟨word, reached, body, returned⟩ := successful_step ran
+    have equal : (Except.ok (RuntimeVal.u32 (BitVec.ofNat 32 word)), reached) =
+      (Except.ok (RuntimeVal.u32 bits), after) := Except.ok.inj returned
+    obtain ⟨same, rfl⟩ := Prod.mk.inj equal
+    cases same
+    obtain ⟨fits, span⟩ := read_be_consumes body
+    have bitsExact : (BitVec.ofNat 32 word).toNat = word := Nat.mod_eq_of_lt fits
+    simpa [encode, appendValue, ValueOrder.typeRank, bitsExact, writeU32] using
+      (read_be_consumes tag).2.append span
+
+private theorem contract_address_consumes {before after : Cursor} {bits : BitVec 256}
+    (ran : (readAddress depth).run before = .ok (.ok (.contractAddress bits), after)) :
+    Consumes before after (writeU32 1 ++ writeBE 32 bits.toNat) := by
+  unfold readAddress at ran
+  obtain ⟨⟨⟩, checked, depths, ran⟩ := successful_step ran
+  have same := depth_read_keeps_cursor depths
+  subst checked
+  obtain ⟨tag, payload, discriminant, ran⟩ := successful_step ran
+  split at ran
+  all_goals try solve
+    | repeat first | obtain ⟨_, _, _, ran⟩ := successful_step ran
+      change Except.error _ = _ at ran
+      cases ran
+    | repeat first | obtain ⟨_, _, _, ran⟩ := successful_step ran
+      simp only [Pure.pure, StateT.pure, StateT.run, Except.pure, Except.ok.injEq, Prod.mk.injEq] at ran
+      rcases ran with ⟨_, _⟩
+      contradiction
+  obtain ⟨⟨⟩, checked, depths, ran⟩ := successful_step ran
+  have same := depth_read_keeps_cursor depths
+  subst checked
+  obtain ⟨word, reached, body, returned⟩ := successful_step ran
+  have equal : (Except.ok (RuntimeVal.contractAddress (BitVec.ofNat 256 word)), reached) =
+      (Except.ok (RuntimeVal.contractAddress bits), after) := Except.ok.inj returned
+  obtain ⟨same, rfl⟩ := Prod.mk.inj equal
+  cases same
+  obtain ⟨fits, span⟩ := read_be_consumes body
+  have bitsExact : (BitVec.ofNat 256 word).toNat = word := Nat.mod_eq_of_lt fits
+  rw [bitsExact]
+  exact (read_be_consumes discriminant).2.append span
+
+/-- A decoded contract address preserves the discriminants and hash bytes. -/
+theorem consumes_encoding_contract_address (bits : BitVec 256) (depth : Nat) :
+    ConsumesEncoding depth (.contractAddress bits) := by
+  intro before after ran
+  cases depth with
+  | zero => rw [readValue] at ran; contradiction
+  | succ depth =>
+    obtain ⟨admitted, payload, tag⟩ := parsed_value_tag ran
+    change readU32.run before = .ok (18, payload) at tag
+    rw [readValue, run_read_step admitted, run_read_step tag] at ran
+    rw [encode_contract_address, ByteArray.append_assoc]
+    exact (read_be_consumes tag).2.append (contract_address_consumes ran)
+
+private theorem consumes_empty {cursor : Cursor} (inside : cursor.offset ≤ cursor.bytes.size) :
+    Consumes cursor cursor ByteArray.empty :=
+  ⟨rfl, by simp, inside, ByteArray.extract_same⟩
+
+private theorem successful_combine {f : α → β → γ} {left : Parsed α} {right : Parsed β} {value : γ}
+    (ran : combine f left right = .ok value) :
+    ∃ a b, left = .ok a ∧ right = .ok b ∧ f a b = value := by
+  cases left with
+  | error error =>
+    cases right with
+    | error other => cases error <;> cases other <;> contradiction
+    | ok b => cases error <;> contradiction
+  | ok a =>
+    cases right with
+    | error error => cases error <;> contradiction
+    | ok b => exact ⟨a, b, rfl, rfl, Except.ok.inj ran⟩
+
+private theorem read_values_consumes {count depth : Nat} {before after : Cursor}
+    {acc : Parsed (List RuntimeVal)} {result : List RuntimeVal}
+    (ran : (readValues depth count acc).run before = .ok (.ok result, after)) :
+    ∃ prior values, acc = .ok prior ∧ result = prior.reverse ++ values ∧ values.length = count ∧
+      ((∀ item ∈ values, ConsumesEncoding depth item) →
+        before.offset ≤ before.bytes.size → Consumes before after (appendVector values ByteArray.empty)) := by
+  induction count generalizing before acc with
+  | zero =>
+    rw [readValues] at ran
+    cases acc with
+    | error error =>
+      change Except.ok (Except.error error, before) = _ at ran
+      cases ran
+    | ok prior =>
+      have equal : (Except.ok prior.reverse, before) = (.ok result, after) := Except.ok.inj ran
+      obtain ⟨same, rfl⟩ := Prod.mk.inj equal
+      refine ⟨prior, [], rfl, by simp [← Except.ok.inj same], rfl, ?_⟩
+      intro _ inside
+      simpa only [appendVector] using consumes_empty inside
+  | succ count ih =>
+    rw [readValues] at ran
+    obtain ⟨parsed, reached, first, remaining⟩ := successful_step ran
+    obtain ⟨priorTail, tail, acceptedTail, resultTail, lengthTail, consumeTail⟩ := ih remaining
+    obtain ⟨prior, item, acceptedAcc, acceptedItem, rfl⟩ := successful_combine acceptedTail
+    rw [acceptedItem] at first
+    refine ⟨prior, item :: tail, acceptedAcc, ?_, by simp [lengthTail], ?_⟩
+    · simpa [List.reverse_cons, List.append_assoc] using resultTail
+    · intro canonical _
+      have head := canonical item (List.mem_cons_self ..) _ _ first
+      have tail := consumeTail (fun item member => canonical item (List.mem_cons_of_mem _ member))
+        (by simpa only [head.sameBuffer] using head.inBounds)
+      rw [appendVector]
+      change Consumes before after (appendVector _ (encode item))
+      rw [append_vector_spec]
+      exact head.append tail
+
+private theorem read_entries_consumes {count depth : Nat} {before after : Cursor}
+    {acc : Parsed (List (RuntimeVal × RuntimeVal))} {result : List (RuntimeVal × RuntimeVal)}
+    (ran : (readEntries depth count acc).run before = .ok (.ok result, after)) :
+    ∃ prior entries, acc = .ok prior ∧ result = prior.reverse ++ entries ∧ entries.length = count ∧
+      ((∀ item ∈ entries, ConsumesEncoding (depth - 1) item.1 ∧ ConsumesEncoding (depth - 1) item.2) →
+        before.offset ≤ before.bytes.size → Consumes before after (appendMap entries ByteArray.empty)) := by
+  induction count generalizing before acc with
+  | zero =>
+    rw [readEntries] at ran
+    cases acc with
+    | error error =>
+      change Except.ok (Except.error error, before) = _ at ran
+      cases ran
+    | ok prior =>
+      have equal : (Except.ok prior.reverse, before) = (.ok result, after) := Except.ok.inj ran
+      obtain ⟨same, rfl⟩ := Prod.mk.inj equal
+      refine ⟨prior, [], rfl, by simp [← Except.ok.inj same], rfl, ?_⟩
+      intro _ inside
+      simpa only [appendMap] using consumes_empty inside
+  | succ count ih =>
+    cases depth with
+    | zero => rw [readEntries] at ran; contradiction
+    | succ depth =>
+      rw [readEntries] at ran
+      obtain ⟨parsedKey, atValue, keyRead, ran⟩ := successful_step ran
+      obtain ⟨parsedValue, reached, valueRead, remaining⟩ := successful_step ran
+      obtain ⟨priorTail, tail, acceptedTail, resultTail, lengthTail, consumeTail⟩ := ih remaining
+      obtain ⟨prior, pair, acceptedAcc, acceptedPair, rfl⟩ := successful_combine acceptedTail
+      obtain ⟨key, value, acceptedKey, acceptedValue, rfl⟩ := successful_combine acceptedPair
+      rw [acceptedKey] at keyRead
+      rw [acceptedValue] at valueRead
+      refine ⟨prior, (key, value) :: tail, acceptedAcc, ?_, by simp [lengthTail], ?_⟩
+      · simpa [List.reverse_cons, List.append_assoc] using resultTail
+      · intro canonical _
+        obtain ⟨keyCodec, valueCodec⟩ := canonical (key, value) (List.mem_cons_self ..)
+        have keySpan := keyCodec _ _ keyRead
+        have valueSpan := valueCodec _ _ valueRead
+        have head := keySpan.append valueSpan
+        have tail := consumeTail (fun item member => canonical item (List.mem_cons_of_mem _ member))
+          (by simpa only [head.sameBuffer] using head.inBounds)
+        rw [appendMap]
+        change Consumes before after (appendMap _ (appendValue value (encode key)))
+        rw [append_value_spec, append_map_spec]
+        exact head.append tail
+
+/-- A vector with canonical elements consumes its exact array header and payload. -/
+theorem consumes_encoding_vector (items : List RuntimeVal) (depth : Nat)
+    (canonical : ∀ item ∈ items, ConsumesEncoding (depth - 3) item) :
+    ConsumesEncoding (depth + 1) (.vector items) := by
+  intro before after ran
+  obtain ⟨admitted, payload, tag⟩ := parsed_value_tag ran
+  change readU32.run before = .ok (16, payload) at tag
+  rw [readValue, run_read_step admitted, run_read_step tag] at ran
+  obtain ⟨length, start, lengthRead, ran⟩ := successful_step ran
+  cases length with
+  | none => change Except.ok (Except.error _, _) = _ at ran; cases ran
+  | some count =>
+    obtain ⟨parsed, reached, body, returned⟩ := successful_step ran
+    cases parsed with
+    | error error => change Except.ok (Except.error _, _) = _ at returned; cases returned
+    | ok values =>
+      have equal : (Except.ok (RuntimeVal.vector values), reached) = (Except.ok (.vector items), after) :=
+        Except.ok.inj returned
+      obtain ⟨same, rfl⟩ := Prod.mk.inj equal
+      cases same
+      obtain ⟨prior, used, initial, result, length, consumed⟩ := read_values_consumes body
+      cases initial
+      simp only [List.reverse_nil, List.nil_append] at result
+      subst used
+      have header := (read_be_consumes tag).2.append (read_optional_length_consumes lengthRead)
+      have span := consumed canonical (by simpa only [header.sameBuffer] using header.inBounds)
+      rw [encode_vector, append_vector_spec, length]
+      simpa only [ByteArray.append_assoc, writeU32] using header.append span
+
+/-- A map with canonical entries consumes the same pairs and bytes in input order. -/
+theorem consumes_encoding_map (items : List (RuntimeVal × RuntimeVal)) (depth : Nat)
+    (canonical : ∀ item ∈ items, ConsumesEncoding (depth - 4) item.1 ∧ ConsumesEncoding (depth - 4) item.2) :
+    ConsumesEncoding (depth + 1) (.map items) := by
+  intro before after ran
+  obtain ⟨admitted, payload, tag⟩ := parsed_value_tag ran
+  change readU32.run before = .ok (17, payload) at tag
+  rw [readValue, run_read_step admitted, run_read_step tag] at ran
+  obtain ⟨length, start, lengthRead, ran⟩ := successful_step ran
+  cases length with
+  | none => change Except.ok (Except.error _, _) = _ at ran; cases ran
+  | some count =>
+    obtain ⟨parsed, reached, body, returned⟩ := successful_step ran
+    cases parsed with
+    | error error => change Except.ok (Except.error _, _) = _ at returned; cases returned
+    | ok values =>
+      have equal : (Except.ok (RuntimeVal.map values), reached) = (Except.ok (.map items), after) :=
+        Except.ok.inj returned
+      obtain ⟨same, rfl⟩ := Prod.mk.inj equal
+      cases same
+      obtain ⟨prior, used, initial, result, length, consumed⟩ := read_entries_consumes body
+      cases initial
+      simp only [List.reverse_nil, List.nil_append] at result
+      subst used
+      have header := (read_be_consumes tag).2.append (read_optional_length_consumes lengthRead)
+      have span := consumed (by simpa only [Nat.sub_sub] using canonical)
+        (by simpa only [header.sameBuffer] using header.inBounds)
+      rw [encode_map, append_map_spec, length]
+      simpa only [ByteArray.append_assoc, writeU32] using header.append span
+
 def ReadsBytes (reader : Reader α) (encoded : ByteArray) (value : α) : Prop :=
   ∀ before after, reader.run ⟨before ++ encoded ++ after, before.size⟩ =
     .ok (value, ⟨before ++ encoded ++ after, before.size + encoded.size⟩)
