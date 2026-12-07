@@ -1,0 +1,887 @@
+import SorobanLeanAeneas.HostBridge
+import SorobanLeanAeneas.SacConservation
+import SorobanLeanAeneas.ResultLemmas
+
+/-! # Protocol-Agnostic Cross-Contract Invocation & Multi-Contract Combinators
+
+Provides reusable cross-contract execution, storage, event, and SAC-transfer
+combinators over `SorobanLeanAeneas.HostBridge` and `SacConservation`:
+1. Context switching (`withContractCtx`, `withContractEnv`), invoker grant
+   installation (`addInvokerTransferGrant`), and single-contract wrappers
+   (`sacTransferOn`, `storageSetOn`, `storageRemoveOn`, `emitEventOn`).
+2. `requireCond` and `OkOrPanic` panic/success composition lemmas.
+3. Nested `ExceptT HostError (StateM LedgerState.State)` primitives
+   (`nestedSacTransfer`, `nestedStorageSet`, `nestedEmitEvent`, `nestedSacApprove`,
+   `nestedSacAllowance`, `nestedSacTransferFrom`) and `exceptState_bind_ok`.
+4. Composite cross-contract patterns (`invokeWriteEmit`, `invokeTransferWriteEmit`)
+   with full conservation, slot-isolation, and event-emission specifications.
+-/
+
+namespace SorobanLeanAeneas.CrossContract
+
+open Aeneas Aeneas.Std Result
+open SorobanLean.Host
+open SorobanLean.SDK
+open SorobanLeanAeneas.HostBridge
+open SorobanLeanAeneas.SacConservation
+open SorobanLeanAeneas.ResultLemmas
+
+/-! ## 1. Context Switching, Grants, & Contract-Scoped Operations -/
+
+/-- Switch the active `currentContract` in a `LedgerState.Context`. -/
+def withContractCtx (ctx : LedgerState.Context) (cid : Auth.ContractId) : LedgerState.Context :=
+  { ctx with storage := { ctx.storage with currentContract := cid } }
+
+/-- Switch the active `currentContract` in an `EnvState`. -/
+def withContractEnv (env : EnvState) (cid : Auth.ContractId) : EnvState :=
+  { env with ctx := withContractCtx env.ctx cid }
+
+/-- Add a single-invocation contract auth grant (`authorize_transfer_as_current` in Rust). -/
+def addInvokerTransferGrant (env : EnvState) (tokenId : Auth.ContractId)
+    (sender dest : StellarAsset.Address) (amt : Int) : Result EnvState :=
+  let tree : Auth.Tree RuntimeVal :=
+    .node ⟨tokenId, "transfer", [sender.value, dest.value, StellarAsset.intValue amt]⟩ []
+  match env.state.auth.addInvokerGrants [tree] with
+  | .ok auth => ok { env with state := { env.state with auth } }
+  | .error _ => fail .panic
+
+/-- Cross-contract SAC transfer invoking `tokenId.transfer(sender, dest, amt)` through
+`HostBridge.invokeContract` (`LedgerState.call .prohibited`) and `StellarAsset.transfer`. -/
+def sacTransferOn (env : EnvState) (tokenId : Auth.ContractId)
+    (sender dest : StellarAsset.Address) (amt : Int) : Result EnvState := do
+  let tokenCtx := withContractCtx env.ctx tokenId
+  let res ← HostBridge.invokeContract env tokenId "transfer"
+    [sender.value, dest.value, StellarAsset.intValue amt]
+    (LedgerState.liftExcept fun st =>
+      (StellarAsset.transfer tokenCtx st sender dest none amt).map (.void, ·))
+  ok res.2
+
+/-- Run a typed persistent storage write on a specific contract ID, keeping `env.ctx`. -/
+def storageSetOn {Key Value DecodeError : Type} (env : EnvState) (cid : Auth.ContractId)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (value : Value) : Result EnvState := do
+  let next ← HostBridge.storageSet (withContractEnv env cid) .persistent codec key value
+  ok { env with state := next.state }
+
+/-- Run a typed persistent storage removal on a specific contract ID, keeping `env.ctx`. -/
+def storageRemoveOn {Key Value DecodeError : Type} (env : EnvState) (cid : Auth.ContractId)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) : Result EnvState := do
+  let next ← HostBridge.storageRemove (withContractEnv env cid) .persistent codec key
+  ok { env with state := next.state }
+
+/-- Emit a contract event attributed to `cid`, keeping `env.ctx`. -/
+def emitEventOn (env : EnvState) (cid : Auth.ContractId)
+    (topics : List RuntimeVal) (data : RuntimeVal) : Result EnvState := do
+  let next ← HostBridge.emitEvent (withContractEnv env cid) topics data
+  ok { env with state := next.state }
+
+theorem addInvokerTransferGrant_ok {env next : EnvState} {tokenId : Auth.ContractId}
+    {sender dest : StellarAsset.Address} {amt : Int}
+    (h : addInvokerTransferGrant env tokenId sender dest amt = ok next) :
+    next.ctx = env.ctx ∧ next.state.store = env.state.store ∧ next.state.events = env.state.events := by
+  dsimp only [addInvokerTransferGrant] at h
+  split at h
+  · simp only [ok.injEq] at h; subst next; exact ⟨rfl, rfl, rfl⟩
+  · simp [Result.fail_eq_vis] at h
+
+theorem storageSetOn_preserves_ctx {Key Value DecodeError : Type} {env next : EnvState}
+    {cid : Auth.ContractId} {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {k : Key} {v : Value} (h : storageSetOn env cid codec k v = ok next) :
+    next.ctx = env.ctx := by
+  unfold storageSetOn at h
+  obtain ⟨_, _, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next; rfl
+
+theorem storageSetOn_preserves_other_slots {Key Value DecodeError : Type} {env next : EnvState}
+    {cid : Auth.ContractId} {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {k : Key} {v : Value} (h : storageSetOn env cid codec k v = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (hNe : slot ≠ ⟨cid, .persistent, codec.encodeKey k⟩) :
+    next.state.store slot = env.state.store slot := by
+  unfold storageSetOn at h
+  obtain ⟨_, hSet, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  exact HostBridge.storageSet_preserves_other_slots hSet slot
+    (by simpa [withContractEnv, withContractCtx, Storage.Context.slot] using hNe)
+
+theorem storageSetOn_preserves_sacBal {Key Value DecodeError : Type}
+    {env next : EnvState} {cid tokenId : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {k : Key} {v : Value} (hNe : cid ≠ tokenId)
+    (h : storageSetOn env cid codec k v = ok next) (owner : Auth.ContractId) :
+    sacBalOf tokenId next.state.store owner = sacBalOf tokenId env.state.store owner := by
+  apply sacBalOf_eq_of_slot_eq
+  apply storageSetOn_preserves_other_slots h
+  intro hEq
+  exact hNe (congrArg Storage.Slot.contract hEq).symm
+
+theorem storageRemoveOn_preserves_ctx {Key Value DecodeError : Type} {env next : EnvState}
+    {cid : Auth.ContractId} {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {k : Key} (h : storageRemoveOn env cid codec k = ok next) :
+    next.ctx = env.ctx := by
+  unfold storageRemoveOn at h
+  obtain ⟨_, _, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next; rfl
+
+theorem storageRemoveOn_preserves_other_slots {Key Value DecodeError : Type} {env next : EnvState}
+    {cid : Auth.ContractId} {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {k : Key} (h : storageRemoveOn env cid codec k = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (hNe : slot ≠ ⟨cid, .persistent, codec.encodeKey k⟩) :
+    next.state.store slot = env.state.store slot := by
+  unfold storageRemoveOn at h
+  obtain ⟨_, hRem, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  exact HostBridge.storageRemove_preserves_other_slots hRem slot
+    (by simpa [withContractEnv, withContractCtx, Storage.Context.slot] using hNe)
+
+theorem storageRemoveOn_clears_slot {Key Value DecodeError : Type} {env next : EnvState}
+    {cid : Auth.ContractId} {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {k : Key} (h : storageRemoveOn env cid codec k = ok next) :
+    next.state.store ⟨cid, .persistent, codec.encodeKey k⟩ = none := by
+  unfold storageRemoveOn at h
+  obtain ⟨_, hRem, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  exact HostBridge.storageRemove_clears_slot hRem
+
+theorem storageRemoveOn_preserves_sacBal {Key Value DecodeError : Type}
+    {env next : EnvState} {cid tokenId : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {k : Key} (hNe : cid ≠ tokenId)
+    (h : storageRemoveOn env cid codec k = ok next) (owner : Auth.ContractId) :
+    sacBalOf tokenId next.state.store owner = sacBalOf tokenId env.state.store owner := by
+  apply sacBalOf_eq_of_slot_eq
+  apply storageRemoveOn_preserves_other_slots h
+  intro hEq
+  exact hNe (congrArg Storage.Slot.contract hEq).symm
+
+theorem emitEventOn_spec (env : EnvState) (cid : Auth.ContractId)
+    (topics : List RuntimeVal) (data : RuntimeVal) :
+    ∃ next, emitEventOn env cid topics data = ok next ∧
+      next.ctx = env.ctx ∧
+      next.state.store = env.state.store ∧
+      next.state.events.toList = env.state.events.toList ++
+        [⟨cid, topics, data, false, true⟩] := by
+  refine ⟨{ env with state := { env.state with events := Events.publish env.state.events cid topics data } },
+    ?_, rfl, rfl, Events.publish_spec _ _ _ _⟩
+  simp [emitEventOn, HostBridge.emitEvent, withContractEnv, withContractCtx, LedgerState.Context.contractId]
+
+/-! ## 2. `requireCond`, `OkOrPanic`, & `exceptState_bind_ok` -/
+
+/-- Boolean guard returning `ok ()` when `c = true` and `fail .panic` when `c = false`. -/
+def requireCond (c : Bool) : Result Unit :=
+  if c then ok () else fail .panic
+
+theorem requireCond_eq_ok {c : Bool} (h : requireCond c = ok ()) : c = true := by
+  cases c <;> simp [requireCond, Result.fail_eq_vis] at h ⊢
+
+@[simp] theorem requireCond_true : requireCond true = ok () := rfl
+@[simp] theorem requireCond_false : requireCond false = fail .panic := rfl
+
+/-- Predicate stating a `Result` computation either succeeds (`ok a`) or traps (`fail .panic`),
+never diverging or failing with another error. -/
+def OkOrPanic {α : Type} (m : Result α) : Prop :=
+  (∃ a, m = ok a) ∨ m = fail .panic
+
+theorem okOrPanic_bind_fail_panic {α β : Type} {m : Result α} {f : α → Result β}
+    (hm : OkOrPanic m) (hf : ∀ a, f a = fail .panic) :
+    (do let a ← m; f a) = fail .panic := by
+  rcases hm with ⟨a, rfl⟩ | rfl
+  · simpa using hf a
+  · simp
+
+theorem okOrPanic_bind {α β : Type} {m : Result α} {f : α → Result β}
+    (hm : OkOrPanic m) (hf : ∀ a, OkOrPanic (f a)) :
+    OkOrPanic (do let a ← m; f a) := by
+  rcases hm with ⟨a, rfl⟩ | rfl
+  · simpa using hf a
+  · right; simp
+
+theorem okOrPanic_requireCond (c : Bool) : OkOrPanic (requireCond c) := by
+  cases c
+  · right; rfl
+  · left; exact ⟨(), rfl⟩
+
+theorem okOrPanic_liftHost {α : Type} (res : Except HostError α) :
+    OkOrPanic (HostBridge.liftHost res) := by
+  cases res with
+  | ok a => left; exact ⟨a, rfl⟩
+  | error _ => right; rfl
+
+theorem okOrPanic_requireAuth (env : EnvState) (who : StellarAsset.Address) :
+    OkOrPanic (HostBridge.requireAuth env who) :=
+  okOrPanic_liftHost _
+
+theorem okOrPanic_invokeContract (env : EnvState) (calleeId : Auth.ContractId)
+    (func : String) (args : List RuntimeVal)
+    (body : ExceptT HostError (StateM LedgerState.State) RuntimeVal) :
+    OkOrPanic (HostBridge.invokeContract env calleeId func args body) :=
+  okOrPanic_liftHost _
+
+theorem okOrPanic_sacTransferOn (env : EnvState) (tokenId : Auth.ContractId)
+    (sender dest : StellarAsset.Address) (amt : Int) :
+    OkOrPanic (sacTransferOn env tokenId sender dest amt) :=
+  okOrPanic_bind (okOrPanic_invokeContract _ _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
+
+theorem okOrPanic_addInvokerTransferGrant (env : EnvState) (tokenId : Auth.ContractId)
+    (sender dest : StellarAsset.Address) (amt : Int) :
+    OkOrPanic (addInvokerTransferGrant env tokenId sender dest amt) := by
+  dsimp only [addInvokerTransferGrant]
+  split
+  · left; exact ⟨_, rfl⟩
+  · right; rfl
+
+theorem okOrPanic_storageSet {Key Value DecodeError : Type} (env : EnvState)
+    (d : Storage.Durability)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (k : Key) (v : Value) : OkOrPanic (HostBridge.storageSet env d codec k v) := by
+  unfold HostBridge.storageSet HostBridge.liftStorageError
+  exact okOrPanic_liftHost _
+
+theorem okOrPanic_storageSetOn {Key Value DecodeError : Type} (env : EnvState)
+    (cid : Auth.ContractId) (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (k : Key) (v : Value) : OkOrPanic (storageSetOn env cid codec k v) :=
+  okOrPanic_bind (okOrPanic_storageSet _ _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
+
+theorem okOrPanic_storageRemove {Key Value DecodeError : Type} (env : EnvState)
+    (d : Storage.Durability)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (k : Key) : OkOrPanic (HostBridge.storageRemove env d codec k) := by
+  unfold HostBridge.storageRemove HostBridge.liftStorageError
+  exact okOrPanic_liftHost _
+
+theorem okOrPanic_storageRemoveOn {Key Value DecodeError : Type} (env : EnvState)
+    (cid : Auth.ContractId) (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (k : Key) : OkOrPanic (storageRemoveOn env cid codec k) :=
+  okOrPanic_bind (okOrPanic_storageRemove _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
+
+theorem okOrPanic_emitEventOn (env : EnvState) (cid : Auth.ContractId)
+    (topics : List RuntimeVal) (data : RuntimeVal) :
+    OkOrPanic (emitEventOn env cid topics data) :=
+  let ⟨next, hEq, _, _, _⟩ := emitEventOn_spec env cid topics data
+  Or.inl ⟨next, hEq⟩
+
+/-- Unpack a sequential bind inside `ExceptT HostError (StateM LedgerState.State)`. -/
+theorem exceptState_bind_ok {α β : Type}
+    {m : ExceptT HostError (StateM LedgerState.State) α}
+    {k : α → ExceptT HostError (StateM LedgerState.State) β}
+    {st finalSt : LedgerState.State} {res : β}
+    (h : (do let a ← m; k a).run st = (.ok res, finalSt)) :
+    ∃ a midSt, m.run st = (.ok a, midSt) ∧ (k a).run midSt = (.ok res, finalSt) := by
+  dsimp only [Bind.bind, ExceptT.bind, ExceptT.bindCont, ExceptT.run, ExceptT.mk, StateT.bind] at h
+  cases hm : m st with
+  | mk r midSt =>
+    rw [hm] at h
+    cases r with
+    | error e => cases (Prod.mk.inj h).1
+    | ok a => exact ⟨a, midSt, hm, h⟩
+
+/-! ## 3. `sacTransferOn` Elimination, Balance Effects & Conservation -/
+
+private theorem ledgerCall_liftExcept_ok {calleeId : Auth.ContractId}
+    {func : String} {args : List RuntimeVal}
+    {fn : LedgerState.State → Except HostError (RuntimeVal × LedgerState.State)}
+    {st nextSt : LedgerState.State} {ret : RuntimeVal}
+    (h : LedgerState.call .prohibited calleeId func args (LedgerState.liftExcept fn) st =
+      (.ok ret, nextSt)) :
+    ∃ childSt,
+      LedgerState.checkReentry .prohibited st.activeFrames calleeId = .ok () ∧
+      fn (LedgerState.pushAuthFrame ⟨calleeId, func, args⟩ st) = .ok (ret, childSt) ∧
+      nextSt = LedgerState.popAuthFrame childSt := by
+  unfold LedgerState.call at h
+  cases hRe : LedgerState.checkReentry .prohibited st.activeFrames calleeId with
+  | error => simp only [hRe] at h; cases (Prod.mk.inj h).1
+  | ok u =>
+    cases u
+    simp only [hRe] at h
+    dsimp only [ExceptT.run, LedgerState.liftExcept] at h
+    cases hFn : fn (LedgerState.pushAuthFrame ⟨calleeId, func, args⟩ st) with
+    | error => rw [hFn] at h; cases (Prod.mk.inj h).1
+    | ok pair =>
+      rcases pair with ⟨v, childSt⟩
+      rw [hFn] at h
+      obtain ⟨hV, rfl⟩ := Prod.mk.inj h
+      cases hV
+      exact ⟨childSt, rfl, rfl, rfl⟩
+
+theorem sacTransferOn_elim {env next : EnvState} {tokenId : Auth.ContractId}
+    {sender dest : StellarAsset.Address} {amt : Int}
+    (h : sacTransferOn env tokenId sender dest amt = ok next) :
+    next.ctx = env.ctx ∧
+    ∃ childSt,
+      StellarAsset.transfer (withContractCtx env.ctx tokenId)
+        (LedgerState.pushAuthFrame ⟨tokenId, "transfer", [sender.value, dest.value, StellarAsset.intValue amt]⟩ env.state)
+        sender dest none amt = .ok childSt ∧
+      next.state = LedgerState.popAuthFrame childSt ∧
+      next.state.store = childSt.store ∧
+      next.state.events = childSt.events := by
+  unfold sacTransferOn at h
+  obtain ⟨⟨_, mid⟩, hInv, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  obtain ⟨childSt, _, hRun, rfl⟩ := HostBridge.invokeContract_elim hInv
+  dsimp only [ExceptT.run, LedgerState.liftExcept] at hRun
+  cases hT : StellarAsset.transfer (withContractCtx env.ctx tokenId)
+      (LedgerState.pushAuthFrame ⟨tokenId, "transfer", [sender.value, dest.value, StellarAsset.intValue amt]⟩ env.state)
+      sender dest none amt with
+  | error => simp only [hT, Except.map] at hRun; cases (Prod.mk.inj hRun).1
+  | ok st =>
+    simp only [hT, Except.map] at hRun
+    have hCh : st = childSt := (Prod.mk.inj hRun).2
+    subst hCh
+    exact ⟨rfl, st, rfl, rfl, rfl, rfl⟩
+
+theorem sacTransferOn_balance_effect {env next : EnvState} {tokenId src dst : Auth.ContractId}
+    {amt : Int} (h : sacTransferOn env tokenId (.contract src) (.contract dst) amt = ok next) :
+    0 ≤ amt ∧
+    (src = dst → ∀ p, sacBalOf tokenId next.state.store p = sacBalOf tokenId env.state.store p) ∧
+    (src ≠ dst →
+      sacBalOf tokenId next.state.store src = sacBalOf tokenId env.state.store src - amt ∧
+      sacBalOf tokenId next.state.store dst = sacBalOf tokenId env.state.store dst + amt ∧
+      ∀ p, p ≠ src → p ≠ dst →
+        sacBalOf tokenId next.state.store p = sacBalOf tokenId env.state.store p) := by
+  obtain ⟨_, childSt, hT, _, hSt, _⟩ := sacTransferOn_elim h
+  have hEff := stellarTransfer_contract_balance_effect hT
+  simpa [withContractCtx, LedgerState.Context.contractId, LedgerState.pushAuthFrame, hSt] using hEff
+
+theorem sacTransferOn_conserves_sum {env next : EnvState} {tokenId src dst : Auth.ContractId}
+    {amt : Int} {parties : List Auth.ContractId}
+    (hNodup : parties.Nodup) (hSrc : src ∈ parties) (hDst : dst ∈ parties)
+    (h : sacTransferOn env tokenId (.contract src) (.contract dst) amt = ok next) :
+    sumBalances tokenId next.state.store parties = sumBalances tokenId env.state.store parties := by
+  obtain ⟨_, childSt, hT, _, hSt, _⟩ := sacTransferOn_elim h
+  have hSum := stellarTransfer_conserves_sum hNodup hSrc hDst hT
+  simpa [withContractCtx, LedgerState.Context.contractId, LedgerState.pushAuthFrame, hSt] using hSum
+
+theorem sacTransferOn_preserves_non_sac_slots {env next : EnvState} {tokenId : Auth.ContractId}
+    {sender dest : StellarAsset.Address} {amt : Int}
+    (h : sacTransferOn env tokenId sender dest amt = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (hNonTemp : slot.durability ≠ .temporary)
+    (hOutside : ∀ owner, slot ≠ ⟨tokenId, .persistent, SacContractBalance.key owner⟩) :
+    next.state.store slot = env.state.store slot := by
+  obtain ⟨_, childSt, hT, _, hSt, _⟩ := sacTransferOn_elim h
+  rw [hSt]
+  exact StellarAsset.transfer_preserves_persistent_other_slots hT slot hNonTemp
+    (fun owner => by simpa [withContractCtx, Storage.Context.slot] using hOutside owner)
+
+theorem sacTransferOn_preserves_other_token {env next : EnvState}
+    {tokenId otherToken : Auth.ContractId} {sender dest : StellarAsset.Address} {amt : Int}
+    (hNe : otherToken ≠ tokenId)
+    (h : sacTransferOn env tokenId sender dest amt = ok next) :
+    ∀ owner, sacBalOf otherToken next.state.store owner = sacBalOf otherToken env.state.store owner := by
+  intro owner
+  apply sacBalOf_eq_of_slot_eq
+  apply sacTransferOn_preserves_non_sac_slots h _ (by simp)
+  intro o hEq
+  exact hNe (congrArg Storage.Slot.contract hEq)
+
+theorem sacTransferOn_preserves_other_token_sum {env next : EnvState}
+    {tokenId otherToken : Auth.ContractId} {sender dest : StellarAsset.Address} {amt : Int}
+    {parties : List Auth.ContractId}
+    (hNe : otherToken ≠ tokenId)
+    (h : sacTransferOn env tokenId sender dest amt = ok next) :
+    sumBalances otherToken next.state.store parties = sumBalances otherToken env.state.store parties :=
+  sumBalances_congr fun p _ => sacTransferOn_preserves_other_token hNe h p
+
+/-! ## 4. Nested `ExceptT HostError (StateM LedgerState.State)` Operations -/
+
+/-- Execute a nested `StellarAsset.transfer` inside a `LedgerState.State` monad (within an active
+callee contract frame so the callee directly authorizes its own outgoing transfers). -/
+def nestedSacTransfer (baseCtx : LedgerState.Context) (tokenId : Auth.ContractId)
+    (sender dest : StellarAsset.Address) (amt : Int) :
+    ExceptT HostError (StateM LedgerState.State) Unit := fun st =>
+  let tokenCtx := withContractCtx baseCtx tokenId
+  let args := [sender.value, dest.value, StellarAsset.intValue amt]
+  let (res, nextSt) := LedgerState.call .prohibited tokenId "transfer" args
+    (LedgerState.liftExcept fun s => (StellarAsset.transfer tokenCtx s sender dest none amt).map (.void, ·)) st
+  match res with
+  | .ok _ => (.ok (), nextSt)
+  | .error e => (.error e, nextSt)
+
+/-- Execute a persistent storage write inside a `LedgerState.State` monad under `calleeId`. -/
+def nestedStorageSet {Key Value DecodeError : Type} (baseCtx : LedgerState.Context)
+    (calleeId : Auth.ContractId)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (value : Value) : ExceptT HostError (StateM LedgerState.State) Unit := fun st =>
+  let calleeCtx := withContractCtx baseCtx calleeId
+  match Storage.set calleeCtx.storage st.store .persistent codec key value with
+  | .ok store => (.ok (), { st with store })
+  | .error err => (.error (HostError.ofStorageError err), st)
+
+/-- Emit an event inside a `LedgerState.State` monad attributed to `calleeId`. -/
+def nestedEmitEvent (calleeId : Auth.ContractId) (topics : List RuntimeVal) (data : RuntimeVal) :
+    ExceptT HostError (StateM LedgerState.State) Unit := fun st =>
+  (.ok (), { st with events := Events.publish st.events calleeId topics data })
+
+/-- Execute a nested `StellarAsset.approve` inside a `LedgerState.State` monad. -/
+def nestedSacApprove (baseCtx : LedgerState.Context) (tokenId : Auth.ContractId)
+    (owner spender : StellarAsset.Address) (amt : Int) (liveUntil : UInt32) :
+    ExceptT HostError (StateM LedgerState.State) Unit := fun st =>
+  let tokenCtx := withContractCtx baseCtx tokenId
+  let args := [owner.value, spender.value, StellarAsset.intValue amt, .u32 liveUntil.toBitVec]
+  let (res, nextSt) := LedgerState.call .prohibited tokenId "approve" args
+    (LedgerState.liftExcept fun s =>
+      (StellarAsset.approve tokenCtx s owner spender amt liveUntil).map (.void, ·)) st
+  match res with
+  | .ok _ => (.ok (), nextSt)
+  | .error e => (.error e, nextSt)
+
+/-- Execute a nested `StellarAsset.allowance` query inside a `LedgerState.State` monad. -/
+def nestedSacAllowance (baseCtx : LedgerState.Context) (tokenId : Auth.ContractId)
+    (owner spender : StellarAsset.Address) :
+    ExceptT HostError (StateM LedgerState.State) Int := fun st =>
+  let tokenCtx := withContractCtx baseCtx tokenId
+  let args := [owner.value, spender.value]
+  let (res, nextSt) := LedgerState.call .prohibited tokenId "allowance" args
+    (LedgerState.liftExcept fun s =>
+      (StellarAsset.allowance tokenCtx s owner spender).map fun (q, s') =>
+        (StellarAsset.intValue q, s')) st
+  match res with
+  | .ok val =>
+    match StellarAsset.amount val with
+    | .ok q => (.ok q, nextSt)
+    | .error e => (.error e, nextSt)
+  | .error e => (.error e, nextSt)
+
+/-- Execute a nested `StellarAsset.transferFrom` inside a `LedgerState.State` monad. -/
+def nestedSacTransferFrom (baseCtx : LedgerState.Context) (tokenId : Auth.ContractId)
+    (spender owner dest : StellarAsset.Address) (amt : Int) :
+    ExceptT HostError (StateM LedgerState.State) Unit := fun st =>
+  let tokenCtx := withContractCtx baseCtx tokenId
+  let args := [spender.value, owner.value, dest.value, StellarAsset.intValue amt]
+  let (res, nextSt) := LedgerState.call .prohibited tokenId "transfer_from" args
+    (LedgerState.liftExcept fun s =>
+      (StellarAsset.transferFrom tokenCtx s spender owner dest amt).map (.void, ·)) st
+  match res with
+  | .ok _ => (.ok (), nextSt)
+  | .error e => (.error e, nextSt)
+
+theorem nestedSacTransfer_elim {baseCtx : LedgerState.Context} {tokenId : Auth.ContractId}
+    {sender dest : StellarAsset.Address} {amt : Int} {st nextSt : LedgerState.State}
+    (h : (nestedSacTransfer baseCtx tokenId sender dest amt).run st = (.ok (), nextSt)) :
+    ∃ childSt,
+      StellarAsset.transfer (withContractCtx baseCtx tokenId)
+        (LedgerState.pushAuthFrame ⟨tokenId, "transfer", [sender.value, dest.value, StellarAsset.intValue amt]⟩ st)
+        sender dest none amt = .ok childSt ∧
+      nextSt = LedgerState.popAuthFrame childSt ∧
+      nextSt.store = childSt.store ∧
+      nextSt.events = childSt.events := by
+  dsimp only [ExceptT.run, nestedSacTransfer] at h
+  cases hC : LedgerState.call .prohibited tokenId "transfer"
+      [sender.value, dest.value, StellarAsset.intValue amt]
+      (LedgerState.liftExcept fun s =>
+        (StellarAsset.transfer (withContractCtx baseCtx tokenId) s sender dest none amt).map (.void, ·)) st with
+  | mk res st' =>
+    rw [hC] at h
+    cases res with
+    | error => cases (Prod.mk.inj h).1
+    | ok v =>
+      have hSt' : st' = nextSt := (Prod.mk.inj h).2
+      subst hSt'
+      obtain ⟨childSt, _, hFn, rfl⟩ := ledgerCall_liftExcept_ok hC
+      obtain ⟨s, hT, hEq⟩ := SacContractBalance.map_eq_ok hFn
+      cases hEq
+      exact ⟨childSt, hT, rfl, rfl, rfl⟩
+
+theorem nestedSacTransfer_balance_effect {baseCtx : LedgerState.Context}
+    {tokenId src dst : Auth.ContractId} {amt : Int} {st nextSt : LedgerState.State}
+    (h : (nestedSacTransfer baseCtx tokenId (.contract src) (.contract dst) amt).run st = (.ok (), nextSt)) :
+    0 ≤ amt ∧
+    (src = dst → ∀ p, sacBalOf tokenId nextSt.store p = sacBalOf tokenId st.store p) ∧
+    (src ≠ dst →
+      sacBalOf tokenId nextSt.store src = sacBalOf tokenId st.store src - amt ∧
+      sacBalOf tokenId nextSt.store dst = sacBalOf tokenId st.store dst + amt ∧
+      ∀ p, p ≠ src → p ≠ dst →
+        sacBalOf tokenId nextSt.store p = sacBalOf tokenId st.store p) := by
+  obtain ⟨childSt, hT, _, hSt, _⟩ := nestedSacTransfer_elim h
+  have hEff := stellarTransfer_contract_balance_effect hT
+  simpa [withContractCtx, LedgerState.Context.contractId, LedgerState.pushAuthFrame, hSt] using hEff
+
+theorem nestedSacTransfer_conserves_sum {baseCtx : LedgerState.Context}
+    {tokenId src dst : Auth.ContractId} {amt : Int} {st nextSt : LedgerState.State}
+    {parties : List Auth.ContractId}
+    (hNodup : parties.Nodup) (hSrc : src ∈ parties) (hDst : dst ∈ parties)
+    (h : (nestedSacTransfer baseCtx tokenId (.contract src) (.contract dst) amt).run st = (.ok (), nextSt)) :
+    sumBalances tokenId nextSt.store parties = sumBalances tokenId st.store parties := by
+  obtain ⟨childSt, hT, _, hSt, _⟩ := nestedSacTransfer_elim h
+  have hSum := stellarTransfer_conserves_sum hNodup hSrc hDst hT
+  simpa [withContractCtx, LedgerState.Context.contractId, LedgerState.pushAuthFrame, hSt] using hSum
+
+theorem nestedSacTransfer_preserves_non_sac_slots {baseCtx : LedgerState.Context}
+    {tokenId : Auth.ContractId} {sender dest : StellarAsset.Address} {amt : Int}
+    {st nextSt : LedgerState.State}
+    (h : (nestedSacTransfer baseCtx tokenId sender dest amt).run st = (.ok (), nextSt))
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (hNonTemp : slot.durability ≠ .temporary)
+    (hOutside : ∀ owner, slot ≠ ⟨tokenId, .persistent, SacContractBalance.key owner⟩) :
+    nextSt.store slot = st.store slot := by
+  obtain ⟨childSt, hT, _, hSt, _⟩ := nestedSacTransfer_elim h
+  rw [hSt]
+  exact StellarAsset.transfer_preserves_persistent_other_slots hT slot hNonTemp
+    (fun owner => by simpa [withContractCtx, Storage.Context.slot] using hOutside owner)
+
+theorem nestedSacTransfer_preserves_other_token {baseCtx : LedgerState.Context}
+    {tokenId otherToken : Auth.ContractId} {sender dest : StellarAsset.Address} {amt : Int}
+    {st nextSt : LedgerState.State} (hNe : otherToken ≠ tokenId)
+    (h : (nestedSacTransfer baseCtx tokenId sender dest amt).run st = (.ok (), nextSt)) :
+    ∀ owner, sacBalOf otherToken nextSt.store owner = sacBalOf otherToken st.store owner := by
+  intro owner
+  apply sacBalOf_eq_of_slot_eq
+  apply nestedSacTransfer_preserves_non_sac_slots h _ (by simp)
+  intro o hEq
+  exact hNe (congrArg Storage.Slot.contract hEq)
+
+theorem nestedSacApprove_elim {baseCtx : LedgerState.Context} {tokenId : Auth.ContractId}
+    {owner spender : StellarAsset.Address} {amt : Int} {liveUntil : UInt32}
+    {st nextSt : LedgerState.State}
+    (h : (nestedSacApprove baseCtx tokenId owner spender amt liveUntil).run st = (.ok (), nextSt)) :
+    0 ≤ amt ∧
+    (∃ store0, SacAllowance.write (withContractCtx baseCtx tokenId).storage
+      (withContractCtx baseCtx tokenId).time store0 owner.value spender.value amt liveUntil =
+        .ok nextSt.store) ∧
+    ∀ slot, slot.durability ≠ .temporary → nextSt.store slot = st.store slot := by
+  dsimp only [ExceptT.run, nestedSacApprove] at h
+  cases hC : LedgerState.call .prohibited tokenId "approve"
+      [owner.value, spender.value, StellarAsset.intValue amt, .u32 liveUntil.toBitVec]
+      (LedgerState.liftExcept fun s =>
+        (StellarAsset.approve (withContractCtx baseCtx tokenId) s owner spender amt liveUntil).map (.void, ·)) st with
+  | mk res st' =>
+    rw [hC] at h
+    cases res with
+    | error => cases (Prod.mk.inj h).1
+    | ok v =>
+      have hSt' : st' = nextSt := (Prod.mk.inj h).2
+      subst hSt'
+      obtain ⟨childSt, _, hFn, rfl⟩ := ledgerCall_liftExcept_ok hC
+      obtain ⟨s, hApp, hEq⟩ := SacContractBalance.map_eq_ok hFn
+      cases hEq
+      unfold StellarAsset.approve at hApp
+      by_cases hNeg : amt < 0
+      · simp [hNeg, throw, throwThe, MonadExceptOf.throw, Bind.bind, Except.bind] at hApp
+      · simp only [hNeg, ↓reduceIte, Bind.bind, Except.bind] at hApp
+        obtain ⟨checked, hAuth, hApp⟩ := SacContractBalance.successfulBind hApp
+        obtain ⟨live, hExt, hApp⟩ := SacContractBalance.successfulBind hApp
+        obtain ⟨store, hW, hEmit⟩ := SacContractBalance.successfulBind hApp
+        have hChildStore : childSt.store = store := by
+          obtain ⟨_, _, hPure⟩ := SacContractBalance.successfulBind hEmit
+          cases hPure; rfl
+        have hPopStore : (LedgerState.popAuthFrame childSt).store = store := hChildStore
+        have hExtStore : live.store = checked.store := (StellarAsset.extend_preserves_fields hExt).1
+        refine ⟨Int.not_lt.mp hNeg, ⟨live.store, hPopStore ▸ hW⟩, fun slot hNT => ?_⟩
+        rw [hPopStore, SacAllowance.write_preserves_non_temp hW slot hNT, hExtStore]
+        exact StellarAsset.authorize_preserves_non_nonce_slots hAuth slot fun key hK =>
+          hNT (hK ▸ LedgerState.nonceSlot_durability key)
+
+theorem nestedSacAllowance_elim {baseCtx : LedgerState.Context} {tokenId : Auth.ContractId}
+    {owner spender : StellarAsset.Address} {q : Int} {st nextSt : LedgerState.State}
+    (h : (nestedSacAllowance baseCtx tokenId owner spender).run st = (.ok q, nextSt)) :
+    (∃ rawQ,
+      SacAllowance.read (withContractCtx baseCtx tokenId).storage
+        (withContractCtx baseCtx tokenId).time st.store owner.value spender.value = .ok rawQ ∧
+      StellarAsset.amount (StellarAsset.intValue rawQ) = .ok q) ∧
+    nextSt.store = st.store := by
+  dsimp only [ExceptT.run, nestedSacAllowance] at h
+  cases hC : LedgerState.call .prohibited tokenId "allowance" [owner.value, spender.value]
+      (LedgerState.liftExcept fun s =>
+        (StellarAsset.allowance (withContractCtx baseCtx tokenId) s owner spender).map fun (q, s') =>
+          (StellarAsset.intValue q, s')) st with
+  | mk res st' =>
+    rw [hC] at h
+    cases res with
+    | error => cases (Prod.mk.inj h).1
+    | ok val =>
+      simp only at h
+      cases hAmt : StellarAsset.amount val with
+      | error => rw [hAmt] at h; cases (Prod.mk.inj h).1
+      | ok q' =>
+        rw [hAmt] at h
+        obtain ⟨hQ, rfl⟩ := Prod.mk.inj h
+        cases hQ
+        obtain ⟨childSt, _, hFn, rfl⟩ := ledgerCall_liftExcept_ok hC
+        obtain ⟨⟨rawQ, s⟩, hAll, hEq⟩ := SacContractBalance.map_eq_ok hFn
+        obtain ⟨hValEq, hSEq⟩ := Prod.mk.inj hEq
+        subst hValEq
+        have hChildEq : childSt = s := hSEq.symm
+        subst hChildEq
+        unfold StellarAsset.allowance at hAll
+        obtain ⟨live, hExt, hAll⟩ := SacContractBalance.successfulBind hAll
+        obtain ⟨rawQ', hRead, hPure⟩ := SacContractBalance.successfulBind hAll
+        simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hPure
+        obtain ⟨rfl, rfl⟩ := hPure
+        have hExtStore : live.store = st.store := (StellarAsset.extend_preserves_fields hExt).1
+        rw [hExtStore] at hRead
+        exact ⟨⟨rawQ', hRead, hAmt⟩, hExtStore⟩
+
+theorem nestedSacTransferFrom_elim {baseCtx : LedgerState.Context} {tokenId : Auth.ContractId}
+    {spender owner dest : StellarAsset.Address} {amt : Int} {st nextSt : LedgerState.State}
+    (h : (nestedSacTransferFrom baseCtx tokenId spender owner dest amt).run st = (.ok (), nextSt)) :
+    ∃ childSt,
+      StellarAsset.transferFrom (withContractCtx baseCtx tokenId)
+        (LedgerState.pushAuthFrame ⟨tokenId, "transfer_from",
+          [spender.value, owner.value, dest.value, StellarAsset.intValue amt]⟩ st)
+        spender owner dest amt = .ok childSt ∧
+      nextSt = LedgerState.popAuthFrame childSt ∧
+      nextSt.store = childSt.store ∧
+      nextSt.events = childSt.events := by
+  dsimp only [ExceptT.run, nestedSacTransferFrom] at h
+  cases hC : LedgerState.call .prohibited tokenId "transfer_from"
+      [spender.value, owner.value, dest.value, StellarAsset.intValue amt]
+      (LedgerState.liftExcept fun s =>
+        (StellarAsset.transferFrom (withContractCtx baseCtx tokenId) s spender owner dest amt).map (.void, ·)) st with
+  | mk res st' =>
+    rw [hC] at h
+    cases res with
+    | error => cases (Prod.mk.inj h).1
+    | ok v =>
+      have hSt' : st' = nextSt := (Prod.mk.inj h).2
+      subst hSt'
+      obtain ⟨childSt, _, hFn, rfl⟩ := ledgerCall_liftExcept_ok hC
+      obtain ⟨s, hT, hEq⟩ := SacContractBalance.map_eq_ok hFn
+      cases hEq
+      exact ⟨childSt, hT, rfl, rfl, rfl⟩
+
+theorem nestedSacTransferFrom_balance_effect {baseCtx : LedgerState.Context}
+    {tokenId : Auth.ContractId} {spender : StellarAsset.Address} {owner dst : Auth.ContractId}
+    {amt : Int} {st nextSt : LedgerState.State}
+    (h : (nestedSacTransferFrom baseCtx tokenId spender (.contract owner) (.contract dst) amt).run st =
+      (.ok (), nextSt)) :
+    0 ≤ amt ∧
+    (owner = dst → ∀ p, sacBalOf tokenId nextSt.store p = sacBalOf tokenId st.store p) ∧
+    (owner ≠ dst →
+      sacBalOf tokenId nextSt.store owner = sacBalOf tokenId st.store owner - amt ∧
+      sacBalOf tokenId nextSt.store dst = sacBalOf tokenId st.store dst + amt ∧
+      ∀ p, p ≠ owner → p ≠ dst →
+        sacBalOf tokenId nextSt.store p = sacBalOf tokenId st.store p) := by
+  obtain ⟨childSt, hT, _, hSt, _⟩ := nestedSacTransferFrom_elim h
+  have hEff := stellarTransferFrom_contract_balance_effect hT
+  simpa [withContractCtx, LedgerState.Context.contractId, LedgerState.pushAuthFrame, hSt] using hEff
+
+theorem nestedSacTransferFrom_conserves_sum {baseCtx : LedgerState.Context}
+    {tokenId : Auth.ContractId} {spender : StellarAsset.Address} {owner dst : Auth.ContractId}
+    {amt : Int} {st nextSt : LedgerState.State} {parties : List Auth.ContractId}
+    (hNodup : parties.Nodup) (hOwner : owner ∈ parties) (hDst : dst ∈ parties)
+    (h : (nestedSacTransferFrom baseCtx tokenId spender (.contract owner) (.contract dst) amt).run st =
+      (.ok (), nextSt)) :
+    sumBalances tokenId nextSt.store parties = sumBalances tokenId st.store parties := by
+  obtain ⟨childSt, hT, _, hSt, _⟩ := nestedSacTransferFrom_elim h
+  have hSum := stellarTransferFrom_conserves_sum hNodup hOwner hDst hT
+  simpa [withContractCtx, LedgerState.Context.contractId, LedgerState.pushAuthFrame, hSt] using hSum
+
+theorem nestedSacTransferFrom_preserves_non_sac_slots {baseCtx : LedgerState.Context}
+    {tokenId : Auth.ContractId} {spender : StellarAsset.Address} {owner dest : Auth.ContractId}
+    {amt : Int} {st nextSt : LedgerState.State}
+    (h : (nestedSacTransferFrom baseCtx tokenId spender (.contract owner) (.contract dest) amt).run st =
+      (.ok (), nextSt))
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (hNonTemp : slot.durability ≠ .temporary)
+    (hOutside : ∀ o, slot ≠ ⟨tokenId, .persistent, SacContractBalance.key o⟩) :
+    nextSt.store slot = st.store slot := by
+  obtain ⟨childSt, hT, _, hSt, _⟩ := nestedSacTransferFrom_elim h
+  rw [hSt]
+  exact stellarTransferFrom_preserves_persistent_other_slots hT slot hNonTemp
+    (fun o => by simpa [withContractCtx, Storage.Context.slot] using hOutside o)
+
+theorem nestedSacTransferFrom_preserves_other_token {baseCtx : LedgerState.Context}
+    {tokenId otherToken : Auth.ContractId} {spender : StellarAsset.Address}
+    {owner dest : Auth.ContractId} {amt : Int} {st nextSt : LedgerState.State}
+    (hNe : otherToken ≠ tokenId)
+    (h : (nestedSacTransferFrom baseCtx tokenId spender (.contract owner) (.contract dest) amt).run st =
+      (.ok (), nextSt)) :
+    ∀ p, sacBalOf otherToken nextSt.store p = sacBalOf otherToken st.store p := by
+  intro p
+  apply sacBalOf_eq_of_slot_eq
+  apply nestedSacTransferFrom_preserves_non_sac_slots h _ (by simp)
+  intro o hEq
+  exact hNe (congrArg Storage.Slot.contract hEq)
+
+theorem nestedStorageSet_elim {Key Value DecodeError : Type} {baseCtx : LedgerState.Context}
+    {calleeId : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {value : Value} {st nextSt : LedgerState.State}
+    (h : (nestedStorageSet baseCtx calleeId codec key value).run st = (.ok (), nextSt)) :
+    nextSt.events = st.events ∧
+    ∀ slot, slot ≠ ⟨calleeId, .persistent, codec.encodeKey key⟩ →
+      nextSt.store slot = st.store slot := by
+  dsimp only [ExceptT.run, nestedStorageSet] at h
+  cases hs : Storage.set (withContractCtx baseCtx calleeId).storage st.store .persistent codec key value with
+  | error err =>
+    rw [hs] at h
+    cases (Prod.mk.inj h).1
+  | ok store =>
+    rw [hs] at h
+    have hEq : { st with store := store } = nextSt := (Prod.mk.inj h).2
+    subst hEq
+    refine ⟨rfl, fun slot hNe => ?_⟩
+    exact (Storage.put_contract_data_effect _ _ _ _ _ _ hs).2.2 slot
+      (by simpa [withContractCtx, Storage.Context.slot] using hNe)
+
+theorem nestedStorageSet_writes_value {Key Value DecodeError : Type} {baseCtx : LedgerState.Context}
+    {calleeId : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {value : Value} {st nextSt : LedgerState.State}
+    (h : (nestedStorageSet baseCtx calleeId codec key value).run st = (.ok (), nextSt)) :
+    Storage.valueAt nextSt.store ⟨calleeId, .persistent, codec.encodeKey key⟩ =
+      some (codec.encodeValue value) := by
+  dsimp only [ExceptT.run, nestedStorageSet] at h
+  cases hs : Storage.set (withContractCtx baseCtx calleeId).storage st.store .persistent codec key value with
+  | error err =>
+    rw [hs] at h
+    cases (Prod.mk.inj h).1
+  | ok store =>
+    rw [hs] at h
+    have hEq : { st with store := store } = nextSt := (Prod.mk.inj h).2
+    subst hEq
+    exact (Storage.put_contract_data_effect _ _ _ _ _ _ hs).1
+
+/-! ## 5. Composite `invokeWriteEmit` & `invokeTransferWriteEmit` Patterns -/
+
+/-- Cross-contract call to `calleeId` that writes a persistent storage key and emits an event
+(no token transfer). -/
+def invokeWriteEmit {Key Value DecodeError : Type} (env : EnvState)
+    (calleeId : Auth.ContractId) (func : String) (args : List RuntimeVal)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (value : Value) (topic : String) (evData : RuntimeVal) : Result EnvState := do
+  let res ← HostBridge.invokeContract env calleeId func args do
+    nestedStorageSet env.ctx calleeId codec key value
+    nestedEmitEvent calleeId [.symbol topic.toUTF8] evData
+    pure .void
+  ok res.2
+
+theorem invokeWriteEmit_spec {Key Value DecodeError : Type} {env next : EnvState}
+    {calleeId : Auth.ContractId} {func : String} {args : List RuntimeVal}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {value : Value} {topic : String} {evData : RuntimeVal}
+    (h : invokeWriteEmit env calleeId func args codec key value topic evData = ok next) :
+    next.ctx = env.ctx ∧
+    (∀ slot, slot ≠ ⟨calleeId, .persistent, codec.encodeKey key⟩ →
+      next.state.store slot = env.state.store slot) ∧
+    (∀ tok, tok ≠ calleeId → ∀ p, sacBalOf tok next.state.store p = sacBalOf tok env.state.store p) ∧
+    next.state.events.toList = env.state.events.toList ++
+      [⟨calleeId, [.symbol topic.toUTF8], evData, false, true⟩] := by
+  unfold invokeWriteEmit at h
+  obtain ⟨⟨_, mid⟩, hInv, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet; subst next
+  obtain ⟨childSt, _, hRun, rfl⟩ := HostBridge.invokeContract_elim hInv
+  obtain ⟨⟨⟩, s1, hSet, hRun⟩ := exceptState_bind_ok hRun
+  obtain ⟨⟨⟩, s2, hEv, hPure⟩ := exceptState_bind_ok hRun
+  dsimp only [ExceptT.run, nestedEmitEvent, Pure.pure, ExceptT.pure, StateT.pure] at hEv hPure
+  have hS2 : { s1 with events := Events.publish s1.events calleeId [.symbol topic.toUTF8] evData } = s2 :=
+    (Prod.mk.inj hEv).2
+  have hCh : s2 = childSt := (Prod.mk.inj hPure).2
+  subst hCh; subst hS2
+  obtain ⟨hEv1, hSlot1⟩ := nestedStorageSet_elim hSet
+  refine ⟨rfl, fun slot hNe => hSlot1 slot hNe, fun tok hNe p => ?_, ?_⟩
+  · apply sacBalOf_eq_of_slot_eq
+    apply hSlot1
+    intro hEq
+    exact hNe (congrArg Storage.Slot.contract hEq)
+  · change (Events.publish s1.events calleeId [.symbol topic.toUTF8] evData).toList = _
+    rw [Events.publish_spec, hEv1]
+    rfl
+
+/-- Cross-contract call to `calleeId` that executes an outgoing SAC transfer (`sender → dest`),
+writes persistent storage, and emits an event. -/
+def invokeTransferWriteEmit {Key Value DecodeError : Type} (env : EnvState)
+    (calleeId : Auth.ContractId) (func : String) (args : List RuntimeVal)
+    (tokenId : Auth.ContractId) (sender dest : StellarAsset.Address) (amt : Int)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (value : Value) (topic : String) (evData : RuntimeVal) : Result EnvState := do
+  let res ← HostBridge.invokeContract env calleeId func args do
+    nestedSacTransfer env.ctx tokenId sender dest amt
+    nestedStorageSet env.ctx calleeId codec key value
+    nestedEmitEvent calleeId [.symbol topic.toUTF8] evData
+    pure .void
+  ok res.2
+
+theorem invokeTransferWriteEmit_spec {Key Value DecodeError : Type} {env next : EnvState}
+    {calleeId : Auth.ContractId} {func : String} {args : List RuntimeVal}
+    {tokenId src dst : Auth.ContractId} {amt : Int}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {value : Value} {topic : String} {evData : RuntimeVal}
+    (hTokDisj : tokenId ≠ calleeId)
+    (h : invokeTransferWriteEmit env calleeId func args tokenId (.contract src) (.contract dst) amt
+      codec key value topic evData = ok next) :
+    next.ctx = env.ctx ∧
+    0 ≤ amt ∧
+    (src = dst → ∀ p, sacBalOf tokenId next.state.store p = sacBalOf tokenId env.state.store p) ∧
+    (src ≠ dst →
+      sacBalOf tokenId next.state.store src = sacBalOf tokenId env.state.store src - amt ∧
+      sacBalOf tokenId next.state.store dst = sacBalOf tokenId env.state.store dst + amt ∧
+      ∀ p, p ≠ src → p ≠ dst →
+        sacBalOf tokenId next.state.store p = sacBalOf tokenId env.state.store p) ∧
+    (∀ parties, parties.Nodup → src ∈ parties → dst ∈ parties →
+      sumBalances tokenId next.state.store parties = sumBalances tokenId env.state.store parties) ∧
+    (∀ otherTok, otherTok ≠ tokenId → otherTok ≠ calleeId → ∀ p,
+      sacBalOf otherTok next.state.store p = sacBalOf otherTok env.state.store p) ∧
+    (∀ slot, slot.durability ≠ .temporary →
+      (∀ owner, slot ≠ ⟨tokenId, .persistent, SacContractBalance.key owner⟩) →
+      slot ≠ ⟨calleeId, .persistent, codec.encodeKey key⟩ →
+      next.state.store slot = env.state.store slot) ∧
+    ∃ prior, next.state.events.toList = prior ++
+      [⟨calleeId, [.symbol topic.toUTF8], evData, false, true⟩] := by
+  unfold invokeTransferWriteEmit at h
+  obtain ⟨⟨_, mid⟩, hInv, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet; subst next
+  obtain ⟨childSt, _, hRun, rfl⟩ := HostBridge.invokeContract_elim hInv
+  obtain ⟨⟨⟩, s1, hTr, hRun⟩ := exceptState_bind_ok hRun
+  obtain ⟨⟨⟩, s2, hSet, hRun⟩ := exceptState_bind_ok hRun
+  obtain ⟨⟨⟩, s3, hEv, hPure⟩ := exceptState_bind_ok hRun
+  dsimp only [ExceptT.run, nestedEmitEvent, Pure.pure, ExceptT.pure, StateT.pure] at hEv hPure
+  have hS3 : { s2 with events := Events.publish s2.events calleeId [.symbol topic.toUTF8] evData } = s3 :=
+    (Prod.mk.inj hEv).2
+  have hCh : s3 = childSt := (Prod.mk.inj hPure).2
+  subst hCh; subst hS3
+  obtain ⟨hEv2, hSlot2⟩ := nestedStorageSet_elim hSet
+  have hBalEff := nestedSacTransfer_balance_effect hTr
+  have hSetPresTok : ∀ tok, tok ≠ calleeId → ∀ p, sacBalOf tok s2.store p = sacBalOf tok s1.store p := by
+    intro tok hNe p
+    apply sacBalOf_eq_of_slot_eq
+    apply hSlot2
+    intro hEq
+    exact hNe (congrArg Storage.Slot.contract hEq)
+  have hS2Tok := hSetPresTok tokenId hTokDisj
+  refine ⟨rfl, hBalEff.1, fun hEq p => ?_, fun hNe => ?_, fun parties hNodup hS hD => ?_,
+    fun otherTok hNe1 hNe2 p => ?_, fun slot hNT hNonSac hNonKey => ?_,
+    ⟨s2.events.toList, ?_⟩⟩
+  · change sacBalOf tokenId s2.store p = _
+    rw [hS2Tok p]; exact hBalEff.2.1 hEq p
+  · obtain ⟨h1, h2, h3⟩ := hBalEff.2.2 hNe
+    exact ⟨by change sacBalOf tokenId s2.store src = _; rw [hS2Tok src]; exact h1,
+           by change sacBalOf tokenId s2.store dst = _; rw [hS2Tok dst]; exact h2,
+           fun p hp1 hp2 => by change sacBalOf tokenId s2.store p = _; rw [hS2Tok p]; exact h3 p hp1 hp2⟩
+  · change sumBalances tokenId s2.store parties = _
+    rw [sumBalances_congr fun p _ => hS2Tok p]
+    simpa [LedgerState.pushAuthFrame] using nestedSacTransfer_conserves_sum hNodup hS hD hTr
+  · change sacBalOf otherTok s2.store p = _
+    rw [hSetPresTok otherTok hNe2 p]
+    exact nestedSacTransfer_preserves_other_token hNe1 hTr p
+  · change s2.store slot = _
+    rw [hSlot2 slot hNonKey]
+    exact nestedSacTransfer_preserves_non_sac_slots hTr slot hNT hNonSac
+  · change (Events.publish s2.events calleeId [.symbol topic.toUTF8] evData).toList = _
+    exact Events.publish_spec _ _ _ _
+
+theorem okOrPanic_invokeWriteEmit {Key Value DecodeError : Type} (env : EnvState)
+    (calleeId : Auth.ContractId) (func : String) (args : List RuntimeVal)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (value : Value) (topic : String) (evData : RuntimeVal) :
+    OkOrPanic (invokeWriteEmit env calleeId func args codec key value topic evData) :=
+  okOrPanic_bind (okOrPanic_invokeContract _ _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
+
+theorem okOrPanic_invokeTransferWriteEmit {Key Value DecodeError : Type} (env : EnvState)
+    (calleeId : Auth.ContractId) (func : String) (args : List RuntimeVal)
+    (tokenId : Auth.ContractId) (sender dest : StellarAsset.Address) (amt : Int)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (value : Value) (topic : String) (evData : RuntimeVal) :
+    OkOrPanic (invokeTransferWriteEmit env calleeId func args tokenId sender dest amt
+      codec key value topic evData) :=
+  okOrPanic_bind (okOrPanic_invokeContract _ _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
+
+end SorobanLeanAeneas.CrossContract
