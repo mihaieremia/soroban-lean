@@ -1,0 +1,5 @@
+[package]
+name = "soroban-host-trait"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-drift &mut SorobanHost trait for Aeneas-verifiable Soroban contracts"

@@ -10,9 +10,9 @@ permissions:
 
 jobs:
   proofs:
-    name: Audit proof registry and examples
+    name: Build SorobanLean, examples, and aeneas-bridge
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,7 +24,16 @@ jobs:
           build: "false"
           test: "false"
           lint: "false"
-          use-github-cache: "false"
-          use-mathlib-cache: "false"
-      - name: Check registry and runnable Lean proofs
+          use-github-cache: "true"
+          use-mathlib-cache: "true"
+      - name: Verify SorobanLean library and runnable examples
         run: python3 scripts/test_public.py
+      - name: Check aeneas-bridge Rust workspace
+        run: cargo check --manifest-path aeneas-bridge/rust/Cargo.toml
+      - name: Check aeneas-bridge stand-in checker fixture
+        run: python3 aeneas-bridge/scripts/test_check_standins.py
+      - name: Fetch Mathlib cache and build aeneas-bridge
+        run: |
+          cd aeneas-bridge
+          lake exe cache get || true
+          lake build

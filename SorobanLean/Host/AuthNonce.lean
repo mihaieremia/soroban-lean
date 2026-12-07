@@ -1,9 +1,8 @@
 import SorobanLean.Host.ContractId
-import SorobanLean.Host.GuestStorage
+import SorobanLean.Host.Error
+import SorobanLean.Host.Storage
 
 namespace SorobanLean.Host.AuthNonce
-
-open SorobanLean.Wasm (Trap)
 
 structure Key where
   address : StrKey.Address
@@ -13,19 +12,19 @@ structure Key where
 abbrev Context := Storage.Context Unit Key
 abbrev State := Storage.State Unit Key Unit
 
-def invalidExpiration : Trap := .hostError 9 2
-def existingNonce : Trap := .hostError 9 4
+def invalidExpiration : HostError := .hostError 9 2
+def existingNonce : HostError := .hostError 9 4
 
 /-- Nonces use the host's temporary ledger namespace. The input storage is an
     enforcing view containing entries restored or visible at the current ledger. -/
 def consume (ctx : Context) (time : Storage.LedgerTime) (state : State)
-    (key : Key) (expiration : UInt32) : Except Trap State :=
+    (key : Key) (expiration : UInt32) : Except HostError State :=
   if time.sequence ≤ expiration ∧ expiration ≤ time.maxLiveUntil then do
     let slot := ctx.slot .temporary key
-    let present ← (Storage.hasContractData ctx state .temporary key).mapError GuestStorage.errorTrap
+    let present ← (Storage.hasContractData ctx state .temporary key).mapError HostError.ofStorageError
     if present then .error existingNonce
     else
-      (Storage.enforce ctx slot .readWrite).mapError GuestStorage.errorTrap
+      (Storage.enforce ctx slot .readWrite).mapError HostError.ofStorageError
       return Storage.updateSlot state slot (some ⟨(), some (max expiration ctx.temporaryMinLiveUntil)⟩)
   else .error invalidExpiration
 
@@ -37,18 +36,14 @@ theorem consume_success_entry {ctx time state key expiration after}
   unfold consume at ran
   split at ran
   · cases allowed : Storage.enforce ctx (ctx.slot .temporary key) .readOnly with
-    | error failure => simp [Storage.hasContractData, allowed, Bind.bind, Except.bind, Except.mapError] at ran
-    | ok granted =>
+    | error => simp [Storage.hasContractData, allowed, Bind.bind, Except.bind, Except.mapError] at ran
+    | ok =>
       cases stored : state (ctx.slot .temporary key) with
-      | some entry =>
-        simp [Storage.hasContractData, allowed, Storage.valueAt, stored, Bind.bind, Except.bind,
-          Except.mapError, Pure.pure, Except.pure] at ran
+      | some => simp [Storage.hasContractData, allowed, Storage.valueAt, stored, Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure] at ran
       | none =>
         cases visible : Storage.enforce ctx (ctx.slot .temporary key) .readWrite with
-        | error failure =>
-          simp [Storage.hasContractData, allowed, Storage.valueAt, stored, visible, Bind.bind, Except.bind,
-            Except.mapError, Pure.pure, Except.pure] at ran
-        | ok permitted =>
+        | error => simp [Storage.hasContractData, allowed, Storage.valueAt, stored, visible, Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure] at ran
+        | ok =>
           simp [Storage.hasContractData, allowed, Storage.valueAt, stored, visible, Bind.bind, Except.bind,
             Except.mapError, Pure.pure, Except.pure] at ran
           exact ⟨rfl, ran.symm⟩

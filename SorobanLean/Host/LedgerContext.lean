@@ -101,20 +101,15 @@ theorem checked_live_until_ledger_ok_iff (sequence ttl deadline : BitVec 32) :
       deadline.toNat = sequence.toNat + (ttl.toNat - 1) := by
   by_cases fits : sequence.toNat + (ttl.toNat - 1) < 2^32
   · simp only [checkedLiveUntilLedger, ite_eq_left fits, Option.some.injEq]
-    constructor
-    · intro equal
-      rw [← equal, BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits]
-    · intro equal
-      exact BitVec.eq_of_toNat_eq (by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, equal])
+    refine ⟨fun eq => eq ▸ (BitVec.toNat_ofNat _ _).trans (Nat.mod_eq_of_lt fits),
+      fun eq => BitVec.eq_of_toNat_eq (by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, eq])⟩
   · simp only [checkedLiveUntilLedger, ite_eq_right fits, reduceCtorEq, false_iff]
-    intro equal
-    exact fits (equal ▸ deadline.isLt)
+    exact fun eq => fits (eq ▸ deadline.isLt)
 
 theorem checked_live_until_ledger_none_iff (sequence ttl : BitVec 32) :
     checkedLiveUntilLedger sequence ttl = none ↔ 2^32 ≤ sequence.toNat + (ttl.toNat - 1) := by
-  by_cases fits : sequence.toNat + (ttl.toNat - 1) < 2^32
-  · simp [checkedLiveUntilLedger, fits, Nat.not_le_of_lt fits]
-  · simp [checkedLiveUntilLedger, fits, Nat.le_of_not_gt fits]
+  by_cases fits : sequence.toNat + (ttl.toNat - 1) < 2^32 <;>
+    simp [checkedLiveUntilLedger, fits] <;> omega
 
 theorem max_live_until_ledger_ok_iff (info : Info) (deadline : BitVec 32) :
     getMaxLiveUntilLedger (some info) = .ok deadline ↔

@@ -1,0 +1,16 @@
+name = "soroban_lean_aeneas"
+version = "0.1.0"
+defaultTargets = ["SorobanLeanAeneas"]
+
+[[require]]
+name = "soroban_lean"
+path = ".."
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas.git"
+rev = "0d21a9ec7bbbb110110cacc14464a47fd71c8705"
+subDir = "backends/lean"
+
+[[lean_lib]]
+name = "SorobanLeanAeneas"

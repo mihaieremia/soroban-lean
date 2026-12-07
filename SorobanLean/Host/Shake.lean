@@ -23,9 +23,7 @@ def Stream.next (stream : Stream) : UInt8 × Stream :=
   let stream := if stream.offset = stream.rate then
     { stream with state := Keccak256.permute stream.state, offset := 0 }
   else stream
-  let lane := stream.state.toArray[stream.offset / 8]!
-  let byte := (lane >>> UInt64.ofNat (8 * (stream.offset % 8))).toUInt8
-  (byte, { stream with offset := stream.offset + 1 })
+  (Keccak256.squeezeByte stream.state stream.offset, { stream with offset := stream.offset + 1 })
 
 def Stream.take (stream : Stream) (size : Nat) : ByteArray × Stream := Id.run do
   let mut stream := stream

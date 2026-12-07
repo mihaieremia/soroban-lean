@@ -168,21 +168,20 @@ theorem tryI32_toInt (bits : BitVec 32) :
 @[simp] theorem tryBool_fromBool (value : Bool) : tryBool (fromBool value) = some value := by
   cases value <;> simp [tryBool, fromBool, Tag.trueVal, Tag.falseVal]
 
-theorem isCanonicalU32_iff (value : Word) : IsCanonicalU32 value ↔ fromU32 (major value) = value := by
+private theorem isCanonical_iff (tag : Tag) (value : Word) :
+    (rawTag value = tag ∧ minor value = 0) ↔ packFields (major value) 0 tag = value := by
   constructor
   · rintro ⟨tagMatch, zeroMinor⟩
-    simpa only [tagMatch, zeroMinor, fromU32] using repackFields value
+    simpa only [tagMatch, zeroMinor] using repackFields value
   · intro h
     rw [← h]
-    simp [fromU32, IsCanonicalU32]
+    simp
 
-theorem isCanonicalI32_iff (value : Word) : IsCanonicalI32 value ↔ fromI32 (major value) = value := by
-  constructor
-  · rintro ⟨tagMatch, zeroMinor⟩
-    simpa only [tagMatch, zeroMinor, fromI32] using repackFields value
-  · intro h
-    rw [← h]
-    simp [fromI32, IsCanonicalI32]
+theorem isCanonicalU32_iff (value : Word) : IsCanonicalU32 value ↔ fromU32 (major value) = value :=
+  isCanonical_iff .u32Val value
+
+theorem isCanonicalI32_iff (value : Word) : IsCanonicalI32 value ↔ fromI32 (major value) = value :=
+  isCanonical_iff .i32Val value
 
 theorem fromU32_ne_fromI32 (unsigned signed : BitVec 32) : fromU32 unsigned ≠ fromI32 signed := by
   intro h

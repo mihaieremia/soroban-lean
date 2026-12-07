@@ -1,3 +1,4 @@
+import SorobanLean.Host.Endian
 import SorobanLean.Host.ScalarField
 
 namespace SorobanLean.Host.Ecdsa
@@ -44,18 +45,13 @@ def Curve.ValidCoordinates (curve : Curve) (x y : Nat) : Prop :=
   x < curve.prime ∧ y < curve.prime ∧ (y * y) % curve.prime = curve.rhs x
 
 instance (curve : Curve) (x y : Nat) : Decidable (curve.ValidCoordinates x y) := by
-  unfold Curve.ValidCoordinates
-  infer_instance
+  unfold Curve.ValidCoordinates; infer_instance
 
-def inverse (prime value : Nat) : Nat :=
-  ScalarField.modPow prime value (prime - 2)
-
-theorem inverse_spec (prime value : Nat) :
-    inverse prime value = value ^ (prime - 2) % prime :=
+def inverse (prime value : Nat) : Nat := ScalarField.modPow prime value (prime - 2)
+theorem inverse_spec (prime value : Nat) : inverse prime value = value ^ (prime - 2) % prime :=
   ScalarField.modPow_spec prime value (prime - 2)
 
-private def subMod (modulus a b : Nat) : Nat :=
-  (a % modulus + modulus - b % modulus) % modulus
+private def subMod (modulus a b : Nat) : Nat := (a % modulus + modulus - b % modulus) % modulus
 
 def add (curve : Curve) : Point → Point → Point
   | .infinity, point | point, .infinity => point
@@ -79,15 +75,11 @@ def mul (curve : Curve) (scalar : Nat) (point : Point) : Point :=
 termination_by scalar
 decreasing_by exact Nat.div_lt_self (by omega) (by decide)
 
-def readBigEndian (bytes : ByteArray) : Nat :=
-  bytes.data.foldl (fun acc byte => acc * 256 + byte.toNat) 0
+abbrev readBigEndian := Endian.readBE
+abbrev writeBigEndian := Endian.writeBE
 
-def writeBigEndian (size value : Nat) : ByteArray :=
-  ⟨(List.range size).toArray.map fun offset =>
-    UInt8.ofNat (value / 256^(size - 1 - offset))⟩
-
-@[simp] theorem writeBigEndian_size (size value : Nat) : (writeBigEndian size value).size = size := by
-  simp [writeBigEndian, ByteArray.size]
+@[simp] theorem writeBigEndian_size (size value : Nat) : (writeBigEndian size value).size = size :=
+  Endian.writeBE_size size value
 
 def decodeUncompressed (curve : Curve) (bytes : ByteArray) : Option Point :=
   if bytes.size = 65 ∧ bytes[0]! = 4 then
@@ -96,12 +88,10 @@ def decodeUncompressed (curve : Curve) (bytes : ByteArray) : Option Point :=
     if curve.ValidCoordinates x y then some (.affine x y) else none
   else none
 
-def encodeUncompressed (x y : Nat) : ByteArray :=
-  ByteArray.mk #[4] ++ writeBigEndian 32 x ++ writeBigEndian 32 y
+def encodeUncompressed (x y : Nat) : ByteArray := ByteArray.mk #[4] ++ writeBigEndian 32 x ++ writeBigEndian 32 y
 
 @[simp] theorem encodeUncompressed_size (x y : Nat) : (encodeUncompressed x y).size = 65 := by
-  simp only [encodeUncompressed, ByteArray.size_append, writeBigEndian_size]
-  rfl
+  simp only [encodeUncompressed, ByteArray.size_append, writeBigEndian_size]; rfl
 
 theorem decodeUncompressed_spec (curve : Curve) (bytes : ByteArray) (point : Point) :
     decodeUncompressed curve bytes = some point ↔
@@ -111,18 +101,11 @@ theorem decodeUncompressed_spec (curve : Curve) (bytes : ByteArray) (point : Poi
           curve.ValidCoordinates x y ∧ point = .affine x y := by
   simp only [decodeUncompressed]
   split
-  · rename_i shape
-    simp only [shape.1, shape.2, true_and]
-    split <;> rename_i valid
-    · constructor
-      · intro decoded
-        exact ⟨_, _, rfl, rfl, valid, (Option.some.inj decoded).symm⟩
-      · rintro ⟨_, _, rfl, rfl, _, rfl⟩
-        rfl
-    · simp [valid]
-  · rename_i shape
-    simp only [reduceCtorEq, false_iff]
-    exact fun decoded => shape ⟨decoded.1, decoded.2.1⟩
+  · split
+    · exact ⟨fun h => ⟨‹_ ∧ _›.1, ‹_ ∧ _›.2, _, _, rfl, rfl, ‹_›, (Option.some.inj h).symm⟩,
+        by rintro ⟨_, _, _, _, rfl, rfl, _, rfl⟩; rfl⟩
+    · simp_all
+  · exact ⟨by simp, fun h => False.elim (‹¬(_ ∧ _)› ⟨h.1, h.2.1⟩)⟩
 
 structure Signature where
   r : Nat
@@ -133,8 +116,7 @@ def Signature.Valid (sig : Signature) (curve : Curve) : Prop :=
   0 < sig.r ∧ sig.r < curve.order ∧ 0 < sig.s ∧ sig.s ≤ curve.order / 2
 
 instance (sig : Signature) (curve : Curve) : Decidable (sig.Valid curve) := by
-  unfold Signature.Valid
-  infer_instance
+  unfold Signature.Valid; infer_instance
 
 def decodeSignature (curve : Curve) (bytes : ByteArray) : Option Signature :=
   let sig := Signature.mk (readBigEndian (bytes.extract 0 32)) (readBigEndian (bytes.extract 32 64))
@@ -144,26 +126,10 @@ theorem decodeSignature_spec (curve : Curve) (bytes : ByteArray) (sig : Signatur
     decodeSignature curve bytes = some sig ↔
       bytes.size = 64 ∧ sig.r = readBigEndian (bytes.extract 0 32) ∧
         sig.s = readBigEndian (bytes.extract 32 64) ∧ sig.Valid curve := by
-  let r := readBigEndian (bytes.extract 0 32)
-  let s := readBigEndian (bytes.extract 32 64)
-  let parsed : Signature := ⟨r, s⟩
-  change (if bytes.size = 64 ∧ parsed.Valid curve then some parsed else none) = some sig ↔
-    bytes.size = 64 ∧ sig.r = r ∧ sig.s = s ∧ sig.Valid curve
-  constructor
-  · intro decoded
-    split at decoded
-    · rename_i valid
-      have eq := Option.some.inj decoded
-      rw [← eq]
-      exact ⟨valid.1, rfl, rfl, valid.2⟩
-    · contradiction
-  · rintro ⟨size, rEq, sEq, valid⟩
-    have eq : sig = parsed := by
-      cases sig
-      simp only [parsed, Signature.mk.injEq]
-      exact ⟨rEq, sEq⟩
-    subst sig
-    rw [ite_eq_left ⟨size, valid⟩]
+  unfold decodeSignature; dsimp only; split
+  · exact ⟨fun h => by cases Option.some.inj h; exact ⟨‹_ ∧ _›.1, rfl, rfl, ‹_ ∧ _›.2⟩,
+      fun ⟨_, _, _, _⟩ => by cases sig; simp_all⟩
+  · exact ⟨by simp, fun ⟨_, _, _, _⟩ => by cases sig; simp_all⟩
 
 def verificationPoint (curve : Curve) (key : Point) (digest : Nat) (sig : Signature) : Point :=
   let w := inverse curve.order sig.s
@@ -178,8 +144,7 @@ def verifies (curve : Curve) (key : Point) (digest : Nat) (sig : Signature) : Bo
 theorem verifies_spec (curve : Curve) (key : Point) (digest : Nat) (sig : Signature) :
     verifies curve key digest sig = true ↔
       ∃ x y, verificationPoint curve key digest sig = .affine x y ∧ x % curve.order = sig.r := by
-  unfold verifies
-  cases verificationPoint curve key digest sig <;> simp
+  unfold verifies; cases verificationPoint curve key digest sig <;> simp
 
 inductive Error where
   | invalidInput
@@ -199,21 +164,10 @@ theorem verifySecp256r1_spec (publicKey digest signature : ByteArray) :
         decodeSignature .secp256r1 signature = some sig ∧
         ∃ x y, verificationPoint .secp256r1 key (readBigEndian digest) sig = .affine x y ∧
           x % Curve.secp256r1.order = sig.r := by
-  cases keyRule : decodeUncompressed .secp256r1 publicKey with
-  | none => simp [verifySecp256r1, keyRule, throw]
-  | some key =>
-    cases sigRule : decodeSignature .secp256r1 signature with
-    | none => simp [verifySecp256r1, keyRule, sigRule, throw]
-    | some sig =>
-      simp [verifySecp256r1, keyRule, sigRule, Bind.bind, Except.bind, Pure.pure, Except.pure,
-        throw, verifies_spec]
-      split <;> simp_all
-      rw [verifies_spec]
-      constructor
-      · rintro ⟨x, y, affine, residue⟩
-        exact ⟨x, ⟨y, affine⟩, residue⟩
-      · rintro ⟨x, ⟨y, affine⟩, residue⟩
-        exact ⟨x, y, affine, residue⟩
+  unfold verifySecp256r1
+  cases decodeUncompressed .secp256r1 publicKey <;> cases decodeSignature .secp256r1 signature <;>
+    simp [Bind.bind, Except.bind, Pure.pure, Except.pure, throw]
+  split <;> simp_all [verifies_spec]
 
 def recoveryX (sig : Signature) (recoveryId : Nat) : Nat :=
   if recoveryId < 2 then sig.r else sig.r + Curve.secp256k1.order
@@ -250,36 +204,26 @@ theorem recoverSecp256k1_spec (digest signature output : ByteArray) (recoveryId 
         recoveryPoint sig (readBigEndian digest) ephemeral = .affine x y ∧
         verifies .secp256k1 (.affine x y) (readBigEndian digest) sig = true ∧
         output = encodeUncompressed x y := by
-  cases sigRule : decodeSignature .secp256k1 signature with
-  | none => simp [recoverSecp256k1, sigRule, throw]
+  unfold recoverSecp256k1
+  cases decodeSignature .secp256k1 signature with
+  | none => simp [throw]
   | some sig =>
-    by_cases idRule : recoveryId < 4
-    · by_cases sizeRule : digest.size = 32
-      · cases ephRule : decompress (recoveryX sig recoveryId) (recoveryId % 2) with
-        | none =>
-          simp [recoverSecp256k1, sigRule, idRule, sizeRule, ephRule, throw]
-        | some ephemeral =>
-          cases pointRule : recoveryPoint sig (readBigEndian digest) ephemeral with
-          | infinity =>
-            simp [recoverSecp256k1, sigRule, idRule, sizeRule, ephRule, pointRule, throw]
-          | affine x y =>
-            by_cases valid : verifies .secp256k1 (.affine x y) (readBigEndian digest) sig = true <;>
-              simp [recoverSecp256k1, sigRule, idRule, sizeRule, ephRule, pointRule, valid,
-                Bind.bind, Except.bind, Pure.pure, Except.pure, throw]
-            constructor
-            · intro encoded
-              exact ⟨x, y, ⟨rfl, rfl⟩, valid, encoded.symm⟩
-            · rintro ⟨_, _, ⟨rfl, rfl⟩, _, encoded⟩
-              exact encoded.symm
-      · simp [recoverSecp256k1, sigRule, idRule, sizeRule, Bind.bind, Except.bind, Pure.pure,
-          Except.pure, throw]
-    · simp [recoverSecp256k1, sigRule, idRule, Bind.bind, Except.bind, Pure.pure, Except.pure,
-        throw]
+    by_cases idRule : recoveryId < 4 <;> by_cases sizeRule : digest.size = 32
+    · cases ephRule : decompress (recoveryX sig recoveryId) (recoveryId % 2) with
+      | none => simp [idRule, sizeRule, ephRule, throw]
+      | some ephemeral =>
+        cases pointRule : recoveryPoint sig (readBigEndian digest) ephemeral with
+        | infinity => simp [idRule, sizeRule, ephRule, pointRule, throw]
+        | affine x y =>
+          by_cases valid : verifies .secp256k1 (.affine x y) (readBigEndian digest) sig = true <;>
+            simp [idRule, sizeRule, ephRule, pointRule, valid, Bind.bind, Except.bind,
+              Pure.pure, Except.pure, throw]
+          exact ⟨fun h => ⟨x, y, ⟨rfl, rfl⟩, valid, h.symm⟩, fun ⟨_, _, ⟨rfl, rfl⟩, _, h⟩ => h.symm⟩
+    all_goals simp [idRule, sizeRule, Bind.bind, Except.bind, Pure.pure, Except.pure, throw]
 
 theorem recovered_key_size (digest signature output : ByteArray) (recoveryId : Nat)
     (recovered : recoverSecp256k1 digest signature recoveryId = .ok output) :
     output.size = 65 := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := (recoverSecp256k1_spec _ _ _ _).mp recovered
-  simp
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := (recoverSecp256k1_spec _ _ _ _).mp recovered; simp
 
 end SorobanLean.Host.Ecdsa

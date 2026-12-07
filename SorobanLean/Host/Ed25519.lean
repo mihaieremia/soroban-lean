@@ -1,3 +1,4 @@
+import SorobanLean.Host.Endian
 import SorobanLean.Host.ScalarField
 import SorobanLean.Host.Sha512
 
@@ -23,6 +24,7 @@ structure Point where
   y : Nat
   z : Nat
   t : Nat
+  deriving DecidableEq, Repr
 
 private def affine (x y : Nat) : Point := ⟨x, y, 1, mulMod x y⟩
 
@@ -59,11 +61,7 @@ def Point.smallOrder (point : Point) : Bool :=
   let cofactorMultiple := point.mul 8
   cofactorMultiple.x == 0 && cofactorMultiple.y == cofactorMultiple.z
 
-def littleEndian (bytes : ByteArray) : Nat :=
-  bytes.data.foldr (fun byte acc => byte.toNat + 256 * acc) 0
-
-private def write32 (n : Nat) : ByteArray :=
-  ⟨Array.ofFn (n := 32) fun i => UInt8.ofNat (n / 256 ^ i.val)⟩
+abbrev littleEndian := Endian.readLE
 
 /-- Return a square root of the ratio u/v when the Edwards decompression check succeeds. -/
 def sqrtRatio (u v : Nat) : Option Nat :=
@@ -78,23 +76,18 @@ theorem sqrtRatio_equation (u v x : Nat) (root : sqrtRatio u v = some x) :
     v * (x * x) % modulus = u := by
   have equation (a : Nat) : mulMod v (mulMod a a) = v * (a * a) % modulus := by
     simp [mulMod, Nat.mul_mod_mod]
-  unfold sqrtRatio at root
-  dsimp only at root
+  unfold sqrtRatio at root; dsimp only at root
   split at root
-  · rename_i square
-    cases root
-    rw [equation] at square
-    exact square
+  · rename_i h; cases root; rw [equation] at h; exact h
   · split at root
-    · rename_i square
-      cases root
-      rw [equation] at square
-      exact square
+    · rename_i h; cases root; rw [equation] at h; exact h
     · cases root
 
-/-- Decode the pinned dalek point representation. The sign is taken from the
-    high bit and the remaining 255 bits are reduced in the base field. The
-    original public-key bytes are retained separately for the challenge hash. -/
+/-- Decode the pinned dalek point representation (`CompressedEdwardsY::decompress`).
+    The sign is taken from the high bit and the remaining 255 bits are reduced in
+    the base field. Follows ZIP-215 decompression rules (matching `curve25519-dalek`
+    4.1.3 / `ed25519-dalek` 2.2.0), so `x = 0, y = 1` with `sign = 1` decodes to
+    `identity` (`smallOrder = true`) and is rejected by `verifyStrict`. -/
 def decodePoint (bytes : ByteArray) : Option Point := do
   if bytes.size ≠ 32 then none else
     let packed := littleEndian bytes
@@ -105,23 +98,56 @@ def decodePoint (bytes : ByteArray) : Option Point := do
     let x := if root % 2 = sign then root else negMod root
     return affine x y
 
+private theorem decodePoint_of_y_one (bytes : ByteArray) (hsize : bytes.size = 32)
+    (hy : (littleEndian bytes % 2^255) % modulus = 1) :
+    decodePoint bytes = some identity := by
+  have hmul1 : mulMod 1 1 = 1 := by decide
+  have hsub : subMod 1 1 = 0 := by decide
+  have hneg0 : negMod 0 = 0 := by decide
+  have hsqrt : sqrtRatio 0 (addMod (mulMod curveD 1) 1) = some 0 := by simp [sqrtRatio, mulMod]
+  have hsignCases : littleEndian bytes / 2^255 % 2 = 0 ∨ littleEndian bytes / 2^255 % 2 = 1 := by
+    omega
+  rcases hsignCases with hsign | hsign
+  · simp [decodePoint, hsize, hy, hmul1, hsub, hsqrt, hsign, identity]
+  · simp [decodePoint, hsize, hy, hmul1, hsub, hsqrt, hsign, hneg0, identity]
+
+theorem decodePoint_accepts_neg_zero_one :
+    decodePoint (Endian.writeLE 32 (1 + 2^255)) = some identity := by
+  have hle : littleEndian (Endian.writeLE 32 (1 + 2^255)) = 1 + 2^255 := Endian.readLE_writeLE 32 _
+  exact decodePoint_of_y_one _ (Endian.writeLE_size 32 _) (by rw [hle]; decide)
+
+theorem decodePoint_accepts_pos_zero_one : decodePoint (Endian.writeLE 32 1) = some identity := by
+  have hle : littleEndian (Endian.writeLE 32 1) = 1 := Endian.readLE_writeLE 32 1
+  exact decodePoint_of_y_one _ (Endian.writeLE_size 32 1) (by rw [hle]; decide)
+
+theorem identity_smallOrder : identity.smallOrder = true := by
+  have step (k : Nat) (hk : k ≠ 0) :
+      identity.mul k =
+        let half := identity.mul (k / 2)
+        let double := half.add half
+        if k % 2 = 0 then double else double.add identity := by
+    rw [Point.mul]; simp [hk]
+  have h0 : identity.mul 0 = identity := by simp [Point.mul]
+  have h1 := step 1 (by decide)
+  have h2 := step 2 (by decide)
+  have h4 := step 4 (by decide)
+  have h8 := step 8 (by decide)
+  simp only [Point.smallOrder, h8, h4, h2, h1, h0]
+  decide
+
 def Point.compress (p : Point) : ByteArray :=
   let inverse := ScalarField.modPow modulus p.z (modulus - 2)
   let x := mulMod p.x inverse
   let y := mulMod p.y inverse
-  write32 (y + x % 2 * 2^255)
+  Endian.writeLE 32 (y + x % 2 * 2^255)
 
 structure Key where
   bytes : ByteArray
   point : Point
 
-def decodeKey (bytes : ByteArray) : Option Key :=
-  (decodePoint bytes).map (fun point => ⟨bytes, point⟩)
-
+def decodeKey (bytes : ByteArray) : Option Key := (decodePoint bytes).map (fun point => ⟨bytes, point⟩)
 def signaturePoint (signature : ByteArray) : ByteArray := signature.extract 0 32
-
 def signatureScalar (signature : ByteArray) : Nat := littleEndian (signature.extract 32 64)
-
 def challenge (r publicKey message : ByteArray) : Nat :=
   littleEndian (Sha512.digest (r ++ publicKey ++ message)) % scalarOrder
 
@@ -139,6 +165,18 @@ def verifyStrict (key : Key) (message signature : ByteArray) : Bool :=
   | some point =>
     !point.smallOrder && !key.point.smallOrder && (recompute key r message s).data == r.data
 
+theorem verifyStrict_rejects_neg_zero_key (key : Key) (message signature : ByteArray)
+    (hKey : decodeKey (Endian.writeLE 32 (1 + 2^255)) = some key) :
+    verifyStrict key message signature = false := by
+  simp only [decodeKey, decodePoint_accepts_neg_zero_one, Option.map_some, Option.some.injEq] at hKey
+  have hPt : key.point = identity := by rw [← hKey]
+  by_cases size : signature.size = 64
+  · by_cases scalar : signatureScalar signature < scalarOrder
+    · cases point : decodePoint (signaturePoint signature) <;>
+        simp [verifyStrict, size, Nat.not_le_of_gt scalar, point, hPt, identity_smallOrder]
+    · simp [verifyStrict, size, Nat.le_of_not_gt scalar]
+  · simp [verifyStrict, size]
+
 theorem challenge_lt (r key message : ByteArray) : challenge r key message < scalarOrder :=
   Nat.mod_lt _ (by decide)
 
@@ -151,11 +189,9 @@ theorem verifyStrict_spec (key : Key) (message signature : ByteArray) :
           (signaturePoint signature).data := by
   by_cases size : signature.size = 64
   · by_cases scalar : signatureScalar signature < scalarOrder
-    · have within : ¬ scalarOrder ≤ signatureScalar signature := Nat.not_le_of_gt scalar
-      cases point : decodePoint (signaturePoint signature) <;>
-        simp [verifyStrict, size, scalar, within, point, and_assoc]
-    · have outside : scalarOrder ≤ signatureScalar signature := Nat.le_of_not_gt scalar
-      simp [verifyStrict, size, scalar, outside]
+    · cases point : decodePoint (signaturePoint signature) <;>
+        simp [verifyStrict, size, scalar, Nat.not_le_of_gt scalar, point, and_assoc]
+    · simp [verifyStrict, size, scalar, Nat.le_of_not_gt scalar]
   · simp [verifyStrict, size]
 
 end SorobanLean.Host.Ed25519

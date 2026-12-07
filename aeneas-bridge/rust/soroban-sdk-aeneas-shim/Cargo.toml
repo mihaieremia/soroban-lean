@@ -1,0 +1,8 @@
+[package]
+name = "soroban-sdk-aeneas-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Reusable soroban-sdk Aeneas extraction shim backed by SorobanLeanAeneas"
+
+[dependencies]
+soroban-sdk-aeneas-macros = { path = "../soroban-sdk-aeneas-macros" }

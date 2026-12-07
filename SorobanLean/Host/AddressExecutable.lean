@@ -64,9 +64,7 @@ theorem lookup_contract_executable (accounts : Accounts) (ctx : ContractTtl.Cont
       | .stellarAsset => .ok (some .stellarAsset)
       | .externalRef reference => (ContractTtl.resolveReference ctx state reference).map (some ∘ .wasm) := by
   cases executable with
-  | wasm hash =>
-    simp [lookup, access, found, Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure]
-  | stellarAsset =>
+  | wasm _ | stellarAsset =>
     simp [lookup, access, found, Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure]
   | externalRef reference =>
     cases resolved : ContractTtl.resolveReference ctx state reference <;>

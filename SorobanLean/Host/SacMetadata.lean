@@ -1,13 +1,12 @@
-import SorobanLean.Host.GuestObjects
+import SorobanLean.Host.LedgerState
 import SorobanLean.Host.SacClassic
+import SorobanLean.Host.SacContractBalance
 
 namespace SorobanLean.Host.SacMetadata
 
-open SorobanLean.Wasm (Trap)
-
 abbrev Id := ContractId.Id
-abbrev Store := Storage.State Id RuntimeVal GuestObjects.VectorEntry
-abbrev Context := Storage.Context Id RuntimeVal
+abbrev Store := LedgerState.Store
+abbrev Context := LedgerState.StorageContext
 
 def symbolValue (name : String) : RuntimeVal := .symbol name.toUTF8
 
@@ -28,21 +27,32 @@ def encodeAsset : ContractId.Asset → RuntimeVal
   | .credit4 code issuer => creditValue "AlphaNum4" (bytesOfCode 4 code.toNat) issuer
   | .credit12 code issuer => creditValue "AlphaNum12" (bytesOfCode 12 code.toNat) issuer
 
-private def unexpectedType : Trap := .hostError 8 8
+private def unexpectedType : HostError := HostError.unexpectedType
 
-def decodeAsset : RuntimeVal → Except Trap ContractId.Asset
-  | .vector [.symbol tag] =>
-    if tag = "Native".toUTF8 then .ok .native else .error (.hostError 8 2)
-  | .vector [.symbol tag, .map [(.symbol codeKey, .string code), (.symbol issuerKey, .bytes rawIssuer)]] => do
-    unless codeKey = "asset_code".toUTF8 && issuerKey = "issuer".toUTF8 do
-      throw (.hostError 4 2)
-    let issuer ← (Int256Codec.u256_val_from_be_bytes rawIssuer).mapError fun _ => .hostError 4 9
-    if tag = "AlphaNum4".toUTF8 then
-      if code.size = 4 then return .credit4 (BitVec.ofNat 32 (Int256Codec.bigEndianNat code)) issuer
-      else throw (.hostError 4 9)
-    else if tag = "AlphaNum12".toUTF8 then
-      if code.size = 12 then return .credit12 (BitVec.ofNat 96 (Int256Codec.bigEndianNat code)) issuer
-      else throw (.hostError 4 9)
+private def decodeCreditFields (payload : RuntimeVal) : Except HostError (ByteArray × Id) := do
+  let .map fields := payload | throw unexpectedType
+  let [(codeKey, codeVal), (issuerKey, issuerVal)] := fields | throw (.hostError 4 9)
+  SacContractBalance.checkField "asset_code" codeKey
+  SacContractBalance.checkField "issuer" issuerKey
+  let .string code := codeVal | throw unexpectedType
+  let .bytes rawIssuer := issuerVal | throw unexpectedType
+  let issuer ← (Int256Codec.u256_val_from_be_bytes rawIssuer).mapError fun _ => .hostError 8 9
+  return (code, issuer)
+
+def decodeAsset : RuntimeVal → Except HostError ContractId.Asset
+  | .vector items => do
+    let head :: rest := items | throw (.hostError 4 1)
+    let .symbol tag := head | throw unexpectedType
+    if tag = "Native".toUTF8 then return .native
+    else if tag = "AlphaNum4".toUTF8 || tag = "AlphaNum12".toUTF8 then
+      let payload :: _ := rest | throw (.hostError 4 1)
+      let (code, issuer) ← decodeCreditFields payload
+      if tag = "AlphaNum4".toUTF8 then
+        if code.size = 4 then return .credit4 (BitVec.ofNat 32 (Int256Codec.bigEndianNat code)) issuer
+        else throw (.hostError 8 9)
+      else
+        if code.size = 12 then return .credit12 (BitVec.ofNat 96 (Int256Codec.bigEndianNat code)) issuer
+        else throw (.hostError 8 9)
     else throw (.hostError 8 2)
   | _ => .error unexpectedType
 
@@ -80,23 +90,29 @@ def encodeText (value : Text) : RuntimeVal :=
   .map [(symbolValue "decimal", .u32 decimals), (symbolValue "name", .string value.name),
     (symbolValue "symbol", .string value.symbol)]
 
-def decodeText : RuntimeVal → Except Trap Text
-  | .map [(.symbol decimalKey, .u32 _), (.symbol nameKey, .string name), (.symbol symbolKey, .string symbol)] =>
-    if decimalKey = "decimal".toUTF8 && nameKey = "name".toUTF8 && symbolKey = "symbol".toUTF8 then
-      .ok ⟨name, symbol⟩
-    else .error (.hostError 4 2)
+def decodeText : RuntimeVal → Except HostError Text
+  | .map fields => do
+    let [(decimalKey, decimalVal), (nameKey, nameVal), (symbolKey, symbolVal)] := fields
+      | throw (.hostError 4 9)
+    SacContractBalance.checkField "decimal" decimalKey
+    SacContractBalance.checkField "name" nameKey
+    SacContractBalance.checkField "symbol" symbolKey
+    let .u32 _ := decimalVal | throw unexpectedType
+    let .string name := nameVal | throw unexpectedType
+    let .string symbol := symbolVal | throw unexpectedType
+    return ⟨name, symbol⟩
   | _ => .error unexpectedType
 
-def read (ctx : Context) (store : Store) (key : RuntimeVal) : Except Trap RuntimeVal :=
-  ((Storage.getContractData ctx store .instance key).mapError GuestStorage.errorTrap).map (·.value)
+def read (ctx : Context) (store : Store) (key : RuntimeVal) : Except HostError RuntimeVal :=
+  (Storage.getContractData ctx store .instance key).mapError HostError.ofStorageError
 
-def asset (ctx : Context) (store : Store) : Except Trap ContractId.Asset :=
+def asset (ctx : Context) (store : Store) : Except HostError ContractId.Asset :=
   (read ctx store assetKey).bind decodeAsset
 
-def metadata (ctx : Context) (store : Store) : Except Trap Text :=
+def metadata (ctx : Context) (store : Store) : Except HostError Text :=
   (read ctx store metadataKey).bind decodeText
 
-def administrator (ctx : Context) (store : Store) : Except Trap RuntimeVal := do
+def administrator (ctx : Context) (store : Store) : Except HostError RuntimeVal := do
   match ← read ctx store adminKey with
   | value@(.address _) | value@(.contractAddress _) => return value
   | _ => throw unexpectedType
@@ -106,25 +122,63 @@ def initialData (asset : ContractId.Asset) : List (RuntimeVal × RuntimeVal) :=
   [(assetKey, encodeAsset asset), (metadataKey, encodeText (text asset))] ++
     ((SacClassic.issuer asset).map fun key => [(adminKey, .address key)]).getD []
 
-theorem decode_encode_text (value : Text) : decodeText (encodeText value) = .ok value := by
-  cases value
-  rfl
+theorem decode_encode_text (value : Text) : decodeText (encodeText value) = .ok value := by cases value; rfl
 
 theorem decode_encode_asset (value : ContractId.Asset) : decodeAsset (encodeAsset value) = .ok value := by
   cases value with
   | native => rfl
   | credit4 code issuer =>
-    have bound : code.toNat < 256 ^ 4 := code.isLt
-    simp [encodeAsset, creditValue, symbolValue, decodeAsset, bytesOfCode,
-      ScValEncode.write_be_nat, Nat.mod_eq_of_lt bound, Int256Codec.u256_be_bytes_roundtrip,
-      Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure]
+    have hNat : "AlphaNum4".toByteArray ≠ "Native".toByteArray := by decide
+    simp [encodeAsset, creditValue, symbolValue, decodeAsset, decodeCreditFields, hNat,
+      SacContractBalance.checkField, bytesOfCode, ScValEncode.write_be_nat, Nat.mod_eq_of_lt code.isLt,
+      Int256Codec.u256_be_bytes_roundtrip, Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure]
   | credit12 code issuer =>
-    have bound : code.toNat < 256 ^ 12 := code.isLt
+    have hNat : "AlphaNum12".toByteArray ≠ "Native".toByteArray := by decide
     have distinct : "AlphaNum12".toByteArray ≠ "AlphaNum4".toByteArray := by decide
-    simp [encodeAsset, creditValue, symbolValue, decodeAsset, bytesOfCode,
-      ScValEncode.write_be_nat, Nat.mod_eq_of_lt bound, Int256Codec.u256_be_bytes_roundtrip, distinct,
-      Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure]
+    simp [encodeAsset, creditValue, symbolValue, decodeAsset, decodeCreditFields, hNat, distinct,
+      SacContractBalance.checkField, bytesOfCode, ScValEncode.write_be_nat, Nat.mod_eq_of_lt code.isLt,
+      Int256Codec.u256_be_bytes_roundtrip, Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure]
 
 theorem native_metadata : text .native = ⟨"native".toUTF8, "native".toUTF8⟩ := rfl
+
+/-! ## Decoder Fidelity Regression Theorems -/
+
+theorem decode_asset_empty_vector : decodeAsset (.vector []) = .error (.hostError 4 1) := rfl
+
+theorem decode_asset_missing_payload : decodeAsset (.vector [symbolValue "AlphaNum4"]) = .error (.hostError 4 1) := by
+  simp [decodeAsset, symbolValue, show "AlphaNum4".toByteArray ≠ "Native".toByteArray by decide, throw, throwThe, MonadExceptOf.throw]
+
+theorem decode_asset_unknown_discriminant_before_map (payload : RuntimeVal) :
+    decodeAsset (.vector [symbolValue "Other", payload]) = .error (.hostError 8 2) := by
+  simp [decodeAsset, symbolValue, show "Other".toByteArray ≠ "Native".toByteArray by decide,
+    show "Other".toByteArray ≠ "AlphaNum4".toByteArray by decide,
+    show "Other".toByteArray ≠ "AlphaNum12".toByteArray by decide, throw, throwThe, MonadExceptOf.throw]
+
+theorem decode_asset_bad_map_length : decodeAsset (.vector [symbolValue "AlphaNum4", .map []]) = .error (.hostError 4 9) := by
+  simp [decodeAsset, decodeCreditFields, symbolValue, show "AlphaNum4".toByteArray ≠ "Native".toByteArray by decide,
+    Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+
+theorem decode_asset_bad_issuer_size (raw : ByteArray) (h : raw.size ≠ 32) :
+    decodeAsset (.vector [symbolValue "AlphaNum4",
+      .map [(symbolValue "asset_code", .string (bytesOfCode 4 0)), (symbolValue "issuer", .bytes raw)]]) = .error (.hostError 8 9) := by
+  have hspec := Int256Codec.u256_val_from_be_bytes_spec raw
+  cases hdec : Int256Codec.u256_val_from_be_bytes raw with
+  | ok _ => simp [hdec, h, Except.map] at hspec
+  | error _ =>
+    simp [decodeAsset, decodeCreditFields, SacContractBalance.checkField, symbolValue,
+      show "AlphaNum4".toByteArray ≠ "Native".toByteArray by decide, hdec, Bind.bind, Except.bind, Except.mapError]
+
+theorem decode_asset_bad_code_size (code : ByteArray) (issuer : Id) (h : code.size ≠ 4) :
+    decodeAsset (.vector [symbolValue "AlphaNum4",
+      .map [(symbolValue "asset_code", .string code), (symbolValue "issuer", .bytes (Int256Codec.u256_val_to_be_bytes issuer))]]) =
+      .error (.hostError 8 9) := by
+  simp [decodeAsset, decodeCreditFields, SacContractBalance.checkField, symbolValue,
+    show "AlphaNum4".toByteArray ≠ "Native".toByteArray by decide, h, Int256Codec.u256_be_bytes_roundtrip,
+    Bind.bind, Except.bind, Except.mapError, Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+
+theorem decode_text_key_before_value_type (badKeyVal badVal : RuntimeVal) :
+    decodeText (.map [(symbolValue "wrong", badVal), (symbolValue "name", badKeyVal),
+      (symbolValue "symbol", .string ByteArray.empty)]) = .error (.hostError 4 2) := by
+  simp [decodeText, SacContractBalance.checkField, symbolValue, show "wrong".toByteArray ≠ "decimal".toByteArray by decide, Bind.bind, Except.bind]
 
 end SorobanLean.Host.SacMetadata

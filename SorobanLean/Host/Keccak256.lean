@@ -123,13 +123,15 @@ def absorbSponge (input : ByteArray) (rate : Nat) (suffix : UInt8) : State :=
   let padding := spongePaddedByte input rate suffix blocks
   (List.range blocks).foldl (absorb rate padding) (Vector.replicate 25 0)
 
+/-- Extract a little-endian byte from a Keccak-f[1600] state at byte offset `offset`. -/
+def squeezeByte (state : State) (offset : Nat) : UInt8 :=
+  (state.toArray[offset / 8]! >>> UInt64.ofNat (8 * (offset % 8))).toUInt8
+
 /-- Legacy Keccak-256 as used by Soroban, with a 1088-bit rate, suffix 0x01,
     little-endian lanes, and Keccak-f[1600]. -/
 def digest (input : ByteArray) : ByteArray :=
   let state := absorbSponge input rate 0x01
-  ⟨Array.ofFn fun i : Fin 32 =>
-    let lane : Fin 25 := ⟨i.val / 8, by have := i.isLt; omega⟩
-    (state[lane] >>> UInt64.ofNat (8 * (i.val % 8))).toUInt8⟩
+  ⟨Array.ofFn (n := 32) fun i => squeezeByte state i.val⟩
 
 @[simp] theorem digest_size (input : ByteArray) : (digest input).size = 32 := by
   exact Array.size_ofFn

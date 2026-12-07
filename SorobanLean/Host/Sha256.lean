@@ -1,4 +1,4 @@
-import Std
+import SorobanLean.Host.Endian
 
 namespace SorobanLean.Host.Sha256
 
@@ -20,25 +20,17 @@ private def roundConstants : Vector UInt32 64 :=
 private abbrev HashState := Vector UInt32 8
 
 private def hashRound (state : HashState) (constant word : UInt32) : HashState :=
-  let a := state[0]
-  let b := state[1]
-  let c := state[2]
-  let d := state[3]
-  let e := state[4]
-  let f := state[5]
-  let g := state[6]
-  let h := state[7]
+  let (a, b, c, d, e, f, g, h) :=
+    (state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7])
   let sigma1 := rotateRight e 6 ^^^ rotateRight e 11 ^^^ rotateRight e 25
   let choose := (e &&& f) ^^^ ((~~~e) &&& g)
   let temp1 := h + sigma1 + choose + constant + word
   let sigma0 := rotateRight a 2 ^^^ rotateRight a 13 ^^^ rotateRight a 22
   let majority := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
-  let temp2 := sigma0 + majority
-  #v[temp1 + temp2, a, b, c, d + temp1, e, f, g]
+  #v[temp1 + sigma0 + majority, a, b, c, d + temp1, e, f, g]
 
 private def scheduleStep (words : Vector UInt32 16) : Vector UInt32 16 :=
-  let a := words[1]
-  let b := words[14]
+  let (a, b) := (words[1], words[14])
   let sigma0 := rotateRight a 7 ^^^ rotateRight a 18 ^^^ (a >>> 3)
   let sigma1 := rotateRight b 17 ^^^ rotateRight b 19 ^^^ (b >>> 10)
   Vector.ofFn fun i =>
@@ -58,69 +50,15 @@ private def initial : HashState :=
   #v[0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
      0x1f83d9ab, 0x5be0cd19]
 
-/-- Number of 64-byte blocks needed for the message, a marker byte, and eight length bytes. -/
-def blockCount (messageSize : Nat) : Nat :=
-  (messageSize + 8) / 64 + 1
-
-/-- Byte offset at which the eight-byte big-endian bit length starts. -/
-def lengthOffset (messageSize : Nat) : Nat :=
-  blockCount messageSize * 64 - 8
-
-theorem marker_lt_lengthOffset (messageSize : Nat) : messageSize < lengthOffset messageSize := by
-  unfold lengthOffset blockCount
-  omega
-
-theorem lengthOffset_add_eight (messageSize : Nat) :
-    lengthOffset messageSize + 8 = blockCount messageSize * 64 := by
-  unfold lengthOffset blockCount
-  omega
-
-theorem padding_minimal (messageSize blocks : Nat)
-    (fits : messageSize + 9 ≤ blocks * 64) : blockCount messageSize ≤ blocks := by
-  unfold blockCount
-  omega
-
-/-- The padded message is accessed directly when assembling blocks. The length field
-is the low 64 bits of the bit length, so this agrees with FIPS 180-4 on its input
-domain of messages shorter than 2^64 bits. -/
-def paddedByte (message : ByteArray) (i : Fin (blockCount message.size * 64)) : UInt8 :=
-  if h : i.val < message.size then message[i.val]
-  else if i.val = message.size then 0x80
-  else if i.val < lengthOffset message.size then 0
-  else UInt8.ofNat ((message.size * 8) / 256 ^ (7 - (i.val - lengthOffset message.size)))
-
-theorem paddedByte_message (message : ByteArray) (i : Fin (blockCount message.size * 64))
-    (h : i.val < message.size) : paddedByte message i = message[i.val] := by
-  simp [paddedByte, h]
-
-theorem paddedByte_marker (message : ByteArray) (i : Fin (blockCount message.size * 64))
-    (h : i.val = message.size) : paddedByte message i = 0x80 := by
-  simp [paddedByte, h]
-
-theorem paddedByte_zero (message : ByteArray) (i : Fin (blockCount message.size * 64))
-    (afterMarker : message.size < i.val) (beforeLength : i.val < lengthOffset message.size) :
-    paddedByte message i = 0 := by
-  have h₁ : ¬ i.val < message.size := by omega
-  have h₂ : i.val ≠ message.size := by omega
-  simp [paddedByte, h₁, h₂, beforeLength]
-
-theorem paddedByte_length (message : ByteArray) (i : Fin (blockCount message.size * 64))
-    (h : lengthOffset message.size ≤ i.val) :
-    paddedByte message i =
-      UInt8.ofNat ((message.size * 8) / 256 ^ (7 - (i.val - lengthOffset message.size))) := by
-  have marker := marker_lt_lengthOffset message.size
-  have h₁ : ¬ i.val < message.size := by omega
-  have h₂ : i.val ≠ message.size := by omega
-  simp [paddedByte, h₁, h₂, Nat.not_lt_of_ge h]
-
-private def block (message : ByteArray) (index : Fin (blockCount message.size)) : Vector UInt8 64 :=
-  Vector.ofFn fun i =>
-    paddedByte message ⟨index.val * 64 + i.val, by have := index.isLt; have := i.isLt; omega⟩
+abbrev blockCount (messageSize : Nat) : Nat := Endian.mdBlockCount 64 8 messageSize
+abbrev lengthOffset (messageSize : Nat) : Nat := Endian.mdLengthOffset 64 8 messageSize
+abbrev paddedByte (message : ByteArray) (i : Fin (blockCount message.size * 64)) : UInt8 :=
+  Endian.padBE 64 8 message i
 
 /-- A SHA-256 digest in big-endian byte order, with its width in the type. -/
 def digestVector (message : ByteArray) : Vector UInt8 32 :=
   let result := Fin.foldl (blockCount message.size)
-    (fun state index => compress state (block message index)) initial
+    (fun state index => compress state (Endian.mdBlock 64 8 message index)) initial
   Vector.ofFn fun i =>
     have hi : i.val / 4 < 8 := by have := i.isLt; omega
     (result[i.val / 4] >>> UInt32.ofNat (8 * (3 - i.val % 4))).toUInt8
@@ -129,7 +67,7 @@ def digestVector (message : ByteArray) : Vector UInt8 32 :=
 def digest (message : ByteArray) : ByteArray :=
   ⟨(digestVector message).toArray⟩
 
-@[simp] theorem digest_size (message : ByteArray) : (digest message).size = 32 := by
-  exact (digestVector message).size_toArray
+@[simp] theorem digest_size (message : ByteArray) : (digest message).size = 32 :=
+  (digestVector message).size_toArray
 
 end SorobanLean.Host.Sha256

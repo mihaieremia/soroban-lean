@@ -36,25 +36,12 @@ def flattenMap : List (RuntimeVal × RuntimeVal) → List RuntimeVal
     sizeOf (flattenMap entries) = sizeOf entries := by
   induction entries with
   | nil => rfl
-  | cons entry rest ih =>
-    cases entry
-    simp [flattenMap, ih]
-    omega
+  | cons entry rest ih => cases entry; simp [flattenMap, ih]; omega
 
 theorem flattenMap_inj (a b : List (RuntimeVal × RuntimeVal)) :
     flattenMap a = flattenMap b ↔ a = b := by
-  induction a generalizing b <;> cases b
-  · simp
-  · rename_i head tail
-    cases head
-    simp [flattenMap]
-  · rename_i head rest ih
-    cases head
-    simp [flattenMap]
-  · rename_i head tail ih other rest
-    cases head
-    cases other
-    simp [flattenMap, ih, and_assoc]
+  induction a generalizing b <;> cases b <;> simp [flattenMap]
+  case cons.cons x xs ih y ys => cases x; cases y; simp [ih, and_assoc]
 
 mutual
   /-- The decoded value order from the Protocol 30 host's `Compare<Val>`.
@@ -117,21 +104,15 @@ mutual
     cases a <;> cases b
     case vector.vector a b =>
       simpa only [compareValues, RuntimeVal.vector.injEq] using compareVector_eq_iff a b
-    case error.error a b =>
-      cases a
-      cases b
-      simp [compareValues]
+    case error.error a b => cases a; cases b; simp [compareValues]
     case map.map a b =>
       simpa only [compareValues, RuntimeVal.map.injEq, flattenMap_inj] using
         compareVector_eq_iff (flattenMap a) (flattenMap b)
-    case muxedAccount.muxedAccount a i b j =>
-      simp [compareValues, and_comm]
-    case muxedContract.muxedContract a i b j =>
-      simp [compareValues, and_comm]
+    case muxedAccount.muxedAccount a i b j => simp [compareValues, and_comm]
+    case muxedContract.muxedContract a i b j => simp [compareValues, and_comm]
     all_goals try cases ‹IntSign›
     all_goals try cases ‹IntSign›
-    all_goals
-      simp [compareValues, typeRank, BitVec.toInt_inj]
+    all_goals simp [compareValues, typeRank, BitVec.toInt_inj]
   termination_by sizeOf a
   decreasing_by all_goals (simp_wf <;> omega)
 
@@ -161,51 +142,41 @@ theorem compareValues_lt_of_rank_lt (a b : RuntimeVal) (increasing : typeRank a 
   rw [compareValues_of_rank_ne a b (Nat.ne_of_lt increasing)]
   exact Nat.compare_eq_lt.2 increasing
 
+private theorem byteArray_compare (a b : ByteArray) :
+    compare a b = compare a.data.toList b.data.toList := by
+  rw [← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
+
 theorem compareValues_bytes (a b : ByteArray) :
     compareValues (.bytes a) (.bytes b) = compare a.data.toList b.data.toList := by
-  rw [compareValues, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
-
+  rw [compareValues]; exact byteArray_compare a b
 theorem compareValues_string (a b : ByteArray) :
     compareValues (.string a) (.string b) = compare a.data.toList b.data.toList := by
-  rw [compareValues, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
-
+  rw [compareValues]; exact byteArray_compare a b
 theorem compareValues_symbol (a b : ByteArray) :
     compareValues (.symbol a) (.symbol b) = compare a.data.toList b.data.toList := by
-  rw [compareValues, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
-
+  rw [compareValues]; exact byteArray_compare a b
 theorem compareValues_executableTag (a b : ByteArray) :
     compareValues (.executableTag a) (.executableTag b) = compare a.data.toList b.data.toList := by
-  rw [compareValues, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
-
+  rw [compareValues]; exact byteArray_compare a b
 theorem compareValues_map (a b : List (RuntimeVal × RuntimeVal)) :
-    compareValues (.map a) (.map b) = compareVector (flattenMap a) (flattenMap b) := by
-  rw [compareValues]
-
+    compareValues (.map a) (.map b) = compareVector (flattenMap a) (flattenMap b) := by rw [compareValues]
 theorem compareValues_account_contract (account contract : BitVec 256) :
-    compareValues (.address account) (.contractAddress contract) = .lt := by
-  rw [compareValues]
-
+    compareValues (.address account) (.contractAddress contract) = .lt := by rw [compareValues]
 theorem compareValues_muxed_account (a b : BitVec 256) (i j : BitVec 64) :
-    compareValues (.muxedAccount a i) (.muxedAccount b j) = compare (i, a) (j, b) := by
-  rw [compareValues]
-
+    compareValues (.muxedAccount a i) (.muxedAccount b j) = compare (i, a) (j, b) := by rw [compareValues]
 theorem compareValues_muxed_contract (a b : BitVec 256) (i j : BitVec 64) :
-    compareValues (.muxedContract a i) (.muxedContract b j) = compare (i, a) (j, b) := by
-  rw [compareValues]
+    compareValues (.muxedContract a i) (.muxedContract b j) = compare (i, a) (j, b) := by rw [compareValues]
 
 mutual
   theorem compareValues_swap (a b : RuntimeVal) :
       (compareValues a b).swap = compareValues b a := by
     cases a <;> cases b
-    case vector.vector a b =>
-      simpa only [compareValues] using compareVector_swap a b
-    case map.map a b =>
-      simpa only [compareValues] using compareVector_swap (flattenMap a) (flattenMap b)
+    case vector.vector a b => simpa only [compareValues] using compareVector_swap a b
+    case map.map a b => simpa only [compareValues] using compareVector_swap (flattenMap a) (flattenMap b)
     all_goals try cases ‹IntSign›
     all_goals try cases ‹IntSign›
     all_goals simp only [compareValues, typeRank, Ordering.swap_lt, Ordering.swap_eq, Ordering.swap_gt]
-    all_goals try rfl
-    all_goals exact Std.OrientedOrd.eq_swap.symm
+    all_goals first | rfl | exact Std.OrientedOrd.eq_swap.symm
   termination_by sizeOf a
   decreasing_by all_goals (simp_wf <;> omega)
 
@@ -239,22 +210,14 @@ mutual
     have sameAB : typeRank a = typeRank b := by omega
     have sameBC : typeRank b = typeRank c := by omega
     clear rankAB rankBC rankABStrict rankBCStrict
-    cases a <;> cases b
-    all_goals try cases ‹IntSign›
-    all_goals try cases ‹IntSign›
-    all_goals simp [typeRank] at sameAB
-    all_goals cases c
-    all_goals try cases ‹IntSign›
-    all_goals simp [typeRank] at sameBC
-    case vector.vector.vector a b c =>
-      simp only [compareValues] at ab bc ⊢
-      exact compareVector_lt_trans a b c ab bc
-    case map.map.map a b c =>
-      simp only [compareValues] at ab bc ⊢
-      exact compareVector_lt_trans (flattenMap a) (flattenMap b) (flattenMap c) ab bc
+    cases a <;> cases b <;> (try cases ‹IntSign›) <;> (try cases ‹IntSign›) <;>
+      simp [typeRank] at sameAB
+    all_goals cases c <;> (try cases ‹IntSign›) <;> simp [typeRank] at sameBC
     all_goals simp only [compareValues] at ab bc ⊢
-    all_goals try (simp_all; done)
-    all_goals exact Std.TransCmp.lt_trans ab bc
+    case vector.vector.vector a b c => exact compareVector_lt_trans a b c ab bc
+    case map.map.map a b c =>
+      exact compareVector_lt_trans (flattenMap a) (flattenMap b) (flattenMap c) ab bc
+    all_goals first | (simp_all; done) | exact Std.TransCmp.lt_trans ab bc
   termination_by sizeOf a
   decreasing_by all_goals (subst a; simp_wf <;> omega)
 
@@ -266,18 +229,12 @@ mutual
       simp only [compareVector] at ab bc ⊢
       cases xy : compareValues x y <;> cases yz : compareValues y z <;>
         simp [xy, yz, Ordering.then] at ab bc
-      · rw [compareValues_lt_trans x y z xy yz]
-        rfl
-      · obtain rfl := (compareValues_eq_iff y z).1 yz
-        rw [xy]
-        rfl
-      · obtain rfl := (compareValues_eq_iff x y).1 xy
-        rw [yz]
-        rfl
+      · simp [compareValues_lt_trans x y z xy yz, Ordering.then]
+      · obtain rfl := (compareValues_eq_iff y z).1 yz; simp [xy, Ordering.then]
+      · obtain rfl := (compareValues_eq_iff x y).1 xy; simp [yz, Ordering.then]
       · obtain rfl := (compareValues_eq_iff x y).1 xy
         obtain rfl := (compareValues_eq_iff x z).1 yz
-        rw [compareValues_self, compareVector_lt_trans xs ys zs ab bc]
-        rfl
+        simp [compareVector_lt_trans xs ys zs ab bc, Ordering.then]
     all_goals simp [compareVector] at ab bc ⊢
   termination_by sizeOf a
   decreasing_by all_goals (subst a; simp_wf <;> omega)
@@ -291,11 +248,9 @@ instance : Std.TransCmp compareValues where
   eq_swap := (compareValues_swap _ _).symm
   isLE_trans := by
     intro a b c ab bc
-    cases hAB : compareValues a b <;> cases hBC : compareValues b c <;>
-      simp [hAB, hBC] at ab bc
+    cases hAB : compareValues a b <;> cases hBC : compareValues b c <;> simp [hAB, hBC] at ab bc
     · simp [compareValues_lt_trans a b c hAB hBC]
     · simp [← (compareValues_eq_iff b c).1 hBC, hAB]
-    · simp [(compareValues_eq_iff a b).1 hAB, hBC]
-    · simp [(compareValues_eq_iff a b).1 hAB, hBC]
+    all_goals simp [(compareValues_eq_iff a b).1 hAB, hBC]
 
 end SorobanLean.Host.ValueOrder

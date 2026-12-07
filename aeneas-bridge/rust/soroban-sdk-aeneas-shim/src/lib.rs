@@ -1,0 +1,1263 @@
+//! Reusable `soroban-sdk` stand-in for Charon + Aeneas extraction into `SorobanLeanAeneas`.
+//!
+//! Supports two extraction modes:
+//! 1. **Pure / math extraction (`&Env`)**: drop-in replacement for `soroban_sdk` in pure
+//!    math, rates, oracle, and transition crates.
+//! 2. **Stateful audit extraction (`&mut Env`)**: mirrors `&Env` contracts in an audit
+//!    crate with explicit `&mut Env` state threading so Aeneas generates stateful Lean
+//!    specifications over `SorobanLean.Host.LedgerState.State` (checked against
+//!    production Rust via `scripts/check_standins.py`).
+#![no_std]
+
+pub use soroban_sdk_aeneas_macros::{
+    contract, contractclient, contracterror, contractimpl, contractmeta, contracttype,
+};
+
+/// Soroban host environment handle (stateful in `&mut Env` mode, unit in pure `&Env` mode).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Env {
+    _opaque: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub code: u32,
+}
+
+impl Error {
+    pub const fn from_contract_error(code: u32) -> Self {
+        Error { code }
+    }
+}
+
+/// Error raised when converting a `Val` to a typed value fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConversionError;
+
+/// Error returned by `try_invoke_contract` / `Client::try_*` on cross-contract failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvokeError {
+    Abort,
+    Contract(u32),
+}
+
+impl From<Error> for InvokeError {
+    fn from(e: Error) -> Self {
+        InvokeError::Contract(e.code)
+    }
+}
+
+#[macro_export]
+macro_rules! panic_with_error {
+    ($env:expr, $error:expr) => {{
+        let _ = &$env;
+        let _ = $error;
+        panic!("contract error")
+    }};
+}
+
+#[macro_export]
+macro_rules! assert_with_error {
+    ($env:expr, $cond:expr, $error:expr) => {{
+        if !($cond) {
+            $crate::panic_with_error!($env, $error);
+        }
+    }};
+}
+
+#[macro_export]
+macro_rules! symbol_short {
+    ($s:expr) => {{
+        let _ = $s;
+        $crate::Symbol::short($s)
+    }};
+}
+
+#[macro_export]
+macro_rules! vec {
+    ($env:expr $(, $x:expr)* $(,)?) => {{
+        let mut v = $crate::Vec::new($env);
+        $(v.push_back($x);)*
+        v
+    }};
+}
+
+// ---------------------------------------------------------------------------
+// 256-bit integers
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct I256 {
+    _opaque: [u64; 4],
+}
+
+impl I256 {
+    pub const BITS: u32 = 256;
+
+    pub fn min_value(_env: &Env) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn max_value(_env: &Env) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_i32(_env: &Env, _i: i32) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_i128(_env: &Env, _i: i128) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_u128(_env: &Env, _u: u128) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_parts(_env: &Env, _hi_hi: i64, _hi_lo: u64, _lo_hi: u64, _lo_lo: u64) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_be_bytes(_env: &Env, _bytes: &Bytes) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn to_i128(&self) -> Option<i128> {
+        unimplemented!("host function")
+    }
+    pub fn to_u128(&self) -> Option<u128> {
+        unimplemented!("host function")
+    }
+    pub fn to_be_bytes(&self) -> Bytes {
+        unimplemented!("host function")
+    }
+    pub fn add(&self, _other: &I256) -> I256 {
+        unimplemented!("host function")
+    }
+    pub fn sub(&self, _other: &I256) -> I256 {
+        unimplemented!("host function")
+    }
+    pub fn mul(&self, _other: &I256) -> I256 {
+        unimplemented!("host function")
+    }
+    pub fn div(&self, _other: &I256) -> I256 {
+        unimplemented!("host function")
+    }
+    pub fn rem_euclid(&self, _other: &I256) -> I256 {
+        unimplemented!("host function")
+    }
+    pub fn pow(&self, _pow: u32) -> I256 {
+        unimplemented!("host function")
+    }
+    pub fn shl(&self, _bits: u32) -> I256 {
+        unimplemented!("host function")
+    }
+    pub fn shr(&self, _bits: u32) -> I256 {
+        unimplemented!("host function")
+    }
+    pub fn checked_add(&self, _other: &I256) -> Option<I256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_sub(&self, _other: &I256) -> Option<I256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_mul(&self, _other: &I256) -> Option<I256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_div(&self, _other: &I256) -> Option<I256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_rem_euclid(&self, _other: &I256) -> Option<I256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_pow(&self, _pow: u32) -> Option<I256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_shl(&self, _bits: u32) -> Option<I256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_shr(&self, _bits: u32) -> Option<I256> {
+        unimplemented!("host function")
+    }
+}
+
+impl PartialEq for I256 {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl Eq for I256 {}
+
+impl PartialOrd for I256 {
+    fn partial_cmp(&self, _other: &Self) -> Option<core::cmp::Ordering> {
+        unimplemented!("host function")
+    }
+}
+
+impl Ord for I256 {
+    fn cmp(&self, _other: &Self) -> core::cmp::Ordering {
+        unimplemented!("host function")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct U256 {
+    _opaque: [u64; 4],
+}
+
+impl U256 {
+    pub const BITS: u32 = 256;
+
+    pub fn min_value(_env: &Env) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn max_value(_env: &Env) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_u32(_env: &Env, _u: u32) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_u128(_env: &Env, _u: u128) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_parts(_env: &Env, _hi_hi: u64, _hi_lo: u64, _lo_hi: u64, _lo_lo: u64) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_be_bytes(_env: &Env, _bytes: &Bytes) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn to_u128(&self) -> Option<u128> {
+        unimplemented!("host function")
+    }
+    pub fn to_be_bytes(&self) -> Bytes {
+        unimplemented!("host function")
+    }
+    pub fn add(&self, _other: &U256) -> U256 {
+        unimplemented!("host function")
+    }
+    pub fn sub(&self, _other: &U256) -> U256 {
+        unimplemented!("host function")
+    }
+    pub fn mul(&self, _other: &U256) -> U256 {
+        unimplemented!("host function")
+    }
+    pub fn div(&self, _other: &U256) -> U256 {
+        unimplemented!("host function")
+    }
+    pub fn rem_euclid(&self, _other: &U256) -> U256 {
+        unimplemented!("host function")
+    }
+    pub fn pow(&self, _pow: u32) -> U256 {
+        unimplemented!("host function")
+    }
+    pub fn shl(&self, _bits: u32) -> U256 {
+        unimplemented!("host function")
+    }
+    pub fn shr(&self, _bits: u32) -> U256 {
+        unimplemented!("host function")
+    }
+    pub fn checked_add(&self, _other: &U256) -> Option<U256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_sub(&self, _other: &U256) -> Option<U256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_mul(&self, _other: &U256) -> Option<U256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_div(&self, _other: &U256) -> Option<U256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_rem_euclid(&self, _other: &U256) -> Option<U256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_pow(&self, _pow: u32) -> Option<U256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_shl(&self, _bits: u32) -> Option<U256> {
+        unimplemented!("host function")
+    }
+    pub fn checked_shr(&self, _bits: u32) -> Option<U256> {
+        unimplemented!("host function")
+    }
+}
+
+impl PartialEq for U256 {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl Eq for U256 {}
+
+impl PartialOrd for U256 {
+    fn partial_cmp(&self, _other: &Self) -> Option<core::cmp::Ordering> {
+        unimplemented!("host function")
+    }
+}
+
+impl Ord for U256 {
+    fn cmp(&self, _other: &Self) -> core::cmp::Ordering {
+        unimplemented!("host function")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Timepoint {
+    _opaque: u64,
+}
+
+impl Timepoint {
+    pub fn from_unix(_env: &Env, _seconds: u64) -> Timepoint {
+        unimplemented!("host function")
+    }
+    pub fn to_unix(&self) -> u64 {
+        unimplemented!("host function")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Duration {
+    _opaque: u64,
+}
+
+impl Duration {
+    pub fn from_seconds(_env: &Env, _seconds: u64) -> Duration {
+        unimplemented!("host function")
+    }
+    pub fn to_seconds(&self) -> u64 {
+        unimplemented!("host function")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Addresses, Symbols, Bytes, Strings, Val
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub enum Executable {
+    Wasm(BytesN<32>),
+    StellarAsset,
+    Account,
+}
+
+#[derive(Clone, Debug)]
+pub struct Address {
+    _opaque: u64,
+}
+
+impl Address {
+    pub fn from_str(_env: &Env, _strkey: &str) -> Address {
+        unimplemented!("host function")
+    }
+    pub fn require_auth(&self) {
+        unimplemented!("host function")
+    }
+    pub fn require_auth_for_args(&self, _args: Vec<Val>) {
+        unimplemented!("host function")
+    }
+    /// Stateful Aeneas-friendly variant threading `&mut Env` directly.
+    pub fn require_auth_mut(&self, _env: &mut Env) {
+        unimplemented!("host function")
+    }
+    /// Stateful Aeneas-friendly variant threading `&mut Env` directly.
+    pub fn require_auth_for_args_mut(&self, _env: &mut Env, _args: Vec<Val>) {
+        unimplemented!("host function")
+    }
+    pub fn executable(&self) -> Option<Executable> {
+        unimplemented!("host function")
+    }
+}
+
+impl PartialEq for Address {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl Eq for Address {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MuxedAddress {
+    _opaque: u64,
+}
+
+impl MuxedAddress {
+    pub fn from_str(_env: &Env, _strkey: &str) -> MuxedAddress {
+        unimplemented!("host function")
+    }
+    pub fn from_string(_strkey: &String) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_string_bytes(_strkey: &Bytes) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn address(&self) -> Address {
+        unimplemented!("host function")
+    }
+    pub fn id(&self) -> Option<u64> {
+        unimplemented!("host function")
+    }
+    pub fn to_strkey(&self) -> String {
+        unimplemented!("host function")
+    }
+}
+
+impl From<&MuxedAddress> for MuxedAddress {
+    fn from(address: &MuxedAddress) -> Self {
+        address.clone()
+    }
+}
+
+impl From<Address> for MuxedAddress {
+    fn from(_address: Address) -> Self {
+        unimplemented!("host function")
+    }
+}
+
+impl From<&Address> for MuxedAddress {
+    fn from(_address: &Address) -> Self {
+        unimplemented!("host function")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Symbol {
+    _opaque: u64,
+}
+
+impl Symbol {
+    pub fn new(_env: &Env, _s: &str) -> Self {
+        unimplemented!("host function")
+    }
+    pub const fn short(_s: &str) -> Self {
+        Symbol { _opaque: 0 }
+    }
+}
+
+impl PartialEq for Symbol {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl Eq for Symbol {}
+
+#[derive(Clone, Debug)]
+pub struct String {
+    _opaque: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Bytes {
+    _opaque: u64,
+}
+
+impl Bytes {
+    pub fn new(_env: &Env) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_slice(_env: &Env, _slice: &[u8]) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn len(&self) -> u32 {
+        unimplemented!("host function")
+    }
+    pub fn is_empty(&self) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn get(&self, _i: u32) -> Option<u8> {
+        unimplemented!("host function")
+    }
+    pub fn set(&mut self, _i: u32, _v: u8) {
+        unimplemented!("host function")
+    }
+    pub fn push_back(&mut self, _x: u8) {
+        unimplemented!("host function")
+    }
+    pub fn append(&mut self, _other: &Bytes) {
+        unimplemented!("host function")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BytesN<const N: usize> {
+    _opaque: u64,
+}
+
+impl<const N: usize> BytesN<N> {
+    pub fn from_array(_env: &Env, _arr: &[u8; N]) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn to_array(&self) -> [u8; N] {
+        unimplemented!("host function")
+    }
+}
+
+impl<const N: usize> PartialEq for BytesN<N> {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl<const N: usize> Eq for BytesN<N> {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Val {
+    _opaque: u64,
+}
+
+pub trait IntoVal<E, T> {
+    fn into_val(&self, env: &E) -> T;
+}
+
+pub trait TryFromVal<E, V>: Sized {
+    fn try_from_val(env: &E, v: &V) -> Result<Self, Error>;
+}
+
+impl<T: Clone> IntoVal<Env, Val> for T {
+    fn into_val(&self, _env: &Env) -> Val {
+        unimplemented!("host function")
+    }
+}
+
+impl<T: Clone> TryFromVal<Env, Val> for T {
+    fn try_from_val(_env: &Env, _v: &Val) -> Result<Self, Error> {
+        unimplemented!("host function")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Collections
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct Vec<T> {
+    _opaque: core::marker::PhantomData<T>,
+}
+
+impl<T> Vec<T> {
+    pub fn new(_env: &Env) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn len(&self) -> u32 {
+        unimplemented!("host function")
+    }
+    pub fn is_empty(&self) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn get(&self, _i: u32) -> Option<T> {
+        unimplemented!("host function")
+    }
+    pub fn set(&mut self, _i: u32, _v: T) {
+        unimplemented!("host function")
+    }
+    pub fn remove(&mut self, _i: u32) -> Option<()> {
+        unimplemented!("host function")
+    }
+    pub fn push_back(&mut self, _x: T) {
+        unimplemented!("host function")
+    }
+    pub fn append(&mut self, _other: &Vec<T>) {
+        unimplemented!("host function")
+    }
+    pub fn iter(&self) -> VecIter<T> {
+        unimplemented!("host function")
+    }
+    pub fn contains(&self, _x: &T) -> bool {
+        unimplemented!("host function")
+    }
+}
+
+pub struct VecIter<T> {
+    _opaque: core::marker::PhantomData<T>,
+}
+
+impl<T> Iterator for VecIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        unimplemented!("host function")
+    }
+}
+
+impl<T> IntoIterator for Vec<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+    fn into_iter(self) -> VecIter<T> {
+        unimplemented!("host function")
+    }
+}
+
+impl<T> IntoIterator for &Vec<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+    fn into_iter(self) -> VecIter<T> {
+        unimplemented!("host function")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Map<K, V> {
+    _opaque: core::marker::PhantomData<(K, V)>,
+}
+
+impl<K, V> Map<K, V> {
+    pub fn new(_env: &Env) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn get(&self, _k: K) -> Option<V> {
+        unimplemented!("host function")
+    }
+    pub fn set(&mut self, _k: K, _v: V) {
+        unimplemented!("host function")
+    }
+    pub fn len(&self) -> u32 {
+        unimplemented!("host function")
+    }
+    pub fn is_empty(&self) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn contains_key(&self, _k: K) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn remove(&mut self, _k: K) -> Option<()> {
+        unimplemented!("host function")
+    }
+    pub fn keys(&self) -> Vec<K> {
+        unimplemented!("host function")
+    }
+    pub fn iter(&self) -> VecIter<(K, V)> {
+        unimplemented!("host function")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Storage, Events, Ledger, Crypto, Env methods
+// ---------------------------------------------------------------------------
+
+pub mod storage {
+    pub struct Storage {
+        pub _opaque: u64,
+    }
+    pub struct Instance {
+        pub _opaque: u64,
+    }
+    pub struct Persistent {
+        pub _opaque: u64,
+    }
+    pub struct Temporary {
+        pub _opaque: u64,
+    }
+
+    macro_rules! impl_bucket {
+        ($bucket:ident) => {
+            impl $bucket {
+                pub fn has<K>(&self, _key: &K) -> bool {
+                    unimplemented!("host function")
+                }
+                pub fn get<K, V>(&self, _key: &K) -> Option<V> {
+                    unimplemented!("host function")
+                }
+                pub fn set<K, V>(&self, _key: &K, _val: &V) {
+                    unimplemented!("host function")
+                }
+                pub fn set_mut<K, V>(&mut self, _key: &K, _val: &V) {
+                    unimplemented!("host function")
+                }
+                pub fn remove<K>(&self, _key: &K) {
+                    unimplemented!("host function")
+                }
+                pub fn remove_mut<K>(&mut self, _key: &K) {
+                    unimplemented!("host function")
+                }
+                pub fn extend_ttl(&self, _threshold: u32, _extend_to: u32) {
+                    unimplemented!("host function")
+                }
+                pub fn extend_ttl_mut(&mut self, _threshold: u32, _extend_to: u32) {
+                    unimplemented!("host function")
+                }
+                pub fn extend_ttl_with_limits(
+                    &self,
+                    _extend_to: u32,
+                    _min_extension: u32,
+                    _max_extension: u32,
+                ) {
+                    unimplemented!("host function")
+                }
+                pub fn extend_ttl_with_limits_mut(
+                    &mut self,
+                    _extend_to: u32,
+                    _min_extension: u32,
+                    _max_extension: u32,
+                ) {
+                    unimplemented!("host function")
+                }
+            }
+        };
+    }
+
+    impl_bucket!(Instance);
+
+    macro_rules! impl_keyed_bucket {
+        ($bucket:ident) => {
+            impl $bucket {
+                pub fn has<K>(&self, _key: &K) -> bool {
+                    unimplemented!("host function")
+                }
+                pub fn get<K, V>(&self, _key: &K) -> Option<V> {
+                    unimplemented!("host function")
+                }
+                pub fn set<K, V>(&self, _key: &K, _val: &V) {
+                    unimplemented!("host function")
+                }
+                pub fn set_mut<K, V>(&mut self, _key: &K, _val: &V) {
+                    unimplemented!("host function")
+                }
+                pub fn remove<K>(&self, _key: &K) {
+                    unimplemented!("host function")
+                }
+                pub fn remove_mut<K>(&mut self, _key: &K) {
+                    unimplemented!("host function")
+                }
+                pub fn extend_ttl<K>(&self, _key: &K, _threshold: u32, _extend_to: u32) {
+                    unimplemented!("host function")
+                }
+                pub fn extend_ttl_mut<K>(&mut self, _key: &K, _threshold: u32, _extend_to: u32) {
+                    unimplemented!("host function")
+                }
+            }
+        };
+    }
+
+    impl_keyed_bucket!(Persistent);
+    impl_keyed_bucket!(Temporary);
+
+    impl Persistent {
+        pub fn extend_ttl_with_limits<K>(
+            &self,
+            _key: &K,
+            _extend_to: u32,
+            _min_extension: u32,
+            _max_extension: u32,
+        ) {
+            unimplemented!("host function")
+        }
+    }
+
+    impl Storage {
+        pub fn instance(&self) -> Instance {
+            unimplemented!("host function")
+        }
+        pub fn persistent(&self) -> Persistent {
+            unimplemented!("host function")
+        }
+        pub fn temporary(&self) -> Temporary {
+            unimplemented!("host function")
+        }
+        pub fn max_ttl(&self) -> u32 {
+            unimplemented!("host function")
+        }
+    }
+}
+
+pub mod events {
+    use super::Val;
+    pub struct Events {
+        pub _opaque: u64,
+    }
+    impl Events {
+        pub fn publish<T, D>(&self, _topics: T, _data: D) {
+            unimplemented!("host function")
+        }
+        pub fn publish_mut<T, D>(&mut self, _topics: T, _data: D) {
+            unimplemented!("host function")
+        }
+        pub fn publish_vals(&self, _topics: &[Val], _data: &Val) {
+            unimplemented!("host function")
+        }
+    }
+}
+
+pub mod ledger {
+    use super::BytesN;
+    pub struct Ledger {
+        pub _opaque: u64,
+    }
+    impl Ledger {
+        pub fn timestamp(&self) -> u64 {
+            unimplemented!("host function")
+        }
+        pub fn sequence(&self) -> u32 {
+            unimplemented!("host function")
+        }
+        pub fn protocol_version(&self) -> u32 {
+            unimplemented!("host function")
+        }
+        pub fn network_id(&self) -> BytesN<32> {
+            unimplemented!("host function")
+        }
+        pub fn max_live_until_ledger(&self) -> u32 {
+            unimplemented!("host function")
+        }
+    }
+}
+
+pub mod crypto {
+    use super::{Bytes, BytesN};
+    pub struct Crypto {
+        pub _opaque: u64,
+    }
+    impl Crypto {
+        pub fn sha256(&self, _data: &Bytes) -> BytesN<32> {
+            unimplemented!("host function")
+        }
+        pub fn keccak256(&self, _data: &Bytes) -> BytesN<32> {
+            unimplemented!("host function")
+        }
+        pub fn ed25519_verify(&self, _pk: &BytesN<32>, _msg: &Bytes, _sig: &BytesN<64>) {
+            unimplemented!("host function")
+        }
+        pub fn secp256k1_recover(&self, _digest: &BytesN<32>, _sig: &BytesN<64>, _rid: u32) -> BytesN<65> {
+            unimplemented!("host function")
+        }
+        pub fn secp256r1_verify(&self, _pk: &BytesN<65>, _digest: &BytesN<32>, _sig: &BytesN<64>) {
+            unimplemented!("host function")
+        }
+    }
+}
+
+impl Env {
+    pub fn storage(&self) -> storage::Storage {
+        unimplemented!("host function")
+    }
+    pub fn events(&self) -> events::Events {
+        unimplemented!("host function")
+    }
+    pub fn ledger(&self) -> ledger::Ledger {
+        unimplemented!("host function")
+    }
+    pub fn crypto(&self) -> crypto::Crypto {
+        unimplemented!("host function")
+    }
+    pub fn current_contract_address(&self) -> Address {
+        unimplemented!("host function")
+    }
+    pub fn invoke_contract<T>(&self, _contract: &Address, _func: &Symbol, _args: Vec<Val>) -> T {
+        unimplemented!("host function")
+    }
+    pub fn try_invoke_contract<T, E>(
+        &self,
+        _contract: &Address,
+        _func: &Symbol,
+        _args: Vec<Val>,
+    ) -> Result<Result<T, ConversionError>, Result<E, InvokeError>> {
+        unimplemented!("host function")
+    }
+    pub fn invoke_contract_mut<T>(
+        &mut self,
+        _contract: &Address,
+        _func: &Symbol,
+        _args: Vec<Val>,
+    ) -> T {
+        unimplemented!("host function")
+    }
+    pub fn try_invoke_contract_mut<T, E>(
+        &mut self,
+        _contract: &Address,
+        _func: &Symbol,
+        _args: Vec<Val>,
+    ) -> Result<Result<T, ConversionError>, Result<E, InvokeError>> {
+        unimplemented!("host function")
+    }
+
+    // Stateful `&mut Env` direct host operations for Aeneas extraction:
+    pub fn require_auth(&mut self, _addr: &Address) {
+        unimplemented!("host function")
+    }
+    pub fn require_auth_for_args(&mut self, _addr: &Address, _args: Vec<Val>) {
+        unimplemented!("host function")
+    }
+    pub fn storage_instance_has<K>(&self, _key: &K) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn storage_instance_get<K, V>(&self, _key: &K) -> Option<V> {
+        unimplemented!("host function")
+    }
+    pub fn storage_instance_set<K, V>(&mut self, _key: &K, _val: &V) {
+        unimplemented!("host function")
+    }
+    pub fn storage_instance_remove<K>(&mut self, _key: &K) {
+        unimplemented!("host function")
+    }
+    pub fn storage_persistent_has<K>(&self, _key: &K) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn storage_persistent_get<K, V>(&self, _key: &K) -> Option<V> {
+        unimplemented!("host function")
+    }
+    pub fn storage_persistent_set<K, V>(&mut self, _key: &K, _val: &V) {
+        unimplemented!("host function")
+    }
+    pub fn storage_persistent_remove<K>(&mut self, _key: &K) {
+        unimplemented!("host function")
+    }
+    pub fn storage_temporary_has<K>(&self, _key: &K) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn storage_temporary_get<K, V>(&self, _key: &K) -> Option<V> {
+        unimplemented!("host function")
+    }
+    pub fn storage_temporary_set<K, V>(&mut self, _key: &K, _val: &V) {
+        unimplemented!("host function")
+    }
+    pub fn storage_temporary_remove<K>(&mut self, _key: &K) {
+        unimplemented!("host function")
+    }
+    pub fn storage_extend_ttl<K>(&mut self, _key: &K, _threshold: u32, _extend_to: u32) {
+        unimplemented!("host function")
+    }
+    pub fn storage_extend_instance_ttl(&mut self, _threshold: u32, _extend_to: u32) {
+        unimplemented!("host function")
+    }
+    pub fn emit_event<T, D>(&mut self, _topics: T, _data: D) {
+        unimplemented!("host function")
+    }
+}
+
+pub mod token {
+    use super::{Address, ConversionError, Env, Error, InvokeError, MuxedAddress, String};
+
+    pub struct Client<'a> {
+        _env: &'a Env,
+        _addr: Address,
+    }
+
+    impl<'a> Client<'a> {
+        pub fn new(env: &'a Env, address: &Address) -> Self {
+            Client { _env: env, _addr: address.clone() }
+        }
+        pub fn balance(&self, _id: &Address) -> i128 {
+            unimplemented!("host function")
+        }
+        pub fn allowance(&self, _from: &Address, _spender: &Address) -> i128 {
+            unimplemented!("host function")
+        }
+        pub fn transfer(&self, _from: &Address, _to: impl Into<MuxedAddress>, _amount: &i128) {
+            unimplemented!("host function")
+        }
+        pub fn try_transfer(
+            &self,
+            _from: &Address,
+            _to: impl Into<MuxedAddress>,
+            _amount: &i128,
+        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+            unimplemented!("host function")
+        }
+        pub fn transfer_from(
+            &self,
+            _spender: &Address,
+            _from: &Address,
+            _to: &Address,
+            _amount: &i128,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn approve(&self, _from: &Address, _spender: &Address, _amount: &i128, _live_until: &u32) {
+            unimplemented!("host function")
+        }
+        pub fn burn(&self, _from: &Address, _amount: &i128) {
+            unimplemented!("host function")
+        }
+        pub fn burn_from(&self, _spender: &Address, _from: &Address, _amount: &i128) {
+            unimplemented!("host function")
+        }
+        pub fn decimals(&self) -> u32 {
+            unimplemented!("host function")
+        }
+        pub fn name(&self) -> String {
+            unimplemented!("host function")
+        }
+        pub fn symbol(&self) -> String {
+            unimplemented!("host function")
+        }
+    }
+
+    pub struct StellarAssetClient<'a> {
+        _env: &'a Env,
+        _addr: Address,
+    }
+
+    impl<'a> StellarAssetClient<'a> {
+        pub fn new(env: &'a Env, address: &Address) -> Self {
+            StellarAssetClient { _env: env, _addr: address.clone() }
+        }
+        pub fn balance(&self, _id: &Address) -> i128 {
+            unimplemented!("host function")
+        }
+        pub fn allowance(&self, _from: &Address, _spender: &Address) -> i128 {
+            unimplemented!("host function")
+        }
+        pub fn transfer(&self, _from: &Address, _to: impl Into<MuxedAddress>, _amount: &i128) {
+            unimplemented!("host function")
+        }
+        pub fn try_transfer(
+            &self,
+            _from: &Address,
+            _to: impl Into<MuxedAddress>,
+            _amount: &i128,
+        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+            unimplemented!("host function")
+        }
+        pub fn transfer_from(
+            &self,
+            _spender: &Address,
+            _from: &Address,
+            _to: &Address,
+            _amount: &i128,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn approve(&self, _from: &Address, _spender: &Address, _amount: &i128, _live_until: &u32) {
+            unimplemented!("host function")
+        }
+        pub fn burn(&self, _from: &Address, _amount: &i128) {
+            unimplemented!("host function")
+        }
+        pub fn burn_from(&self, _spender: &Address, _from: &Address, _amount: &i128) {
+            unimplemented!("host function")
+        }
+        pub fn decimals(&self) -> u32 {
+            unimplemented!("host function")
+        }
+        pub fn name(&self) -> String {
+            unimplemented!("host function")
+        }
+        pub fn symbol(&self) -> String {
+            unimplemented!("host function")
+        }
+        pub fn set_admin(&self, _new_admin: &Address) {
+            unimplemented!("host function")
+        }
+        pub fn admin(&self) -> Address {
+            unimplemented!("host function")
+        }
+        pub fn set_authorized(&self, _id: &Address, _authorize: &bool) {
+            unimplemented!("host function")
+        }
+        pub fn authorized(&self, _id: &Address) -> bool {
+            unimplemented!("host function")
+        }
+        pub fn mint(&self, _to: &Address, _amount: &i128) {
+            unimplemented!("host function")
+        }
+        pub fn try_mint(
+            &self,
+            _to: &Address,
+            _amount: &i128,
+        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+            unimplemented!("host function")
+        }
+        pub fn clawback(&self, _from: &Address, _amount: &i128) {
+            unimplemented!("host function")
+        }
+        pub fn trust(&self, _addr: &Address) {
+            unimplemented!("host function")
+        }
+    }
+
+    /// Stateful `&mut Env` SEP-41 / SAC client for Aeneas entrypoint extraction.
+    pub struct ClientMut {
+        _token: Address,
+    }
+
+    impl ClientMut {
+        pub fn new(_env: &Env, address: &Address) -> Self {
+            ClientMut { _token: address.clone() }
+        }
+        pub fn balance(&mut self, _env: &mut Env, _id: &Address) -> i128 {
+            unimplemented!("host function")
+        }
+        pub fn allowance(&mut self, _env: &mut Env, _from: &Address, _spender: &Address) -> i128 {
+            unimplemented!("host function")
+        }
+        pub fn transfer(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn transfer_mut(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn try_transfer(
+            &mut self,
+            _env: &mut Env,
+            _from: &Address,
+            _to: impl Into<MuxedAddress>,
+            _amount: i128,
+        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+            unimplemented!("host function")
+        }
+        pub fn try_transfer_mut(
+            &mut self,
+            _env: &mut Env,
+            _from: &Address,
+            _to: impl Into<MuxedAddress>,
+            _amount: i128,
+        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+            unimplemented!("host function")
+        }
+        pub fn transfer_from(
+            &mut self,
+            _env: &mut Env,
+            _spender: &Address,
+            _from: &Address,
+            _to: &Address,
+            _amount: i128,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn approve(
+            &mut self,
+            _env: &mut Env,
+            _from: &Address,
+            _spender: &Address,
+            _amount: i128,
+            _live_until: &u32,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn approve_mut(
+            &mut self,
+            _env: &mut Env,
+            _from: &Address,
+            _spender: &Address,
+            _amount: i128,
+            _live_until: &u32,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn mint(&mut self, _env: &mut Env, _to: &Address, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn burn(&mut self, _env: &mut Env, _from: &Address, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn burn_from(
+            &mut self,
+            _env: &mut Env,
+            _spender: &Address,
+            _from: &Address,
+            _amount: i128,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn decimals(&mut self, _env: &mut Env) -> u32 {
+            unimplemented!("host function")
+        }
+        pub fn name(&mut self, _env: &mut Env) -> String {
+            unimplemented!("host function")
+        }
+        pub fn symbol(&mut self, _env: &mut Env) -> String {
+            unimplemented!("host function")
+        }
+    }
+
+    /// Stateful `&mut Env` Stellar Asset admin client for Aeneas entrypoint extraction.
+    pub struct StellarAssetClientMut {
+        _token: Address,
+    }
+
+    impl StellarAssetClientMut {
+        pub fn new(_env: &Env, address: &Address) -> Self {
+            StellarAssetClientMut { _token: address.clone() }
+        }
+        pub fn balance(&mut self, _env: &mut Env, _id: &Address) -> i128 {
+            unimplemented!("host function")
+        }
+        pub fn allowance(&mut self, _env: &mut Env, _from: &Address, _spender: &Address) -> i128 {
+            unimplemented!("host function")
+        }
+        pub fn transfer(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn transfer_mut(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn try_transfer(
+            &mut self,
+            _env: &mut Env,
+            _from: &Address,
+            _to: impl Into<MuxedAddress>,
+            _amount: i128,
+        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+            unimplemented!("host function")
+        }
+        pub fn try_transfer_mut(
+            &mut self,
+            _env: &mut Env,
+            _from: &Address,
+            _to: impl Into<MuxedAddress>,
+            _amount: i128,
+        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+            unimplemented!("host function")
+        }
+        pub fn transfer_from(
+            &mut self,
+            _env: &mut Env,
+            _spender: &Address,
+            _from: &Address,
+            _to: &Address,
+            _amount: i128,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn approve(
+            &mut self,
+            _env: &mut Env,
+            _from: &Address,
+            _spender: &Address,
+            _amount: i128,
+            _live_until: &u32,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn approve_mut(
+            &mut self,
+            _env: &mut Env,
+            _from: &Address,
+            _spender: &Address,
+            _amount: i128,
+            _live_until: &u32,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn burn(&mut self, _env: &mut Env, _from: &Address, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn burn_from(
+            &mut self,
+            _env: &mut Env,
+            _spender: &Address,
+            _from: &Address,
+            _amount: i128,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn set_admin(&mut self, _env: &mut Env, _new_admin: &Address) {
+            unimplemented!("host function")
+        }
+        pub fn admin(&mut self, _env: &mut Env) -> Address {
+            unimplemented!("host function")
+        }
+        pub fn set_authorized(&mut self, _env: &mut Env, _id: &Address, _authorize: &bool) {
+            unimplemented!("host function")
+        }
+        pub fn authorized(&mut self, _env: &mut Env, _id: &Address) -> bool {
+            unimplemented!("host function")
+        }
+        pub fn mint(&mut self, _env: &mut Env, _to: &Address, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn try_mint(
+            &mut self,
+            _env: &mut Env,
+            _to: &Address,
+            _amount: i128,
+        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+            unimplemented!("host function")
+        }
+        pub fn clawback(&mut self, _env: &mut Env, _from: &Address, _amount: i128) {
+            unimplemented!("host function")
+        }
+        pub fn trust(&mut self, _env: &mut Env, _addr: &Address) {
+            unimplemented!("host function")
+        }
+    }
+}

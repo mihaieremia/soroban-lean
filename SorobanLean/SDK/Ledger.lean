@@ -88,9 +88,8 @@ theorem max_ttl_missing_info : max_ttl none = .error .internalError :=
 theorem max_ttl_overflow_iff (info : Ledger.Info) :
     max_ttl (some info) = .error .internalError ↔
       2^32 ≤ info.sequence.toNat + (info.maxEntryTtl.toNat - 1) := by
-  by_cases fits : info.sequence.toNat + (info.maxEntryTtl.toNat - 1) < 2^32
-  · simp [max_ttl_spec, fits, Nat.not_le_of_lt fits]
-  · simp [max_ttl_spec, fits, Nat.le_of_not_gt fits]
+  by_cases fits : info.sequence.toNat + (info.maxEntryTtl.toNat - 1) < 2^32 <;>
+    simp [max_ttl_spec, fits] <;> omega
 
 theorem max_ttl_small (info : Ledger.Info) (small : info.maxEntryTtl.toNat ≤ 1) :
     max_ttl (some info) = .ok 0 := by

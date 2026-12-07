@@ -101,35 +101,6 @@ theorem quote_conservation (market : Market) (position : Position)
       (formula market position).gross :=
   Nat.sub_add_cancel (fee_le_gross market position h)
 
-private theorem observed {operation : Except ArithmeticError Word} {value : Nat}
-    (h : operation.map BitVec.toNat = .ok value) : operation = .ok (BitVec.ofNat 256 value) := by
-  cases operation with
-  | error err => simp [Except.map] at h
-  | ok word =>
-    have eq : word.toNat = value := by simpa [Except.map] using h
-    rw [← eq]
-    simp
-
-private theorem widen {n : Nat} (h : n < 2^256) :
-    (BitVec.ofNat 256 n).toNat = n := by
-  simp [Nat.mod_eq_of_lt h]
-
-private theorem mul_exact {a b : Word} (fits : a.toNat * b.toNat < 2^256) :
-    u256_mul a b = .ok (BitVec.ofNat 256 (a.toNat * b.toNat)) :=
-  observed (by simp [u256_mul_spec, unsignedRange, fits, arithmeticResult])
-
-private theorem div_exact {a b : Word} (nonzero : b.toNat ≠ 0) :
-    u256_div a b = .ok (BitVec.ofNat 256 (a.toNat / b.toNat)) :=
-  observed (by simp [u256_div_spec, nonzero])
-
-private theorem add_exact {a b : Word} (fits : a.toNat + b.toNat < 2^256) :
-    u256_add a b = .ok (BitVec.ofNat 256 (a.toNat + b.toNat)) :=
-  observed (by simp [u256_add_spec, unsignedRange, fits, arithmeticResult])
-
-private theorem sub_exact {a b : Word} (ordered : b.toNat ≤ a.toNat) :
-    u256_sub a b = .ok (BitVec.ofNat 256 (a.toNat - b.toNat)) :=
-  observed (by simp [u256_sub_spec, ordered, arithmeticResult])
-
 theorem hostQuote_eq_formula (market : Market) (position : Position) (h : valid market position) :
     hostQuote market position = .ok (formula market position) := by
   have hGross := gross_le_assets market position h
@@ -143,54 +114,54 @@ theorem hostQuote_eq_formula (market : Market) (position : Position) (h : valid 
   have hScaled : gross market position * market.feeBps.toNat ≤ gross market position * 10000 :=
     Nat.mul_le_mul_left _ hBps
   have hRounded : gross market position * market.feeBps.toNat + 9999 < 2^256 := by omega
-  have dAssets := widen (n := market.assets.toNat) (by omega)
-  have dMarket := widen (n := market.shares.toNat) (by omega)
-  have dPosition := widen (n := position.shares.toNat) (by omega)
-  have dBps := widen (n := market.feeBps.toNat) (by omega)
-  have dNumerator := widen hNumerator
-  have dGross := widen (n := gross market position) (by omega)
-  have dFee := widen (n := fee market position) (by omega)
-  have dNet := widen (n := gross market position - fee market position) (by omega)
-  have dScaled := widen (n := gross market position * market.feeBps.toNat) (by omega)
-  have dRounded := widen hRounded
+  have dAssets := u256_ofNat_toNat (n := market.assets.toNat) (by omega)
+  have dMarket := u256_ofNat_toNat (n := market.shares.toNat) (by omega)
+  have dPosition := u256_ofNat_toNat (n := position.shares.toNat) (by omega)
+  have dBps := u256_ofNat_toNat (n := market.feeBps.toNat) (by omega)
+  have dNumerator := u256_ofNat_toNat hNumerator
+  have dGross := u256_ofNat_toNat (n := gross market position) (by omega)
+  have dFee := u256_ofNat_toNat (n := fee market position) (by omega)
+  have dNet := u256_ofNat_toNat (n := gross market position - fee market position) (by omega)
+  have dScaled := u256_ofNat_toNat (n := gross market position * market.feeBps.toNat) (by omega)
+  have dRounded := u256_ofNat_toNat hRounded
   have calcNumerator :
       u256_mul (BitVec.ofNat 256 position.shares.toNat) (BitVec.ofNat 256 market.assets.toNat) =
         .ok (BitVec.ofNat 256 (position.shares.toNat * market.assets.toNat)) := by
     simpa only [dPosition, dAssets] using
-      (mul_exact (a := BitVec.ofNat 256 position.shares.toNat)
-        (b := BitVec.ofNat 256 market.assets.toNat) (by simpa only [dPosition, dAssets] using hNumerator))
+      u256_mul_eq_ok (lhs := BitVec.ofNat 256 position.shares.toNat)
+        (rhs := BitVec.ofNat 256 market.assets.toNat) (by simpa only [dPosition, dAssets] using hNumerator)
   have calcGross :
       u256_div (BitVec.ofNat 256 (position.shares.toNat * market.assets.toNat))
         (BitVec.ofNat 256 market.shares.toNat) = .ok (BitVec.ofNat 256 (gross market position)) := by
     simpa only [dNumerator, dMarket, gross] using
-      (div_exact (a := BitVec.ofNat 256 (position.shares.toNat * market.assets.toNat))
-        (b := BitVec.ofNat 256 market.shares.toNat) (by simpa only [dMarket] using hShares))
+      u256_div_eq_ok (lhs := BitVec.ofNat 256 (position.shares.toNat * market.assets.toNat))
+        (rhs := BitVec.ofNat 256 market.shares.toNat) (by simpa only [dMarket] using hShares)
   have calcScaled :
       u256_mul (BitVec.ofNat 256 (gross market position)) (BitVec.ofNat 256 market.feeBps.toNat) =
         .ok (BitVec.ofNat 256 (gross market position * market.feeBps.toNat)) := by
     simpa only [dGross, dBps] using
-      (mul_exact (a := BitVec.ofNat 256 (gross market position))
-        (b := BitVec.ofNat 256 market.feeBps.toNat) (by rw [dGross, dBps]; omega))
+      u256_mul_eq_ok (lhs := BitVec.ofNat 256 (gross market position))
+        (rhs := BitVec.ofNat 256 market.feeBps.toNat) (by rw [dGross, dBps]; omega)
   have calcRounded :
       u256_add (BitVec.ofNat 256 (gross market position * market.feeBps.toNat)) 9999 =
         .ok (BitVec.ofNat 256 (gross market position * market.feeBps.toNat + 9999)) := by
     have offset : (9999 : Word).toNat = 9999 := by decide
     simpa only [dScaled, offset] using
-      (add_exact (a := BitVec.ofNat 256 (gross market position * market.feeBps.toNat))
-        (b := 9999) (by simpa only [dScaled, offset] using hRounded))
+      u256_add_eq_ok (lhs := BitVec.ofNat 256 (gross market position * market.feeBps.toNat))
+        (rhs := 9999) (by simpa only [dScaled, offset] using hRounded)
   have calcFee :
       u256_div (BitVec.ofNat 256 (gross market position * market.feeBps.toNat + 9999)) 10000 =
         .ok (BitVec.ofNat 256 (fee market position)) := by
     have divisor : (10000 : Word).toNat = 10000 := by decide
     simpa only [dRounded, divisor, fee] using
-      (div_exact (a := BitVec.ofNat 256 (gross market position * market.feeBps.toNat + 9999))
-        (b := 10000) (by decide))
+      u256_div_eq_ok (lhs := BitVec.ofNat 256 (gross market position * market.feeBps.toNat + 9999))
+        (rhs := 10000) (by decide)
   have calcNet :
       u256_sub (BitVec.ofNat 256 (gross market position)) (BitVec.ofNat 256 (fee market position)) =
         .ok (BitVec.ofNat 256 (gross market position - fee market position)) := by
     simpa only [dGross, dFee] using
-      (sub_exact (a := BitVec.ofNat 256 (gross market position))
-        (b := BitVec.ofNat 256 (fee market position)) (by simpa only [dGross, dFee] using hFee))
+      u256_sub_eq_ok (lhs := BitVec.ofNat 256 (gross market position))
+        (rhs := BitVec.ofNat 256 (fee market position)) (by simpa only [dGross, dFee] using hFee)
   simp only [hostQuote, bind, Except.bind, calcNumerator, calcGross, calcScaled, calcRounded,
     calcFee, calcNet, pure, Except.pure, dGross, dFee, dNet, dNumerator, formula]
 

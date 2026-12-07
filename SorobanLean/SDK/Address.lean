@@ -1,65 +1,48 @@
-import SorobanLean.Host.GuestAuth
+import SorobanLean.Host.LedgerState
 
 namespace SorobanLean.SDK.Address
 
 open SorobanLean.Host
-open SorobanLean.Wasm
 
-/-!
-Models the authorization wrappers in `soroban-sdk` 29.0.1, `src/address.rs` and
-`src/env.rs`. The SDK passes address and vector object handles to the host,
-discards the successful void result, and traps on host failure.
+/-- Unified `Address::require_auth` for any `StrKey.Address` and `Auth.Args`. -/
+def require_auth_address (ctx : LedgerState.Context) (state : LedgerState.State)
+    (address : StrKey.Address) (args : Auth.Args RuntimeVal := .current)
+    (authenticate : Option LedgerState.AccountAuth := none) : Except HostError LedgerState.State :=
+  LedgerState.authorizeAddress ctx state address args authenticate
 
-The wrappers below use the guest host model. The authorization theorems
-apply to its source-account path with decoded handles and aligned trackers.
--/
+/-- Require authorization from an account address for the current frame.
+Pass `ctx := some ctx` to enable signed-authorization & delegated-auth dispatch. -/
+def require_auth (state : LedgerState.State) (account : SourceAccountAuth.Account)
+    (ctx : Option LedgerState.Context := none) (authenticate : Option LedgerState.AccountAuth := none) :
+    Except HostError LedgerState.State :=
+  LedgerState.authorizeAddressOpt ctx state (.account account) .current authenticate
 
-private def discardVoid (reply : VM.HostReply GuestAuth.State) :
-    Except Trap GuestAuth.State :=
-  reply.result.map fun _ => reply.state
+/-- Require authorization from an account address with explicit arguments. -/
+def require_auth_for_args (state : LedgerState.State) (account : SourceAccountAuth.Account)
+    (args : List RuntimeVal) (ctx : Option LedgerState.Context := none)
+    (authenticate : Option LedgerState.AccountAuth := none) : Except HostError LedgerState.State :=
+  LedgerState.authorizeAddressOpt ctx state (.account account) (.explicit args) authenticate
 
-def require_auth (state : GuestAuth.State) (memory : Option MemoryState)
-    (address : GuestAuth.Word) : Except Trap GuestAuth.State :=
-  discardVoid (GuestAuth.invoke ⟨"a", "0", 0⟩ #[.i64 address] memory state)
+/-- Require authorization from a contract address for the current frame. -/
+def require_auth_contract (state : LedgerState.State) (contract : Auth.ContractId)
+    (ctx : Option LedgerState.Context := none) (authenticate : Option LedgerState.AccountAuth := none) :
+    Except HostError LedgerState.State :=
+  LedgerState.authorizeAddressOpt ctx state (.contract contract) .current authenticate
 
-def require_auth_for_args (state : GuestAuth.State) (memory : Option MemoryState)
-    (address args : GuestAuth.Word) : Except Trap GuestAuth.State :=
-  discardVoid (GuestAuth.invoke ⟨"a", "_", 0⟩ #[.i64 address, .i64 args] memory state)
+/-- Require authorization from a contract address with explicit arguments. -/
+def require_auth_contract_for_args (state : LedgerState.State) (contract : Auth.ContractId)
+    (args : List RuntimeVal) (ctx : Option LedgerState.Context := none)
+    (authenticate : Option LedgerState.AccountAuth := none) : Except HostError LedgerState.State :=
+  LedgerState.authorizeAddressOpt ctx state (.contract contract) (.explicit args) authenticate
 
-def sourceAccountResult (state : GuestAuth.State)
-    (account : SourceAccountAuth.Account) (args : Auth.Args RuntimeVal) :
-    Except Trap GuestAuth.State :=
-  (SourceAccountAuth.authorize state.auth account args |>.mapError GuestAuth.authTrap
-    |>.map (fun auth => { state with auth }))
-
-theorem require_auth_source_account {state : GuestAuth.State} {memory : Option MemoryState}
-    {address : GuestAuth.Word} {account : SourceAccountAuth.Account}
-    (decoded : GuestObjects.readAccount state.objects address = .ok account) :
-    require_auth state memory address = sourceAccountResult state account .current := by
-  unfold require_auth
-  rw [GuestAuth.require_auth_wire _ _ _ _ decoded]
-  cases result : SourceAccountAuth.authorize state.auth account .current <;>
-    simp [discardVoid, sourceAccountResult, result, Except.map, Except.mapError]
-
-theorem require_auth_for_args_source_account
-    {state : GuestAuth.State} {memory : Option MemoryState}
-    {address args : GuestAuth.Word} {account : SourceAccountAuth.Account} {values : List RuntimeVal}
-    (accountDecoded : GuestObjects.readAccount state.objects address = .ok account)
-    (argsDecoded : GuestObjects.readVector state.objects args = .ok values) :
-    require_auth_for_args state memory address args =
-      sourceAccountResult state account (.explicit values) := by
-  unfold require_auth_for_args
-  rw [GuestAuth.require_auth_for_args_wire _ _ _ _ _ _ accountDecoded argsDecoded]
-  cases result : SourceAccountAuth.authorize state.auth account (.explicit values) <;>
-    simp [discardVoid, sourceAccountResult, result, Except.map, Except.mapError]
-
-/-- A successful source-account request spends a fresh node from the
-    first matching tracker. The selected path must respect its current
-    matched ancestor. The SDK call retains the original invocation and
-    substitutes explicit arguments only in the authorization request. -/
-structure ConsumedFrame (before after : GuestAuth.State)
+/-- A successful source-account request (when `signedAuthorization = none`) spends a
+fresh node from the first matching tracker while preserving all non-auth ledger state. -/
+structure ConsumedFrame (before after : LedgerState.State)
     (account : SourceAccountAuth.Account) (args : Auth.Args RuntimeVal) : Prop where
+  noSigned : before.signedAuthorization = none
   source : account = before.auth.source
+  storeUnchanged : after.store = before.store
+  eventsUnchanged : after.events = before.events
   spent : ∃ invocation parents earlier tracker later path,
     before.auth.frames.head? = some invocation ∧
     before.auth.trackers = earlier ++ tracker :: later ∧
@@ -68,67 +51,92 @@ structure ConsumedFrame (before after : GuestAuth.State)
       (SourceAccountAuth.allowNewRoot before.auth.trackers) (invocation.withArgs args) path ∧
     (∀ prior ∈ earlier,
       prior.extendMatch (SourceAccountAuth.allowNewRoot before.auth.trackers) args = none) ∧
-    after = { before with auth := { before.auth with trackers := earlier ++
+    after.auth = { before.auth with trackers := earlier ++
       { tracker with
         consumed := path :: tracker.consumed
-        frames := ⟨invocation, some path⟩ :: parents } :: later } }
+        frames := ⟨invocation, some path⟩ :: parents } :: later }
 
-private theorem sourceAccountResult_consumes {before after : GuestAuth.State}
+private theorem authorize_consumes {before after : LedgerState.State}
     {account : SourceAccountAuth.Account} {args : Auth.Args RuntimeVal}
+    {ctx : Option LedgerState.Context} {authFn : Option LedgerState.AccountAuth}
+    (noSigned : before.signedAuthorization = none)
     (aligned : SourceAccountAuth.Aligned before.auth)
-    (success : sourceAccountResult before account args = .ok after) :
+    (success : LedgerState.authorizeAddressOpt ctx before (.account account) args authFn = .ok after) :
     ConsumedFrame before after account args := by
+  have hSrc : ((SourceAccountAuth.authorize before.auth account args).mapError
+      LedgerState.ofAuthError).map (fun auth => { before with auth }) = .ok after := by
+    cases ctx <;> simpa [LedgerState.authorizeAddressOpt, LedgerState.authorizeAddress, noSigned] using success
   cases authorized : SourceAccountAuth.authorize before.auth account args with
-  | error => simp [sourceAccountResult, authorized, Except.map, Except.mapError] at success
+  | error => simp [authorized, Except.map, Except.mapError] at hSrc
   | ok auth =>
-    simp [sourceAccountResult, authorized, Except.map, Except.mapError] at success
-    subst after
-    obtain ⟨source, earlier, tracker, later, path, next, old, rfl, matched, skipped⟩ :=
+    simp [authorized, Except.map, Except.mapError] at hSrc; subst after
+    obtain ⟨source, earlier, tracker, later, path, _, old, rfl, matched, skipped⟩ :=
       SourceAccountAuth.authorize_consumes_first authorized
     obtain ⟨invocation, parents, frames, selected, rfl⟩ := tracker.extendMatch_success matched
-    have member : tracker ∈ before.auth.trackers := by simp [old]
-    have current := aligned tracker member
-    rw [frames] at current
-    refine ⟨source, invocation, parents, earlier, tracker, later, path, ?_,
-      old, frames, selected, skipped, rfl⟩
-    rw [← current]
-    rfl
+    have current := aligned tracker (by simp [old]); rw [frames] at current
+    exact ⟨noSigned, source, rfl, rfl, invocation, parents, earlier, tracker, later, path,
+      by rw [← current]; rfl, old, frames, selected, skipped, rfl⟩
 
-theorem require_auth_consumes_current_frame {before after : GuestAuth.State}
-    {memory : Option MemoryState} {address : GuestAuth.Word} {account : SourceAccountAuth.Account}
+theorem require_auth_consumes_current_frame {before after : LedgerState.State}
+    {account : SourceAccountAuth.Account} {ctx : Option LedgerState.Context}
+    {authFn : Option LedgerState.AccountAuth}
+    (noSigned : before.signedAuthorization = none)
     (aligned : SourceAccountAuth.Aligned before.auth)
-    (decoded : GuestObjects.readAccount before.objects address = .ok account)
-    (success : require_auth before memory address = .ok after) :
+    (success : require_auth before account ctx authFn = .ok after) :
     ConsumedFrame before after account .current :=
-  sourceAccountResult_consumes aligned ((require_auth_source_account decoded).symm.trans success)
+  authorize_consumes noSigned aligned success
 
-theorem require_auth_for_args_consumes_projected_frame {before after : GuestAuth.State}
-    {memory : Option MemoryState} {address args : GuestAuth.Word}
+theorem require_auth_for_args_consumes_projected_frame {before after : LedgerState.State}
     {account : SourceAccountAuth.Account} {values : List RuntimeVal}
+    {ctx : Option LedgerState.Context} {authFn : Option LedgerState.AccountAuth}
+    (noSigned : before.signedAuthorization = none)
     (aligned : SourceAccountAuth.Aligned before.auth)
-    (accountDecoded : GuestObjects.readAccount before.objects address = .ok account)
-    (argsDecoded : GuestObjects.readVector before.objects args = .ok values)
-    (success : require_auth_for_args before memory address args = .ok after) :
+    (success : require_auth_for_args before account values ctx authFn = .ok after) :
     ConsumedFrame before after account (.explicit values) :=
-  sourceAccountResult_consumes aligned
-    ((require_auth_for_args_source_account accountDecoded argsDecoded).symm.trans success)
+  authorize_consumes noSigned aligned success
 
-/-- At a root with one grant, the explicit argument vector supplies the entire
-    request argument list. The grant's contract and function still come from the
-    invocation. -/
+theorem require_auth_wrong_source {state : LedgerState.State} {account : SourceAccountAuth.Account}
+    (ctx : Option LedgerState.Context := none)
+    (noSigned : state.signedAuthorization = none)
+    (nonempty : state.auth.frames ≠ []) (wrong : account ≠ state.auth.source) :
+    require_auth state account ctx = .error (.hostError 9 6) :=
+  LedgerState.authorizeAddressOpt_source_wrong_account ctx state account .current noSigned nonempty wrong
+
 theorem require_auth_for_args_single_grant
-    (objects : GuestObjects.Table) (memory : Option MemoryState)
-    (source account : SourceAccountAuth.Account) (invocation : Auth.Invocation RuntimeVal)
-    (grant : Auth.Tree RuntimeVal) (address args : GuestAuth.Word) (values : List RuntimeVal)
-    (accountDecoded : GuestObjects.readAccount objects address = .ok account)
-    (argsDecoded : GuestObjects.readVector objects args = .ok values) :
-    require_auth_for_args ⟨SourceAccountAuth.State.start source invocation [grant], objects⟩
-        memory address args =
+    (state : LedgerState.State) (source account : SourceAccountAuth.Account)
+    (invocation : Auth.Invocation RuntimeVal) (grant : Auth.Tree RuntimeVal)
+    (values : List RuntimeVal) (ctx : Option LedgerState.Context := none)
+    (noSigned : state.signedAuthorization = none)
+    (started : state.auth = SourceAccountAuth.State.start source invocation [grant]) :
+    require_auth_for_args state account values ctx =
       if account = source ∧ grant.invocation = { invocation with args := values } then
-        .ok ⟨⟨source, [invocation], [⟨grant, [[]], [⟨invocation, some []⟩]⟩], []⟩, objects⟩
-      else .error (GuestAuth.authTrap .invalidAction) := by
-  rw [require_auth_for_args_source_account accountDecoded argsDecoded]
-  simp only [sourceAccountResult, SourceAccountAuth.authorize_single_grant, Auth.Invocation.withArgs]
-  split <;> simp [*, Except.map, Except.mapError]
+        .ok { state with auth := ⟨source, [invocation], [⟨grant, [[]], [⟨invocation, some []⟩]⟩], []⟩ }
+      else .error (.hostError 9 6) := by
+  unfold require_auth_for_args LedgerState.authorizeAddressOpt
+  cases ctx <;>
+    · simp only [noSigned, started, SourceAccountAuth.authorize_single_grant, Auth.Invocation.withArgs]
+      split <;> simp [*, Except.map, Except.mapError, LedgerState.ofAuthError]
+
+theorem require_auth_preserves_non_nonce_slots {state next : LedgerState.State}
+    {account : SourceAccountAuth.Account} {ctx : Option LedgerState.Context}
+    (ok : require_auth state account ctx none = .ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (nonNonce : ∀ key, slot ≠ LedgerState.nonceSlot key) :
+    next.store slot = state.store slot :=
+  LedgerState.authorizeAddressOpt_preserves_non_nonce_slots ok slot nonNonce
+
+theorem require_auth_address_failed_rolls_back
+    (ctx : LedgerState.Context) (state : LedgerState.State)
+    (addr : StrKey.Address) (args : Auth.Args RuntimeVal)
+    (authenticate : Option LedgerState.AccountAuth) (err : HostError)
+    (failed : require_auth_address ctx state addr args authenticate = .error err) :
+    let invoke : LedgerState.State → StrKey.Address × Auth.Args RuntimeVal →
+        Except HostError (Unit × LedgerState.State) :=
+      fun s req => (require_auth_address ctx s req.1 req.2 authenticate).map ((), ·)
+    LedgerState.runAtomic invoke state (addr, args) = (.error err, state) ∧
+      (LedgerState.runAtomic invoke state (addr, args)).2.store = state.store ∧
+      (LedgerState.runAtomic invoke state (addr, args)).2.signedAuthorization =
+        state.signedAuthorization :=
+  LedgerState.authorizeAddress_failed_rolls_back_nonce_and_store ctx state addr args authenticate err failed
 
 end SorobanLean.SDK.Address

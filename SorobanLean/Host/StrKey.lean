@@ -1,4 +1,4 @@
-import SorobanLean.Host.ScValEncode
+import SorobanLean.Host.Endian
 
 namespace SorobanLean.Host.StrKey
 
@@ -32,7 +32,7 @@ private def payloadNat (address : Address) : Nat :=
 
 /-- The CRC is appended low byte first. -/
 def checksumNat (width content : Nat) : Nat :=
-  let crc := crc16 (ScValEncode.writeBE width content)
+  let crc := crc16 (Endian.writeBE width content)
   crc.toNat % 256 * 256 + crc.toNat / 256
 
 private def packet (address : Address) : Nat :=
@@ -58,6 +58,52 @@ def readDigits : List UInt8 → Option Nat
     let digit ← byteDigit byte
     return digit * 32^rest.length + (← readDigits rest)
 
+def decodeCanonical {α : Type} (width : Nat) (encode : α → ByteArray) (parse : Nat → Option α)
+    (input : ByteArray) : Option α := do
+  if input.size ≠ width then none
+  else
+    let digits ← readDigits input.data.toList
+    let addr ← parse digits
+    if encode addr = input then some addr else none
+
+theorem decodeCanonical_of {α : Type} (width : Nat) (encode : α → ByteArray)
+    (parse : Nat → Option α) (input : ByteArray) (digits : Nat) (addr : α)
+    (hsize : input.size = width) (hread : readDigits input.data.toList = some digits)
+    (hparsed : parse digits = some addr) (hcanon : encode addr = input) :
+    decodeCanonical width encode parse input = some addr := by
+  simp [decodeCanonical, hsize, hread, hparsed, hcanon]
+
+theorem decodeCanonical_iff {α : Type} (width : Nat) (encode : α → ByteArray)
+    (parse : Nat → Option α)
+    (roundtrip : ∀ a, decodeCanonical width encode parse (encode a) = some a)
+    (input : ByteArray) (addr : α) :
+    decodeCanonical width encode parse input = some addr ↔ encode addr = input := by
+  constructor
+  · intro h
+    unfold decodeCanonical at h
+    split at h
+    · contradiction
+    · simp only [Bind.bind, Option.bind] at h
+      cases hr : readDigits input.data.toList with
+      | none => simp [hr] at h
+      | some d =>
+        rw [hr] at h
+        dsimp only at h
+        cases hp : parse d with
+        | none => simp [hp] at h
+        | some c =>
+          rw [hp] at h
+          dsimp only at h
+          split at h
+          · cases Option.some.inj h; assumption
+          · contradiction
+  · rintro rfl; exact roundtrip addr
+
+theorem encode_injective_of_decode {α : Type} {decode : ByteArray → Option α}
+    {encode : α → ByteArray} (roundtrip : ∀ a, decode (encode a) = some a)
+    {first second : α} (same : encode first = encode second) : first = second :=
+  Option.some.inj ((roundtrip first).symm.trans ((congrArg decode same).trans (roundtrip second)))
+
 /-- Encode the 35-byte packet as 56 RFC 4648 Base32 characters without padding. -/
 def encode (address : Address) : ByteArray :=
   ⟨(writeDigits 56 (packet address)).toArray⟩
@@ -72,12 +118,8 @@ private def addressOfPacket (value : Nat) : Option Address :=
 
 /-- Accept the canonical representation of a regular account or contract address.
     Re-encoding checks the CRC as well as the canonical spelling. -/
-def decode (input : ByteArray) : Option Address := do
-  if input.size ≠ 56 then none
-  else
-    let value ← readDigits input.data.toList
-    let address ← addressOfPacket value
-    if encode address = input then some address else none
+def decode (input : ByteArray) : Option Address :=
+  decodeCanonical 56 encode addressOfPacket input
 
 private theorem byte_digit (digit : Nat) (inside : digit < 32) :
     byteDigit (digitByte digit) = some digit := by
@@ -113,9 +155,9 @@ theorem read_write_digits (n value : Nat) :
 
 theorem checksum_lt (width content : Nat) : checksumNat width content < 65536 := by
   dsimp only [checksumNat]
-  have fits := (crc16 (ScValEncode.writeBE width content)).toBitVec.isLt
-  have remainder := Nat.mod_lt (crc16 (ScValEncode.writeBE width content)).toNat (by decide : 0 < 256)
-  change (crc16 (ScValEncode.writeBE width content)).toNat < 65536 at fits
+  have fits := (crc16 (Endian.writeBE width content)).toBitVec.isLt
+  have remainder := Nat.mod_lt (crc16 (Endian.writeBE width content)).toNat (by decide : 0 < 256)
+  change (crc16 (Endian.writeBE width content)).toNat < 65536 at fits
   omega
 
 private theorem packet_lt (address : Address) : packet address < 32^56 := by
@@ -129,65 +171,30 @@ private theorem packet_lt (address : Address) : packet address < 32^56 := by
 private theorem address_of_packet (address : Address) :
     addressOfPacket (packet address) = some address := by
   have checksumFits := checksum_lt 33 (payloadNat address)
-  have content : packet address / 65536 = payloadNat address := by
-    dsimp only [packet]
-    omega
+  have content : packet address / 65536 = payloadNat address := by dsimp only [packet]; omega
   have fits := address.payload.isLt
   have key : BitVec.ofNat 256 (payloadNat address) = address.payload := by
     apply BitVec.eq_of_toNat_eq
     rw [BitVec.toNat_ofNat]
     unfold payloadNat
     omega
-  have version : payloadNat address / 2^256 = address.version := by
-    unfold payloadNat
-    omega
+  have version : payloadNat address / 2^256 = address.version := by unfold payloadNat; omega
   simp only [addressOfPacket, content, key, version]
   cases address <;> rfl
-
-private theorem decode_of (input : ByteArray) (value : Nat) (address : Address)
-    (size : input.size = 56) (digits : readDigits input.data.toList = some value)
-    (parsed : addressOfPacket value = some address) (canonical : encode address = input) :
-    decode input = some address := by
-  rw [decode, size, ite_eq_right (by decide : ¬(56 : Nat) ≠ 56), digits]
-  change (addressOfPacket value).bind _ = _
-  rw [parsed]
-  change (if encode address = input then some address else none) = _
-  exact ite_eq_left canonical
 
 theorem decode_encode (address : Address) : decode (encode address) = some address := by
   have digits : readDigits (encode address).data.toList = some (packet address) := by
     change readDigits (writeDigits 56 (packet address)).toArray.toList = _
     rw [List.toList_toArray, read_write_digits, Nat.mod_eq_of_lt (packet_lt address)]
-  exact decode_of _ _ _ (encode_size address) digits (address_of_packet address) rfl
+  exact decodeCanonical_of 56 encode addressOfPacket _ _ _
+    (encode_size address) digits (address_of_packet address) rfl
 
 theorem decode_iff (input : ByteArray) (address : Address) :
-    decode input = some address ↔ encode address = input := by
-  constructor
-  · intro result
-    unfold decode at result
-    split at result
-    · contradiction
-    · cases digits : readDigits input.data.toList with
-      | none => simp [digits, Option.bind] at result
-      | some value =>
-        rw [digits] at result
-        change (addressOfPacket value).bind _ = _ at result
-        cases parsed : addressOfPacket value with
-        | none => simp [parsed, Option.bind] at result
-        | some candidate =>
-          rw [parsed] at result
-          change (if encode candidate = input then some candidate else none) = _ at result
-          split at result
-          next canonical =>
-            cases Option.some.inj result
-            exact canonical
-          next => contradiction
-  · rintro rfl
-    exact decode_encode address
+    decode input = some address ↔ encode address = input :=
+  decodeCanonical_iff 56 encode addressOfPacket decode_encode input address
 
 theorem encode_injective {first second : Address} (same : encode first = encode second) :
-    first = second := by
-  exact Option.some.inj ((decode_encode first).symm.trans
-    ((congrArg decode same).trans (decode_encode second)))
+    first = second :=
+  encode_injective_of_decode decode_encode same
 
 end SorobanLean.Host.StrKey

@@ -1,0 +1,7 @@
+import SorobanLeanAeneas.Audit
+import SorobanLeanAeneas.CoreModels
+import SorobanLeanAeneas.Discriminant
+import SorobanLeanAeneas.Types
+import SorobanLeanAeneas.HostBridge
+
+#assert_standard_axioms SorobanLeanAeneas

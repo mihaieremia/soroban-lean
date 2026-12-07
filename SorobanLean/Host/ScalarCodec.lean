@@ -147,25 +147,14 @@ theorem signed_fits_small {width : Nat} (bits : BitVec width) (widthBound : 56 �
   rw [← BitVec.toInt_inj, read_int_small _ _ widthBound,
     ← BitVec.signExtend_eq_setWidth_of_le bits widthBound,
     BitVec.toInt_signExtend_eq_toInt_bmod_of_le bits widthBound]
-  constructor
-  · intro eq
-    have lower : -(2^55 : Int) ≤ Int.bmod bits.toInt (2^56) :=
-      Int.le_bmod (by decide : 0 < (2^56 : Nat))
-    have upper : Int.bmod bits.toInt (2^56) < (2^55 : Int) :=
-      Int.bmod_lt (by decide : 0 < (2^56 : Nat))
-    exact eq ▸ ⟨lower, upper⟩
-  · rintro ⟨lower, upper⟩
-    exact Int.bmod_eq_of_le lower upper
+  exact ⟨fun eq => eq ▸ ⟨Int.le_bmod (by decide), Int.bmod_lt (by decide)⟩,
+    fun ⟨lo, hi⟩ => Int.bmod_eq_of_le lo hi⟩
 
 theorem small_body_decodes {sign : IntSign} {width : Nat} {bits : BitVec width}
     {body : Value.Body} (chosen : smallBody sign bits = some body) :
     extendSmall sign width body = bits := by
-  dsimp only [smallBody] at chosen
-  split at chosen
-  next fits =>
-    rw [← Option.some.inj chosen]
-    exact fits
-  next => contradiction
+  simp only [smallBody] at chosen
+  split at chosen <;> simp_all
 
 theorem unsigned_small_body_spec {width : Nat} (bits : BitVec width) (widthBound : 56 ≤ width) :
     smallBody .unsigned bits =

@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "soroban-host-trait",
+    "soroban-sdk-aeneas-macros",
+    "soroban-sdk-aeneas-shim",
+]
+resolver = "2"

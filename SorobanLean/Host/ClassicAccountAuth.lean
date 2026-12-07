@@ -1,13 +1,23 @@
-import SorobanLean.Host.GuestEd25519
 import SorobanLean.Host.DelegatedAccountAuth
+import SorobanLean.Host.Ed25519
+import SorobanLean.Host.Error
 import SorobanLean.Host.SacClassic
 
 namespace SorobanLean.Host.ClassicAccountAuth
 
-open SorobanLean.Wasm (Trap)
-
-def authenticationError : Trap := .hostError 0 5
+def authenticationError : HostError := .contractError 5
 def maxSignatures : Nat := 20
+
+theorem authenticationError_recovery_equiv :
+    authenticationError.recoveryCode = (HostError.hostError 0 5).recoveryCode := rfl
+
+private def verifyEd25519 (publicKey message signature : ByteArray) : Except HostError Unit :=
+  match Ed25519.decodeKey publicKey with
+  | none => .error (.hostError 5 2)
+  | some key =>
+    if signature.size = 64 then
+      if Ed25519.verifyStrict key message signature then .ok () else .error (.hostError 5 2)
+    else .error (.hostError 4 9)
 
 structure Signature where
   publicKey : ByteArray
@@ -20,18 +30,16 @@ def Signature.toValue (signature : Signature) : RuntimeVal :=
   .map [(.symbol "public_key".toUTF8, .bytes signature.publicKey),
     (.symbol "signature".toUTF8, .bytes signature.bytes)]
 
-private def checkName (key : RuntimeVal) (name : String) : Except Trap Unit := do
+private def checkName (key : RuntimeVal) (name : String) : Except HostError Unit := do
   let .symbol raw := key | throw (.hostError 8 8)
   unless raw == name.toUTF8 do throw (.hostError 4 2)
 
-private def readFixedBytes (value : RuntimeVal) (size : Nat) : Except Trap ByteArray := do
+private def readFixedBytes (value : RuntimeVal) (size : Nat) : Except HostError ByteArray := do
   let .bytes bytes := value | throw (.hostError 8 8)
-  if bytes.size = size then return bytes
-  else throw (.hostError 8 9)
+  if bytes.size = size then return bytes else throw (.hostError 8 9)
 
-/-- The native account signature is a two-field contracttype map. Dense field
-    matching completes before either fixed-width byte field is converted. -/
-def decodeSignature (value : RuntimeVal) : Except Trap Signature := do
+/-- Dense field matching completes before either fixed-width byte field is converted. -/
+def decodeSignature (value : RuntimeVal) : Except HostError Signature := do
   let .map fields := value | throw (.hostError 8 8)
   let [(keyName, key), (signatureName, signature)] := fields | throw (.hostError 4 9)
   checkName keyName "public_key"
@@ -57,8 +65,7 @@ theorem signerWeight_le (who : SacClassic.AccountId) (account : SacClassic.Accou
     (signer : SacClassic.AccountId) : signerWeight who account signer ≤ 255 := by
   unfold signerWeight
   split
-  · have bound := account.masterWeight.toNat_lt
-    omega
+  · have := account.masterWeight.toNat_lt; omega
   · split
     · omega
     · exact Nat.min_le_right _ _
@@ -68,17 +75,17 @@ def comparePublicKeys (before after : ByteArray) : Ordering :=
 
 def checkSignature (who : SacClassic.AccountId) (account : SacClassic.Account)
     (payload : ByteArray) (previous : Option ByteArray) (value : RuntimeVal) :
-    Except Trap (ByteArray × Nat) := do
+    Except HostError (ByteArray × Nat) := do
   let sig ← decodeSignature value
   if previous.any (fun key => comparePublicKeys key sig.publicKey != .lt) then
     throw authenticationError
-  GuestEd25519.verify sig.publicKey payload sig.bytes
+  verifyEd25519 sig.publicKey payload sig.bytes
   let weight := signerWeight who account sig.signer
   if weight = 0 then throw authenticationError
   return (sig.publicKey, weight)
 
 def signatureWeight (who : SacClassic.AccountId) (account : SacClassic.Account) (payload : ByteArray) :
-    Option ByteArray → List RuntimeVal → Except Trap Nat
+    Option ByteArray → List RuntimeVal → Except HostError Nat
   | _, [] => .ok 0
   | previous, sig :: remaining => do
     let (key, weight) ← checkSignature who account payload previous sig
@@ -91,25 +98,24 @@ theorem check_signature_spec (who : SacClassic.AccountId) (account : SacClassic.
     (checked : checkSignature who account payload previous record = .ok (key, weight)) :
     ∃ sig, decodeSignature record = .ok sig ∧ key = sig.publicKey ∧
       (∀ before, previous = some before → comparePublicKeys before sig.publicKey = .lt) ∧
-      GuestEd25519.verify key payload sig.bytes = .ok () ∧
+      verifyEd25519 key payload sig.bytes = .ok () ∧
       weight = signerWeight who account sig.signer ∧ 0 < weight ∧ weight ≤ 255 := by
   cases decoded : decodeSignature record with
-  | error trap => simp [checkSignature, decoded, Bind.bind, Except.bind] at checked
+  | error => simp [checkSignature, decoded, Bind.bind, Except.bind] at checked
   | ok sig =>
     by_cases ordered : previous.any (fun before => comparePublicKeys before sig.publicKey != .lt) = true
     · simp [checkSignature, decoded, ordered, Bind.bind, Except.bind, throw] at checked
-    · cases verified : GuestEd25519.verify sig.publicKey payload sig.bytes with
-      | error trap => simp [checkSignature, decoded, ordered, verified, Bind.bind, Except.bind] at checked
-      | ok checkedUnit =>
-        cases checkedUnit
-        by_cases nonMember : signerWeight who account sig.signer = 0
-        · simp [checkSignature, decoded, ordered, verified, nonMember, Bind.bind, Except.bind,
-            throw] at checked
-        · simp [checkSignature, decoded, ordered, verified, nonMember, Bind.bind, Except.bind,
+    · cases verified : verifyEd25519 sig.publicKey payload sig.bytes with
+      | error => simp [checkSignature, decoded, ordered, verified, Bind.bind, Except.bind] at checked
+      | ok u =>
+        cases u
+        by_cases zeroW : signerWeight who account sig.signer = 0
+        · simp [checkSignature, decoded, ordered, verified, zeroW, Bind.bind, Except.bind, throw] at checked
+        · simp [checkSignature, decoded, ordered, verified, zeroW, Bind.bind, Except.bind,
             Pure.pure, Except.pure] at checked
           rcases checked with ⟨rfl, rfl⟩
           exact ⟨sig, rfl, rfl, fun before eq => by simpa [eq] using ordered, verified, rfl,
-            Nat.pos_of_ne_zero nonMember, signerWeight_le who account sig.signer⟩
+            Nat.pos_of_ne_zero zeroW, signerWeight_le who account sig.signer⟩
 
 theorem signatureWeight_le (who : SacClassic.AccountId) (account : SacClassic.Account)
     (payload : ByteArray) (previous : Option ByteArray) (signatures : List RuntimeVal)
@@ -119,30 +125,25 @@ theorem signatureWeight_le (who : SacClassic.AccountId) (account : SacClassic.Ac
   | nil => simp [signatureWeight] at checked; subst weight; simp
   | cons sig rest ih =>
     cases verified : checkSignature who account payload previous sig with
-    | error trap => simp [signatureWeight, verified, Bind.bind, Except.bind] at checked
+    | error => simp [signatureWeight, verified, Bind.bind, Except.bind] at checked
     | ok pair =>
-      obtain ⟨key, current⟩ := pair
-      cases other : signatureWeight who account payload (some key) rest with
-      | error trap => simp [signatureWeight, verified, other, Bind.bind, Except.bind] at checked
+      cases other : signatureWeight who account payload (some pair.1) rest with
+      | error => simp [signatureWeight, verified, other, Bind.bind, Except.bind] at checked
       | ok next =>
         simp [signatureWeight, verified, other, Bind.bind, Except.bind, Pure.pure, Except.pure] at checked
         subst weight
-        have bound := ih (some key) next other
+        have bound := ih (some pair.1) next other
         obtain ⟨_, _, _, _, _, _, _, currentBound⟩ := check_signature_spec _ _ _ _ _ _ _ verified
-        simp
-        omega
+        simp; omega
 
-/-- The account load precedes any signature decoding. The footprint uses the
-    same classic account key as native SAC. A missing account here is a storage
-    error from load_account. -/
+/-- Account load precedes signature decoding; missing account is a storage error. -/
 def check (ctx : SacClassic.Context) (state : SacClassic.State) (who : SacClassic.AccountId)
-    (payload : ByteArray) (signature : RuntimeVal) : Except Trap Unit := do
+    (payload : ByteArray) (signature : RuntimeVal) : Except HostError Unit := do
   let .vector signatures := signature | throw (.hostError 8 8)
   if signatures.isEmpty || signatures.length > maxSignatures then throw authenticationError
   let some account ← SacClassic.findAccount ctx state who | throw (.hostError 3 3)
   let weight ← signatureWeight who account payload none signatures
-  if account.mediumThreshold.toNat ≤ weight then return ()
-  else throw authenticationError
+  if account.mediumThreshold.toNat ≤ weight then return () else throw authenticationError
 
 theorem check_loaded_account (ctx : SacClassic.Context) (state : SacClassic.State)
     (who : SacClassic.AccountId) (payload : ByteArray) (account : SacClassic.Account)
@@ -154,9 +155,8 @@ theorem check_loaded_account (ctx : SacClassic.Context) (state : SacClassic.Stat
   simp [check, nonempty, Nat.not_lt_of_ge count, loaded, weighted, Bind.bind, Except.bind,
     Pure.pure, Except.pure, throw]
 
-/-- Execute the classic branch of a delegated check using its inherited payload. -/
 def delegated (ctx : SacClassic.Context) (state : SacClassic.State) (who : SacClassic.AccountId)
-    (request : DelegatedAccountAuth.Check) : Except Trap RuntimeVal :=
+    (request : DelegatedAccountAuth.Check) : Except HostError RuntimeVal :=
   match request.payload with
   | .bytes payload => (check ctx state who payload request.signature).map (fun _ => .void)
   | _ => .error (.hostError 8 8)
