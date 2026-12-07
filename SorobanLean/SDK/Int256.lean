@@ -13,17 +13,10 @@ can return an inline value, and a rejected byte length traps through `unwrap_inf
 The constructors below relate the decoded values after either successful host call.
 -/
 
-private theorem decode_size_error (bytes : ByteArray) :
-    Int256Codec.u256_val_from_be_bytes bytes = .error .unexpectedSize ↔ bytes.size ≠ 32 := by
-  have spec := Int256Codec.u256_val_from_be_bytes_spec bytes
-  cases dec : Int256Codec.u256_val_from_be_bytes bytes with
-  | error err => cases err; constructor <;> intro h <;> simp_all [Except.map]
-  | ok word => constructor <;> intro h <;> simp_all [Except.map]
-
 private theorem decode_size {bytes : ByteArray} {word : Word}
     (decoded : Int256Codec.u256_val_from_be_bytes bytes = .ok word) : bytes.size = 32 := by
   by_cases size : bytes.size = 32; exact size
-  have := (decode_size_error bytes).mpr size; rw [decoded] at this; contradiction
+  have := (Int256Codec.u256_val_from_be_bytes_error_iff bytes).mpr size; rw [decoded] at this; contradiction
 
 private theorem decode_equals_word_iff (bytes : ByteArray) (word : Word) :
     Int256Codec.u256_val_from_be_bytes bytes = .ok word ↔ bytes = Int256Codec.u256_val_to_be_bytes word := by
@@ -46,7 +39,7 @@ theorem from_be_bytes_eq_from_parts_iff (bytes : ByteArray) (hiHi hiLo loHi loLo
 
 theorem from_be_bytes_size_error (bytes : ByteArray) :
     from_be_bytes bytes = .error .unexpectedSize ↔ bytes.size ≠ 32 :=
-  decode_size_error bytes
+  Int256Codec.u256_val_from_be_bytes_error_iff bytes
 
 theorem to_be_bytes_size (word : Word) : (to_be_bytes word).size = 32 :=
   (Int256Codec.u256_val_to_be_bytes_spec word).1
@@ -90,7 +83,7 @@ theorem from_be_bytes_eq_from_parts_iff (bytes : ByteArray) (hiHi : Int64)
 
 theorem from_be_bytes_size_error (bytes : ByteArray) :
     from_be_bytes bytes = .error .unexpectedSize ↔ bytes.size ≠ 32 :=
-  decode_size_error bytes
+  Int256Codec.u256_val_from_be_bytes_error_iff bytes
 
 theorem to_be_bytes_size (word : Word) : (to_be_bytes word).size = 32 :=
   (Int256Codec.i256_val_to_be_bytes_spec word).1

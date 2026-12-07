@@ -91,11 +91,8 @@ private def frInv (field : ScalarField.Field) (input : Host.Math.Word) :
 private theorem fr_inv_spec (field : ScalarField.Field) (input result : Host.Math.Word)
     (h : frInv field input = .ok result) :
     (ScalarField.residue field input * result.toNat) % field.modulus = 1 ∧
-      result.toNat < field.modulus := by
-  unfold frInv at h
-  cases hi : ScalarField.inv field input with
-  | error _ => simp [hi, Except.mapError] at h
-  | ok w => simp [hi, Except.mapError] at h; subst h; exact ScalarField.inv_spec field input w hi
+      result.toNat < field.modulus :=
+  ScalarField.inv_spec field input result (Host.mapError_eq_ok h)
 
 private theorem fr_inv_zero (field : ScalarField.Field) (input : Host.Math.Word)
     (h : ScalarField.residue field input = 0) :

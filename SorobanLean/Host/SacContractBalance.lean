@@ -59,16 +59,12 @@ def decode (value : RuntimeVal) : Except HostError BalanceValue := do
   cases value
   simp_all [encode, decode, checkField, decodeSigned128, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
-theorem successfulBind {act : Except ε α} {next : α → Except ε β} {value : β}
-    (success : act >>= next = .ok value) : ∃ observed, act = .ok observed ∧ next observed = .ok value := by
-  cases act with | error _ => cases success | ok observed => exact ⟨observed, rfl, success⟩
-
-theorem mapError_eq_ok {f : ε₁ → ε₂} {act : Except ε₁ α} {value : α}
-    (h : act.mapError f = .ok value) : act = .ok value := by cases act <;> cases h; rfl
-
-theorem map_eq_ok {f : α → β} {act : Except ε α} {value : β}
-    (h : act.map f = .ok value) : ∃ x, act = .ok x ∧ f x = value := by
-  cases act with | error _ => cases h | ok x => exact ⟨x, rfl, Except.ok.inj h⟩
+abbrev successfulBind {act : Except ε α} {next : α → Except ε β} {value : β} :=
+  @Host.successfulBind _ _ _ act next value
+abbrev mapError_eq_ok {f : ε₁ → ε₂} {act : Except ε₁ α} {value : α} :=
+  @Host.mapError_eq_ok _ _ _ f act value
+abbrev map_eq_ok {f : α → β} {act : Except ε α} {value : β} :=
+  @Host.map_eq_ok _ _ _ f act value
 
 theorem decode_fits {raw : RuntimeVal} {value : BalanceValue} (h : decode raw = .ok value) :
     Fits value.amount := by
@@ -409,5 +405,121 @@ theorem check_clawbackable_existing (ctx : StorageContext) (store : Store)
     checkClawbackable ctx store owner = if value.clawback then .ok () else .error (.hostError 0 10) := by
   cases flag : value.clawback <;>
     simp [checkClawbackable, found, flag, Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+
+theorem read_congr_slot {ctx : StorageContext} {s₁ s₂ : Store} {owner : Auth.ContractId}
+    (same : s₂ (ctx.slot .persistent (key owner)) = s₁ (ctx.slot .persistent (key owner))) :
+    read ctx s₂ owner = read ctx s₁ owner := by
+  simp only [read, readRaw, readLedgerSlot, Storage.valueAt, same]
+
+theorem read_of_valueAt_encode {ctx : StorageContext} {s₁ s₂ : Store} {owner : Auth.ContractId}
+    {oldOpt : Option BalanceValue} {newVal : BalanceValue}
+    (oldRead : read ctx s₁ owner = .ok oldOpt)
+    (valEq : Storage.valueAt s₂ (ctx.slot .persistent (key owner)) = some (encode newVal))
+    (fits : Fits newVal.amount) :
+    read ctx s₂ owner = .ok (some newVal) := by
+  unfold read readRaw readLedgerSlot at oldRead ⊢
+  obtain ⟨_, hRaw, _⟩ := successfulBind oldRead
+  obtain ⟨⟨⟩, hEnf, _⟩ := successfulBind hRaw
+  simp [hEnf, valEq, decode_encode newVal fits,
+    Bind.bind, Except.bind, Pure.pure, Except.pure, Option.mapM, Functor.map, Except.map]
+
+theorem read_eq_ok_valueAt {ctx : StorageContext} {store : Store} {owner : Auth.ContractId}
+    {opt : Option BalanceValue} (h : read ctx store owner = .ok opt) :
+    match opt with
+    | none => Storage.valueAt store (ctx.slot .persistent (key owner)) = none
+    | some v => ∃ raw, Storage.valueAt store (ctx.slot .persistent (key owner)) = some raw ∧ decode raw = .ok v := by
+  unfold read readRaw readLedgerSlot at h
+  obtain ⟨rawOpt, hRaw, hDec⟩ := successfulBind h
+  obtain ⟨_, _, hPure⟩ := successfulBind hRaw
+  cases hPure
+  cases hVal : Storage.valueAt store (ctx.slot .persistent (key owner)) with
+  | none => rw [hVal] at hDec; simp [Option.mapM, Pure.pure, Except.pure] at hDec; subst opt; rfl
+  | some raw =>
+    rw [hVal] at hDec; simp only [Option.mapM, Functor.map, Except.map] at hDec
+    cases hD : decode raw with
+    | error => simp [hD] at hDec
+    | ok val => simp [hD] at hDec; subst opt; exact ⟨raw, rfl, hD⟩
+
+theorem receive_missing_exists {ctx : StorageContext} {time : Storage.LedgerTime}
+    {store next : Store} {owner : Auth.ContractId} {amount : Int}
+    {authRequired clawbackEnabled : IssuerFlag}
+    (missing : read ctx store owner = .ok none) (allowed : authRequired () = .ok false)
+    (success : receive ctx time store owner amount authRequired clawbackEnabled = .ok next) :
+    ∃ flag : Bool, Fits amount ∧
+      Storage.valueAt next (ctx.slot .persistent (key owner)) = some (encode ⟨amount, true, flag⟩) ∧
+      ∀ other, other ≠ ctx.slot .persistent (key owner) → next other = store other := by
+  have hOrig := success
+  unfold receive at success
+  obtain ⟨_, _, success⟩ := successfulBind success
+  obtain ⟨opt, hOpt, success⟩ := successfulBind success
+  rw [missing, Except.ok.injEq] at hOpt; subst hOpt
+  obtain ⟨_, hVal, _⟩ := successfulBind success
+  obtain ⟨flag, hClaw, _⟩ := map_eq_ok hVal
+  exact ⟨flag, receive_missing_effect ctx time store next owner amount authRequired clawbackEnabled flag
+    missing allowed hClaw hOrig⟩
+
+theorem spend_bal_effect {ctx : StorageContext} {time : Storage.LedgerTime}
+    {store next : Store} {owner : Auth.ContractId} {amount : Int}
+    {authRequired : IssuerFlag} (nonneg : 0 ≤ amount)
+    (success : spend ctx time store owner amount authRequired = .ok next) :
+    ∃ prevOpt postOpt,
+      read ctx store owner = .ok prevOpt ∧
+      read ctx next owner = .ok postOpt ∧
+      amount ≤ prevOpt.elim 0 (·.amount) ∧
+      postOpt.elim 0 (·.amount) = prevOpt.elim 0 (·.amount) - amount ∧
+      ∀ other, other ≠ ctx.slot .persistent (key owner) → next other = store other := by
+  unfold spend spendWithoutAuthorization at success
+  obtain ⟨_, _, success⟩ := successfulBind success
+  obtain ⟨prevOpt, hRead, success⟩ := successfulBind success
+  cases prevOpt with
+  | none =>
+    by_cases hPos : amount > 0
+    · simp [hPos, throw, throwThe, MonadExceptOf.throw] at success
+    · simp only [hPos, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq] at success
+      subst next
+      exact ⟨none, none, hRead, hRead, by simp; omega, by simp; omega, fun _ _ => rfl⟩
+  | some val =>
+    by_cases hLt : val.amount < amount
+    · simp [hLt, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at success
+    · by_cases hFits : Fits (val.amount - amount)
+      · simp only [hLt, hFits, ↓reduceIte] at success
+        have hPost := (write_read_and_balance ctx time store next owner
+          { val with amount := val.amount - amount } hFits success).1
+        exact ⟨some val, some { val with amount := val.amount - amount }, hRead, hPost,
+          Int.le_of_not_gt hLt, rfl, (write_effect _ _ _ _ _ _ success).2⟩
+      · simp [hLt, hFits, throw, throwThe, MonadExceptOf.throw] at success
+
+theorem receive_bal_effect {ctx : StorageContext} {time : Storage.LedgerTime}
+    {store next : Store} {owner : Auth.ContractId} {amount : Int}
+    {authRequired clawbackEnabled : IssuerFlag}
+    (success : receive ctx time store owner amount authRequired clawbackEnabled = .ok next) :
+    ∃ prevOpt postVal,
+      read ctx store owner = .ok prevOpt ∧
+      read ctx next owner = .ok (some postVal) ∧
+      (∃ post, balance ctx time next owner = .ok (postVal.amount, post)) ∧
+      postVal.amount = prevOpt.elim 0 (·.amount) + amount ∧
+      ∀ other, other ≠ ctx.slot .persistent (key owner) → next other = store other := by
+  unfold receive at success
+  obtain ⟨_, _, success⟩ := successfulBind success
+  obtain ⟨prevOpt, hRead, success⟩ := successfulBind success
+  cases prevOpt with
+  | none =>
+    obtain ⟨_, hMap, success⟩ := successfulBind success
+    obtain ⟨flag, _, rfl⟩ := map_eq_ok hMap
+    simp only [Int.zero_add] at success
+    by_cases hFits : Fits amount
+    · simp only [hFits, ↓reduceIte] at success
+      have ⟨hPost, hBal⟩ := write_read_and_balance ctx time store next owner ⟨amount, true, flag⟩ hFits success
+      exact ⟨none, ⟨amount, true, flag⟩, hRead, hPost, hBal, by simp, (write_effect _ _ _ _ _ _ success).2⟩
+    · simp [hFits, throw, throwThe, MonadExceptOf.throw] at success
+  | some val =>
+    simp only [Pure.pure, Except.pure, Bind.bind, Except.bind] at success
+    by_cases hFits : Fits (val.amount + amount)
+    · simp only [hFits, ↓reduceIte] at success
+      have ⟨hPost, hBal⟩ := write_read_and_balance ctx time store next owner
+        { val with amount := val.amount + amount } hFits success
+      exact ⟨some val, { val with amount := val.amount + amount }, hRead, hPost, hBal, rfl,
+        (write_effect _ _ _ _ _ _ success).2⟩
+    · simp [hFits, throw, throwThe, MonadExceptOf.throw] at success
 
 end SorobanLean.Host.SacContractBalance

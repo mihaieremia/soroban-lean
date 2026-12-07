@@ -171,20 +171,13 @@ theorem resolve_reference_found (ctx : Context) (state : State) (reference : Ref
   simp [resolveReference, read_payload_entry ctx state _ _ access found, Bind.bind, Except.bind,
     Int256Codec.u256_be_bytes_roundtrip, Except.mapError]
 
-private theorem from_be_bytes_error_of_ne_32 {bytes : ByteArray} (badSize : bytes.size ≠ 32) :
-    ∃ cause, Int256Codec.u256_val_from_be_bytes bytes = .error cause := by
-  have parsed := Int256Codec.u256_val_from_be_bytes_spec bytes
-  cases result : Int256Codec.u256_val_from_be_bytes bytes with
-  | error cause => exact ⟨cause, rfl⟩
-  | ok _ => simp [result, Except.map, badSize] at parsed
-
 theorem resolve_reference_bad_size (ctx : Context) (state : State) (reference : RefKey)
     (bytes : ByteArray) (deadline : Option UInt32)
     (access : Storage.enforce ctx (slot (.reference reference)) .readOnly = .ok ())
     (found : state (slot (.reference reference)) = some ⟨.reference bytes, deadline⟩)
     (wrongSize : bytes.size ≠ 32) : resolveReference ctx state reference = .error .unexpectedHashSize := by
-  obtain ⟨_, result⟩ := from_be_bytes_error_of_ne_32 wrongSize
-  simp [resolveReference, read_payload_entry ctx state _ _ access found, Bind.bind, Except.bind, result, Except.mapError]
+  simp [resolveReference, read_payload_entry ctx state _ _ access found, Bind.bind, Except.bind,
+    (Int256Codec.u256_val_from_be_bytes_error_iff bytes).mpr wrongSize, Except.mapError]
 
 private theorem extend_entry_elim (P : State → Prop)
     {ctx : Context} {state next : State} {time : Storage.LedgerTime} {key : Key} {extension : Extension}
@@ -469,8 +462,8 @@ theorem executable_tag_put_requires_32_bytes {ContractId : Type} [DecidableEq Co
     (ttlCtx : Context) (ttlState : State) (tag bytes : ByteArray) (badSize : bytes.size ≠ 32) :
     putContractDataVal ctx state ttlCtx ttlState .persistent (.executableTag tag) (.bytes bytes) = .error .unexpectedHashSize :=
   putContractDataVal_of_err _ _ _ _ _ _ _ _ (by
-    obtain ⟨_, hf⟩ := from_be_bytes_error_of_ne_32 badSize
-    simp [validatePutContractData, hf, Except.mapError, Bind.bind, Except.bind])
+    simp [validatePutContractData, (Int256Codec.u256_val_from_be_bytes_error_iff bytes).mpr badSize,
+      Except.mapError, Bind.bind, Except.bind])
 
 theorem executable_tag_put_requires_existing_wasm {ContractId : Type} [DecidableEq ContractId]
     (ctx : Storage.Context ContractId RuntimeVal) (state : Storage.State ContractId RuntimeVal RuntimeVal)

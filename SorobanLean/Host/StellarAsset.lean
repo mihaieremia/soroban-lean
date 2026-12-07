@@ -373,7 +373,7 @@ theorem transfer_effect (ctx : LedgerState.Context) (state checked live spent re
   simp [transfer, moveBalances, Int.not_lt.mpr nonnegative, authentication, ttl, debit, credit, emitted,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
 
-private theorem transfer_ok_elim {ctx before after sender destination mux quantity check}
+theorem transfer_ok_elim {ctx before after sender destination mux quantity check}
     (ran : transfer ctx before sender destination mux quantity check = .ok after) :
     0 ≤ quantity ∧ ∃ checked live spent received events,
       check before sender = .ok checked ∧ extend ctx checked = .ok live ∧
@@ -390,6 +390,29 @@ private theorem transfer_ok_elim {ctx before after sender destination mux quanti
   obtain ⟨events, hEv, hDone⟩ := successfulBind ran
   cases hDone
   exact ⟨Int.not_lt.mp hNeg, checked, live, spent, received, events, hAuth, hExt, hSpend, hReceive, hEv, rfl⟩
+
+theorem transferFrom_ok_elim {ctx before after spender owner destination quantity check}
+    (ran : transferFrom ctx before spender owner destination quantity check = .ok after) :
+    0 ≤ quantity ∧ ∃ checked live allowStore spent received events,
+      check before spender = .ok checked ∧ extend ctx checked = .ok live ∧
+      SacAllowance.spend ctx.storage ctx.time live.store owner.value spender.value quantity = .ok allowStore ∧
+      spend ctx { live with store := allowStore } owner quantity = .ok spent ∧
+      receive ctx spent destination quantity = .ok received ∧
+      transferEvent ctx received owner destination none quantity = .ok events ∧
+      after = { received with events } := by
+  unfold transferFrom at ran; split at ran <;> try contradiction
+  rename_i hNeg
+  obtain ⟨checked, hAuth, ran⟩ := successfulBind ran
+  obtain ⟨live, hExt, ran⟩ := successfulBind ran
+  obtain ⟨delegated, hDed, ran⟩ := successfulBind ran
+  obtain ⟨allowStore, hAllow, hDelEq⟩ := successfulBind hDed; cases hDelEq
+  unfold moveBalances at ran
+  obtain ⟨spent, hSpend, ran⟩ := successfulBind ran
+  obtain ⟨received, hReceive, ran⟩ := successfulBind ran
+  obtain ⟨events, hEv, hDone⟩ := successfulBind ran
+  cases hDone
+  exact ⟨Int.not_lt.mp hNeg, checked, live, allowStore, spent, received, events,
+    hAuth, hExt, hAllow, hSpend, hReceive, hEv, rfl⟩
 
 private theorem applyClassic_elim {ctx before after id quantity delta}
     (h : applyClassic ctx before id quantity delta = .ok after) :
@@ -411,7 +434,7 @@ private theorem apply_classic_preserves_store {ctx before after id quantity delt
     (success : applyClassic ctx before id quantity delta = .ok after) : after.store = before.store :=
   (apply_classic_preserves_fields success).1
 
-private theorem extend_preserves_fields {ctx before after}
+theorem extend_preserves_fields {ctx before after}
     (ran : extend ctx before = .ok after) :
     after.store = before.store ∧ after.signedAuthorization = before.signedAuthorization ∧
       after.classic = before.classic := by
@@ -550,7 +573,7 @@ theorem invoke_authorized_eq_authorized (ctx : LedgerState.Context) (state : Led
   cases who <;> simp [invoke, Address.value, address, Bind.bind, Except.bind, Pure.pure,
     Except.pure, Except.map] <;> cases authorized ctx state _ <;> rfl
 
-private theorem rawBalance_preserves_fields {ctx live next who value}
+theorem rawBalance_preserves_fields {ctx live next who value}
     (h : rawBalance ctx live who = .ok (value, next)) :
     next.contractTtl = live.contractTtl ∧ next.signedAuthorization = live.signedAuthorization ∧
       (∀ id, who = .account id → next.store = live.store) := by
@@ -560,6 +583,22 @@ private theorem rawBalance_preserves_fields {ctx live next who value}
     obtain ⟨_, _, hEq⟩ := SacContractBalance.map_eq_ok done; cases hEq; exact ⟨rfl, rfl, fun _ _ => rfl⟩
   | contract _ =>
     obtain ⟨⟨_, _⟩, _, hEq⟩ := SacContractBalance.map_eq_ok h; cases hEq; exact ⟨rfl, rfl, fun _ hc => by cases hc⟩
+
+theorem rawBalance_preserves_other_slots {ctx live next who value}
+    (raw : rawBalance ctx live who = .ok (value, next))
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (outside : ∀ owner, slot ≠ ctx.storage.slot .persistent (SacContractBalance.key owner)) :
+    next.store slot = live.store slot := by
+  cases who with
+  | account id => rw [(rawBalance_preserves_fields raw).2.2 id rfl]
+  | contract id =>
+    obtain ⟨⟨_, _⟩, hBal, hMap⟩ := SacContractBalance.map_eq_ok raw; cases hMap
+    obtain ⟨_ | _, _, hBal⟩ := successfulBind hBal
+    · cases hBal; rfl
+    · obtain ⟨_, renewed, hBal⟩ := successfulBind hBal
+      obtain ⟨_, _, hBal⟩ := successfulBind hBal; cases hBal
+      exact Storage.extend_contract_data_ttl_other_slot _ _ _ _ _ _ _ _
+        (SacContractBalance.mapError_eq_ok renewed) _ (outside id)
 
 theorem balance_extends_ttl {ctx : LedgerState.Context} {state next : LedgerState.State}
     {who : Address} {value : Int} (ok : balance ctx state who = .ok (value, next)) :
@@ -747,17 +786,7 @@ theorem balance_call_preserves_other_slots {ctx before after check value}
   rw [invoke_balance_eq_balance (check := check)] at success
   obtain ⟨⟨_, next⟩, read, done⟩ := SacContractBalance.map_eq_ok success; cases done
   obtain ⟨live, extended, raw, _⟩ := balance_extends_ttl read
-  rw [← (extend_preserves_fields extended).1]
-  cases who with
-  | account id => rw [(rawBalance_preserves_fields raw).2.2 id rfl]
-  | contract id =>
-    obtain ⟨⟨_, _⟩, hBal, hMap⟩ := SacContractBalance.map_eq_ok raw; cases hMap
-    obtain ⟨_ | _, _, hBal⟩ := successfulBind hBal
-    · cases hBal; rfl
-    · obtain ⟨_, renewed, hBal⟩ := successfulBind hBal
-      obtain ⟨_, _, hBal⟩ := successfulBind hBal; cases hBal
-      exact Storage.extend_contract_data_ttl_other_slot _ _ _ _ _ _ _ _
-        (SacContractBalance.mapError_eq_ok renewed) _ (outside id)
+  exact (rawBalance_preserves_other_slots raw slot outside).trans (congrFun (extend_preserves_fields extended).1 slot)
 
 /-! ## Self-Transfer Conservation (Regression Check) -/
 
@@ -808,53 +837,22 @@ theorem transfer_self_preserves_balance {ctx : LedgerState.Context} {state next 
     have : balVal = before := (Prod.mk.inj hEqBal).1; subst balVal
     unfold SacContractBalance.balance at hBal
     obtain ⟨rawOpt, hReadRaw, hBal⟩ := successfulBind hBal
-    unfold SacContractBalance.spend SacContractBalance.spendWithoutAuthorization at hSpendSt
-    obtain ⟨_, _, hSpendSt⟩ := successfulBind hSpendSt
     have hReadLive : SacContractBalance.readRaw ctx.storage live.store id = .ok rawOpt := by
-      simpa [SacContractBalance.readRaw, SacContractBalance.readLedgerSlot, Storage.getContractData,
-        Storage.valueAt, hNonTempLive (ctx.storage.slot .persistent (SacContractBalance.key id))
-          (by simp [Storage.Context.slot])] using hReadRaw
-    rcases rawOpt with _ | _
-    · cases hBal
-      have hReadNone : SacContractBalance.read ctx.storage live.store id = .ok none := by
-        simp [SacContractBalance.read, hReadLive, Bind.bind, Except.bind, Option.mapM, Pure.pure, Except.pure]
-      rw [hReadNone] at hSpendSt; simp only [Bind.bind, Except.bind] at hSpendSt
-      by_cases hPos : quantity > 0
-      · simp [hPos, throw, throwThe, MonadExceptOf.throw] at hSpendSt
-      · simp only [hPos, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq] at hSpendSt
-        subst hSpendSt; rw [show quantity = 0 by omega] at hRecSt ⊢
-        unfold SacContractBalance.receive at hRecSt
-        obtain ⟨_, _, hRecSt⟩ := successfulBind hRecSt
-        rw [hReadNone] at hRecSt; simp only [Bind.bind, Except.bind] at hRecSt
-        obtain ⟨v0, hMapFlag, hRecSt⟩ := successfulBind hRecSt
-        obtain ⟨flag, _, rfl⟩ := SacContractBalance.map_eq_ok hMapFlag
-        have hFits0 : SacContractBalance.Fits (0 + 0) := by decide
-        simp only [hFits0, ↓reduceIte] at hRecSt
-        obtain ⟨_, _, hBalPost⟩ :=
-          SacContractBalance.write_read_and_balance ctx.storage ctx.time live.store recStore id ⟨0, true, flag⟩ hFits0 hRecSt
-        exact ⟨Int.le_refl 0, Int.le_refl 0, _, by simp only [rawBalance, hRecStore, hBalPost, Except.map]; rfl⟩
-    · obtain ⟨_, _, hBal⟩ := successfulBind hBal
-      obtain ⟨val, hDec, hBal⟩ := successfulBind hBal; cases hBal
-      have hFitsVal := SacContractBalance.decode_fits hDec
-      have hReadSome : SacContractBalance.read ctx.storage live.store id = .ok (some val) := by
-        simp [SacContractBalance.read, hReadLive, hDec, Bind.bind, Except.bind, Option.mapM, Functor.map, Except.map]
-      rw [hReadSome] at hSpendSt; simp only [Bind.bind, Except.bind] at hSpendSt
-      by_cases hLt : val.amount < quantity
-      · simp [hLt, throw, throwThe, MonadExceptOf.throw] at hSpendSt
-      · by_cases hFitsDiff : SacContractBalance.Fits (val.amount - quantity)
-        · simp only [hLt, hFitsDiff, ↓reduceIte] at hSpendSt
-          have hMidRead := (SacContractBalance.write_read_and_balance ctx.storage ctx.time live.store
-            spentStore id { val with amount := val.amount - quantity } hFitsDiff hSpendSt).1
-          unfold SacContractBalance.receive at hRecSt
-          obtain ⟨_, _, hRecSt⟩ := successfulBind hRecSt
-          rw [hMidRead] at hRecSt; simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at hRecSt
-          have hBalEq : val.amount - quantity + quantity = val.amount := by omega
-          have hValEq : ({ val with amount := val.amount } : SacContractBalance.BalanceValue) = val := by cases val; rfl
-          simp only [hBalEq, hFitsVal, ↓reduceIte] at hRecSt
-          rw [hValEq] at hRecSt
-          obtain ⟨_, _, hBalPost⟩ :=
-            SacContractBalance.write_read_and_balance ctx.storage ctx.time spentStore recStore id val hFitsVal hRecSt
-          exact ⟨hNonneg, by omega, _, by simp only [rawBalance, hRecStore, hBalPost, Except.map]; rfl⟩
-        · simp [hLt, hFitsDiff, throw, throwThe, MonadExceptOf.throw] at hSpendSt
+      simpa [SacContractBalance.readRaw, SacContractBalance.readLedgerSlot, Storage.valueAt,
+        hNonTempLive (ctx.storage.slot .persistent (SacContractBalance.key id)) (by simp [Storage.Context.slot])] using hReadRaw
+    have hPrev : ∃ prevOpt, SacContractBalance.read ctx.storage live.store id = .ok prevOpt ∧
+        prevOpt.elim 0 (·.amount) = before := by
+      rcases rawOpt with _ | raw
+      · cases hBal; exact ⟨none, by simp [SacContractBalance.read, hReadLive, Bind.bind, Except.bind, Option.mapM, Pure.pure, Except.pure], rfl⟩
+      · obtain ⟨_, _, hBal⟩ := successfulBind hBal; obtain ⟨val, hDec, hBal⟩ := successfulBind hBal; cases hBal
+        exact ⟨some val, by simp [SacContractBalance.read, hReadLive, hDec, Bind.bind, Except.bind, Option.mapM, Functor.map, Except.map], rfl⟩
+    obtain ⟨prevOpt, hReadPrev, hPrevAmt⟩ := hPrev
+    obtain ⟨prev1, midOpt, hR1, hMidR, hLe, hMidAmt, _⟩ := SacContractBalance.spend_bal_effect hNonneg hSpendSt
+    cases hReadPrev.symm.trans hR1
+    obtain ⟨mid2, postVal, hMidR2, _, ⟨post, hBalPost⟩, hPostAmt, _⟩ := SacContractBalance.receive_bal_effect hRecSt
+    cases hMidR.symm.trans hMidR2
+    have hEqBefore : postVal.amount = before := by omega
+    rw [hEqBefore] at hBalPost
+    exact ⟨hNonneg, by omega, _, by simp only [rawBalance, hRecStore, hBalPost, Except.map]; rfl⟩
 
 end SorobanLean.Host.StellarAsset

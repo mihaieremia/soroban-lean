@@ -1,4 +1,5 @@
 import SorobanLean.Host.Bytes
+import SorobanLean.Host.Error
 import SorobanLean.Host.RuntimeVal
 
 namespace SorobanLean.SDK
@@ -163,10 +164,7 @@ theorem set_spec {bytes result : ByteArray} {index : UInt32} {value : UInt8}
     (success : set bytes index value = .ok result) :
     index.toNat < bytes.size ∧ result.size = bytes.size ∧
       ∀ i, result.data[i]? = if i = index.toNat then some value else bytes.data[i]? := by
-  cases h : Host.Bytes.put bytes index.toNat value.toNat <;>
-    simp [set, liftHost, Except.mapError, h] at success
-  subst result
-  obtain ⟨_, bound, size, contents⟩ := Host.Bytes.put_spec h
+  obtain ⟨_, bound, size, contents⟩ := Host.Bytes.put_spec (Host.mapError_eq_ok success)
   exact ⟨bound, size, by simpa using contents⟩
 
 theorem set_out_of_bounds (bytes : ByteArray) (index : UInt32) (value : UInt8)

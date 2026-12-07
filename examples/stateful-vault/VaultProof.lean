@@ -85,22 +85,12 @@ theorem deposit_emits_event {state next : LedgerState.State} {req : DepositReque
   unfold deposit at ok
   split at ok
   · contradiction
-  · cases hAuth : Address.require_auth state req.user (some req.sacCtx) with
-    | error => simp [hAuth, Bind.bind, Except.bind] at ok
-    | ok authed =>
-      cases hPaid : StellarAsset.transfer req.sacCtx authed (.account req.user)
-          (.contract req.vaultContract) none req.amount with
-      | error => simp [hAuth, hPaid, Bind.bind, Except.bind] at ok
-      | ok paid =>
-        cases hRead : readShares req.sacCtx.storage paid req.user with
-        | error => simp [hAuth, hPaid, hRead, Bind.bind, Except.bind] at ok
-        | ok current =>
-          cases hWrite : writeShares req.sacCtx.storage paid req.user (current + req.amount) with
-          | error => simp [hAuth, hPaid, hRead, hWrite, Bind.bind, Except.bind] at ok
-          | ok stored =>
-            simp [hAuth, hPaid, hRead, hWrite, Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
-            obtain ⟨_, rfl⟩ := ok
-            exact ⟨stored.events.toList, Events.publish_spec _ _ _ _⟩
+  · obtain ⟨_, _, ok⟩ := successfulBind ok
+    obtain ⟨_, _, ok⟩ := successfulBind ok
+    obtain ⟨_, _, ok⟩ := successfulBind ok
+    obtain ⟨stored, _, ok⟩ := successfulBind ok
+    cases ok
+    exact ⟨stored.events.toList, Events.publish_spec _ _ _ _⟩
 
 /-- 4. Arbitrary / adversarial transaction sequences preserve any step-invariant on `LedgerState.State`. -/
 theorem vault_sequence_preserves (inv : LedgerState.State → Prop)

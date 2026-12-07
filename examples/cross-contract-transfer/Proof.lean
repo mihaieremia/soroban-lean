@@ -99,20 +99,8 @@ theorem deposit_commits_and_preserves_other_slots (vault : Vault) (state next : 
           fun k hEq => nonTemp (hEq ▸ LedgerState.nonceSlot_durability k)
       have hPaidSlot : paid.store other = authed.store other :=
         StellarAsset.transfer_preserves_persistent_other_slots hPaid other nonTemp notBalance
-      have hBalSlot : live.store other = paid.store other := by
-        unfold StellarAsset.rawBalance at hBal
-        obtain ⟨⟨_, _⟩, hRaw, hEq⟩ := SacContractBalance.map_eq_ok hBal
-        cases hEq
-        unfold SacContractBalance.balance at hRaw
-        obtain ⟨rawOpt, _, hRaw⟩ := SacContractBalance.successfulBind hRaw
-        rcases rawOpt with _ | _
-        · cases hRaw; rfl
-        · obtain ⟨_, _, hRaw⟩ := SacContractBalance.successfulBind hRaw
-          obtain ⟨_, _, hRaw⟩ := SacContractBalance.successfulBind hRaw
-          cases hRaw
-          rename_i hExt
-          exact Storage.extend_contract_data_ttl_other_slot _ _ _ _ _ _ _ _
-            (SacContractBalance.mapError_eq_ok hExt) other (notBalance vault.contractId)
+      have hBalSlot : live.store other = paid.store other :=
+        StellarAsset.rawBalance_preserves_other_slots hBal other notBalance
       have hWriteSlot : next.store other = live.store other := by
         unfold writeShares at hWrite
         obtain ⟨st, hSet, hDone⟩ := SacContractBalance.successfulBind hWrite

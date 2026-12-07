@@ -527,24 +527,16 @@ theorem unit_u256_eq_ok :
     u256_sub 10#256 4#256 = .ok 6#256 ∧
     u256_mul 6#256 7#256 = .ok 42#256 ∧
     u256_div 43#256 5#256 = .ok 8#256 ∧
-    u256_rem_euclid 43#256 5#256 = .ok 3#256 :=
-  ⟨by simpa using u256_add_eq_ok (lhs := 3#256) (rhs := 4#256) (by decide),
-   by simpa using u256_sub_eq_ok (lhs := 10#256) (rhs := 4#256) (by decide),
-   by simpa using u256_mul_eq_ok (lhs := 6#256) (rhs := 7#256) (by decide),
-   by simpa using u256_div_eq_ok (lhs := 43#256) (rhs := 5#256) (by decide),
-   by simpa using u256_rem_eq_ok (lhs := 43#256) (rhs := 5#256) (by decide)⟩
+    u256_rem_euclid 43#256 5#256 = .ok 3#256 := ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem unit_i256_eq_ok :
     i256_add (-3#256) 10#256 = .ok 7#256 ∧
     i256_sub 3#256 10#256 = .ok (-7#256) ∧
     i256_mul (-6#256) 7#256 = .ok (-42#256) ∧
     i256_div (-7#256) 3#256 = .ok (-2#256) ∧
-    i256_rem_euclid (-7#256) (-3#256) = .ok 2#256 :=
-  ⟨by simpa using i256_add_eq_ok (lhs := -3#256) (rhs := 10#256) (by unfold minI256 maxI256Exclusive; decide),
-   by simpa using i256_sub_eq_ok (lhs := 3#256) (rhs := 10#256) (by unfold minI256 maxI256Exclusive; decide),
-   by simpa using i256_mul_eq_ok (lhs := -6#256) (rhs := 7#256) (by unfold minI256 maxI256Exclusive; decide),
-   by simpa using i256_div_eq_ok (lhs := -7#256) (rhs := 3#256) (by decide) (.inr (by decide)),
-   by simpa using i256_rem_eq_ok (lhs := -7#256) (rhs := -3#256) (by decide) (.inl (by unfold minI256; decide))⟩
+    i256_rem_euclid (-7#256) (-3#256) = .ok 2#256 := by
+  rw [i256_add_eq_ok_iff, i256_sub_eq_ok_iff, i256_mul_eq_ok_iff, i256_div_eq_ok_iff, i256_rem_eq_ok_iff]
+  unfold minI256 maxI256Exclusive; decide
 
 #guard (i256_div (-7#256) 3#256).toOption == some (-2#256)
 #guard (i256_rem_euclid (-7#256) (-3#256)).toOption == some 2#256

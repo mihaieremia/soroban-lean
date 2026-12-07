@@ -161,12 +161,9 @@ theorem decode_asset_bad_map_length : decodeAsset (.vector [symbolValue "AlphaNu
 theorem decode_asset_bad_issuer_size (raw : ByteArray) (h : raw.size ≠ 32) :
     decodeAsset (.vector [symbolValue "AlphaNum4",
       .map [(symbolValue "asset_code", .string (bytesOfCode 4 0)), (symbolValue "issuer", .bytes raw)]]) = .error (.hostError 8 9) := by
-  have hspec := Int256Codec.u256_val_from_be_bytes_spec raw
-  cases hdec : Int256Codec.u256_val_from_be_bytes raw with
-  | ok _ => simp [hdec, h, Except.map] at hspec
-  | error _ =>
-    simp [decodeAsset, decodeCreditFields, SacContractBalance.checkField, symbolValue,
-      show "AlphaNum4".toByteArray ≠ "Native".toByteArray by decide, hdec, Bind.bind, Except.bind, Except.mapError]
+  simp [decodeAsset, decodeCreditFields, SacContractBalance.checkField, symbolValue,
+    show "AlphaNum4".toByteArray ≠ "Native".toByteArray by decide,
+    (Int256Codec.u256_val_from_be_bytes_error_iff raw).mpr h, Bind.bind, Except.bind, Except.mapError]
 
 theorem decode_asset_bad_code_size (code : ByteArray) (issuer : Id) (h : code.size ≠ 4) :
     decodeAsset (.vector [symbolValue "AlphaNum4",

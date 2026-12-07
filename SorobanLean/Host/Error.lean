@@ -71,4 +71,15 @@ theorem recoveryCode_internalError {kind : UInt32} (nonContract : kind ≠ 0) :
 
 end HostError
 
+theorem successfulBind {act : Except ε α} {next : α → Except ε β} {value : β}
+    (success : act >>= next = .ok value) : ∃ observed, act = .ok observed ∧ next observed = .ok value := by
+  cases act with | error _ => cases success | ok observed => exact ⟨observed, rfl, success⟩
+
+theorem mapError_eq_ok {f : ε₁ → ε₂} {act : Except ε₁ α} {value : α}
+    (h : act.mapError f = .ok value) : act = .ok value := by cases act <;> cases h; rfl
+
+theorem map_eq_ok {f : α → β} {act : Except ε α} {value : β}
+    (h : act.map f = .ok value) : ∃ x, act = .ok x ∧ f x = value := by
+  cases act with | error _ => cases h | ok x => exact ⟨x, rfl, Except.ok.inj h⟩
+
 end SorobanLean.Host

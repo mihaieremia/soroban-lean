@@ -205,16 +205,10 @@ theorem stageContractCreation_preserves_other_instances (ctx : Context) (state n
     (ok : stageContractCreation ctx state request = .ok (id, next)) :
     next.contractTtl (ContractTtl.slot (.instance otherId)) =
       (effectiveReferences state.store state.contractTtl) (ContractTtl.slot (.instance otherId)) := by
-  unfold stageContractCreation at ok
-  cases hNet : ctx.networkId with
-  | error => simp [hNet, Bind.bind, Except.bind] at ok
-  | ok net =>
-    cases hStage : ContractCreation.stage net ctx.ttlContext (effectiveReferences state.store state.contractTtl) request with
-    | error => simp [hNet, hStage, Bind.bind, Except.bind] at ok
-    | ok pair =>
-      simp [hNet, hStage, Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
-      obtain ⟨rfl, rfl⟩ := ok
-      exact ContractCreation.stage_preserves_other_instances net ctx.ttlContext _ _ request _ otherId unrelated hStage
+  obtain ⟨net, _, ok⟩ := successfulBind ok
+  obtain ⟨⟨_, _⟩, hStage, hDone⟩ := successfulBind ok
+  cases hDone
+  exact ContractCreation.stage_preserves_other_instances net ctx.ttlContext _ _ request _ otherId unrelated hStage
 
 /-! ## Unified Authorization Dispatch -/
 
@@ -247,6 +241,13 @@ private def unpackState (base : State) (sa : SignedAuthorization.State AuthEffec
     contractTtl := sa.effects.contractTtl
     events := sa.effects.events
     signedAuthorization := some (sa.withEffects ()) }
+
+private def authorizeSource (state : State) (address : StrKey.Address) (args : Auth.Args RuntimeVal) :
+    Except HostError State :=
+  let auth := match address with
+    | .account id => SourceAccountAuth.authorize state.auth id args
+    | .contract id => SourceAccountAuth.authorizeContract state.auth id args
+  (auth.mapError ofAuthError).map fun auth => { state with auth }
 
 /-- Unified host authorization dispatch (`authorize_address`), routing through
 `SignedAuthorization` (with temporary `LedgerKeyNonce` storage sync) when `signedAuthorization`
@@ -422,49 +423,52 @@ theorem runSequence_preserves (invoke : State → α → Except HostError (β ×
 
 /-! ## Regression Theorems: Auth Unification, Storage/Creation Rollback, Reentrancy & Events -/
 
+private theorem authorizeAddress_none {ctx state addr args auth} (h : state.signedAuthorization = none) :
+    authorizeAddress ctx state addr args auth = authorizeSource state addr args := by
+  unfold authorizeAddress authorizeSource; cases state; cases h; rfl
+
+private theorem authorizeAddressOpt_none {ctx state addr args auth} (h : state.signedAuthorization = none) :
+    authorizeAddressOpt ctx state addr args auth = authorizeSource state addr args := by
+  unfold authorizeAddressOpt authorizeSource; cases state; cases h; cases ctx <;> rfl
+
+private theorem authorizeSource_wrong_account {state : State} {who : SourceAccountAuth.Account}
+    {args : Auth.Args RuntimeVal} (nonempty : state.auth.frames ≠ []) (wrong : who ≠ state.auth.source) :
+    authorizeSource state (.account who) args = .error (.hostError 9 6) := by
+  simp [authorizeSource, SourceAccountAuth.authorize_wrong_source nonempty wrong,
+    Except.mapError, Except.map, ofAuthError]
+
 theorem authorizeAddress_source_wrong_account (ctx : Context) (state : State)
     (who : SourceAccountAuth.Account) (args : Auth.Args RuntimeVal)
     (noSigned : state.signedAuthorization = none)
     (nonempty : state.auth.frames ≠ []) (wrong : who ≠ state.auth.source) :
-    authorizeAddress ctx state (.account who) args = .error (.hostError 9 6) := by
-  simp [authorizeAddress, noSigned, SourceAccountAuth.authorize_wrong_source nonempty wrong,
-    Except.mapError, Except.map, ofAuthError]
+    authorizeAddress ctx state (.account who) args = .error (.hostError 9 6) :=
+  (authorizeAddress_none noSigned).trans (authorizeSource_wrong_account nonempty wrong)
 
 theorem authorizeAddressOpt_source_wrong_account (ctx : Option Context) (state : State)
     (who : SourceAccountAuth.Account) (args : Auth.Args RuntimeVal)
     (noSigned : state.signedAuthorization = none)
     (nonempty : state.auth.frames ≠ []) (wrong : who ≠ state.auth.source) :
-    authorizeAddressOpt ctx state (.account who) args = .error (.hostError 9 6) := by
-  cases ctx <;>
-    simp [authorizeAddressOpt, noSigned, SourceAccountAuth.authorize_wrong_source nonempty wrong,
-      Except.mapError, Except.map, ofAuthError]
+    authorizeAddressOpt ctx state (.account who) args = .error (.hostError 9 6) :=
+  (authorizeAddressOpt_none noSigned).trans (authorizeSource_wrong_account nonempty wrong)
 
 private theorem authorizeSource_preserves_fields {state next : State} {addr : StrKey.Address}
-    {args : Auth.Args RuntimeVal} (_noSigned : state.signedAuthorization = none)
-    (ok : ((match addr with
-        | .account id => SourceAccountAuth.authorize state.auth id args
-        | .contract id => SourceAccountAuth.authorizeContract state.auth id args).mapError
-        ofAuthError).map (fun auth => { state with auth, signedAuthorization := none }) = .ok next) :
+    {args : Auth.Args RuntimeVal} (ok : authorizeSource state addr args = .ok next) :
     next.store = state.store ∧ next.classic = state.classic ∧ next.events = state.events := by
-  cases addr <;> simp [Except.mapError, Except.map] at ok <;>
-    split at ok <;> simp at ok <;> subst next <;> exact ⟨rfl, rfl, rfl⟩
+  obtain ⟨_, _, rfl⟩ := map_eq_ok ok; exact ⟨rfl, rfl, rfl⟩
 
 theorem authorizeAddress_source_preserves_store {ctx : Context} {state next : State}
-    {addr : StrKey.Address} {args : Auth.Args RuntimeVal}
-    {authenticate : Option AccountAuth}
+    {addr : StrKey.Address} {args : Auth.Args RuntimeVal} {authenticate : Option AccountAuth}
     (noSigned : state.signedAuthorization = none)
     (ok : authorizeAddress ctx state addr args authenticate = .ok next) :
     next.store = state.store :=
-  (authorizeSource_preserves_fields noSigned (by simpa [authorizeAddress, noSigned] using ok)).1
+  (authorizeSource_preserves_fields (authorizeAddress_none noSigned ▸ ok)).1
 
 theorem authorizeAddressOpt_source_preserves_store {ctx : Option Context} {state next : State}
-    {addr : StrKey.Address} {args : Auth.Args RuntimeVal}
-    {authenticate : Option AccountAuth}
+    {addr : StrKey.Address} {args : Auth.Args RuntimeVal} {authenticate : Option AccountAuth}
     (noSigned : state.signedAuthorization = none)
     (ok : authorizeAddressOpt ctx state addr args authenticate = .ok next) :
-    next.store = state.store := by
-  cases ctx <;> simp only [authorizeAddressOpt, noSigned] at ok <;>
-    exact (authorizeSource_preserves_fields noSigned ok).1
+    next.store = state.store :=
+  (authorizeSource_preserves_fields (authorizeAddressOpt_none noSigned ▸ ok)).1
 
 private theorem defaultAccountAuth_effects {ctx : Context}
     {pending checked : SignedAuthorization.State AuthEffects} {req : SignedAuthorization.Check}
@@ -486,8 +490,7 @@ private theorem authorizeAddress_default_summary {ctx : Context} {state next : S
       ∀ slot, (∀ key, slot ≠ nonceSlot key) → next.store slot = state.store slot := by
   cases hSA : state.signedAuthorization with
   | none =>
-    simp only [authorizeAddress, hSA] at ok
-    obtain ⟨hStore, hClassic, hEvents⟩ := authorizeSource_preserves_fields hSA ok
+    obtain ⟨hStore, hClassic, hEvents⟩ := authorizeSource_preserves_fields (authorizeAddress_none hSA ▸ ok)
     exact ⟨hClassic, hEvents, fun slot _ => congrFun hStore slot⟩
   | some sa =>
     unfold authorizeAddress at ok; rw [hSA] at ok
@@ -554,9 +557,8 @@ theorem authorizeAddressOpt_default_preserves {ctx : Option Context} {state next
       ∀ slot, (∀ key, slot ≠ nonceSlot key) → next.store slot = state.store slot := by
   cases hSA : state.signedAuthorization with
   | none =>
-    cases ctx <;> simp only [authorizeAddressOpt, hSA] at ok <;>
-      obtain ⟨hStore, hClassic, _⟩ := authorizeSource_preserves_fields hSA ok <;>
-      exact ⟨hClassic, fun slot _ => congrFun hStore slot⟩
+    obtain ⟨hStore, hClassic, _⟩ := authorizeSource_preserves_fields (authorizeAddressOpt_none hSA ▸ ok)
+    exact ⟨hClassic, fun slot _ => congrFun hStore slot⟩
   | some sa =>
     cases ctx with
     | none => simp [authorizeAddressOpt, hSA] at ok

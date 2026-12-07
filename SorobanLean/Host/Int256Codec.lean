@@ -122,6 +122,10 @@ theorem i256_val_from_be_bytes_spec (bytes : ByteArray) :
   · rw [BitVec.toInt_eq_toNat_bmod, decodedNat _ ‹_›]
   · rfl
 
+theorem u256_val_from_be_bytes_error_iff (bytes : ByteArray) :
+    u256_val_from_be_bytes bytes = .error .unexpectedSize ↔ bytes.size ≠ 32 := by
+  by_cases h : bytes.size = 32 <;> simp [u256_val_from_be_bytes, fromBytes, h]
+
 private theorem toBytes_spec (word : Word) :
     (toBytes word).size = 32 ∧
       ∀ i, i < 32 → (toBytes word).data.toList[i]? =

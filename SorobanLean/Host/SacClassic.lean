@@ -410,26 +410,19 @@ theorem create_trustline_effect (ctx : Context) (asset : ContractId.Asset) (stat
     UInt32.not_le.mpr small, bounds, checkedI64, reserveFits, Int.not_lt.mpr enough, writeTrust,
     writeAccountAllowed, writeTrustline, writeAccount, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
-private theorem bind_ok {ε α β : Type} {act : Except ε α} {f : α → Except ε β} {v : β}
-    (h : act >>= f = .ok v) : ∃ a, act = .ok a ∧ f a = .ok v := by
-  cases act with | error _ => cases h | ok a => exact ⟨a, rfl, h⟩
-
 private theorem enforce_read_of_write {ctx : Context} {key : Key}
     (h : enforce ctx key .readWrite = .ok ()) : enforce ctx key .readOnly = .ok () := by
-  unfold enforce at h ⊢
-  cases hfp : ctx.footprint key with
-  | none => simp [hfp, Storage.Access.permits] at h
-  | some a => cases a <;> simp_all [Storage.Access.permits]
+  rcases hfp : ctx.footprint key with _ | (_ | _) <;> simp_all [enforce, Storage.Access.permits]
 
 private theorem write_account_ok {ctx : Context} {state next : State} {who : AccountId} {entry : Account}
     (h : writeAccount ctx state who entry = .ok next) :
     enforce ctx (.account who) .readWrite = .ok () ∧ next = state.putAccount who entry := by
-  obtain ⟨⟨⟩, he, hr⟩ := bind_ok h; cases hr; exact ⟨he, rfl⟩
+  obtain ⟨⟨⟩, he, hr⟩ := successfulBind h; cases hr; exact ⟨he, rfl⟩
 
 private theorem write_trustline_ok {ctx : Context} {asset : ContractId.Asset} {state next : State}
     {who : AccountId} {entry : Trustline} (h : writeTrustline ctx asset state who entry = .ok next) :
     enforce ctx (.trustline asset who) .readWrite = .ok () ∧ next = state.putTrustline asset who entry := by
-  obtain ⟨⟨⟩, he, hr⟩ := bind_ok h; cases hr; exact ⟨he, rfl⟩
+  obtain ⟨⟨⟩, he, hr⟩ := successfulBind h; cases hr; exact ⟨he, rfl⟩
 
 private theorem applyDelta_fits {ctx asset state who delta next} (h : applyDelta ctx asset state who delta = .ok next) :
     fitsI64 delta := by
@@ -446,20 +439,20 @@ theorem apply_delta_self_roundtrip (ctx : Context) (asset : ContractId.Asset)
   cases hIss : issuer asset with
   | none =>
     simp only [hIss] at hSpend hReceive
-    obtain ⟨_ | entry, hFind1, hSpend⟩ := bind_ok hSpend
-    · obtain ⟨_, hNew, _⟩ := bind_ok hSpend
+    obtain ⟨_ | entry, hFind1, hSpend⟩ := successfulBind hSpend
+    · obtain ⟨_, hNew, _⟩ := successfulBind hSpend
       simp [newAccount, Int.neg_nonpos_of_nonneg nonneg, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hNew
-    · obtain ⟨_, _, hSpend⟩ := bind_ok hSpend; obtain ⟨midBal, hChg1, hSpend⟩ := bind_ok hSpend
+    · obtain ⟨_, _, hSpend⟩ := successfulBind hSpend; obtain ⟨midBal, hChg1, hSpend⟩ := successfulBind hSpend
       obtain ⟨hWr1, rfl⟩ := write_account_ok hSpend
       have hFind2 : findAccount ctx (state.putAccount who { entry with balance := midBal }) who =
           .ok (some { entry with balance := midBal }) := by
         simp [findAccount, enforce_read_of_write hWr1, Bind.bind, Except.bind, Pure.pure, Except.pure]
       rw [hFind2] at hReceive; simp only [Bind.bind, Except.bind] at hReceive
-      obtain ⟨_, _, hReceive⟩ := bind_ok hReceive; obtain ⟨endBal, hChg2, hReceive⟩ := bind_ok hReceive
+      obtain ⟨_, _, hReceive⟩ := successfulBind hReceive; obtain ⟨endBal, hChg2, hReceive⟩ := successfulBind hReceive
       obtain ⟨_, rfl⟩ := write_account_ok hReceive
       have hMid := (changed_balance_effect _ _ _ _ hChg1).1; have hEnd := (changed_balance_effect _ _ _ _ hChg2).1
       rw [show endBal = entry.balance by omega]
-      obtain ⟨_, _, hR1⟩ := bind_ok hFind1
+      obtain ⟨_, _, hR1⟩ := successfulBind hFind1
       have hAcc : state.accounts who = some entry := Except.ok.inj hR1
       cases state; simp only [State.putAccount, State.mk.injEq, and_true] at hAcc ⊢
       funext other; by_cases h : other = who <;> simp [h, hAcc]
@@ -469,18 +462,18 @@ theorem apply_delta_self_roundtrip (ctx : Context) (asset : ContractId.Asset)
     · simp only [hSame, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq] at hSpend hReceive
       exact hReceive.symm.trans hSpend.symm
     · simp only [hSame, ↓reduceIte] at hSpend hReceive
-      obtain ⟨entry, hRead1, hSpend⟩ := bind_ok hSpend
-      obtain ⟨_, _, hSpend⟩ := bind_ok hSpend; obtain ⟨midBal, hChg1, hSpend⟩ := bind_ok hSpend
+      obtain ⟨entry, hRead1, hSpend⟩ := successfulBind hSpend
+      obtain ⟨_, _, hSpend⟩ := successfulBind hSpend; obtain ⟨midBal, hChg1, hSpend⟩ := successfulBind hSpend
       obtain ⟨hWr1, rfl⟩ := write_trustline_ok hSpend
       have hRead2 : readTrustline ctx asset (state.putTrustline asset who { entry with balance := midBal }) who =
           .ok { entry with balance := midBal } := by
         simp [readTrustline, enforce_read_of_write hWr1, Bind.bind, Except.bind, Pure.pure, Except.pure]
       rw [hRead2] at hReceive; simp only [Bind.bind, Except.bind] at hReceive
-      obtain ⟨_, _, hReceive⟩ := bind_ok hReceive; obtain ⟨endBal, hChg2, hReceive⟩ := bind_ok hReceive
+      obtain ⟨_, _, hReceive⟩ := successfulBind hReceive; obtain ⟨endBal, hChg2, hReceive⟩ := successfulBind hReceive
       obtain ⟨_, rfl⟩ := write_trustline_ok hReceive
       have hMid := (changed_balance_effect _ _ _ _ hChg1).1; have hEnd := (changed_balance_effect _ _ _ _ hChg2).1
       rw [show endBal = entry.balance by omega]
-      obtain ⟨_, _, hR1⟩ := bind_ok hRead1
+      obtain ⟨_, _, hR1⟩ := successfulBind hRead1
       have hTl : state.trustlines asset who = some entry := by
         cases hOpt : state.trustlines asset who <;>
           simp_all [Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
@@ -491,14 +484,14 @@ theorem balance_nonneg {ctx : Context} {asset : ContractId.Asset} {state : State
     {who : AccountId} {b : Int} (h : balance ctx asset state who = .ok b) : 0 ≤ b := by
   unfold balance at h
   cases hIss : issuer asset <;> simp only [hIss] at h
-  · obtain ⟨_ | entry, _, h⟩ := bind_ok h; · contradiction
-    obtain ⟨_, hB, h⟩ := bind_ok h
+  · obtain ⟨_ | entry, _, h⟩ := successfulBind h; · contradiction
+    obtain ⟨_, hB, h⟩ := successfulBind h
     by_cases hNeg : entry.balance < 0 <;>
       simp [accountBounds, hNeg, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hB
     have := (checked_balance_effect _ _ _ h).1; omega
   · split at h
     · cases h; decide
-    · obtain ⟨entry, _, h⟩ := bind_ok h; obtain ⟨_, hB, h⟩ := bind_ok h
+    · obtain ⟨entry, _, h⟩ := successfulBind h; obtain ⟨_, hB, h⟩ := successfulBind h
       by_cases hNeg : entry.balance < 0 <;>
         simp [trustlineBounds, hNeg, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hB
       have := (checked_balance_effect _ _ _ h).1; omega

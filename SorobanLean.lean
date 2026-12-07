@@ -55,3 +55,5 @@ import SorobanLean.SDK.Map
 import SorobanLean.SDK.Math
 import SorobanLean.SDK.Storage
 import SorobanLean.SDK.Vector
+
+#assert_standard_axioms SorobanLean

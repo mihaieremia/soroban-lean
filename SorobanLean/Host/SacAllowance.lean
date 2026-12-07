@@ -237,4 +237,79 @@ theorem spend_live_effect (ctx : StorageContext) (time : Storage.LedgerTime)
   refine ⟨Int.le_of_not_gt enough, saved.2.1, ?_, saved.2.2.2⟩
   rw [saved.2.2.1]; unfold Storage.ttlAt; rw [slotFound]; simp
 
+theorem write_preserves_other_slot {ctx : StorageContext} {time : Storage.LedgerTime}
+    {store next : Store} {owner spender : RuntimeVal} {amount : Int} {liveUntil : UInt32}
+    (success : write ctx time store owner spender amount liveUntil = .ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (outside : slot ≠ ctx.slot .temporary (key owner spender)) :
+    next slot = store slot := by
+  have valid : ¬(time.maxLiveUntil < liveUntil ∨ (0 < amount ∧ liveUntil < time.sequence)) := by
+    intro invalid; rw [write_bad_deadline _ _ _ _ _ _ _ invalid] at success; contradiction
+  have hW := success
+  unfold write at hW; simp only [valid, ↓reduceIte, Bind.bind, Except.bind] at hW
+  obtain ⟨existing, hR, hW⟩ := successfulBind hW
+  by_cases hSkip : existing = none ∧ amount ≤ 0
+  · simp only [hSkip.1, hSkip.2, and_self, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq] at hW; subst next; rfl
+  · exact (write_effect ctx time store next owner spender amount liveUntil existing hR hSkip success).2.2.2 slot outside
+
+theorem write_preserves_non_temp {ctx : StorageContext} {time : Storage.LedgerTime}
+    {store next : Store} {owner spender : RuntimeVal} {amount : Int} {liveUntil : UInt32}
+    (success : write ctx time store owner spender amount liveUntil = .ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (nonTemp : slot.durability ≠ .temporary) :
+    next slot = store slot :=
+  write_preserves_other_slot success slot fun hEq => nonTemp (hEq ▸ rfl)
+
+theorem spend_preserves_non_temp {ctx : StorageContext} {time : Storage.LedgerTime}
+    {store next : Store} {owner spender : RuntimeVal} {amount : Int}
+    (success : spend ctx time store owner spender amount = .ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (nonTemp : slot.durability ≠ .temporary) :
+    next slot = store slot := by
+  unfold spend at success
+  obtain ⟨existing, _, success⟩ := successfulBind success
+  by_cases hLt : available time existing < amount
+  · simp [hLt, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at success
+  · by_cases hPos : 0 < amount
+    · cases existing with
+      | none => simp [hLt, hPos, throw, throwThe, MonadExceptOf.throw] at success
+      | some v =>
+        simp only [hLt, hPos, ↓reduceIte] at success
+        by_cases hFits : Fits (available time (some v) - amount)
+        · simp only [hFits, ↓reduceIte] at success
+          exact write_preserves_non_temp success slot nonTemp
+        · simp [hFits, throw, throwThe, MonadExceptOf.throw] at success
+    · simp only [hLt, hPos, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq] at success
+      subst next; rfl
+
+theorem read_after_write {ctx : StorageContext} {time : Storage.LedgerTime}
+    {store written : Store} {owner spender : RuntimeVal} {amount allowed : Int} {liveUntil : UInt32}
+    (wrote : write ctx time store owner spender amount liveUntil = .ok written)
+    (readOk : read ctx time written owner spender = .ok allowed) :
+    (allowed = 0 ∨ allowed = amount) ∧ Fits allowed := by
+  have valid : ¬(time.maxLiveUntil < liveUntil ∨ (0 < amount ∧ liveUntil < time.sequence)) := by
+    intro invalid; rw [write_bad_deadline _ _ _ _ _ _ _ invalid] at wrote; contradiction
+  have hW := wrote
+  unfold write at hW; simp only [valid, ↓reduceIte, Bind.bind, Except.bind] at hW
+  obtain ⟨existing, hR0, hW⟩ := successfulBind hW
+  by_cases hSkip : existing = none ∧ amount ≤ 0
+  · simp only [hSkip.1, hSkip.2, and_self, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq] at hW; subst written
+    have hZero := read_missing ctx time store owner spender (hSkip.1 ▸ hR0)
+    rw [hZero, Except.ok.injEq] at readOk; subst allowed
+    exact ⟨Or.inl rfl, by decide⟩
+  · obtain ⟨hFits, hVal, _, _⟩ := write_effect ctx time store written owner spender amount liveUntil existing hR0 hSkip wrote
+    obtain ⟨opt, hEntry, hAvail⟩ := map_eq_ok readOk
+    have hOpt : opt = some ⟨amount, liveUntil⟩ := by
+      unfold readEntry readLedgerSlot at hEntry
+      obtain ⟨rawOpt, hRaw, hDec⟩ := successfulBind hEntry
+      obtain ⟨_, _, hPure⟩ := successfulBind hRaw
+      simp only [Pure.pure, Except.pure, Except.ok.injEq] at hPure
+      rw [hVal] at hPure; cases hPure
+      simp only [Option.mapM, Functor.map, Except.map, decode_encode ⟨amount, liveUntil⟩ hFits, Except.ok.injEq] at hDec
+      exact hDec.symm
+    subst hOpt; unfold available at hAvail
+    by_cases hExp : liveUntil < time.sequence
+    · simp only [hExp, ↓reduceIte] at hAvail; subst allowed; exact ⟨Or.inl rfl, by decide⟩
+    · simp only [hExp, ↓reduceIte] at hAvail; subst allowed; exact ⟨Or.inr rfl, hFits⟩
+
 end SorobanLean.Host.SacAllowance

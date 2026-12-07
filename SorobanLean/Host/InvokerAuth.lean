@@ -277,13 +277,10 @@ theorem decodeWithInvoker_rejects_bad_salt_size (invokerContract wasmHash : Auth
     decodeWithInvoker invokerContract [.vector [.symbol "CreateContractHostFn".toUTF8,
       .map [(.symbol "executable".toUTF8, ContractCreation.executableValue (.wasm wasmHash)),
             (.symbol "salt".toUTF8, .bytes saltBytes)]]] = .error (.hostError 8 9) := by
-  have parsed := Int256Codec.u256_val_from_be_bytes_spec saltBytes
-  cases h : Int256Codec.u256_val_from_be_bytes saltBytes with
-  | ok _ => simp [h, Except.map, bad] at parsed
-  | error _ =>
-    rw [decodeWithInvoker_create]
-    simp [decodeCreateContract, decodeExecutable_wasm, readBytes32, h, valueUnexpectedSize,
-      Bind.bind, Except.bind, Except.map, Except.mapError]
+  rw [decodeWithInvoker_create]
+  simp [decodeCreateContract, decodeExecutable_wasm, readBytes32,
+    (Int256Codec.u256_val_from_be_bytes_error_iff saltBytes).mpr bad, valueUnexpectedSize,
+    Bind.bind, Except.bind, Except.map, Except.mapError]
 
 theorem decodeWithInvoker_rejects_bad_salt_type (invokerContract wasmHash : Auth.ContractId) :
     decodeWithInvoker invokerContract [.vector [.symbol "CreateContractHostFn".toUTF8,
