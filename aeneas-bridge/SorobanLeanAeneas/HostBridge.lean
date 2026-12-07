@@ -29,8 +29,8 @@ open SorobanLean.SDK
 
 namespace I256
 
-def MIN : Int := -2^255
-def MAX : Int := 2^255 - 1
+abbrev MIN : Int := SorobanLeanAeneas.I256.MIN
+abbrev MAX : Int := SorobanLeanAeneas.I256.MAX
 
 def checked (v : Int) : Result I256 :=
   if MIN ≤ v ∧ v ≤ MAX then ok v else fail .integerOverflow
@@ -67,16 +67,12 @@ theorem from_i128_eq_sdk (i : Std.I128) :
 private theorem checked_eq_host (value : Int) :
     checked value = hostResult (Math.arithmeticResult (Math.signedRange value)) := by
   unfold checked Math.signedRange
-  have sameBounds :
-      (MIN ≤ value ∧ value ≤ MAX) ↔
-      (Math.minI256 ≤ value ∧ value < Math.maxI256Exclusive) := by
-    unfold MIN MAX Math.minI256 Math.maxI256Exclusive
-    omega
-  by_cases fits : Math.minI256 ≤ value ∧ value < Math.maxI256Exclusive
-  · have bounds : MIN ≤ value ∧ value ≤ MAX := sameBounds.mpr fits
-    simp [Math.arithmeticResult, fits, bounds, hostResult]
-  · have overflow : ¬ (MIN ≤ value ∧ value ≤ MAX) := fun h => fits (sameBounds.mp h)
-    simp [Math.arithmeticResult, fits, overflow, hostResult]
+  by_cases fits : SorobanLeanAeneas.I256.InRange value
+  · simp [(SorobanLeanAeneas.I256.inRange_iff value).mp fits,
+      fits.1, fits.2, Math.arithmeticResult, hostResult]
+  · have hOut : ¬ (MIN ≤ value ∧ value ≤ MAX) := fun h => fits ((SorobanLeanAeneas.I256.inRange_iff value).mpr h)
+    have hOut' : ¬ (Math.minI256 ≤ value ∧ value < Math.maxI256Exclusive) := fits
+    simp [hOut, hOut', Math.arithmeticResult, hostResult]
 
 theorem add_eq_host (lhs rhs : Math.Word) :
     add lhs.toInt rhs.toInt =
@@ -105,17 +101,6 @@ theorem mul_eq_host_of_int (lhs rhs : I256)
   have rhsDecoded := BitVec.toInt_ofInt_eq_self (w := 256) (by decide) rhsInRange.1 rhsInRange.2
   simpa only [lhsDecoded, rhsDecoded] using mul_eq_host (BitVec.ofInt 256 lhs) (BitVec.ofInt 256 rhs)
 
-private theorem decoded_eq (word expected : Math.Word) :
-    word = expected ↔ word.toInt = expected.toInt :=
-  ⟨congrArg BitVec.toInt, BitVec.eq_of_toInt_eq⟩
-
-private theorem signed_division_invalid (lhs rhs : Math.Word) :
-    Math.invalidSignedDivision lhs rhs = true ↔
-      rhs.toInt = 0 ∨ (lhs.toInt = MIN ∧ rhs.toInt = -1) := by
-  rw [Math.invalidSignedDivision_spec, decoded_eq rhs (0#256),
-    decoded_eq lhs (BitVec.intMin 256), decoded_eq rhs (-1#256)]
-  rfl
-
 def divisionError (divisor : Int) : Error :=
   if divisor = 0 then .divisionByZero else .integerOverflow
 
@@ -124,13 +109,13 @@ theorem rem_eq_host (lhs rhs : Math.Word) :
       hostResult ((Math.i256_rem_euclid lhs rhs).map BitVec.toInt) (divisionError rhs.toInt) := by
   rw [Math.i256_rem_euclid_spec]
   by_cases zero : rhs.toInt = 0
-  · have invalid := (signed_division_invalid lhs rhs).mpr (.inl zero)
+  · have invalid := (Math.invalidSignedDivision_toInt_iff lhs rhs).mpr (.inl zero)
     simp [rem_euclid, hostResult, divisionError, zero, invalid]
   by_cases overflow : lhs.toInt = MIN ∧ rhs.toInt = -1
-  · have invalid := (signed_division_invalid lhs rhs).mpr (.inr overflow)
+  · have invalid := (Math.invalidSignedDivision_toInt_iff lhs rhs).mpr (.inr overflow)
     simp [rem_euclid, hostResult, divisionError, invalid, overflow]
   · have valid : ¬ Math.invalidSignedDivision lhs rhs = true :=
-      fun invalid => ((signed_division_invalid lhs rhs).mp invalid).elim zero overflow
+      fun invalid => ((Math.invalidSignedDivision_toInt_iff lhs rhs).mp invalid).elim zero overflow
     simp [rem_euclid, hostResult, zero, valid, overflow]
     rfl
 
@@ -139,25 +124,25 @@ theorem div_eq_host (lhs rhs : Math.Word) :
       hostResult ((Math.i256_div lhs rhs).map BitVec.toInt) (divisionError rhs.toInt) := by
   rw [Math.i256_div_spec]
   by_cases zero : rhs.toInt = 0
-  · have invalid := (signed_division_invalid lhs rhs).mpr (.inl zero)
+  · have invalid := (Math.invalidSignedDivision_toInt_iff lhs rhs).mpr (.inl zero)
     simp [div, hostResult, divisionError, zero, invalid]
   by_cases overflow : lhs.toInt = MIN ∧ rhs.toInt = -1
-  · have invalid := (signed_division_invalid lhs rhs).mpr (.inr overflow)
+  · have invalid := (Math.invalidSignedDivision_toInt_iff lhs rhs).mpr (.inr overflow)
     simp [div, checked, hostResult, divisionError, invalid, overflow.1, overflow.2, Int.tdiv_neg]
     decide
   · have valid : ¬ Math.invalidSignedDivision lhs rhs = true :=
-      fun invalid => ((signed_division_invalid lhs rhs).mp invalid).elim zero overflow
+      fun invalid => ((Math.invalidSignedDivision_toInt_iff lhs rhs).mp invalid).elim zero overflow
     have noOverflow : lhs ≠ BitVec.intMin 256 ∨ rhs ≠ -1#256 := by
       by_cases smallest : lhs = BitVec.intMin 256
       · exact .inr fun negativeOne =>
-          overflow ⟨(decoded_eq _ _).mp smallest, (decoded_eq _ _).mp negativeOne⟩
+          overflow ⟨congrArg BitVec.toInt smallest, congrArg BitVec.toInt negativeOne⟩
       · exact .inl smallest
     have quotient := BitVec.toInt_sdiv_of_ne_or_ne lhs rhs noOverflow
     have lower : MIN ≤ (lhs.sdiv rhs).toInt := BitVec.le_toInt _
     have upper : (lhs.sdiv rhs).toInt ≤ MAX := by
       have bound : (lhs.sdiv rhs).toInt < Math.maxI256Exclusive := BitVec.toInt_lt
       unfold Math.maxI256Exclusive at bound
-      unfold MAX
+      unfold MAX SorobanLeanAeneas.I256.MAX Math.maxI256Exclusive
       omega
     simp only [div, ite_eq_right zero, ite_eq_right valid, hostResult,
       ← quotient, checked, ite_eq_left (And.intro lower upper)]
@@ -225,7 +210,7 @@ end I256
 
 namespace U256
 
-def MAX : Nat := 2^256 - 1
+abbrev MAX : Nat := SorobanLeanAeneas.U256.MAX
 
 def checked (v : Nat) : Result U256 :=
   if v < 2^256 then ok v else fail .integerOverflow
@@ -402,23 +387,23 @@ def liftLedgerError {α : Type} : Except LedgerContext.Error α → Result α
   | .ok a => .ok a
   | .error _ => .fail .panic
 
-private theorem liftHost_ok_iff {α : Type} {res : Except HostError α} {a : α} :
+theorem liftHost_ok_iff {α : Type} {res : Except HostError α} {a : α} :
     liftHost res = ok a ↔ res = .ok a := by
   cases res <;> simp [liftHost, Result.fail_eq_vis]
 
-private theorem liftStorageError_ok_iff {α : Type}
+theorem liftStorageError_ok_iff {α : Type}
     {res : Except SorobanLean.Host.Storage.Error α} {a : α} :
     liftStorageError res = ok a ↔ res = .ok a := by
   cases res <;> simp [liftStorageError, liftHost, Except.mapError, Result.fail_eq_vis]
 
-private theorem liftHost_env_ok {fn : Except HostError LedgerState.State} {env next : EnvState}
+theorem liftHost_env_ok {fn : Except HostError LedgerState.State} {env next : EnvState}
     (h : liftHost (fn.map fun state => { env with state }) = ok next) :
     ∃ st, fn = .ok st ∧ next = { env with state := st } := by
   cases fn with
   | error e => simp [liftHost, Except.map, Result.fail_eq_vis] at h
   | ok st => simp [liftHost, Except.map] at h; exact ⟨st, rfl, h.symm⟩
 
-private theorem liftHost_val_env_ok {α : Type} {fn : Except HostError (α × LedgerState.State)}
+theorem liftHost_val_env_ok {α : Type} {fn : Except HostError (α × LedgerState.State)}
     {env next : EnvState} {val : α}
     (h : liftHost (fn.map fun (v, state) => (v, { env with state })) = ok (val, next)) :
     ∃ st, fn = .ok (val, st) ∧ next = { env with state := st } := by
@@ -428,6 +413,14 @@ private theorem liftHost_val_env_ok {α : Type} {fn : Except HostError (α × Le
     simp [liftHost, Except.map] at h
     rcases h with ⟨rfl, rfl⟩
     exact ⟨pair.2, rfl, rfl⟩
+
+theorem liftStorageError_env_ok {fn : Except SorobanLean.Host.Storage.Error LedgerState.Store}
+    {env next : EnvState}
+    (h : liftStorageError (fn.map fun store => { env with state := { env.state with store } }) = ok next) :
+    ∃ store, fn = .ok store ∧ next = { env with state := { env.state with store } } := by
+  cases fn with
+  | error e => simp [liftStorageError, liftHost, Except.map, Except.mapError, Result.fail_eq_vis] at h
+  | ok store => simp [liftStorageError, liftHost, Except.map, Except.mapError] at h; exact ⟨store, rfl, h.symm⟩
 
 /-! ### Authorization (`require_auth` / `require_auth_for_args`) -/
 
@@ -443,6 +436,15 @@ def requireAuthForArgs (env : EnvState) (who : StellarAsset.Address)
   liftHost ((LedgerState.authorizeAddress env.ctx env.state who.toStrKey (.explicit args)).map
     fun state => { env with state })
 
+theorem requireAuth_preserves_ctx {env next : EnvState} {who : StellarAsset.Address}
+    (h : requireAuth env who = ok next) : next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftHost_env_ok h; rfl
+
+theorem requireAuthForArgs_preserves_ctx {env next : EnvState} {who : StellarAsset.Address}
+    {args : List RuntimeVal} (h : requireAuthForArgs env who args = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftHost_env_ok h; rfl
+
 theorem requireAuth_preserves_non_nonce_slots_and_events {env next : EnvState}
     {who : StellarAsset.Address} (h : requireAuth env who = ok next) :
     next.state.events = env.state.events ∧
@@ -451,6 +453,24 @@ theorem requireAuth_preserves_non_nonce_slots_and_events {env next : EnvState}
   obtain ⟨_, hAuth, rfl⟩ := liftHost_env_ok h
   exact ⟨LedgerState.authorizeAddress_preserves_events hAuth,
     fun slot hNon => LedgerState.authorizeAddress_preserves_non_nonce_slots hAuth slot hNon⟩
+
+theorem requireAuth_preserves_non_temp_slots {env next : EnvState}
+    {who : StellarAsset.Address} (h : requireAuth env who = ok next)
+    (slot : SorobanLean.Host.Storage.Slot Auth.ContractId RuntimeVal)
+    (nonTemp : slot.durability ≠ .temporary) :
+    next.state.store slot = env.state.store slot :=
+  (requireAuth_preserves_non_nonce_slots_and_events h).2 slot fun key hEq =>
+    nonTemp (hEq ▸ LedgerState.nonceSlot_durability key)
+
+theorem requireAuth_source_wrong_account {env : EnvState} {who : SourceAccountAuth.Account}
+    (noSigned : env.state.signedAuthorization = none)
+    (nonempty : env.state.auth.frames ≠ [])
+    (wrong : who ≠ env.state.auth.source) :
+    requireAuth env (.account who) = .fail .panic := by
+  simp [requireAuth, StellarAsset.Address.toStrKey,
+    LedgerState.authorizeAddress_source_wrong_account env.ctx env.state who .current
+      noSigned nonempty wrong,
+    liftHost, Except.map]
 
 theorem requireAuth_preserves_store_and_events {env next : EnvState}
     {who : StellarAsset.Address} (noSigned : env.state.signedAuthorization = none)
@@ -493,9 +513,8 @@ def storageSet {Key Value DecodeError : Type}
     (env : EnvState) (durability : Storage.Durability)
     (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
     (key : Key) (value : Value) : Result EnvState :=
-  match Storage.set env.ctx.storage env.state.store durability codec key value with
-  | .ok store => ok { env with state := { env.state with store } }
-  | .error _ => fail .panic
+  liftStorageError ((Storage.set env.ctx.storage env.state.store durability codec key value).map
+    fun store => { env with state := { env.state with store } })
 
 /-- Stateful typed storage read bridged to `SorobanLean.SDK.Storage.get`. -/
 def storageGet {Key Value DecodeError : Type}
@@ -511,9 +530,8 @@ def storageRemove {Key Value DecodeError : Type}
     (env : EnvState) (durability : Storage.Durability)
     (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
     (key : Key) : Result EnvState :=
-  match Storage.remove env.ctx.storage env.state.store durability codec key with
-  | .ok store => ok { env with state := { env.state with store } }
-  | .error _ => fail .panic
+  liftStorageError ((Storage.remove env.ctx.storage env.state.store durability codec key).map
+    fun store => { env with state := { env.state with store } })
 
 /-- Extend key TTL bridged to `SorobanLean.SDK.Storage.extendKeyTtl`. -/
 def extendTtl {Key Value DecodeError : Type}
@@ -529,6 +547,79 @@ def extendInstanceTtl (env : EnvState) (threshold extendTo : UInt32) : Result En
   liftHost ((LedgerState.extendInstanceTtl env.ctx env.state env.ctx.contractId
     threshold extendTo).map fun state => { env with state })
 
+theorem storageSet_preserves_ctx {Key Value DecodeError : Type}
+    {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {value : Value}
+    (hSet : storageSet env durability codec key value = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftStorageError_env_ok hSet; rfl
+
+theorem storageRemove_preserves_ctx {Key Value DecodeError : Type}
+    {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key}
+    (hRem : storageRemove env durability codec key = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftStorageError_env_ok hRem; rfl
+
+theorem extendTtl_preserves_ctx {Key Value DecodeError : Type}
+    {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {threshold extendTo : UInt32}
+    (hExt : extendTtl env durability codec key threshold extendTo = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftStorageError_env_ok hExt; rfl
+
+theorem extendInstanceTtl_preserves_ctx {env next : EnvState} {threshold extendTo : UInt32}
+    (hExt : extendInstanceTtl env threshold extendTo = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftHost_env_ok hExt; rfl
+
+theorem storageSet_preserves_other_slots {Key Value DecodeError : Type}
+    {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {value : Value}
+    (hSet : storageSet env durability codec key value = ok next)
+    (slot : SorobanLean.Host.Storage.Slot Auth.ContractId RuntimeVal)
+    (hNe : slot ≠ env.ctx.storage.slot durability (codec.encodeKey key)) :
+    next.state.store slot = env.state.store slot := by
+  obtain ⟨store, hs, rfl⟩ := liftStorageError_env_ok hSet
+  exact (SorobanLean.Host.Storage.put_contract_data_effect _ _ _ _ _ _ hs).2.2 slot hNe
+
+theorem storageRemove_preserves_other_slots {Key Value DecodeError : Type}
+    {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key}
+    (hRem : storageRemove env durability codec key = ok next)
+    (slot : SorobanLean.Host.Storage.Slot Auth.ContractId RuntimeVal)
+    (hNe : slot ≠ env.ctx.storage.slot durability (codec.encodeKey key)) :
+    next.state.store slot = env.state.store slot := by
+  obtain ⟨store, hr, rfl⟩ := liftStorageError_env_ok hRem
+  exact (SorobanLean.Host.Storage.del_contract_data_effect _ _ _ _ _ hr).2 slot hNe
+
+theorem storageRemove_clears_slot {Key Value DecodeError : Type}
+    {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key}
+    (hRem : storageRemove env durability codec key = ok next) :
+    next.state.store (env.ctx.storage.slot durability (codec.encodeKey key)) = none := by
+  obtain ⟨store, hr, rfl⟩ := liftStorageError_env_ok hRem
+  exact (SorobanLean.Host.Storage.del_contract_data_effect _ _ _ _ _ hr).1
+
+theorem storageGet_congr_slot {Key Value DecodeError : Type}
+    {env1 env2 : EnvState} {durability : SorobanLean.Host.Storage.Durability}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key}
+    (hCtx : env2.ctx.storage = env1.ctx.storage)
+    (hSlot : env2.state.store (env1.ctx.storage.slot durability (codec.encodeKey key)) =
+      env1.state.store (env1.ctx.storage.slot durability (codec.encodeKey key))) :
+    storageGet env2 durability codec key = storageGet env1 durability codec key := by
+  simp only [storageGet, Storage.get, Storage.has,
+    SorobanLean.Host.Storage.has_contract_data_spec,
+    SorobanLean.Host.Storage.get_contract_data_spec,
+    SorobanLean.Host.Storage.valueAt, hCtx, hSlot]
+
 theorem storageGet_after_set {Key Value DecodeError : Type}
     {env next : EnvState} {durability : Storage.Durability}
     {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
@@ -536,14 +627,9 @@ theorem storageGet_after_set {Key Value DecodeError : Type}
     (hSet : storageSet env durability codec key value = ok next)
     (hCodec : codec.decodeValue (codec.encodeValue value) = .ok value) :
     storageGet next durability codec key = ok (some value) := by
-  unfold storageSet at hSet
-  cases hs : Storage.set env.ctx.storage env.state.store durability codec key value with
-  | error => simp [hs, Result.fail_eq_vis] at hSet
-  | ok store =>
-    simp [hs] at hSet
-    subst next
-    have hg := Storage.get_after_set env.ctx.storage env.state.store store durability codec key value hs hCodec
-    simp [storageGet, hg]
+  obtain ⟨store, hs, rfl⟩ := liftStorageError_env_ok hSet
+  simp [storageGet,
+    Storage.get_after_set env.ctx.storage env.state.store store durability codec key value hs hCodec]
 
 theorem storageGet_after_remove {Key Value DecodeError : Type}
     {env next : EnvState} {durability : Storage.Durability}
@@ -551,14 +637,9 @@ theorem storageGet_after_remove {Key Value DecodeError : Type}
     {key : Key}
     (hRem : storageRemove env durability codec key = ok next) :
     storageGet next durability codec key = ok none := by
-  unfold storageRemove at hRem
-  cases hr : Storage.remove env.ctx.storage env.state.store durability codec key with
-  | error => simp [hr, Result.fail_eq_vis] at hRem
-  | ok store =>
-    simp [hr] at hRem
-    subst next
-    have hg := Storage.get_after_remove env.ctx.storage env.state.store store durability codec key hr
-    simp [storageGet, hg]
+  obtain ⟨store, hr, rfl⟩ := liftStorageError_env_ok hRem
+  simp [storageGet,
+    Storage.get_after_remove env.ctx.storage env.state.store store durability codec key hr]
 
 theorem storageHas_after_set {Key Value DecodeError : Type}
     {env next : EnvState} {durability : Storage.Durability}
@@ -566,23 +647,17 @@ theorem storageHas_after_set {Key Value DecodeError : Type}
     {key : Key} {value : Value}
     (hSet : storageSet env durability codec key value = ok next) :
     storageHas next durability codec key = ok true := by
-  unfold storageSet at hSet
-  cases hs : Storage.set env.ctx.storage env.state.store durability codec key value with
-  | error => simp [hs, Result.fail_eq_vis] at hSet
-  | ok store =>
-    simp [hs] at hSet
-    subst next
-    have hWrite := SorobanLean.Host.Storage.write_access_of_put_contract_data_ok
-      env.ctx.storage env.state.store store durability (codec.encodeKey key) (codec.encodeValue value) hs
-    have hRead := SorobanLean.Host.Storage.enforce_read_of_write env.ctx.storage _ hWrite
-    have hVal := (SorobanLean.Host.Storage.put_contract_data_effect
-      env.ctx.storage env.state.store store durability (codec.encodeKey key) (codec.encodeValue value) hs).1
-    have hHas : Storage.has env.ctx.storage store durability codec key = .ok true := by
-      simp only [Storage.has, SorobanLean.Host.Storage.has_contract_data_spec, hRead, Except.map]
-      cases hSlot : store (env.ctx.storage.slot durability (codec.encodeKey key)) with
-      | none => simp [SorobanLean.Host.Storage.valueAt, hSlot] at hVal
-      | some _ => simp [SorobanLean.Host.Storage.valueAt, hSlot]
-    simp [storageHas, liftStorageError, hHas, Except.mapError, liftHost]
+  obtain ⟨store, hs, rfl⟩ := liftStorageError_env_ok hSet
+  have hWrite := SorobanLean.Host.Storage.write_access_of_put_contract_data_ok
+    env.ctx.storage env.state.store store durability (codec.encodeKey key) (codec.encodeValue value) hs
+  have hRead := SorobanLean.Host.Storage.enforce_read_of_write env.ctx.storage _ hWrite
+  have hVal := (SorobanLean.Host.Storage.put_contract_data_effect
+    env.ctx.storage env.state.store store durability (codec.encodeKey key) (codec.encodeValue value) hs).1
+  refine liftStorageError_ok_iff.mpr ?_
+  simp only [Storage.has, SorobanLean.Host.Storage.has_contract_data_spec, hRead, Except.map]
+  cases hSlot : store (env.ctx.storage.slot durability (codec.encodeKey key)) with
+  | none => simp [SorobanLean.Host.Storage.valueAt, hSlot] at hVal
+  | some _ => simp [SorobanLean.Host.Storage.valueAt, hSlot]
 
 theorem storageHas_after_remove {Key Value DecodeError : Type}
     {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
@@ -590,21 +665,15 @@ theorem storageHas_after_remove {Key Value DecodeError : Type}
     {key : Key}
     (hRem : storageRemove env durability codec key = ok next) :
     storageHas next durability codec key = ok false := by
-  unfold storageRemove at hRem
-  cases hr : Storage.remove env.ctx.storage env.state.store durability codec key with
-  | error => simp [hr, Result.fail_eq_vis] at hRem
-  | ok store =>
-    simp [hr] at hRem
-    subst next
-    have hWrite := SorobanLean.Host.Storage.write_access_of_del_contract_data_ok
-      env.ctx.storage env.state.store store durability (codec.encodeKey key) hr
-    have hRead := SorobanLean.Host.Storage.enforce_read_of_write env.ctx.storage _ hWrite
-    have hEntry := (SorobanLean.Host.Storage.del_contract_data_effect
-      env.ctx.storage env.state.store store durability (codec.encodeKey key) hr).1
-    have hHas : Storage.has env.ctx.storage store durability codec key = .ok false := by
-      simp [Storage.has, SorobanLean.Host.Storage.has_contract_data_spec, hRead, Except.map,
-        SorobanLean.Host.Storage.valueAt, hEntry]
-    simp [storageHas, liftStorageError, hHas, Except.mapError, liftHost]
+  obtain ⟨store, hr, rfl⟩ := liftStorageError_env_ok hRem
+  have hWrite := SorobanLean.Host.Storage.write_access_of_del_contract_data_ok
+    env.ctx.storage env.state.store store durability (codec.encodeKey key) hr
+  have hRead := SorobanLean.Host.Storage.enforce_read_of_write env.ctx.storage _ hWrite
+  have hEntry := (SorobanLean.Host.Storage.del_contract_data_effect
+    env.ctx.storage env.state.store store durability (codec.encodeKey key) hr).1
+  refine liftStorageError_ok_iff.mpr ?_
+  simp [Storage.has, SorobanLean.Host.Storage.has_contract_data_spec, hRead, Except.map,
+    SorobanLean.Host.Storage.valueAt, hEntry]
 
 theorem extendTtl_preserves_values {Key Value DecodeError : Type}
     {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
@@ -614,16 +683,10 @@ theorem extendTtl_preserves_values {Key Value DecodeError : Type}
     (slot : SorobanLean.Host.Storage.Slot Auth.ContractId RuntimeVal) :
     SorobanLean.Host.Storage.valueAt next.state.store slot =
       SorobanLean.Host.Storage.valueAt env.state.store slot := by
-  have hMap := liftStorageError_ok_iff.mp hExt
-  cases hRes : Storage.extendKeyTtl env.ctx.storage env.state.store env.ctx.time
-      durability codec key threshold extendTo with
-  | error => simp [hRes, Except.map] at hMap
-  | ok store =>
-    simp [hRes, Except.map] at hMap
-    subst next
-    exact SorobanLean.Host.Storage.extend_contract_data_ttl_preserves_value
-      env.ctx.storage env.state.store store env.ctx.time durability (codec.encodeKey key)
-      threshold extendTo hRes slot
+  obtain ⟨store, hRes, rfl⟩ := liftStorageError_env_ok hExt
+  exact SorobanLean.Host.Storage.extend_contract_data_ttl_preserves_value
+    env.ctx.storage env.state.store store env.ctx.time durability (codec.encodeKey key)
+    threshold extendTo hRes slot
 
 theorem extendInstanceTtl_preserves_auth_and_events {env next : EnvState}
     {threshold extendTo : UInt32}
@@ -653,6 +716,30 @@ theorem extendInstanceTtl_preserves_auth_and_events {env next : EnvState}
 def emitEvent (env : EnvState) (topics : List RuntimeVal) (data : RuntimeVal) : Result EnvState :=
   let events := Events.publish env.state.events env.ctx.contractId topics data
   ok { env with state := { env.state with events } }
+
+theorem emitEvent_preserves_ctx_and_store {env next : EnvState}
+    {topics : List RuntimeVal} {data : RuntimeVal}
+    (hEmit : emitEvent env topics data = ok next) :
+    next.ctx = env.ctx ∧ next.state.store = env.state.store := by
+  unfold emitEvent at hEmit
+  simp only [ok.injEq] at hEmit
+  subst hEmit
+  exact ⟨rfl, rfl⟩
+
+theorem emitEvent_preserves_ctx {env next : EnvState}
+    {topics : List RuntimeVal} {data : RuntimeVal}
+    (hEmit : emitEvent env topics data = ok next) :
+    next.ctx = env.ctx :=
+  (emitEvent_preserves_ctx_and_store hEmit).1
+
+theorem storageGet_after_emitEvent {Key Value DecodeError : Type}
+    {env next : EnvState} {durability : SorobanLean.Host.Storage.Durability}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {topics : List RuntimeVal} {data : RuntimeVal}
+    (hEmit : emitEvent env topics data = ok next) :
+    storageGet next durability codec key = storageGet env durability codec key := by
+  obtain ⟨hCtx, hStore⟩ := emitEvent_preserves_ctx_and_store hEmit
+  exact storageGet_congr_slot (congrArg LedgerState.Context.storage hCtx) (congrFun hStore _)
 
 theorem emitEvent_appends (env : EnvState) (topics : List RuntimeVal) (data : RuntimeVal) :
     ∃ next, emitEvent env topics data = ok next ∧
@@ -752,6 +839,80 @@ def tokenBurn (env : EnvState) (owner : StellarAsset.Address) (amount : Int) :
   liftHost ((StellarAsset.burn env.ctx env.state owner none amount).map
     fun state => { env with state })
 
+theorem tokenBalance_preserves_ctx {env next : EnvState} {account : StellarAsset.Address}
+    {val : Int} (hBal : tokenBalance env account = ok (val, next)) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftHost_val_env_ok hBal; rfl
+
+theorem tokenAllowance_preserves_ctx {env next : EnvState}
+    {owner spender : StellarAsset.Address} {val : Int}
+    (hAllow : tokenAllowance env owner spender = ok (val, next)) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftHost_val_env_ok hAllow; rfl
+
+theorem sacTransfer_elim {env next : EnvState}
+    {sender destination : StellarAsset.Address} {amount : Int}
+    (h : sacTransfer env sender destination amount = ok next) :
+    ∃ st, StellarAsset.transfer env.ctx env.state sender destination none amount = .ok st ∧
+      next = { env with state := st } :=
+  liftHost_env_ok h
+
+theorem sacTransfer_preserves_ctx {env next : EnvState}
+    {sender destination : StellarAsset.Address} {amount : Int}
+    (h : sacTransfer env sender destination amount = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := sacTransfer_elim h; rfl
+
+theorem sacTransferMuxed_preserves_ctx {env next : EnvState}
+    {sender : StellarAsset.Address} {destination : MuxedAddress} {amount : Int}
+    (h : sacTransferMuxed env sender destination amount = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftHost_env_ok h; rfl
+
+theorem trySacTransfer_preserves_ctx {env next : EnvState}
+    {sender : StellarAsset.Address} {destination : MuxedAddress} {amount : Int}
+    {res : Except InvokeError Unit}
+    (h : trySacTransfer env sender destination amount = ok (res, next)) :
+    next.ctx = env.ctx := by
+  unfold trySacTransfer at h
+  cases hTr : StellarAsset.transfer env.ctx env.state sender destination.address
+      (destination.id.map UInt64.toBitVec) amount with
+  | ok st =>
+    simp only [hTr, ok.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨_, rfl⟩; rfl
+  | error err =>
+    simp only [hTr] at h
+    cases hRec : HostError.recoveryCode err with
+    | none => simp [hRec, Result.fail_eq_vis] at h
+    | some _ =>
+      simp only [hRec, ok.injEq, Prod.mk.injEq] at h
+      rcases h with ⟨_, rfl⟩; rfl
+
+theorem tokenTransferFrom_elim {env next : EnvState}
+    {spender owner destination : StellarAsset.Address} {amount : Int}
+    (h : tokenTransferFrom env spender owner destination amount = ok next) :
+    ∃ st, StellarAsset.transferFrom env.ctx env.state spender owner destination amount = .ok st ∧
+      next = { env with state := st } :=
+  liftHost_env_ok h
+
+theorem tokenTransferFrom_preserves_ctx {env next : EnvState}
+    {spender owner destination : StellarAsset.Address} {amount : Int}
+    (h : tokenTransferFrom env spender owner destination amount = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := tokenTransferFrom_elim h; rfl
+
+theorem tokenMint_preserves_ctx {env next : EnvState}
+    {destination : StellarAsset.Address} {amount : Int}
+    (h : tokenMint env destination amount = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftHost_env_ok h; rfl
+
+theorem tokenBurn_preserves_ctx {env next : EnvState}
+    {owner : StellarAsset.Address} {amount : Int}
+    (h : tokenBurn env owner amount = ok next) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftHost_env_ok h; rfl
+
 theorem tokenBalance_extends_ttl {env next : EnvState} {account : StellarAsset.Address}
     {val : Int} (hBal : tokenBalance env account = ok (val, next)) :
     ∃ live, StellarAsset.extend env.ctx env.state = .ok live ∧
@@ -850,6 +1011,60 @@ def tryInvokeContract (env : EnvState) (calleeId : Auth.ContractId) (func : Stri
     | some _ => ok (.error (InvokeError.ofHostError err), { env with state := rolledBack })
     | none => fail .panic
 
+theorem invokeContract_elim {env next : EnvState} {calleeId : Auth.ContractId}
+    {func : String} {args : List RuntimeVal}
+    {body : ExceptT HostError (StateM LedgerState.State) RuntimeVal} {ret : RuntimeVal}
+    (h : invokeContract env calleeId func args body = ok (ret, next)) :
+    ∃ childState,
+      LedgerState.checkReentry .prohibited env.state.activeFrames calleeId = .ok () ∧
+      body.run (LedgerState.pushAuthFrame ⟨calleeId, func, args⟩ env.state) = (.ok ret, childState) ∧
+      next = { env with state := LedgerState.popAuthFrame childState } := by
+  unfold invokeContract liftHost at h
+  dsimp only at h
+  unfold LedgerState.call at h
+  cases hRe : LedgerState.checkReentry .prohibited env.state.activeFrames calleeId with
+  | error => simp [hRe, Except.map, Result.fail_eq_vis] at h
+  | ok u =>
+    cases u
+    simp only [hRe] at h
+    cases hRun : body.run (LedgerState.pushAuthFrame ⟨calleeId, func, args⟩ env.state) with
+    | mk res childState =>
+      rw [hRun] at h
+      cases res with
+      | error => simp [Except.map, Result.fail_eq_vis] at h
+      | ok v =>
+        simp [Except.map] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨childState, rfl, rfl, rfl⟩
+
+theorem invokeContract_preserves_ctx {env next : EnvState} {calleeId : Auth.ContractId}
+    {func : String} {args : List RuntimeVal}
+    {body : ExceptT HostError (StateM LedgerState.State) RuntimeVal} {ret : RuntimeVal}
+    (h : invokeContract env calleeId func args body = ok (ret, next)) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, _, rfl⟩ := invokeContract_elim h; rfl
+
+theorem tryInvokeContract_preserves_ctx {env next : EnvState} {calleeId : Auth.ContractId}
+    {func : String} {args : List RuntimeVal}
+    {body : ExceptT HostError (StateM LedgerState.State) RuntimeVal}
+    {res : Except InvokeError RuntimeVal}
+    (h : tryInvokeContract env calleeId func args body = ok (res, next)) :
+    next.ctx = env.ctx := by
+  unfold tryInvokeContract at h
+  cases hCall : LedgerState.call .prohibited calleeId func args body env.state with
+  | mk out st =>
+    cases out with
+    | ok val =>
+      simp only [hCall, ok.injEq, Prod.mk.injEq] at h
+      rcases h with ⟨_, rfl⟩; rfl
+    | error err =>
+      simp only [hCall] at h
+      cases hRec : HostError.recoveryCode err with
+      | none => simp [hRec, Result.fail_eq_vis] at h
+      | some _ =>
+        simp only [hRec, ok.injEq, Prod.mk.injEq] at h
+        rcases h with ⟨_, rfl⟩; rfl
+
 theorem invokeContract_reentry_prohibited_fails (env : EnvState)
     (calleeId : Auth.ContractId) (func : String) (args : List RuntimeVal)
     (body : ExceptT HostError (StateM LedgerState.State) RuntimeVal)
@@ -904,5 +1119,19 @@ theorem runAtomic_ok {fn : EnvState → α → Result (β × EnvState)}
     (succeeded : fn env arg = .ok (res, next)) :
     runAtomic fn env arg = (.ok res, next) := by
   simp [runAtomic, succeeded, Result.match.ok]
+
+theorem runAtomic_unauthorized_rolls_back {α β : Type _}
+    (caller : SourceAccountAuth.Account) (env : EnvState) (arg : α)
+    (body : α → EnvState → Result (β × EnvState))
+    (noSigned : env.state.signedAuthorization = none)
+    (nonempty : env.state.auth.frames ≠ [])
+    (wrong : caller ≠ env.state.auth.source) :
+    runAtomic
+      (fun e a => do
+        let e1 ← requireAuth e (.account caller)
+        body a e1)
+      env arg = (.fail .panic, env) := by
+  apply runAtomic_fail_rolls_back
+  simp [requireAuth_source_wrong_account noSigned nonempty wrong]
 
 end SorobanLeanAeneas.HostBridge
