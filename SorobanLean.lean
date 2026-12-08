@@ -54,6 +54,17 @@ import SorobanLean.SDK.Ledger
 import SorobanLean.SDK.Map
 import SorobanLean.SDK.Math
 import SorobanLean.SDK.Storage
+import SorobanLean.SDK.StorageCodecs
 import SorobanLean.SDK.Vector
+import SorobanLean.OpenZeppelin.AccessControl
+import SorobanLean.OpenZeppelin.FungibleToken
+import SorobanLean.OpenZeppelin.FungibleVault
+import SorobanLean.OpenZeppelin.Math
+import SorobanLean.OpenZeppelin.NonFungibleToken
+import SorobanLean.OpenZeppelin.Ownable
+import SorobanLean.OpenZeppelin.Pausable
+import SorobanLean.OpenZeppelin.RoleTransfer
+import SorobanLean.OpenZeppelin.Timelock
+import SorobanLean.OpenZeppelin.Upgradeable
 
 #assert_standard_axioms SorobanLean

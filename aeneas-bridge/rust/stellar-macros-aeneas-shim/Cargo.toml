@@ -1,0 +1,8 @@
+[package]
+name = "stellar-macros-aeneas-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency OpenZeppelin Stellar procedural macro stand-ins for Charon and Aeneas"
+
+[lib]
+proc-macro = true

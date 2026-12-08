@@ -10,7 +10,8 @@
 #![no_std]
 
 pub use soroban_sdk_aeneas_macros::{
-    contract, contractclient, contracterror, contractimpl, contractmeta, contracttype,
+    contract, contractclient, contracterror, contractevent, contractimpl, contractmeta,
+    contracttrait, contracttype,
 };
 
 /// Soroban host environment handle (stateful in `&mut Env` mode, unit in pure `&Env` mode).
@@ -172,6 +173,9 @@ impl I256 {
     pub fn checked_shr(&self, _bits: u32) -> Option<I256> {
         unimplemented!("host function")
     }
+    pub fn env(&self) -> &Env {
+        unimplemented!("host function")
+    }
 }
 
 impl PartialEq for I256 {
@@ -273,6 +277,9 @@ impl U256 {
     pub fn checked_shr(&self, _bits: u32) -> Option<U256> {
         unimplemented!("host function")
     }
+    pub fn env(&self) -> &Env {
+        unimplemented!("host function")
+    }
 }
 
 impl PartialEq for U256 {
@@ -325,6 +332,18 @@ impl Duration {
 // ---------------------------------------------------------------------------
 // Addresses, Symbols, Bytes, Strings, Val
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractExecutableRef {
+    pub owner: Address,
+    pub tag: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContractExecutable {
+    Wasm(BytesN<32>),
+    ExternalRef(ContractExecutableRef),
+}
 
 #[derive(Clone, Debug)]
 pub enum Executable {
@@ -438,6 +457,37 @@ pub struct String {
     _opaque: u64,
 }
 
+impl String {
+    pub fn env(&self) -> &Env {
+        unimplemented!("host function")
+    }
+    pub fn from_str(_env: &Env, _s: &str) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_bytes(_env: &Env, _b: &[u8]) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn len(&self) -> u32 {
+        unimplemented!("host function")
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn copy_into_slice(&self, _slice: &mut [u8]) {
+        unimplemented!("host function")
+    }
+    pub fn to_bytes(&self) -> Bytes {
+        unimplemented!("host function")
+    }
+}
+
+impl PartialEq for String {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl Eq for String {}
+
 #[derive(Clone, Debug)]
 pub struct Bytes {
     _opaque: u64,
@@ -470,6 +520,13 @@ impl Bytes {
     }
 }
 
+impl PartialEq for Bytes {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl Eq for Bytes {}
+
 #[derive(Clone, Debug)]
 pub struct BytesN<const N: usize> {
     _opaque: u64,
@@ -490,6 +547,32 @@ impl<const N: usize> PartialEq for BytesN<N> {
     }
 }
 impl<const N: usize> Eq for BytesN<N> {}
+
+impl<const N: usize> From<BytesN<N>> for Bytes {
+    fn from(_b: BytesN<N>) -> Self {
+        unimplemented!("host function")
+    }
+}
+
+impl<const N: usize> From<&BytesN<N>> for Bytes {
+    fn from(_b: &BytesN<N>) -> Self {
+        unimplemented!("host function")
+    }
+}
+
+pub mod xdr {
+    use super::{Bytes, Env};
+
+    pub trait ToXdr {
+        fn to_xdr(self, env: &Env) -> Bytes;
+    }
+
+    impl<T> ToXdr for T {
+        fn to_xdr(self, _env: &Env) -> Bytes {
+            unimplemented!("host function")
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Val {
@@ -558,6 +641,13 @@ impl<T> Vec<T> {
     }
 }
 
+impl<T> PartialEq for Vec<T> {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl<T> Eq for Vec<T> {}
+
 pub struct VecIter<T> {
     _opaque: core::marker::PhantomData<T>,
 }
@@ -619,6 +709,13 @@ impl<K, V> Map<K, V> {
         unimplemented!("host function")
     }
 }
+
+impl<K, V> PartialEq for Map<K, V> {
+    fn eq(&self, _other: &Self) -> bool {
+        unimplemented!("host function")
+    }
+}
+impl<K, V> Eq for Map<K, V> {}
 
 // ---------------------------------------------------------------------------
 // Storage, Events, Ledger, Crypto, Env methods
@@ -815,7 +912,92 @@ pub mod crypto {
     }
 }
 
+pub mod deploy {
+    use super::{Address, Bytes, BytesN, ContractExecutable, Env};
+
+    pub struct Deployer {
+        pub _opaque: u64,
+    }
+
+    pub struct DeployerWithAddress {
+        pub _opaque: u64,
+    }
+
+    pub struct DeployerWithAsset {
+        pub _opaque: u64,
+    }
+
+    impl Deployer {
+        pub fn env(&self) -> &Env {
+            unimplemented!("host function")
+        }
+        pub fn with_current_contract(&self, _salt: BytesN<32>) -> DeployerWithAddress {
+            unimplemented!("host function")
+        }
+        pub fn with_address(&self, _address: Address, _salt: BytesN<32>) -> DeployerWithAddress {
+            unimplemented!("host function")
+        }
+        pub fn with_stellar_asset(&self, _serialized_asset: Bytes) -> DeployerWithAsset {
+            unimplemented!("host function")
+        }
+        pub fn upload_contract_wasm(&self, _contract_wasm: Bytes) -> BytesN<32> {
+            unimplemented!("host function")
+        }
+        pub fn update_current_contract(&self, _executable: ContractExecutable) {
+            unimplemented!("host function")
+        }
+        pub fn update_current_contract_wasm(&self, _wasm_hash: BytesN<32>) {
+            unimplemented!("host function")
+        }
+        pub fn extend_ttl(&self, _contract_address: Address, _threshold: u32, _extend_to: u32) {
+            unimplemented!("host function")
+        }
+        pub fn extend_ttl_for_contract_instance(
+            &self,
+            _contract_address: Address,
+            _threshold: u32,
+            _extend_to: u32,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn extend_ttl_for_code(
+            &self,
+            _contract_address: Address,
+            _threshold: u32,
+            _extend_to: u32,
+        ) {
+            unimplemented!("host function")
+        }
+    }
+
+    impl DeployerWithAddress {
+        pub fn deployed_address(&self) -> Address {
+            unimplemented!("host function")
+        }
+        pub fn deploy_contract<A>(&self, _executable: ContractExecutable, _args: A) -> Address {
+            unimplemented!("host function")
+        }
+    }
+
+    impl DeployerWithAsset {
+        pub fn deployed_address(&self) -> Address {
+            unimplemented!("host function")
+        }
+        pub fn deploy(&self) -> Address {
+            unimplemented!("host function")
+        }
+    }
+}
+
+pub use deploy::{Deployer, DeployerWithAddress, DeployerWithAsset};
+
 impl Env {
+    pub fn deployer(&self) -> deploy::Deployer {
+        unimplemented!("host function")
+    }
+    pub fn update_current_contract(&mut self, _executable: ContractExecutable) {
+        unimplemented!("host function")
+    }
     pub fn storage(&self) -> storage::Storage {
         unimplemented!("host function")
     }

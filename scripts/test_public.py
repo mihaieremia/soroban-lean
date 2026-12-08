@@ -16,6 +16,7 @@ EXAMPLES = (
     "examples/map-abi/SDKProof.lean",
     "examples/vector-abi/SDKProof.lean",
     "examples/stateful-vault/VaultProof.lean",
+    "examples/oz-vault-audit/OzVaultAudit.lean",
 )
 
 FORBIDDEN_REFS = re.compile(

@@ -1,5 +1,7 @@
 import SorobanLeanAeneas.Audit
 import SorobanLeanAeneas.CoreModels
+import SorobanLeanAeneas.SdkModels
+import SorobanLeanAeneas.Rounding
 import SorobanLeanAeneas.Discriminant
 import SorobanLeanAeneas.Types
 import SorobanLeanAeneas.ResultLemmas
@@ -7,5 +9,7 @@ import SorobanLeanAeneas.HostBridge
 import SorobanLeanAeneas.SacConservation
 import SorobanLeanAeneas.CrossContract
 import SorobanLeanAeneas.ConcreteWitness
+import SorobanLeanAeneas.Tactics
+import SorobanLeanAeneas.Patterns
 
 #assert_standard_axioms SorobanLeanAeneas

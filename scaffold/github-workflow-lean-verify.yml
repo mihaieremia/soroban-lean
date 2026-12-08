@@ -1,0 +1,70 @@
+name: Lean Formal Verification
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      verify_dir:
+        description: "Directory containing the generated Soroban Lean verification suite"
+        required: false
+        type: string
+        default: "verification/aeneas"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  VERIFY_DIR: ${{ inputs.verify_dir || 'verification/aeneas' }}
+
+jobs:
+  lean-verify:
+    name: Verify Soroban Lean Proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install elan and Lean toolchain
+        run: |
+          set -euo pipefail
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          DIR="${VERIFY_DIR}"
+          if [ ! -d "$DIR" ] && [ -f "./run.sh" ]; then
+            DIR="."
+          fi
+          TOOLCHAIN="$(tr -d '[:space:]' < "$DIR/lean-toolchain")"
+          elan toolchain install "$TOOLCHAIN"
+
+      - name: Restore Lake and Mathlib build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.VERIFY_DIR }}/lean/.lake
+            lean/.lake
+          key: soroban-lean-${{ runner.os }}-${{ hashFiles('**/lean-toolchain', '**/lakefile.toml', '**/lake-manifest.json') }}
+          restore-keys: |
+            soroban-lean-${{ runner.os }}-
+
+      - name: Fetch Mathlib cache and run verification gate
+        run: |
+          set -euo pipefail
+          DIR="${VERIFY_DIR}"
+          if [ ! -d "$DIR" ] && [ -f "./run.sh" ]; then
+            DIR="."
+          fi
+          cd "$DIR/lean"
+          lake exe cache get || true
+          cd ..
+          ./run.sh

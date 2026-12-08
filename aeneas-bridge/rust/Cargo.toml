@@ -3,5 +3,7 @@ members = [
     "soroban-host-trait",
     "soroban-sdk-aeneas-macros",
     "soroban-sdk-aeneas-shim",
+    "stellar-macros-aeneas-shim",
+    "stellar-oz-aeneas-shim",
 ]
 resolver = "2"

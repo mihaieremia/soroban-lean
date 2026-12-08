@@ -1,0 +1,9 @@
+[package]
+name = "stellar-oz-aeneas-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Aeneas-extractable no_std OpenZeppelin Stellar 0.8.0 stand-in library"
+
+[dependencies]
+soroban-sdk-aeneas-shim = { path = "../soroban-sdk-aeneas-shim" }
+stellar-macros-aeneas-shim = { path = "../stellar-macros-aeneas-shim" }
