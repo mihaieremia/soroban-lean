@@ -389,7 +389,8 @@ def write_statement_candidate(manifest, output, workspace=None):
         check = Path(scratch) / PROOF_FILE
         check.write_text(source + "\n")
         log = output / "statements.log"
-        run(["lake", "lean", check, "--", "--root", scratch], lean, log, timeout=600)
+        run(["lake", "setup-file", check], lean, output / "lean-imports.log", timeout=600)
+        run(["lake", "env", "lean", "--root", scratch, check], lean, log, timeout=90)
     lock = output / "theorems.lock.json"
     lock.write_text(json.dumps({"format": STATEMENT_FORMAT, "sha256": statement_hashes(log, names)}, indent=2) + "\n")
     return {"status": "review_required", "lock": str(lock), "log": str(log)}
@@ -507,7 +508,9 @@ def verify(manifest, output, require_coverage=False):
             declarations = proof_declarations(m)
             assertions = theorem_commands(declarations, expected_statements is not None)
             scratch_proof.write_text(proof.read_text() + "\n\n" + assertions + "\n")
-            command("lean-proof", ["lake", "lean", scratch_proof, "--", "--root", tmp], lean)
+            # Keep the scratch module name stable for private constants in locked theorem types.
+            command("lean-imports", ["lake", "setup-file", scratch_proof], lean)
+            command("lean-proof", ["lake", "env", "lean", "--root", tmp, scratch_proof], lean)
             if expected_statements is not None:
                 def check_statements():
                     report["theorem_type_sha256"] = compare_statements(
@@ -842,7 +845,8 @@ def run_suite(manifest, workspace, output):
                 if expected is not None:
                     report["theorem_type_sha256"] = compare_statements(log, names, expected)
 
-            stage("lean-theorems", ["lake", "lean", check, "--", "--root", scratch], lean,
+            stage("lean-imports", ["lake", "setup-file", check], lean)
+            stage("lean-theorems", ["lake", "env", "lean", "--root", scratch, check], lean,
                   check=check_statements)
         if "extraction" in m:
             stage_status = {"name": "source-consistency", "status": "failed"}
@@ -1243,11 +1247,12 @@ def prove(args):
         run(["lake", "build", manifest["module"]], lean, out / "lake-build.log", timeout=600)
         with tempfile.TemporaryDirectory(prefix="srbl-proof-") as scratch:
             check = Path(scratch) / PROOF_FILE
-            command = ["lake", "lean", check, "--", "--root", scratch]
+            command = ["lake", "env", "lean", "--root", scratch, check]
             check.write_text(content(['fail "srbl proof hole"'], include_audit=False))
+            run(["lake", "setup-file", check], lean, out / "lean-imports.log", timeout=600)
             baseline = out / "goal.log"
             try:
-                run(command, lean, baseline, timeout=600)
+                run(command, lean, baseline, timeout=90)
             except CheckError:
                 pass
             baseline_text = baseline.read_text()
