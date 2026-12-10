@@ -28,6 +28,12 @@ def Symbol.short (s : Str) : Result Symbol :=
 
 namespace Env
 
+def require_auth (env : Env) (author : Address) : Result Env :=
+  HostBridge.requireAuth env author
+
+def publish_u32_event (env : Env) (_topic : Symbol) (value : Std.U32) : Result Env :=
+  HostBridge.emitEvent env [.symbol "LIMIT".toUTF8] (.u32 value.bv)
+
 def storage_persistent_set (env : Env) (_key : Symbol) (value : Std.U32) : Result Env :=
   HostBridge.storageSet env .persistent StorageContractModel.limitCodec () value
 

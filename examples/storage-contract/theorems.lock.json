@@ -1,7 +1,10 @@
 {
   "format": "lean-expr-repr-v1",
   "sha256": {
+    "StorageContractProof.announcement_appends_exact_event": "ada411143e5334cee457f38375299a05214f7776ea88a286b35b1d4c3ad11126",
+    "StorageContractProof.announcement_preserves_limit_type": "3d966e6c0e59d0b2706f72851f01e843222a5bd7792778abfdc2a311b834eac4",
     "StorageContractProof.atomic_set_commits_and_next_reads": "12682ed6a0a9f8e302a9025241f7ca3c3b8e03f323e35798952762349e5accdf",
+    "StorageContractProof.denied_announcement_rolls_back": "c622e2139c16fbf0bc70fcc1caaf3e157b503c46ec202c2e390300176f3e3469",
     "StorageContractProof.empty_limit_is_typed": "ba585812bab96dd0c64294ef26a880cc92a2665f69476347a7e5b0ebf6f90df0",
     "StorageContractProof.failed_set_rolls_back": "e48d76b69419420d2cb06aa46aac642e0993b7aa3ebd7167e62be7eee988d5c2",
     "StorageContractProof.get_limit_preserves_type": "3610ed5efd6e9ef8a09f20e3b1e1d153edfe378aa231c9f443dcd189cde598a8",

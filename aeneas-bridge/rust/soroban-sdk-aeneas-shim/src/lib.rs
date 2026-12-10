@@ -1045,6 +1045,9 @@ impl Env {
     pub fn require_auth(&mut self, _addr: &Address) {
         unimplemented!("host function")
     }
+    pub fn publish_u32_event(&mut self, _topic: &Symbol, _value: u32) {
+        unimplemented!("host function")
+    }
     pub fn require_auth_for_args(&mut self, _addr: &Address, _args: Vec<Val>) {
         unimplemented!("host function")
     }

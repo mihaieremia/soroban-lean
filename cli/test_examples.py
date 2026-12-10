@@ -1,6 +1,6 @@
 """Opt-in end-to-end checks for the installed srbl command."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -36,7 +36,7 @@ class ExampleVerificationTests(unittest.TestCase):
     def test_examples(self):
         cases = {
             "fee-split": {"split"},
-            "storage-contract": {"get_limit", "set_limit"},
+            "storage-contract": {"get_limit", "set_limit", "announce_limit"},
         }
         retained = os.environ.get("SRBL_E2E_ARTIFACTS")
         if retained:
@@ -166,11 +166,12 @@ class ExampleVerificationTests(unittest.TestCase):
             self.assertIn("reviewed theorem type changed: FeeSplitProof.split_conserves", report["error"])
             self.assertEqual(report["properties"][0]["status"], "unchecked")
 
-    def test_fee_arithmetic_mutation_survives_samples_but_fails_lean(self):
-        project = ROOT / "examples/fee-split"
+    @contextmanager
+    def mutation_project(self, example):
+        project = ROOT / "examples" / example
         scratch = ROOT / ".srbl"
         scratch.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=scratch, prefix="fee-mutant-") as work:
+        with tempfile.TemporaryDirectory(dir=scratch, prefix=f"{example}-mutant-") as work:
             root = Path(work)
             for name in ("contract", "aeneas", "lean"):
                 shutil.copytree(project / name, root / name,
@@ -182,35 +183,73 @@ class ExampleVerificationTests(unittest.TestCase):
                 cache = root / "lean/.lake/packages"
                 cache.parent.mkdir()
                 cache.symlink_to(packages, target_is_directory=True)
+            yield root
 
+    def verify_mutation(self, root, case, theorem):
+        manifest = root / "srbl.json"
+        module = json.loads(manifest.read_text())["module"]
+        extraction = self.cli("extract", "--manifest", manifest, "--out", root / f"extract-{case}")
+        for name in ("Funs.lean", "Types.lean"):
+            shutil.copyfile(Path(extraction["directory"]) / name, root / "lean" / module / name)
+
+        artifacts = os.environ.get("SRBL_E2E_ARTIFACTS")
+        out = Path(artifacts) / "mutations" / case if artifacts else root / f"result-{case}"
+        result = self.cli("verify", "--manifest", manifest, "--require-coverage", "--out", out, expected=1)
+        report = json.loads(Path(result["report"]).read_text())
+        statuses = {stage["name"]: stage["status"] for stage in report["stages"]}
+        for gate in ("native", "wasm-test", "compare", "lake-build", "lean-imports"):
+            self.assertEqual(statuses.get(gate), "passed", report)
+        self.assertEqual(report["stages"][-1], {"name": "lean-proof", "status": "failed"})
+        diagnostic = (out / "lean-proof.log").read_text()
+        self.assertIn(f"{theorem} depends on unsupported axioms [sorryAx]", diagnostic)
+        return out
+
+    def check_counterexample(self, root, witness, out):
+        lean = root / "lean"
+        proof = lean / "Counterexample.lean"
+        proof.write_text(witness)
+        checked = subprocess.run(["lake", "lean", proof.name], cwd=lean,
+                                 capture_output=True, text=True, timeout=90)
+        (out / "counterexample.log").write_text(checked.stdout + checked.stderr)
+        shutil.copyfile(proof, out / proof.name)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_fee_arithmetic_mutation_survives_samples_but_fails_lean(self):
+        with self.mutation_project("fee-split") as root:
             source = root / "contract/src/lib.rs"
             body = source.read_text()
             split = "        (amount - fee, fee)"
             self.assertEqual(body.count(split), 1)
             source.write_text(body.replace(split, "        if amount == 42 { (amount, fee) } else { (amount - fee, fee) }"))
-            manifest = root / "srbl.json"
-            extraction = self.cli("extract", "--manifest", manifest, "--out", root / "extraction")
-            for name in ("Funs.lean", "Types.lean"):
-                shutil.copyfile(Path(extraction["directory"]) / name, root / "lean/FeeSplitAeneas" / name)
-
-            result = self.cli("verify", "--manifest", manifest, "--require-coverage", "--out", root / "result",
-                              expected=1)
-            report = json.loads(Path(result["report"]).read_text())
-            statuses = {stage["name"]: stage["status"] for stage in report["stages"]}
-            for gate in ("native", "wasm-test", "compare", "lake-build"):
-                self.assertEqual(statuses[gate], "passed", report)
-            self.assertEqual(statuses["lean-proof"], "failed")
-
-            witness = root / "lean/Counterexample.lean"
-            witness.write_text(
+            out = self.verify_mutation(root, "fee-conservation", "FeeSplitProof.split_conserves")
+            self.check_counterexample(root,
                 "import FeeSplitAeneas\nopen Aeneas Aeneas.Std Result\n"
                 "example : fee_split_aeneas.FeeSplitContract.split () 42#u32 5#u32 = ok (42#u32, 5#u32) := by\n"
                 "  simp [fee_split_aeneas.FeeSplitContract.split, bind_ok]\n"
-                "example : (42 : Nat) + 5 ≠ 42 := by decide\n"
-            )
-            checked = subprocess.run(["lake", "env", "lean", witness.name], cwd=witness.parent,
-                                     capture_output=True, text=True, timeout=90)
-            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                "example : (42 : Nat) + 5 ≠ 42 := by decide\n", out)
+
+    def test_host_effect_mutations_survive_samples_but_fail_lean(self):
+        cases = {
+            "storage": ("    write_limit(env, value);",
+                        "    write_limit(env, if value == 42 { 0 } else { value });",
+                        "atomic_set_commits_and_next_reads"),
+            "event": ("    publish_announcement(env, value);",
+                      "    publish_announcement(env, if value == 42 { 0 } else { value });",
+                      "announcement_appends_exact_event"),
+            "authorization": ("    authorize_announcement(env, author);",
+                              "    if value != 42 { authorize_announcement(env, author); }",
+                              "denied_announcement_rolls_back"),
+        }
+        with self.mutation_project("storage-contract") as root:
+            source = root / "contract/src/lib.rs"
+            original = source.read_text()
+            for case, (before, after, theorem) in cases.items():
+                with self.subTest(case=case):
+                    self.assertEqual(original.count(before), 1)
+                    source.write_text(original.replace(before, after))
+                    out = self.verify_mutation(root, case, f"StorageContractProof.{theorem}")
+                    witness = ROOT / "cli/evals" / f"{case}.lean"
+                    self.check_counterexample(root, witness.read_text(), out)
 
 
 if __name__ == "__main__":

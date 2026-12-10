@@ -1,6 +1,7 @@
 import SorobanLeanAeneas.HostBridge
 
--- The audit Env explicitly carries the host state. The only reachable Symbol
--- in this contract is the fixed LIMIT key.
+-- The audit Env carries the host state. The fixed LIMIT symbol is both
+-- the storage key and the announcement topic.
 abbrev soroban_sdk_aeneas_shim.Env := SorobanLeanAeneas.EnvState
 abbrev soroban_sdk_aeneas_shim.Symbol := Unit
+abbrev soroban_sdk_aeneas_shim.Address := SorobanLeanAeneas.Address

@@ -50,6 +50,13 @@ The checkout needs the named proofs and regression. The pilot regenerates Lean i
 - Set `"wasm_trace": true` if your test records calls to `SRBL_WASM_TRACE`. Each JSON array entry has an `endpoint`, `args`, and `result`. The storage example records what three reads returned around two writes.
 - Run `SRBL_E2E=1 python3 -m unittest discover -s cli` to test an installed CLI. Set `SRBL_BIN` if needed. Add `SRBL_LIVE_PROVIDER=codex` and `-k test_live_provider` for one live proof attempt. Set `SRBL_LIVE_MODEL` for Grok. The live test sends the public fee proof and Lean diagnostics to that provider.
 
-The evals include a fee-split mutation for an input the sample tests miss. The eval extracts the changed Rust, runs the normal tests, and checks that Lean rejects the old conservation proof. It also checks a concrete counterexample.
+The evals plant four bugs in the example contracts. Each bug leaves the native and Wasm samples passing. `srbl` regenerates Lean from the changed Rust, checks that the original property fails, and checks a counterexample against the mutated code.
+
+| Planted bug | Property checked |
+| --- | --- |
+| Fee split creates value | Net amount plus fee equals the input |
+| Setter commits the wrong value | The next read returns the exact committed input |
+| Announcement emits the wrong payload | Success appends one event with the expected contract, topic, and value |
+| Announcement skips its guard | Denial fails without committing state or events |
 
 [Roadmap](ROADMAP.md)

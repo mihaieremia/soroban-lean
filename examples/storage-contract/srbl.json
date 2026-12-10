@@ -12,9 +12,9 @@
   "assumptions": [
     "Charon and Aeneas preserve the Rust behavior within the extraction scope.",
     "The Wasm regression samples the compiled entrypoint; compiler and host correspondence are outside the Lean theorem.",
-    "The production SDK adapter and deployment commit behavior are represented by the explicit Aeneas audit adapter and Lean HostBridge.",
+    "The explicit audit adapter and Lean HostBridge model the SDK's storage, authorization, event, and transaction commit behavior.",
     "Consecutive reads use the modeled committed state and context, with no intervening changes or expiry.",
-    "The modeled deployment starts with no limit slot. The induction ranges over get_limit and set_limit without other state transitions."
+    "The modeled deployment starts with no limit slot. The induction ranges over get_limit, set_limit, and announce_limit without other state transitions."
   ],
   "properties": [
     {
@@ -65,26 +65,43 @@
       "theorem": "StorageContractProof.set_core_can_succeed"
     },
     {
+      "id": "announcement-authorization",
+      "kind": "rule",
+      "statement": "A denied announcement fails and commits neither state nor events.",
+      "endpoints": ["announce_limit"],
+      "theorem": "StorageContractProof.denied_announcement_rolls_back"
+    },
+    {
+      "id": "announcement-event",
+      "kind": "rule",
+      "statement": "A successful announcement appends exactly one event with the contract, topic, and supplied value.",
+      "endpoints": ["announce_limit"],
+      "theorem": "StorageContractProof.announcement_appends_exact_event"
+    },
+    {
       "id": "limit-slot-type",
       "kind": "invariant",
       "statement": "The persistent limit slot is absent or contains a raw Soroban u32.",
       "endpoints": [
         "get_limit",
-        "set_limit"
+        "set_limit",
+        "announce_limit"
       ],
       "initialization": "StorageContractProof.empty_limit_is_typed",
       "preservation": {
         "get_limit": "StorageContractProof.get_limit_preserves_type",
-        "set_limit": "StorageContractProof.set_limit_preserves_type"
+        "set_limit": "StorageContractProof.set_limit_preserves_type",
+        "announce_limit": "StorageContractProof.announcement_preserves_limit_type"
       }
     },
     {
       "id": "limit-type-after-calls",
       "kind": "rule",
-      "statement": "Every finite sequence of the two modeled atomic endpoints preserves the limit slot type.",
+      "statement": "Every finite sequence of the modeled atomic endpoints preserves the limit slot type.",
       "endpoints": [
         "get_limit",
-        "set_limit"
+        "set_limit",
+        "announce_limit"
       ],
       "theorem": "StorageContractProof.limit_type_after_calls"
     }

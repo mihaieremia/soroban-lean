@@ -30,7 +30,7 @@ def LIMIT : Result soroban_sdk_aeneas_shim.Symbol :=
   soroban_sdk_aeneas_shim.Symbol.short (toStr "LIMIT")
 
 /-- [storage_contract_aeneas::write_limit]:
-    Source: '../contract/src/lib.rs', lines 57:0-59:1 -/
+    Source: '../contract/src/lib.rs', lines 99:0-101:1 -/
 def write_limit
   (env : soroban_sdk_aeneas_shim.Env) (value : Std.U32) :
   Result soroban_sdk_aeneas_shim.Env
@@ -39,7 +39,7 @@ def write_limit
   soroban_sdk_aeneas_shim.Env.storage_persistent_set env s value
 
 /-- [storage_contract_aeneas::set_limit_core]:
-    Source: '../contract/src/lib.rs', lines 22:0-24:1
+    Source: '../contract/src/lib.rs', lines 27:0-29:1
     Visibility: public -/
 def set_limit_core
   (env : soroban_sdk_aeneas_shim.Env) (value : Std.U32) :
@@ -56,14 +56,14 @@ def LimitContract.set_limit
   ok ()
 
 /-- [storage_contract_aeneas::read_limit]:
-    Source: '../contract/src/lib.rs', lines 67:0-69:1 -/
+    Source: '../contract/src/lib.rs', lines 109:0-111:1 -/
 def read_limit
   (env : soroban_sdk_aeneas_shim.Env) : Result (Option Std.U32) := do
   let s ← LIMIT
   soroban_sdk_aeneas_shim.Env.storage_persistent_get Std.U32 env s
 
 /-- [storage_contract_aeneas::get_limit_core]:
-    Source: '../contract/src/lib.rs', lines 26:0-28:1
+    Source: '../contract/src/lib.rs', lines 31:0-33:1
     Visibility: public -/
 def get_limit_core
   (env : soroban_sdk_aeneas_shim.Env) : Result (Option Std.U32) := do
@@ -75,5 +75,45 @@ def get_limit_core
 def LimitContract.get_limit
   (env : soroban_sdk_aeneas_shim.Env) : Result (Option Std.U32) := do
   get_limit_core env
+
+/-- [storage_contract_aeneas::publish_announcement]:
+    Source: '../contract/src/lib.rs', lines 57:0-59:1 -/
+def publish_announcement
+  (env : soroban_sdk_aeneas_shim.Env) (value : Std.U32) :
+  Result soroban_sdk_aeneas_shim.Env
+  := do
+  let s ← LIMIT
+  soroban_sdk_aeneas_shim.Env.publish_u32_event env s value
+
+/-- [storage_contract_aeneas::authorize_announcement]:
+    Source: '../contract/src/lib.rs', lines 46:0-48:1 -/
+def authorize_announcement
+  (env : soroban_sdk_aeneas_shim.Env)
+  (author : soroban_sdk_aeneas_shim.Address) :
+  Result soroban_sdk_aeneas_shim.Env
+  := do
+  soroban_sdk_aeneas_shim.Env.require_auth env author
+
+/-- [storage_contract_aeneas::announce_limit_core]:
+    Source: '../contract/src/lib.rs', lines 35:0-38:1
+    Visibility: public -/
+def announce_limit_core
+  (env : soroban_sdk_aeneas_shim.Env)
+  (author : soroban_sdk_aeneas_shim.Address) (value : Std.U32) :
+  Result soroban_sdk_aeneas_shim.Env
+  := do
+  let env1 ← authorize_announcement env author
+  publish_announcement env1 value
+
+/-- [storage_contract_aeneas::{storage_contract_aeneas::LimitContract}::announce_limit]:
+    Source: '../contract/src/lib.rs', lines 21:4-24:5
+    Visibility: public -/
+def LimitContract.announce_limit
+  (env : soroban_sdk_aeneas_shim.Env)
+  (author : soroban_sdk_aeneas_shim.Address) (value : Std.U32) :
+  Result Unit
+  := do
+  let _ ← announce_limit_core env author value
+  ok ()
 
 end storage_contract_aeneas

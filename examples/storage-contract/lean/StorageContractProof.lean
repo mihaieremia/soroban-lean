@@ -127,14 +127,74 @@ theorem set_limit_preserves_type (env : EnvState) (value : Std.U32) (typed : Lim
     simpa [Result.match.ok] using set_core_establishes_limit_type env next value hCore
   all_goals simp_all
 
+private def announcementTopics : List RuntimeVal := [.symbol "LIMIT".toUTF8]
+
+theorem publish_announcement_eq_host (env : EnvState) (value : Std.U32) :
+    storage_contract_aeneas.publish_announcement env value =
+      HostBridge.emitEvent env announcementTopics (.u32 value.bv) := by
+  simp [storage_contract_aeneas.publish_announcement, storage_contract_aeneas.LIMIT,
+    soroban_sdk_aeneas_shim.Symbol.short, soroban_sdk_aeneas_shim.Env.publish_u32_event,
+    announcementTopics]
+
+/-- The extracted core must obtain host authorization before publishing. -/
+theorem announcement_requires_authorization (env : EnvState) (author : Address) (value : Std.U32) :
+    storage_contract_aeneas.announce_limit_core env author value = (do
+      let authed ← HostBridge.requireAuth env author
+      storage_contract_aeneas.publish_announcement authed value) := by
+  simp [storage_contract_aeneas.announce_limit_core, storage_contract_aeneas.authorize_announcement,
+    soroban_sdk_aeneas_shim.Env.require_auth]
+
+def runAnnouncement (env : EnvState) (input : Address × Std.U32) : Result (Unit × EnvState) := do
+  let next ← storage_contract_aeneas.announce_limit_core env input.1 input.2
+  ok ((), next)
+
+/-- A denied call fails and commits neither state nor events. -/
+theorem denied_announcement_rolls_back (env : EnvState) (author : Address) (value : Std.U32)
+    (err : Error) (denied : HostBridge.requireAuth env author = fail err) :
+    HostBridge.runAtomic runAnnouncement env (author, value) = (fail err, env) := by
+  simp [HostBridge.runAtomic, runAnnouncement, announcement_requires_authorization, denied, bind_fail]
+
+/-- A successful call appends exactly one event with the contract, topic and supplied value. -/
+theorem announcement_appends_exact_event (env next : EnvState) (author : Address) (value : Std.U32)
+    (h : storage_contract_aeneas.announce_limit_core env author value = ok next) :
+    next.state.events.toList = env.state.events.toList ++
+      [⟨env.ctx.contractId, announcementTopics, .u32 value.bv, false, true⟩] := by
+  rw [announcement_requires_authorization] at h
+  cases hAuth : HostBridge.requireAuth env author using Result.cases <;> simp [hAuth, bind_ok] at h
+  rename_i authed
+  obtain ⟨published, hPublished, events⟩ := HostBridge.emitEvent_appends authed announcementTopics (.u32 value.bv)
+  rw [publish_announcement_eq_host, hPublished] at h
+  simp only [ok.injEq] at h
+  subst next
+  simpa [(HostBridge.requireAuth_preserves_non_nonce_slots_and_events hAuth).1,
+    HostBridge.requireAuth_preserves_ctx hAuth] using events
+
+theorem announcement_preserves_limit_type (env : EnvState) (author : Address) (value : Std.U32)
+    (typed : LimitTyped env) : LimitTyped (HostBridge.runAtomic runAnnouncement env (author, value)).2 := by
+  simp only [HostBridge.runAtomic, runAnnouncement, announcement_requires_authorization]
+  cases hAuth : HostBridge.requireAuth env author using Result.cases <;> simp [bind_ok, typed]
+  rename_i authed
+  rw [publish_announcement_eq_host]
+  obtain ⟨published, hPublished, _⟩ := HostBridge.emitEvent_appends authed announcementTopics (.u32 value.bv)
+  simp [hPublished, bind_ok]
+  obtain ⟨hCtx, hStore⟩ := HostBridge.emitEvent_preserves_ctx_and_store hPublished
+  unfold LimitTyped limitSlotValue at *
+  rw [hCtx, hStore, HostBridge.requireAuth_preserves_ctx hAuth]
+  rw [Storage.valueAt, HostBridge.requireAuth_preserves_non_temp_slots hAuth _ (by
+    change Storage.Durability.persistent ≠ .temporary
+    decide)]
+  exact typed
+
 inductive LimitCall where
   | get
   | set (value : Std.U32)
+  | announce (author : Address) (value : Std.U32)
 
 def runLimitCalls (env : EnvState) : List LimitCall → EnvState
   | [] => env
   | .get :: calls => runLimitCalls (HostBridge.runAtomic runGet env ()).2 calls
   | .set value :: calls => runLimitCalls (HostBridge.runAtomic runSet env value).2 calls
+  | .announce author value :: calls => runLimitCalls (HostBridge.runAtomic runAnnouncement env (author, value)).2 calls
 
 /-- Every finite sequence of these modeled atomic endpoints preserves the slot type. -/
 theorem limit_type_after_calls (env : EnvState) (calls : List LimitCall) (typed : LimitTyped env) :
@@ -145,6 +205,7 @@ theorem limit_type_after_calls (env : EnvState) (calls : List LimitCall) (typed 
     cases call with
     | get => exact ih _ (get_limit_preserves_type env typed)
     | set value => exact ih _ (set_limit_preserves_type env value typed)
+    | announce author value => exact ih _ (announcement_preserves_limit_type env author value typed)
 
 #assert_module_standard_axioms
 
