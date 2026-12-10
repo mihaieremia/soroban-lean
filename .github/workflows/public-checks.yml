@@ -25,9 +25,11 @@ jobs:
           test: "false"
           lint: "false"
           use-github-cache: "true"
-          use-mathlib-cache: "true"
+          use-mathlib-cache: "false"
       - name: Verify SorobanLean library and runnable examples
         run: python3 scripts/test_public.py
+      - name: Check srbl CLI
+        run: python3 -m unittest discover -s cli
       - name: Check aeneas-bridge Rust workspace
         run: cargo check --manifest-path aeneas-bridge/rust/Cargo.toml
       - name: Check aeneas-bridge stand-in checker fixture

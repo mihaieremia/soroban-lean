@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "lean": "verification/aeneas/lean",
+  "standins": "verification/aeneas/check_standins.py",
+  "contracts": {
+    "controller": {
+      "package": "controller",
+      "artifact": "controller.wasm"
+    },
+    "pool": {
+      "package": "pool",
+      "artifact": "pool.wasm"
+    },
+    "position_nft": {
+      "package": "position-nft",
+      "artifact": "position_nft.wasm"
+    }
+  },
+  "regressions": {
+    "two_settlements": {
+      "package": "test-harness",
+      "target": "wasm_net_settlement",
+      "case": "consecutive_same_market_settlements_use_committed_positions_and_totals"
+    }
+  },
+  "properties": {
+    "committed_positions_and_totals": {
+      "statement": "Two successful modeled same-market settlements read the committed position and market state from the preceding call, with reconciliation preserved under the theorem hypotheses.",
+      "endpoints": [
+        "controller.repay_debt_with_collateral",
+        "pool.net_settle"
+      ],
+      "proofs": [
+        {
+          "module": "SorobanBridge.NetSettlement",
+          "theorem": "SorobanBridge.NetSettlement.chained_production_commits_visible"
+        },
+        {
+          "module": "SorobanBridge.NetSettlement",
+          "theorem": "SorobanBridge.NetSettlement.consecutive_settlements_trace"
+        }
+      ],
+      "regressions": [
+        "two_settlements"
+      ]
+    }
+  },
+  "assumptions": [
+    "The gate compares six regenerated Lean files byte for byte. The verification still relies on the extraction configuration, postprocessing, and the correctness of the hand-written SDK/host adapters.",
+    "The referenced theorems assume successful modeled writes or settlements. The reconciliation theorem also requires its market, timing, share-book, and initial reconciliation hypotheses.",
+    "The Wasm regression exercises consecutive same-market settlements using the freshly built controller, pool, and position NFT. It checks selected executions and does not establish compiler, XDR, or host equivalence with Lean."
+  ],
+  "extraction": {
+    "driver": "net-settlement-extract.sh",
+    "generated": [
+      "verification/aeneas/lean/ControllerAeneas/Funs.lean",
+      "verification/aeneas/lean/ControllerAeneas/Types.lean",
+      "verification/aeneas/lean/EntrypointsAeneas/Funs.lean",
+      "verification/aeneas/lean/EntrypointsAeneas/Types.lean",
+      "verification/aeneas/lean/PoolAeneas/Funs.lean",
+      "verification/aeneas/lean/PoolAeneas/Types.lean"
+    ],
+    "inventories": {
+      "entrypoints": {
+        "llbc": "verification/aeneas/entrypoints/target/llbc/entrypoints_aeneas.llbc",
+        "funs": "verification/aeneas/lean/EntrypointsAeneas/Funs.lean"
+      },
+      "pool": {
+        "llbc": "verification/aeneas/pool/target/llbc/pool_aeneas.llbc",
+        "funs": "verification/aeneas/lean/PoolAeneas/Funs.lean"
+      }
+    },
+    "roots": {
+      "controller.repay_debt_with_collateral": {
+        "inventory": "entrypoints",
+        "rust": "ctrl_strat_aeneas::strategies::repay_debt_with_collateral::process_repay_debt_with_collateral"
+      },
+      "pool.net_settle": {
+        "inventory": "pool",
+        "rust": "pool_aeneas::ops::net_settle::apply"
+      }
+    }
+  },
+  "statement_lock": "net-settlement.theorems.lock.json"
+}

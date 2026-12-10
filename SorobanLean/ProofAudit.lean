@@ -57,6 +57,21 @@ private def auditTheorem (name : Syntax) : CommandElabM TheoremVal := do
 elab "#audit_soroban_theorem " name:ident : command => do
   let _ ← auditTheorem name
 
+/-- Audit a theorem declared by the current proof file, rather than an imported theorem. -/
+elab "#audit_local_soroban_theorem " name:ident : command => do
+  let env ← getEnv
+  unless env.constants.map₂.contains name.getId do
+    throwErrorAt name "{name.getId} is not declared in this proof file"
+  let _ ← auditTheorem name
+
+/-- Emit the elaborated theorem type for review tooling. The representation
+depends on the pinned Lean version. It excludes the proof term. -/
+elab "#emit_soroban_theorem_type " name:ident : command => do
+  let info ← auditTheorem name
+  let payload := Json.mkObj [("name", toJson name.getId.toString),
+    ("type", toJson (reprStr info.type))]
+  logInfo m!"SRBL_THEOREM_TYPE {payload.compress}"
+
 /-- Verify that every declaration uses only standard axioms.
 - `#assert_standard_axioms Lib`: audits all declarations in modules `Lib.*` and rejects
   unimported `.lean` files under `Lib/`.

@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "contract": "contract/Cargo.toml",
+  "audit": "aeneas/Cargo.toml",
+  "lean": "lean",
+  "proof": "lean/StorageContractProof.lean",
+  "wasm": "contract/target/wasm32v1-none/release/storage_contract.wasm",
+  "module": "StorageContractAeneas",
+  "lean_modules": false,
+  "wasm_test": "wasm_endpoint",
+  "wasm_trace": true,
+  "assumptions": [
+    "Charon and Aeneas preserve the Rust behavior within the extraction scope.",
+    "The Wasm regression samples the compiled entrypoint; compiler and host correspondence are outside the Lean theorem.",
+    "The production SDK adapter and deployment commit behavior are represented by the explicit Aeneas audit adapter and Lean HostBridge.",
+    "Consecutive reads use the modeled committed state and context, with no intervening changes or expiry.",
+    "The modeled deployment starts with no limit slot. The induction ranges over get_limit and set_limit without other state transitions."
+  ],
+  "properties": [
+    {
+      "id": "commit-read",
+      "kind": "rule",
+      "statement": "A successful modeled write commits the exact value the next read sees.",
+      "endpoints": [
+        "set_limit",
+        "get_limit"
+      ],
+      "theorem": "StorageContractProof.atomic_set_commits_and_next_reads"
+    },
+    {
+      "id": "consecutive",
+      "kind": "rule",
+      "statement": "Each of two successful writes is visible to the following read.",
+      "endpoints": [
+        "set_limit",
+        "get_limit"
+      ],
+      "theorem": "StorageContractProof.two_sets_read_each"
+    },
+    {
+      "id": "isolation",
+      "kind": "rule",
+      "statement": "A successful write preserves unrelated storage slots.",
+      "endpoints": [
+        "set_limit"
+      ],
+      "theorem": "StorageContractProof.set_preserves_other_slot"
+    },
+    {
+      "id": "rollback",
+      "kind": "rule",
+      "statement": "A failed modeled write preserves the original state.",
+      "endpoints": [
+        "set_limit"
+      ],
+      "theorem": "StorageContractProof.failed_set_rolls_back"
+    },
+    {
+      "id": "write-possible",
+      "kind": "rule",
+      "statement": "A successful write exists when all slots are writable.",
+      "endpoints": [
+        "set_limit"
+      ],
+      "theorem": "StorageContractProof.set_core_can_succeed"
+    },
+    {
+      "id": "limit-slot-type",
+      "kind": "invariant",
+      "statement": "The persistent limit slot is absent or contains a raw Soroban u32.",
+      "endpoints": [
+        "get_limit",
+        "set_limit"
+      ],
+      "initialization": "StorageContractProof.empty_limit_is_typed",
+      "preservation": {
+        "get_limit": "StorageContractProof.get_limit_preserves_type",
+        "set_limit": "StorageContractProof.set_limit_preserves_type"
+      }
+    },
+    {
+      "id": "limit-type-after-calls",
+      "kind": "rule",
+      "statement": "Every finite sequence of the two modeled atomic endpoints preserves the limit slot type.",
+      "endpoints": [
+        "get_limit",
+        "set_limit"
+      ],
+      "theorem": "StorageContractProof.limit_type_after_calls"
+    }
+  ],
+  "statement_lock": "theorems.lock.json"
+}

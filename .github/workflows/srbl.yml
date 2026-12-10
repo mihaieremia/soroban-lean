@@ -1,0 +1,67 @@
+name: srbl installed CLI
+
+on:
+  push:
+    paths: ["cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
+  pull_request:
+    paths: ["cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  examples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+        with:
+          auto-config: "false"
+          build: "false"
+          lint: "false"
+          use-mathlib-cache: "false"
+      - name: Install pinned extraction and Wasm tools
+        run: |
+          python3 cli/install_ci_tools.py "$RUNNER_TEMP/srbl-tools" > "$RUNNER_TEMP/srbl-tools.json"
+          jq -r '.stellar_bin' "$RUNNER_TEMP/srbl-tools.json" >> "$GITHUB_PATH"
+          jq -r '"AENEAS_HOME=" + .aeneas_home' "$RUNNER_TEMP/srbl-tools.json" >> "$GITHUB_ENV"
+          toolchain=$(jq -r '.rust' "$RUNNER_TEMP/srbl-tools.json")
+          rustup toolchain install "$toolchain" --profile minimal --target wasm32v1-none
+          rustup override set "$toolchain"
+      - name: Prime the Lean workspaces
+        run: |
+          fee=examples/fee-split/lean
+          storage=examples/storage-contract/lean
+          diff -u <(jq -S '.packages' "$fee/lake-manifest.json") <(jq -S '.packages' "$storage/lake-manifest.json")
+          (cd "$fee" && lake exe cache get)
+          mkdir -p "$storage/.lake"
+          ln -s "$GITHUB_WORKSPACE/$fee/.lake/packages" "$storage/.lake/packages"
+      - name: Build and install srbl from a wheel
+        run: |
+          cmp LICENSE cli/LICENSE
+          python3 -m venv "$RUNNER_TEMP/srbl-venv"
+          "$RUNNER_TEMP/srbl-venv/bin/pip" wheel --no-deps ./cli --wheel-dir "$RUNNER_TEMP/srbl-wheel"
+          "$RUNNER_TEMP/srbl-venv/bin/pip" install --no-deps "$RUNNER_TEMP"/srbl-wheel/srbl-*.whl
+      - name: Verify the examples and failure cases
+        run: |
+          export SRBL_E2E=1 SRBL_BIN="$RUNNER_TEMP/srbl-venv/bin/srbl"
+          export SRBL_E2E_ARTIFACTS="$RUNNER_TEMP/srbl-reports"
+          python3 -m unittest discover -s cli -v
+      - name: Prepare the tested download
+        run: |
+          mkdir "$RUNNER_TEMP/srbl-download"
+          cp -R "$RUNNER_TEMP/srbl-wheel" "$RUNNER_TEMP/srbl-download/wheel"
+          cp -R "$RUNNER_TEMP/srbl-reports" "$RUNNER_TEMP/srbl-download/reports"
+          cp cli/compatibility.json "$RUNNER_TEMP/srbl-download/"
+          cd "$RUNNER_TEMP/srbl-download/wheel"
+          sha256sum srbl-*.whl > SHA256SUMS
+      - name: Upload the tested wheel and reports
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: srbl-${{ github.sha }}
+          if-no-files-found: error
+          path: ${{ runner.temp }}/srbl-download/

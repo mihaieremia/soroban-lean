@@ -1,0 +1,21 @@
+{
+  "cli": "0.1.0",
+  "manifest": 1,
+  "report": 1,
+  "python_min": "3.10",
+  "lean": "leanprover/lean4:v4.36.0-rc2",
+  "aeneas": "nightly-2026.11.12-0d21a9e",
+  "charon_revision": "454586e9b770231e66d2062993e632dfc06463e2",
+  "ci_linux_x86_64": {
+    "rust": "1.100.0",
+    "stellar": {
+      "version": "30.0.1",
+      "url": "https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f"
+    },
+    "aeneas": {
+      "url": "https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.11.12-0d21a9e/aeneas-linux-x86_64.tar.gz",
+      "sha256": "29cc52d27f066f6b1ec3c77ffba7b9f8885d6c641927abc93d2c8fbe991f2c6f"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "format": "lean-expr-repr-v1",
+  "sha256": {
+    "StorageContractProof.atomic_set_commits_and_next_reads": "12682ed6a0a9f8e302a9025241f7ca3c3b8e03f323e35798952762349e5accdf",
+    "StorageContractProof.empty_limit_is_typed": "ba585812bab96dd0c64294ef26a880cc92a2665f69476347a7e5b0ebf6f90df0",
+    "StorageContractProof.failed_set_rolls_back": "e48d76b69419420d2cb06aa46aac642e0993b7aa3ebd7167e62be7eee988d5c2",
+    "StorageContractProof.get_limit_preserves_type": "3610ed5efd6e9ef8a09f20e3b1e1d153edfe378aa231c9f443dcd189cde598a8",
+    "StorageContractProof.limit_type_after_calls": "70715d773a1b61ec898bd532a62a82d4d9a8ebd98134bd0dcb7516708100ca21",
+    "StorageContractProof.set_core_can_succeed": "a2ebc901c12072e927334fe6a5a36539a5f0c87ab70103cb2f4d717c3e1688b0",
+    "StorageContractProof.set_limit_preserves_type": "d4a66fd3a9b27a44721944860cfb1b1bd4e3442ba0f774ef5da2c77741ad9bed",
+    "StorageContractProof.set_preserves_other_slot": "ebe09306c76bc962e458ca7aa1ff2f6054c5323888ab96c97a37c4329c3ef85d",
+    "StorageContractProof.two_sets_read_each": "0fe3162c0060a0cc5a8fbb60444d4dd3923d907c7a32f5a582bdf317749ba52b"
+  }
+}

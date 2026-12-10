@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "contract": "contract/Cargo.toml",
+  "audit": "aeneas/Cargo.toml",
+  "lean": "lean",
+  "proof": "lean/FeeSplitProof.lean",
+  "wasm": "contract/target/wasm32v1-none/release/fee_split_contract.wasm",
+  "module": "FeeSplitAeneas",
+  "lean_modules": true,
+  "wasm_test": "wasm_endpoint",
+  "assumptions": [
+    "Charon and Aeneas preserve the Rust behavior within the extraction scope.",
+    "The Wasm regression samples the compiled entrypoint; compiler and host correspondence are outside the Lean theorem.",
+    "The extracted method does not use Env; the audit binding treats it as Unit."
+  ],
+  "properties": [
+    {
+      "id": "conservation",
+      "kind": "rule",
+      "statement": "The extracted function succeeds for every u32 input and conserves the amount; the fee is bounded by the amount and request.",
+      "endpoints": [
+        "split"
+      ],
+      "theorem": "FeeSplitProof.split_conserves"
+    }
+  ],
+  "statement_lock": "theorems.lock.json"
+}

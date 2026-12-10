@@ -1,0 +1,7 @@
+{
+  "format": "lean-expr-repr-v1",
+  "sha256": {
+    "SorobanBridge.NetSettlement.chained_production_commits_visible": "a72fb5165769a1a72ff6202770b34d41bf33fd874d4504fa5d5d8f1da2c176e0",
+    "SorobanBridge.NetSettlement.consecutive_settlements_trace": "2aa6fffdb33d8489ef11493a065c3170e51b8d190f1c9c044d7981222e52eb6b"
+  }
+}

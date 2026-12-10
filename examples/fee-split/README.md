@@ -1,17 +1,13 @@
-# Source-linked fee split proof
+# Split a fee
 
-This example checks one real Soroban contract endpoint from Rust source through Aeneas to Lean.
+The contract caps the fee at the available amount. Ask for a fee of 12 on an amount of 10 and it returns a fee of 10 and a remainder of zero.
 
-The contract's [`split`](contract/src/lib.rs) endpoint caps a requested fee at the available amount and returns `(net, charged)`. The real Soroban SDK build and the Aeneas audit build compile **the same Rust file**; the audit manifest changes only the SDK dependency to the extraction shim.
+Lean proves that the extracted function succeeds for every `u32` input, the fee plus the remainder equals the original amount, and the fee stays within both limits. The Wasm test builds the contract from the same Rust file and tries specific calls.
 
-Charon and Aeneas translate that endpoint into [`FeeSplitContract.split`](lean/FeeSplitAeneas/Funs.lean). [`split_conserves`](lean/FeeSplitProof.lean) proves that every result satisfies `net + charged = amount`, `charged ≤ amount`, and `charged ≤ requested_fee`. Its total-correctness specification also proves the endpoint returns successfully for every `u32` input. The Lean axiom audit rejects unsupported proof assumptions.
-
-Run the complete gate from this directory after installing the matching Aeneas release and Lean toolchain:
+From the repo root, after [setting up srbl](../../cli/README.md):
 
 ```bash
-AENEAS_HOME=/path/to/aeneas-release ./run.sh
+srbl verify --manifest examples/fee-split/srbl.json
 ```
 
-The gate builds and calls the native and Wasm contract, regenerates the Aeneas Lean function and checks it against the committed copy, then builds and audits the proof. It needs Stellar CLI 25.2.0 or newer for the Wasm build.
-
-This endpoint performs no storage, authorization, or token transfer. The unused `Env` is interpreted as `Unit` in [`TypesExternal.lean`](lean/FeeSplitAeneas/TypesExternal.lean). The proof covers the extracted Rust method body; the Wasm test checks example invocations of the compiled entrypoint. A full theorem about Wasm execution would also need a compiler and host correspondence argument. For a stateful endpoint, a separate theorem must connect extracted SDK calls to the Soroban host state model.
+[Rust endpoint](contract/src/lib.rs) · [Aeneas output](lean/FeeSplitAeneas/Funs.lean) · [Lean proof](lean/FeeSplitProof.lean)

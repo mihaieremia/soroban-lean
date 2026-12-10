@@ -89,6 +89,63 @@ theorem failed_set_rolls_back (env : EnvState) (value : Std.U32) (err : Error)
   apply HostBridge.runAtomic_fail_rolls_back
   simp [runSet, hFail]
 
+/-- The modeled persistent slot is absent or contains a raw Soroban u32. -/
+def limitSlotValue (env : EnvState) : Option RuntimeVal :=
+  Storage.valueAt env.state.store (env.ctx.storage.slot .persistent (codec.encodeKey ()))
+
+def LimitTyped (env : EnvState) : Prop :=
+  limitSlotValue env = none ∨ ∃ bits : BitVec 32, limitSlotValue env = some (.u32 bits)
+
+/-- In the deployment model the persistent slot starts empty. -/
+theorem empty_limit_is_typed (env : EnvState) (empty : limitSlotValue env = none) :
+    LimitTyped env :=
+  Or.inl empty
+
+theorem set_core_establishes_limit_type (env next : EnvState) (value : Std.U32)
+    (hCore : storage_contract_aeneas.set_limit_core env value = ok next) :
+    LimitTyped next := by
+  rw [set_core_eq_host] at hCore
+  obtain ⟨store, hSet, rfl⟩ := HostBridge.liftStorageError_env_ok hCore
+  exact Or.inr ⟨value.bv, (Storage.put_contract_data_effect _ _ _ _ _ _ hSet).1⟩
+
+/-- Successful reads return the value and leave the modeled environment unchanged. -/
+def runGet (env : EnvState) (_ : Unit) : Result (Option Std.U32 × EnvState) := do
+  let value ← storage_contract_aeneas.LimitContract.get_limit env
+  ok (value, env)
+
+theorem get_limit_preserves_type (env : EnvState) (typed : LimitTyped env) :
+    LimitTyped (HostBridge.runAtomic runGet env ()).2 := by
+  unfold HostBridge.runAtomic runGet
+  cases storage_contract_aeneas.LimitContract.get_limit env using Result.cases <;>
+    simp_all
+
+theorem set_limit_preserves_type (env : EnvState) (value : Std.U32) (typed : LimitTyped env) :
+    LimitTyped (HostBridge.runAtomic runSet env value).2 := by
+  unfold HostBridge.runAtomic runSet
+  cases hCore : storage_contract_aeneas.set_limit_core env value using Result.cases
+  · rename_i next
+    simpa [Result.match.ok] using set_core_establishes_limit_type env next value hCore
+  all_goals simp_all
+
+inductive LimitCall where
+  | get
+  | set (value : Std.U32)
+
+def runLimitCalls (env : EnvState) : List LimitCall → EnvState
+  | [] => env
+  | .get :: calls => runLimitCalls (HostBridge.runAtomic runGet env ()).2 calls
+  | .set value :: calls => runLimitCalls (HostBridge.runAtomic runSet env value).2 calls
+
+/-- Every finite sequence of these modeled atomic endpoints preserves the slot type. -/
+theorem limit_type_after_calls (env : EnvState) (calls : List LimitCall) (typed : LimitTyped env) :
+    LimitTyped (runLimitCalls env calls) := by
+  induction calls generalizing env with
+  | nil => exact typed
+  | cons call calls ih =>
+    cases call with
+    | get => exact ih _ (get_limit_preserves_type env typed)
+    | set value => exact ih _ (set_limit_preserves_type env value typed)
+
 #assert_module_standard_axioms
 
 end StorageContractProof
