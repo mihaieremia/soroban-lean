@@ -119,13 +119,15 @@ def binaries():
                  for b in ("charon", "aeneas"))
 
 
-def doctor(cwd=None):
+def doctor(cwd=None, only=None):
     charon, aeneas = binaries()
     probes = {"cargo": ["cargo", "--version"], "stellar": ["stellar", "--version"],
               "lake": ["lake", "--version"], "charon": [charon, "version"],
               "aeneas": [aeneas, "-version"]}
     result = {}
     for tool, cmd in probes.items():
+        if only is not None and tool not in only:
+            continue
         try:
             version = run(cmd, cwd or Path.cwd()).strip()
             expected = {"aeneas": AENEAS, "charon": CHARON}.get(tool)
@@ -195,11 +197,12 @@ def extract_commands(m, out):
     ]
 
 
-def source_inventory(llbc):
+def source_inventory(llbc, scan_metadata=False):
     """Summarize statically resolved direct calls in the pinned Charon format."""
     data = json.loads(llbc.read_text())["translated"]
     files = {f["id"]: f["name"].get("Local") for f in data["files"] if f}
     functions = {}
+    simple_impls = scan_trait_impls(data) if scan_metadata else {}
     for fun in filter(None, data["fun_decls"]):
         meta = fun["item_meta"]
         names = [name["Ident"][0] for name in meta["name"] if "Ident" in name]
@@ -213,6 +216,15 @@ def source_inventory(llbc):
             "body_available": isinstance(fun["body"], dict) and "Structured" in fun["body"],
             "calls": [], "unresolved_calls": 0,
         }
+        if scan_metadata:
+            functions[fun["def_id"]]["contract_method"] = (
+                any("Impl" in part for part in meta["name"])
+                and {"DocComment": "srbl:soroban-entrypoint"} in meta["attr_info"]["attributes"]
+            )
+            trait = next((simple_impls.get(part["Impl"].get("Trait")) for part in meta["name"]
+                          if "Impl" in part and "Trait" in part["Impl"]), None)
+            if trait:
+                functions[fun["def_id"]]["selector"] = f"{{impl {trait} for _}}::{names[-1]}"
         if not functions[fun["def_id"]]["body_available"]:
             continue
         pending = [fun["body"]]
@@ -230,6 +242,17 @@ def source_inventory(llbc):
                 pending.extend(node)
         functions[fun["def_id"]]["calls"] = sorted(set(functions[fun["def_id"]]["calls"]))
     return list(functions.values())
+
+
+def scan_trait_impls(data):
+    traits = {}
+    for trait in filter(None, data["trait_decls"]):
+        parts = trait["item_meta"]["name"]
+        if all("Ident" in part for part in parts):
+            traits[trait["def_id"]] = "::".join(part["Ident"][0] for part in parts)
+    return {impl["def_id"]: traits[impl["impl_trait"]["id"]]
+            for impl in filter(None, data["trait_impls"])
+            if impl["impl_trait"]["id"] in traits and len(impl["impl_trait"]["generics"]["types"]) == 1}
 
 
 def lean_source_map(funs):
@@ -258,12 +281,12 @@ def lean_source_map(funs):
     return result
 
 
-def linked_inventory(directory, module):
-    return link_sources(directory / "contract.llbc", directory / module / "Funs.lean")
+def linked_inventory(directory, module, scan_metadata=False):
+    return link_sources(directory / "contract.llbc", directory / module / "Funs.lean", scan_metadata)
 
 
-def link_sources(llbc, lean_file):
-    functions = source_inventory(llbc)
+def link_sources(llbc, lean_file, scan_metadata=False):
+    functions = source_inventory(llbc, scan_metadata)
     spans = lean_source_map(lean_file)
     for fun in functions:
         fun["lean_candidates"] = spans.get((fun["file"], fun["line"]), [])
@@ -551,7 +574,7 @@ def verify(manifest, output, require_coverage=False):
 def suite_manifest(path, root):
     m = json.loads(path.read_text())
     fields = ("version", "lean", "contracts", "regressions", "properties", "assumptions")
-    optional = tuple(key for key in ("standins", "extraction", "statement_lock") if isinstance(m, dict) and key in m)
+    optional = tuple(key for key in ("standins", "extraction", "statement_lock", "compiled_replay") if isinstance(m, dict) and key in m)
     shape(m, (*fields, *optional), "suite")
     require(type(m["version"]) is int and m["version"] == 1, "unsupported suite version")
     require(project_path(root, m["lean"]).is_dir(), "suite Lean workspace is missing")
@@ -602,6 +625,23 @@ def suite_manifest(path, root):
         require(string(item["package"]) and cargo_name.fullmatch(item["package"]), "invalid contract package")
         require(string(item["artifact"]) and re.fullmatch(r"[A-Za-z0-9_-]+\.wasm", item["artifact"]),
                 "artifact must be a Wasm filename")
+    if "compiled_replay" in m:
+        compiled = m["compiled_replay"]
+        shape(compiled, ("driver", "contract", "wasm_sha256", "talos_revision", "host_version", "protocol",
+                         "decoder", "talos_cases", "production_host_cases"), "compiled replay")
+        driver = project_path(path.resolve().parent, compiled["driver"])
+        require(driver.is_file() and driver.suffix == ".sh", "compiled replay requires a local shell driver")
+        require(string(compiled["contract"]) and compiled["contract"] in m["contracts"],
+                "compiled replay must name a suite contract")
+        for key, width in (("wasm_sha256", 64), ("talos_revision", 40)):
+            require(string(compiled[key]) and re.fullmatch(rf"[a-f0-9]{{{width}}}", compiled[key]),
+                    f"invalid compiled replay {key}")
+        for key in ("protocol", "talos_cases", "production_host_cases"):
+            require(type(compiled[key]) is int and compiled[key] > 0, f"invalid compiled replay {key}")
+        require(string(compiled["host_version"]) and string(compiled["decoder"]),
+                "compiled replay must pin the Rust host and decoder")
+        require(compiled["production_host_cases"] <= compiled["talos_cases"],
+                "production replay count must fit in the Talos comparison set")
     labels(m["regressions"], "regression")
     for item in m["regressions"].values():
         shape(item, ("package", "target", "case"), "regression")
@@ -804,6 +844,7 @@ def run_suite(manifest, workspace, output):
         fixture_dir = out / "wasm"
         fixture_dir.mkdir()
         endpoints = set()
+        locked = ["--locked"] if "compiled_replay" in m else []
         for name, spec in m["contracts"].items():
             # A private output directory prevents a successful build from
             # accidentally reusing a stale file from another package.
@@ -820,7 +861,7 @@ def run_suite(manifest, workspace, output):
                 endpoints.update(f"{name}.{endpoint}" for endpoint in public)
 
             stage(f"build-{name}", ["stellar", "contract", "build", "--package", spec["package"],
-                                    "--optimize=false", "--out-dir", dest], root, check=built)
+                                    *locked, "--optimize=false", "--out-dir", dest], root, check=built)
             env[f"{name.upper()}_WASM_PATH"] = str(artifact)
 
         mapped = {ep for prop in m["properties"].values() for ep in prop["endpoints"]}
@@ -833,7 +874,7 @@ def run_suite(manifest, workspace, output):
                         f"expected exact test did not pass: {case}")
                 report["regressions"][name] = {**test, "status": "passed"}
 
-            stage(f"test-{name}", ["cargo", "test", "--package", test["package"], "--test", test["target"],
+            stage(f"test-{name}", ["cargo", "test", *locked, "--package", test["package"], "--test", test["target"],
                                    "--", "--exact", case], root, check=ran, env=env)
         stage("lake-build", ["lake", "build", *modules], lean)
         report["lean_inputs_sha256"] = lean_inputs(lean)
@@ -848,6 +889,25 @@ def run_suite(manifest, workspace, output):
             stage("lean-imports", ["lake", "setup-file", check], lean)
             stage("lean-theorems", ["lake", "env", "lean", "--root", scratch, check], lean,
                   check=check_statements)
+        if "compiled_replay" in m:
+            compiled = m["compiled_replay"]
+            artifact = report["contracts"][compiled["contract"]]
+            require(artifact["sha256"] == compiled["wasm_sha256"], "compiled replay Wasm hash mismatch")
+            replay_out = out / "compiled-replay"
+            driver = project_path(manifest.resolve().parent, compiled["driver"])
+
+            def checked_replay(_log):
+                replay = json.loads((replay_out / "report.json").read_text())
+                require(isinstance(replay, dict) and replay.get("status") == "bounded_checks_passed",
+                        "missing successful bounded compiled replay evidence")
+                for key in compiled.keys() - {"driver", "contract"}:
+                    require(replay.get(key) == compiled[key], f"compiled replay {key} mismatch")
+                for key in ("theorems", "trusted_components", "open_obligations"):
+                    require(string_list(replay.get(key)) and replay[key], f"compiled replay is missing {key}")
+                report["compiled_replay"] = {**replay, "report": "compiled-replay/report.json"}
+
+            stage("compiled-replay", ["bash", driver, out / artifact["path"], replay_out],
+                  root, check=checked_replay)
         if "extraction" in m:
             stage_status = {"name": "source-consistency", "status": "failed"}
             report["stages"].append(stage_status)
@@ -864,6 +924,11 @@ def run_suite(manifest, workspace, output):
                  f"Extraction regeneration: **{report['extraction_regeneration']}**", ""]
         if report.get("error"):
             lines += [report["error"], ""]
+        if replay := report.get("compiled_replay"):
+            lines += ["## Bounded compiled replay", "",
+                      f"Talos matched {replay['talos_cases']} fixtures. The pinned Rust host boundary matched "
+                      f"{replay['production_host_cases']} fixtures.", "",
+                      f"[Compiled replay evidence]({replay['report']})", ""]
         for name, prop in report["properties"].items():
             lines += [f"## {name}", "", prop["statement"], "", f"Status: {prop['status']}", "",
                       *(f"- Lean: `{p['theorem']}`" for p in prop["proofs"]),
@@ -881,25 +946,56 @@ def run_suite(manifest, workspace, output):
             **({"error": report["error"]} if "error" in report else {})}
 
 
-def scaffold(args, root, manifest):
-    library = args.soroban_lean.resolve()
-    bridge = library / "aeneas-bridge"
+def bridge_paths(library):
+    bridge = library.resolve() / "aeneas-bridge"
     shim = bridge / "rust/soroban-sdk-aeneas-shim"
-    require((shim / "Cargo.toml").is_file() and (library / "SorobanLean/ProofAudit.lean").is_file(),
+    require((shim / "Cargo.toml").is_file() and (bridge.parent / "SorobanLean/ProofAudit.lean").is_file(),
             "--soroban-lean must point to a Soroban Lean checkout")
+    return bridge, shim
+
+
+def cargo_metadata(root, contract):
+    return json.loads(run(["cargo", "metadata", "--no-deps", "--format-version", "1",
+                           "--manifest-path", contract], root))
+
+
+def contract_targets(metadata):
+    members = set(metadata["workspace_members"])
+    return [(package, target) for package in metadata["packages"] if package["id"] in members
+            for target in package["targets"] if "cdylib" in target["crate_types"]]
+
+
+def shim_cargo_file(package, source, shim, directory):
+    deps = [dep for dep in package["dependencies"] if dep["kind"] not in ("dev", "build")]
+    require(len(deps) == 1 and deps[0]["name"] == "soroban-sdk" and deps[0]["target"] is None
+            and not deps[0]["optional"] and not deps[0]["features"],
+            "automatic shim setup requires a single unconditional soroban-sdk dependency without extra features")
+    require(not any(dep["kind"] == "build" for dep in package["dependencies"])
+            and not any("custom-build" in t["kind"] for t in package["targets"]),
+            "automatic shim setup does not model build scripts")
+
+    def relative(path):
+        return json.dumps(os.path.relpath(path, directory), ensure_ascii=False)
+
+    sdk_key = deps[0]["rename"] or "soroban-sdk"
+    return (
+        '[package]\n' + f'name = {json.dumps(package["name"] + "-srbl-audit")}\n'
+        'version = "0.1.0"\npublish = false\n'
+        + f'edition = {json.dumps(package["edition"])}\n'
+        + '[lib]\n' + f'path = {relative(source)}\n'
+        + '[dependencies]\n'
+        + f'{json.dumps(sdk_key)} = {{ package = "soroban-sdk-aeneas-shim", path = {relative(shim)} }}\n'
+        + '[workspace]\n'
+    )
+
+
+def scaffold(args, root, manifest):
+    bridge, shim = bridge_paths(args.soroban_lean)
     contract, audit, lean, proof, _ = (project_path(root, manifest[k]) for k in PATHS)
     require(audit.parent != contract.parent and audit.name == "Cargo.toml",
             "the audit Cargo.toml must be in a separate directory")
-    metadata = json.loads(run(["cargo", "metadata", "--no-deps", "--format-version", "1",
-                               "--manifest-path", contract], root))
-    members = set(metadata["workspace_members"])
-    candidates = []
-    for package in metadata["packages"]:
-        if package["id"] not in members or (args.package and package["name"] != args.package):
-            continue
-        for target in package["targets"]:
-            if "cdylib" in target["crate_types"]:
-                candidates.append((package, target))
+    metadata = cargo_metadata(root, contract)
+    candidates = [c for c in contract_targets(metadata) if not args.package or c[0]["name"] == args.package]
     local = [c for c in candidates if Path(c[0]["manifest_path"]).resolve() == contract]
     if not args.package and local:
         candidates = local
@@ -907,13 +1003,6 @@ def scaffold(args, root, manifest):
     package, target = candidates[0]
     source = Path(target["src_path"]).resolve()
     require(source.is_relative_to(root) and source.is_file(), "the contract source must be inside the project")
-    deps = [dep for dep in package["dependencies"] if dep["kind"] not in ("dev", "build")]
-    require(len(deps) == 1 and deps[0]["name"] == "soroban-sdk" and deps[0]["target"] is None,
-            "automatic audit setup supports one unconditional soroban-sdk dependency; use manifest-only init for a custom audit crate")
-    require(not any(dep["kind"] == "build" for dep in package["dependencies"])
-            and not any("custom-build" in t["kind"] for t in package["targets"]),
-            "automatic audit setup does not model build scripts; use manifest-only init for a custom audit crate")
-    sdk_key = deps[0]["rename"] or "soroban-sdk"
     target_dir = Path(metadata["target_directory"]).resolve()
     if args.wasm is None:
         wasm = target_dir / "wasm32v1-none/release" / f"{target['name'].replace('-', '_')}.wasm"
@@ -926,15 +1015,7 @@ def scaffold(args, root, manifest):
     def relative(path, base):
         return json.dumps(os.path.relpath(path, base), ensure_ascii=False)
 
-    cargo_file = (
-        '[package]\n' + f'name = {json.dumps(package["name"] + "-srbl-audit")}\n'
-        'version = "0.1.0"\npublish = false\n'
-        + f'edition = {json.dumps(package["edition"])}\n'
-        + '[lib]\n' + f'path = {relative(source, audit.parent)}\n'
-        + '[dependencies]\n'
-        + f'{json.dumps(sdk_key)} = {{ package = "soroban-sdk-aeneas-shim", path = {relative(shim, audit.parent)} }}\n'
-        + '[workspace]\n'
-    )
+    cargo_file = shim_cargo_file(package, source, shim, audit.parent)
     lake_file = (
         f'name = "{module}Audit"\ndefaultTargets = ["{module}"]\n'
         '[[require]]\nname = "soroban_lean_aeneas"\n'
@@ -991,6 +1072,332 @@ def init(args):
     return {"manifest": str(path), "created": [str(file) for file in files], "setup_required": missing}
 
 
+def scan_stage(stage, argv, cwd, out, timeout):
+    log = out / f"{stage}.log"
+    try:
+        run(argv, cwd, log, timeout=timeout)
+    except (OSError, CheckError, subprocess.TimeoutExpired) as error:
+        lines = log.read_text(errors="replace").splitlines() if log.exists() else []
+        lines = [re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip() for line in lines]
+        diagnostics = [line for line in lines
+                       if line.startswith(("error", "ERROR", "Error", "[Error", "Unexpected result:"))]
+        return {"status": "failed", "stage": stage, "log": str(log),
+                "error": str(error), "diagnostics": diagnostics[:4] or lines[-4:]}
+    return {"status": "passed", "stage": stage, "log": str(log)}
+
+
+def scan_ethnum_error(attempt):
+    last = attempt["stages"][-1]
+    if last["stage"] != "charon" or last["status"] != "failed":
+        return False
+    log = Path(last["log"])
+    if not log.is_file():
+        return False
+    output = log.read_text(errors="replace")
+    return all(token in output for token in ("E0512", "TryFromIntError", "/src/error.rs", "ethnum-"))
+
+
+def scan_ethnum_compatibility(root, out, timeout):
+    """Repair the old Rust error constructor in an extraction-only Cargo override."""
+    metadata = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1"],
+                              root, timeout=timeout))
+    candidates = [pkg for pkg in metadata["packages"] if pkg["name"] == "ethnum"]
+    require(len(candidates) == 1, "expected exactly one resolved ethnum package")
+    (package,) = candidates
+    require(package["source"] == "registry+https://github.com/rust-lang/crates.io-index"
+            and package["version"] in {"1.5.0", "1.5.2"}, "unsupported ethnum source or version")
+    src = Path(package["manifest_path"]).parent
+    file = Path("src/error.rs")
+    original = (src / file).read_text()
+    old = "pub const fn tfie() -> TryFromIntError {\n    unsafe { mem::transmute(()) }\n}"
+    new = "pub fn tfie() -> TryFromIntError {\n    u8::try_from(-1i8).unwrap_err()\n}"
+    require(original.count(old) == 1, "ethnum source does not match the known error constructor")
+    crate = out / ("ethnum-" + package["version"])
+    shutil.copytree(src, crate)
+    (crate / file).write_text(original.replace(old, new))
+    # Cargo path overrides keep the resolved package version, dependency graph, and lockfile.
+    config = "paths=" + json.dumps([str(crate)], ensure_ascii=False)
+    evidence = {"package": package["name"], "version": package["version"],
+                "file": file.as_posix(), "original_sha256": digest(src / file),
+                "patched_sha256": digest(crate / file), "path": str(crate)}
+    return ("--config", config), evidence
+
+
+def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_from=None, includes=(), opaque=()):
+    out.mkdir(parents=True, exist_ok=True)
+    settings = settings or {"module": "EndpointScan", "lean_modules": False}
+    attempt = {"mode": mode, "stages": []}
+    for stage, argv in extract_commands(settings, out):
+        if stage == "charon":
+            for selector in (start_from,) if isinstance(start_from, str) else start_from or ():
+                argv.extend(["--start-from", selector])
+            for path in includes:
+                argv.extend(["--include", path])
+            for path in opaque:
+                argv.extend(["--opaque", path])
+            if cargo_args:
+                argv.extend(["--", *cargo_args])
+        else:
+            # A scan only uses successful extraction artifacts. Skip partial output on error.
+            argv.insert(1, "-abort-on-error")
+        result = scan_stage(stage, argv, cwd, out, timeout)
+        attempt["stages"].append(result)
+        if result["status"] == "failed":
+            attempt["status"] = "failed"
+            if stage == "aeneas" and mode == "native" and not start_from:
+                try:
+                    return attempt, source_inventory(out / "contract.llbc", scan_metadata=True)
+                except (OSError, ValueError, KeyError) as error:
+                    attempt["error"] = f"could not read Charon roots for per-endpoint retries: {error}"
+            return attempt, []
+    try:
+        functions = linked_inventory(out, settings["module"], scan_metadata=mode == "shim")
+    except (OSError, ValueError, KeyError) as error:
+        attempt.update(status="failed", error=f"could not link Lean to Charon source spans: {error}")
+        return attempt, []
+    inventory_path = out / "rust-inventory.json"
+    inventory_path.write_text(json.dumps(functions, indent=2) + "\n")
+    attempt.update(status="generated", inventory=str(inventory_path),
+                   lean=str(out / settings["module"] / "Funs.lean"))
+    return attempt, functions
+
+
+def scan_dispatchers(endpoint, functions):
+    # Soroban SDK releases have used both a nested module and a flat prefix.
+    pattern = re.compile(rf"(?:::__{re.escape(endpoint)}::invoke_raw|"
+                         rf"::__\w+__{re.escape(endpoint)}__invoke_raw)$")
+    return [fn for fn in functions if fn["local"] and pattern.search(fn["path"])]
+
+
+def scan_endpoint(endpoint, functions, mode, root=None):
+    same_name = [fn for fn in functions if fn["local"] and fn["name"] == endpoint]
+    if mode == "native":
+        if root is None:
+            same_name = scan_dispatched_roots(endpoint, functions)
+        else:
+            # Scoped Charon IDs can change. Identify the original dispatcher target by its span.
+            same_name = [fn for fn in same_name if all(fn[key] == root[key] for key in ("path", "file", "line"))]
+    elif mode == "shim":
+        same_name = [fn for fn in same_name if fn["contract_method"]]
+    else:
+        same_name = [fn for fn in same_name if fn["public"]]
+    if len(same_name) != 1:
+        return None, "no mapped Rust root" if not same_name else "ambiguous Rust roots"
+    (fn,) = same_name
+    if not fn["file"] or not fn["line"] or not fn["body_available"] or not fn["lean_candidates"]:
+        return None, "mapped Rust root has no linked Lean definition for a translated body"
+    graph = call_graph(functions, [fn])
+    return {"rust": fn["path"], "file": fn["file"], "line": fn["line"],
+            "origin": "crate" if fn["local"] else "dependency",
+            "lean": fn["lean_candidates"], "opaque_functions": len(graph["body_unavailable"]),
+            "opaque_callees": sorted({item["path"] for item in graph["reachable_static_functions"]
+                                      if not item["body_available"]}),
+            "unresolved_calls": graph["unresolved_calls"],
+            "missing_function_ids": graph["missing_function_ids"]}, None
+
+
+def scan_dispatched_roots(endpoint, functions):
+    callees = {callee for fn in scan_dispatchers(endpoint, functions) for callee in fn["calls"]}
+    return [fn for fn in functions if fn["name"] == endpoint and fn["id"] in callees]
+
+
+def scan_workspace(args):
+    root = args.workspace.resolve()
+    contract = root / "Cargo.toml"
+    metadata = cargo_metadata(root, contract)
+    lockfile = Path(metadata["workspace_root"]) / "Cargo.lock"
+    initial_lock = digest(lockfile) if lockfile.is_file() else None
+    targets = contract_targets(metadata)
+    names = {package["name"] for package, _ in targets}
+    selected = set(args.package) or names
+    require(selected and selected <= names, f"no cdylib target for: {', '.join(sorted(selected - names)) or root}")
+    targets = [(pkg, target) for pkg, target in targets if pkg["name"] in selected]
+    versions = doctor(root, only={"stellar", "charon", "aeneas"})
+    require(all(tool["ok"] for tool in versions.values()),
+            "scan requires Stellar CLI and the pinned Charon and Aeneas versions; run srbl doctor")
+    shim = bridge_paths(args.soroban_lean)[1] if args.soroban_lean else None
+    adapters = []
+    for manifest_path in args.adapter:
+        path = (root / manifest_path).resolve()
+        adapter_root, manifest = load(path)
+        require(manifest.get("package") in selected, f"adapter must name a scanned package: {path}")
+        adapters.append((path, adapter_root, manifest))
+
+    commit = commit_info(root)
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    packages = {pkg["name"]: {"builds": [], "attempts": [], "endpoints": []} for pkg, _ in targets}
+    pending = targets
+    while pending:
+        retry = []
+        for pkg, target in pending:
+            name = pkg["name"]
+            report = packages[name]
+            directory = out / name
+            directory.mkdir(exist_ok=True)
+            build = scan_stage(f"wasm-{len(report['builds']) + 1}", [
+                "stellar", "contract", "build", "--manifest-path", contract, "--package", name,
+                "--locked", "--optimize=false", "--out-dir", directory,
+            ], root, directory, args.timeout)
+            report["builds"].append(build)
+            if build["status"] != "passed":
+                retry.append((pkg, target))
+                continue
+            wasm = directory / (target["name"].replace("-", "_") + ".wasm")
+            try:
+                endpoints = inventory(wasm)
+                report["wasm"] = {"path": str(wasm), "sha256": digest(wasm)}
+            except (OSError, CheckError, ValueError) as error:
+                report.update(status="interface_unavailable", error=str(error))
+                continue
+            report["status"] = "discovered"
+            report["endpoints"] = [{"name": item["name"], "abi": item, "status": "adapter_required",
+                                    "evidence": [], "diagnostics": []} for item in endpoints]
+        if len(retry) == len(pending):
+            for pkg, _ in retry:
+                packages[pkg["name"]]["status"] = "build_failed"
+            break
+        pending = retry
+
+    def apply(report, attempt, functions, endpoints=None, root_fn=None):
+        report["attempts"].append(attempt)
+        mode = attempt["mode"]
+        for row in report["endpoints"]:
+            if endpoints is not None and row["name"] not in endpoints:
+                continue
+            if attempt["status"] != "generated":
+                stages = attempt.get("stages", [])
+                failure = stages[-1] if stages and stages[-1]["status"] == "failed" else {}
+                summary = failure.get("diagnostics") or [attempt.get("error") or failure.get("error")]
+                row["diagnostics"].append({"mode": mode, "stage": failure.get("stage"),
+                                           "reason": summary[0], "log": failure.get("log")})
+                continue
+            evidence, reason = scan_endpoint(row["name"], functions, mode, root_fn)
+            if evidence:
+                if "compatibility" in attempt:
+                    evidence["compatibility"] = attempt["compatibility"]
+                if attempt.get("opaque_entrypoints"):
+                    evidence["opaque_entrypoints"] = attempt["opaque_entrypoints"]
+                row["evidence"].append({"mode": mode, "artifact": attempt["lean"], **evidence})
+                if row["status"] == "adapter_required" or mode != "adapter":
+                    row["status"] = {"native": "translated", "shim": "translated_with_shim",
+                                     "adapter": "translated_with_adapter"}[mode]
+            else:
+                row["diagnostics"].append({"mode": mode, "reason": reason})
+
+    compatibility = {}
+    for pkg, target in targets:
+        name = pkg["name"]
+        report = packages[name]
+        if report["status"] != "discovered" or not report["endpoints"]:
+            continue
+        directory = out / name
+        cargo_args = ["--locked", "--package", name, "--lib"]
+        attempt, functions = scan_extract("native", root, directory / "native", args.timeout, cargo_args)
+        apply(report, attempt, functions)
+        if scan_ethnum_error(attempt):
+            if not compatibility:
+                try:
+                    override, evidence = scan_ethnum_compatibility(root, out / "compatibility", args.timeout)
+                    compatibility = {"args": override, "evidence": evidence}
+                except (CheckError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+                    compatibility = {"error": str(error)}
+            if "args" in compatibility:
+                cargo_args.extend(compatibility["args"])
+                attempt, functions = scan_extract("native", root, directory / "native-compatible", args.timeout,
+                                                  cargo_args)
+                attempt["compatibility"] = compatibility["evidence"]
+                apply(report, attempt, functions)
+            else:
+                report["attempts"].append({"mode": "native", "status": "compatibility_unavailable",
+                                           "error": compatibility["error"]})
+        unresolved = [row["name"] for row in report["endpoints"] if row["status"] == "adapter_required"]
+        roots_by_endpoint = {name: scan_dispatched_roots(name, functions) for name in unresolved}
+        external = {name: roots[0]["path"] for name, roots in roots_by_endpoint.items()
+                    if len(roots) == 1 and not roots[0]["local"]}
+        body_roots = {name: roots[0] for name, roots in roots_by_endpoint.items()
+                      if len(roots) == 1 and roots[0]["local"] and roots[0].get("selector")}
+        if external:
+            selectors = sorted({fn["path"] for endpoint in external for fn in scan_dispatchers(endpoint, functions)})
+            dependencies, dep_functions = scan_extract("native", root, directory / "dependency-endpoints", args.timeout,
+                                                       cargo_args, start_from=selectors, includes=sorted(set(external.values())))
+            dependencies["included_roots"] = external
+            if "compatibility" in attempt:
+                dependencies["compatibility"] = attempt["compatibility"]
+            apply(report, dependencies, dep_functions, endpoints=external)
+        if (attempt["status"] == "failed" or external) and functions:
+            for index, row in enumerate(report["endpoints"]):
+                endpoint = row["name"]
+                if row["status"] != "adapter_required" or (attempt["status"] != "failed" and endpoint not in external):
+                    continue
+                if endpoint in body_roots:
+                    root_fn = body_roots[endpoint]
+                    # Charon can reach sibling methods through the trait impl even when the
+                    # endpoint never calls them. Keep those entrypoints explicit and opaque.
+                    opaque = sorted({fn["selector"] for other, fn in body_roots.items() if other != endpoint})
+                    body, body_functions = scan_extract("native", root, directory / f"body-{index + 1}",
+                                                        args.timeout, cargo_args, start_from=root_fn["selector"],
+                                                        opaque=opaque)
+                    body.update(endpoint=endpoint, selector=root_fn["selector"], opaque_entrypoints=opaque)
+                    if "compatibility" in attempt:
+                        body["compatibility"] = attempt["compatibility"]
+                    apply(report, body, body_functions, endpoints={endpoint}, root_fn=root_fn)
+                    if row["status"] != "adapter_required":
+                        continue
+                dispatchers = scan_dispatchers(endpoint, functions)
+                if len(dispatchers) != 1:
+                    row["diagnostics"].append({"mode": "native", "reason": "no unique SDK dispatcher for isolated retry"})
+                    continue
+                include = (external[endpoint],) if endpoint in external else ()
+                scoped, scoped_functions = scan_extract("native", root, directory / f"endpoint-{index + 1}",
+                                                        args.timeout, cargo_args,
+                                                        start_from=dispatchers[0]["path"], includes=include)
+                scoped["endpoint"] = endpoint
+                if "compatibility" in attempt:
+                    scoped["compatibility"] = attempt["compatibility"]
+                apply(report, scoped, scoped_functions, endpoints={endpoint})
+        if shim and any(row["status"] == "adapter_required" for row in report["endpoints"]):
+            scratch = directory / "shim"
+            unresolved = {row["name"] for row in report["endpoints"] if row["status"] == "adapter_required"}
+            try:
+                manifest = shim_cargo_file(pkg, Path(target["src_path"]), shim, scratch)
+            except CheckError as error:
+                apply(report, {"mode": "shim", "status": "unavailable", "error": str(error)}, [], endpoints=unresolved)
+            else:
+                scratch.mkdir()
+                (scratch / "Cargo.toml").write_text(manifest)
+                apply(report, *scan_extract("shim", scratch, scratch, args.timeout), endpoints=unresolved)
+
+    for index, (path, adapter_root, manifest) in enumerate(adapters):
+        name = manifest["package"]
+        report = packages[name]
+        if report["status"] != "discovered":
+            continue
+        directory = out / name / f"adapter-{index + 1}"
+        cargo = project_path(adapter_root, manifest["audit"])
+        attempt, functions = scan_extract("adapter", cargo.parent, directory, args.timeout,
+                                          settings=manifest)
+        attempt["manifest"] = str(path)
+        attempt["assumptions"] = manifest["assumptions"]
+        apply(report, attempt, functions, endpoints={endpoint for prop in manifest["properties"]
+                                                    for endpoint in prop["endpoints"]})
+
+    counts = dict.fromkeys(("translated", "translated_with_shim", "translated_with_adapter", "adapter_required"), 0)
+    for report in packages.values():
+        for row in report["endpoints"]:
+            counts[row["status"]] += 1
+    path = out / "report.json"
+    final_lock = digest(lockfile) if lockfile.is_file() else None
+    status = "completed" if all(pkg["status"] == "discovered" for pkg in packages.values()) else "incomplete_inventory"
+    if final_lock != initial_lock:
+        status = "lockfile_changed"
+    result = {"status": status, "workspace": str(root), "revision": commit,
+              "lockfile": {"path": str(lockfile), "before_sha256": initial_lock, "after_sha256": final_lock},
+              "counts": counts, "packages": packages, "report": str(path)}
+    path.write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(prog="srbl", description=__doc__)
     parser.add_argument("--version", action="version", version="srbl 0.1.0")
@@ -999,6 +1406,7 @@ def main():
         ("init", "Create a manifest or scaffold an audit around an existing contract"),
         ("doctor", "Check local tool availability and extraction versions"),
         ("discover", "Read the public endpoints from local Soroban Wasm"),
+        ("scan", "Build workspace contracts and try to extract every public endpoint to Lean"),
         ("extract", "Generate Lean and external binding templates in a new directory"),
         ("verify", "Run native, Wasm, extraction, and Lean checks"),
         ("propose", "Draft Lean proof obligations using an optional provider"),
@@ -1024,6 +1432,14 @@ def main():
         if name == "discover":
             sub.add_argument("--wasm", type=Path, required=True)
             sub.add_argument("--rust-inventory", type=Path, help="Link ABI endpoints to the inventory from srbl extract or verify")
+        if name == "scan":
+            sub.add_argument("--workspace", type=Path, default=Path.cwd())
+            sub.add_argument("--out", type=Path, required=True, help="New directory for extraction artifacts and report")
+            sub.add_argument("--package", action="append", default=[], help="Scan this Cargo package; repeat to select several")
+            sub.add_argument("--soroban-lean", type=Path, help="Try the SDK shim from this checkout when native extraction falls short")
+            sub.add_argument("--adapter", type=Path, action="append", default=[],
+                             help="Also extract a reviewed srbl manifest (path relative to workspace); repeat for several")
+            sub.add_argument("--timeout", type=int, default=300, help="Maximum seconds for each build or extraction stage")
         if name in ("extract", "statements"):
             sub.add_argument("--out", type=Path, required=True)
         if name == "statements":
@@ -1072,6 +1488,10 @@ def main():
                     [entry["name"] for entry in result["endpoints"]], functions)
         elif args.command == "extract":
             result = extract(args.manifest, args.out.resolve())
+        elif args.command == "scan":
+            require(args.timeout > 0, "--timeout must be positive")
+            result = scan_workspace(args)
+            failed = result["status"] != "completed"
         elif args.command == "statements":
             result = write_statement_candidate(args.manifest, args.out.resolve(), args.workspace)
         elif args.command == "verify":
@@ -1106,6 +1526,12 @@ def main():
             print(result["error"], file=sys.stderr)
     elif not args.json and args.command == "propose":
         print(result.get("draft", result.get("prompt")))
+    elif not args.json and args.command == "scan":
+        for name, report in result["packages"].items():
+            print(f"{name} ({report['status']})")
+            for row in report["endpoints"]:
+                print(f"  {row['name']}  {row['status']}")
+        print(result["report"])
     else:
         print(json.dumps(result, indent=2))
     return int(failed)

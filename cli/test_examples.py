@@ -94,6 +94,18 @@ class ExampleVerificationTests(unittest.TestCase):
             self.assertTrue(Path(result["candidate"]).is_file())
             self.assertEqual(template.read_text(), prefix + "    srbl_hole\n" + suffix)
 
+    def test_scan_discovers_storage_contract_without_an_audit_manifest(self):
+        workspace = ROOT / "examples/storage-contract/contract"
+        with tempfile.TemporaryDirectory() as output:
+            result = self.cli("scan", "--workspace", workspace, "--out", Path(output) / "scan")
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(json.loads(Path(result["report"]).read_text()), result)
+            endpoints = {row["name"]: row for row in result["packages"]["storage-contract"]["endpoints"]}
+            self.assertEqual(set(endpoints), {"get_limit", "set_limit", "announce_limit"})
+            for name, row in endpoints.items():
+                self.assertEqual(row["status"], "translated")
+                self.assertIn(f"storage_contract.LimitContract.{name}", row["evidence"][0]["lean"])
+
     @unittest.skipUnless(os.environ.get("SRBL_LIVE_PROVIDER"), "requires an authenticated provider")
     def test_live_provider(self):
         provider = os.environ["SRBL_LIVE_PROVIDER"]

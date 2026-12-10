@@ -52,6 +52,49 @@ class CliTests(unittest.TestCase):
             self.assertEqual(m["wasm"], "target/wasm32v1-none/release/b.wasm")
             self.assertIn('path = "../b/src/lib.rs"', (root / m["audit"]).read_text())
 
+    def test_scan_requires_a_generated_body_linked_to_the_export(self):
+        root = {"id": 1, "name": "set_limit", "local": True, "public": True,
+                "path": "test::set_limit", "file": "src/lib.rs", "line": 12,
+                "body_available": True, "lean_candidates": ["test.Limit.set_limit"],
+                "calls": [], "unresolved_calls": 0, "contract_method": True}
+        dispatcher = {**root, "id": 2, "name": "invoke_raw",
+                      "path": "test::__set_limit::invoke_raw", "calls": [1]}
+        helper = {**root, "id": 3, "path": "test::other::set_limit", "contract_method": False}
+        for mode, functions in (("native", [root, dispatcher, helper]), ("shim", [root, helper])):
+            with self.subTest(mode=mode):
+                evidence, _ = srbl.scan_endpoint("set_limit", functions, mode)
+                self.assertEqual(evidence["rust"], root["path"])
+                root["body_available"] = False
+                self.assertIsNone(srbl.scan_endpoint("set_limit", functions, mode)[0])
+                root["body_available"] = True
+        self.assertIsNone(srbl.scan_endpoint("set_limit", [helper], "native")[0])
+        dependency = {**root, "local": False, "path": "dependency::Limit::set_limit"}
+        self.assertEqual(srbl.scan_endpoint("set_limit", [dispatcher, dependency], "native")[0]["origin"],
+                         "dependency")
+        dependency["body_available"] = False
+        self.assertIsNone(srbl.scan_endpoint("set_limit", [dispatcher, dependency], "native")[0])
+
+    def test_scan_ethnum_override_copies_only_the_resolved_dependency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.lock").write_text("original lock\n")
+            source = root / "registry/ethnum-1.5.0"
+            (source / "src").mkdir(parents=True)
+            error_file = source / "src/error.rs"
+            original = "pub const fn tfie() -> TryFromIntError {\n    unsafe { mem::transmute(()) }\n}\n"
+            error_file.write_text(original)
+            metadata = {"packages": [{"name": "ethnum", "version": "1.5.0",
+                                     "source": "registry+https://github.com/rust-lang/crates.io-index",
+                                     "manifest_path": str(source / "Cargo.toml")}]}
+            with patch.object(srbl, "run", return_value=json.dumps(metadata)) as command:
+                flags, evidence = srbl.scan_ethnum_compatibility(root, root / "output", 30)
+            self.assertIn("--locked", command.call_args.args[0])
+            self.assertEqual(flags[0], "--config")
+            self.assertIn("u8::try_from(-1i8).unwrap_err()", (Path(evidence["path"]) / evidence["file"]).read_text())
+            self.assertNotEqual(evidence["original_sha256"], evidence["patched_sha256"])
+            self.assertEqual(error_file.read_text(), original)
+            self.assertEqual((root / "Cargo.lock").read_text(), "original lock\n")
+
     def test_invalid_theorem_cannot_inject_commands(self):
         with tempfile.TemporaryDirectory() as tmp:
             manifest = json.loads(FEE.read_text())
@@ -123,6 +166,36 @@ class CliTests(unittest.TestCase):
             self.assertIn("exact test did not pass", result["error"])
             report = json.loads(Path(result["report"]).read_text())
             self.assertEqual(report["properties"]["committed_positions_and_totals"]["status"], "unchecked")
+
+    def test_suite_validates_compiled_replay_pins(self):
+        fixture = json.loads((ROOT / "cli/pilots/net-settlement.json").read_text())
+        fixture.pop("extraction")
+        fixture.pop("statement_lock")
+        fixture.pop("standins")
+        fixture["compiled_replay"] = {
+            "driver": "replay.sh",
+            "contract": "pool",
+            "wasm_sha256": "a" * 64,
+            "talos_revision": "b" * 40,
+            "host_version": "28.0.2",
+            "protocol": 28,
+            "decoder": "pinned tool",
+            "talos_cases": 3,
+            "production_host_cases": 2,
+        }
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / fixture["lean"]).mkdir(parents=True)
+            (root / fixture["lean"] / "SorobanBridge").mkdir()
+            (root / fixture["lean"] / "SorobanBridge/NetSettlement.lean").touch()
+            (root / "replay.sh").touch()
+            manifest = root / "suite.json"
+            manifest.write_text(json.dumps(fixture))
+            self.assertEqual(srbl.suite_manifest(manifest, root)["compiled_replay"], fixture["compiled_replay"])
+            fixture["compiled_replay"]["production_host_cases"] = 4
+            manifest.write_text(json.dumps(fixture))
+            with self.assertRaisesRegex(srbl.CheckError, "must fit"):
+                srbl.suite_manifest(manifest, root)
 
     def test_suite_extraction_requires_fresh_matching_files(self):
         with tempfile.TemporaryDirectory() as work:

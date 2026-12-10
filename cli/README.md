@@ -20,6 +20,10 @@ The [CI workflow](../.github/workflows/srbl.yml) packages the tested wheel with 
 
 ## Bring your own contract
 
+Run `srbl scan --workspace /path/to/repo --out /tmp/contract-scan` to find the endpoints before writing a proof. It builds each Cargo contract with the workspace lockfile, reads the Wasm interface, and tries to translate the exported Rust methods, including dependency methods called directly by the generated dispatcher. Repeat `--package` to select contracts. Add `--soroban-lean /path/to/soroban-lean` to try the SDK shim, or `--adapter srbl.pool.json` to include an existing audit manifest with a package and registered endpoints.
+
+Open the scan’s `report.json` for each endpoint’s Lean definition, opaque calls, or blocking build or extraction log. For an isolated trait method, the report also lists the sibling entrypoints kept opaque. `translated`, `translated_with_shim`, and `translated_with_adapter` identify where Lean generation succeeded. `adapter_required` marks endpoints left unresolved by the run. The report records lockfile hashes and any extraction-only dependency override. For known older `ethnum` versions, the scan retries the pinned dependency from a copy with a compatible Rust error constructor. Use `srbl verify` to check a theorem about a translation.
+
 1. Run `srbl init --soroban-lean /path/to/soroban-lean` from your contract repo. Use `--package` if the workspace has several contracts. If your crate needs a custom audit build, create it first and run `srbl init --help` to point the manifest at it.
 2. Run `srbl extract --out .srbl/first-extraction`. Add the generated Lean files and fill in the external bindings. The [storage example](../examples/storage-contract/README.md) shows what a binding looks like.
 3. Add a Wasm regression and register your Lean properties in `srbl.json`. A rule names a theorem. An invariant names an initialization theorem and a preservation theorem for each listed endpoint.
@@ -43,6 +47,8 @@ srbl suite --workspace /path/to/rs-lending-xlm \
 ```
 
 The checkout needs the named proofs and regression. The pilot regenerates Lean in a scratch copy and compares it with the original files. Its call graphs show the extracted Rust root for each endpoint and where the graph reaches an opaque call.
+
+A suite can add a `compiled_replay` stage for a pinned Wasm. Its local driver receives the fresh Wasm path and a new output directory. Set the Wasm hash, Talos revision, decoder, host version, protocol, and case counts in the manifest. The driver writes `compiled-replay/report.json` with its theorem names, trusted components, and open obligations. A changed pin or a failed replay fails the suite. The report labels a passing replay as bounded evidence.
 
 ## Find the evidence
 

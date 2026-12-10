@@ -19,10 +19,64 @@ pub fn contract(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
-/// Stub `#[contractimpl]` for Aeneas extraction.
+fn is_ident(token: &TokenTree, name: &str) -> bool {
+    matches!(token, TokenTree::Ident(id) if id.to_string() == name)
+}
+
+fn mark_contract_methods(body: Group) -> Group {
+    let tokens: Vec<_> = body.stream().into_iter().collect();
+    let mut starts = Vec::new();
+    for (index, pair) in tokens.windows(2).enumerate() {
+        // A function pointer type is followed by a parenthesis, not a name.
+        if !is_ident(&pair[0], "fn") || !matches!(pair[1], TokenTree::Ident(_)) {
+            continue;
+        }
+        let mut start = index;
+        while let Some(previous) = start.checked_sub(1) {
+            let token = &tokens[previous];
+            if ["pub", "const", "async", "unsafe", "extern", "default"]
+                .iter()
+                .any(|qualifier| is_ident(token, qualifier))
+            {
+                start = previous;
+            } else if previous > 0
+                && (matches!(token, TokenTree::Literal(_))
+                    && is_ident(&tokens[previous - 1], "extern")
+                    || matches!(token, TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis)
+                        && is_ident(&tokens[previous - 1], "pub"))
+            {
+                start = previous - 1;
+            } else {
+                break;
+            }
+        }
+        starts.push(start);
+    }
+    let marker: TokenStream = r##"#[doc = "srbl:soroban-entrypoint"]"##.parse().unwrap();
+    let mut marked = TokenStream::new();
+    let mut starts = starts.into_iter().peekable();
+    for (index, token) in tokens.into_iter().enumerate() {
+        if starts.peek() == Some(&index) {
+            marked.extend(marker.clone());
+            starts.next();
+        }
+        marked.extend([token]);
+    }
+    let mut group = Group::new(Delimiter::Brace, marked);
+    group.set_span(body.span());
+    group
+}
+
+/// Stub `#[contractimpl]` that retains the contract method identity in Charon.
 #[proc_macro_attribute]
 pub fn contractimpl(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+    let mut tokens: Vec<_> = item.into_iter().collect();
+    if let Some(TokenTree::Group(body)) = tokens.last_mut() {
+        if body.delimiter() == Delimiter::Brace {
+            *body = mark_contract_methods(body.clone());
+        }
+    }
+    tokens.into_iter().collect()
 }
 
 /// Stub `#[contractmeta]` for Aeneas extraction.

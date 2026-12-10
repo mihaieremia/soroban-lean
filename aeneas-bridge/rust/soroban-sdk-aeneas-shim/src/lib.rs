@@ -48,6 +48,29 @@ impl From<Error> for InvokeError {
     }
 }
 
+pub mod unwrap {
+    pub trait UnwrapOptimized {
+        type Output;
+        fn unwrap_optimized(self) -> Self::Output;
+    }
+
+    impl<T> UnwrapOptimized for Option<T> {
+        type Output = T;
+
+        fn unwrap_optimized(self) -> T {
+            self.unwrap()
+        }
+    }
+
+    impl<T, E: core::fmt::Debug> UnwrapOptimized for Result<T, E> {
+        type Output = T;
+
+        fn unwrap_optimized(self) -> T {
+            self.unwrap()
+        }
+    }
+}
+
 #[macro_export]
 macro_rules! panic_with_error {
     ($env:expr, $error:expr) => {{
@@ -361,6 +384,9 @@ impl Address {
     pub fn from_str(_env: &Env, _strkey: &str) -> Address {
         unimplemented!("host function")
     }
+    pub fn to_string(&self) -> String {
+        unimplemented!("host function")
+    }
     pub fn require_auth(&self) {
         unimplemented!("host function")
     }
@@ -518,6 +544,9 @@ impl Bytes {
     pub fn append(&mut self, _other: &Bytes) {
         unimplemented!("host function")
     }
+    pub fn extend_from_array<const N: usize>(&mut self, _array: &[u8; N]) {
+        unimplemented!("host function")
+    }
 }
 
 impl PartialEq for Bytes {
@@ -590,6 +619,18 @@ pub trait TryFromVal<E, V>: Sized {
 impl<T: Clone> IntoVal<Env, Val> for T {
     fn into_val(&self, _env: &Env) -> Val {
         unimplemented!("host function")
+    }
+}
+
+impl<const N: usize> IntoVal<Env, Bytes> for BytesN<N> {
+    fn into_val(&self, _env: &Env) -> Bytes {
+        self.into()
+    }
+}
+
+impl<const N: usize> IntoVal<Env, BytesN<N>> for BytesN<N> {
+    fn into_val(&self, _env: &Env) -> BytesN<N> {
+        self.clone()
     }
 }
 
@@ -913,7 +954,7 @@ pub mod crypto {
 }
 
 pub mod deploy {
-    use super::{Address, Bytes, BytesN, ContractExecutable, Env};
+    use super::{Address, Bytes, BytesN, ContractExecutable, Env, IntoVal};
 
     pub struct Deployer {
         pub _opaque: u64,
@@ -975,6 +1016,9 @@ pub mod deploy {
             unimplemented!("host function")
         }
         pub fn deploy_contract<A>(&self, _executable: ContractExecutable, _args: A) -> Address {
+            unimplemented!("host function")
+        }
+        pub fn deploy_v2<A>(&self, _wasm_hash: impl IntoVal<Env, BytesN<32>>, _args: A) -> Address {
             unimplemented!("host function")
         }
     }
