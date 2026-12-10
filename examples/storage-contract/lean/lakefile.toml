@@ -1,0 +1,10 @@
+name = "storage_contract_verification"
+version = "0.1.0"
+defaultTargets = ["StorageContractAeneas"]
+
+[[require]]
+name = "soroban_lean_aeneas"
+path = "../../../aeneas-bridge"
+
+[[lean_lib]]
+name = "StorageContractAeneas"

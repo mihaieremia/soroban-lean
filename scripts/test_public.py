@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = (
+    "examples/storage-update/LimitProof.lean",
     "examples/cross-contract-transfer/Proof.lean",
     "examples/vault-quote/QuoteProof.lean",
     "examples/host-arithmetic/Rounding.lean",
@@ -37,6 +38,8 @@ def check_hygiene() -> int:
 
     for base in (ROOT / "SorobanLean", ROOT / "examples"):
         for path in sorted(base.rglob("*.lean")):
+            if ".lake" in path.parts or "generated" in path.parts:
+                continue
             text = path.read_text()
             m = FORBIDDEN_REFS.search(text)
             if m:

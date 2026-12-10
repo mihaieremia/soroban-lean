@@ -1,0 +1,16 @@
+[package]
+name = "storage-contract-aeneas"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["aeneas-audit"]
+aeneas-audit = []
+sdk-adapter = []
+
+[lib]
+path = "../contract/src/lib.rs"
+
+[dependencies]
+soroban-sdk = { package = "soroban-sdk-aeneas-shim", path = "../../../aeneas-bridge/rust/soroban-sdk-aeneas-shim" }

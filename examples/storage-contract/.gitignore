@@ -1,0 +1,4 @@
+lean/generated/
+lean/StorageContractAeneas/TypesExternal_Template.lean
+lean/StorageContractAeneas/FunsExternal_Template.lean
+contract/test_snapshots/

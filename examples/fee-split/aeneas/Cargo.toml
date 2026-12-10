@@ -1,0 +1,11 @@
+[package]
+name = "fee-split-aeneas"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../contract/src/lib.rs"
+
+[dependencies]
+soroban-sdk = { package = "soroban-sdk-aeneas-shim", path = "../../../aeneas-bridge/rust/soroban-sdk-aeneas-shim" }

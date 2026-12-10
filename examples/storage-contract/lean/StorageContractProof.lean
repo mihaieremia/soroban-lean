@@ -1,0 +1,94 @@
+import StorageContractAeneas
+import SorobanLean.ProofAudit
+import SorobanLeanAeneas.ConcreteWitness
+
+open Aeneas Aeneas.Std Result
+open SorobanLean.Host
+open SorobanLeanAeneas
+
+namespace StorageContractProof
+
+private abbrev codec := StorageContractModel.limitCodec
+
+/-- The extracted Rust write core is the modeled persistent host write. -/
+theorem set_core_eq_host (env : EnvState) (value : Std.U32) :
+    storage_contract_aeneas.set_limit_core env value =
+      HostBridge.storageSet env .persistent codec () value := by
+  simp [storage_contract_aeneas.set_limit_core, storage_contract_aeneas.write_limit,
+    storage_contract_aeneas.LIMIT, soroban_sdk_aeneas_shim.Symbol.short,
+    soroban_sdk_aeneas_shim.Env.storage_persistent_set]
+
+/-- The extracted public read endpoint is the modeled persistent host read. -/
+theorem get_endpoint_eq_host (env : EnvState) :
+    storage_contract_aeneas.LimitContract.get_limit env =
+      HostBridge.storageGet env .persistent codec () := by
+  simp [storage_contract_aeneas.LimitContract.get_limit,
+    storage_contract_aeneas.get_limit_core, storage_contract_aeneas.read_limit,
+    storage_contract_aeneas.LIMIT, soroban_sdk_aeneas_shim.Symbol.short,
+    soroban_sdk_aeneas_shim.Env.storage_persistent_get]
+
+/-- The actual public write endpoint calls the extracted stateful core. -/
+theorem public_set_succeeds_of_core (env next : EnvState) (value : Std.U32)
+    (hCore : storage_contract_aeneas.set_limit_core env value = ok next) :
+    storage_contract_aeneas.LimitContract.set_limit env value = ok () := by
+  simp [storage_contract_aeneas.LimitContract.set_limit, hCore]
+
+/-- A writable footprint gives the extracted core a successful execution. -/
+theorem set_core_can_succeed (env : EnvState) (value : Std.U32)
+    (hPerm : ∀ slot, env.ctx.storage.footprint slot = some .readWrite) :
+    ∃ next, storage_contract_aeneas.set_limit_core env value = ok next := by
+  have h := ConcreteWitness.storageSet_ok env .persistent codec () value hPerm
+  dsimp at h
+  obtain ⟨hSet, _⟩ := h
+  exact ⟨_, (set_core_eq_host env value).trans hSet⟩
+
+/-- After a successful write, the next public read sees exactly that value. -/
+theorem next_call_reads_committed (env next : EnvState) (value : Std.U32)
+    (hCore : storage_contract_aeneas.set_limit_core env value = ok next) :
+    storage_contract_aeneas.LimitContract.get_limit next = ok (some value) := by
+  rw [get_endpoint_eq_host, set_core_eq_host] at *
+  exact HostBridge.storageGet_after_set hCore
+    (StorageContractModel.limitCodec_roundtrip value)
+
+/-- A successful write leaves every other storage slot untouched. -/
+theorem set_preserves_other_slot (env next : EnvState) (value : Std.U32)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (hOther : slot ≠ env.ctx.storage.slot .persistent (codec.encodeKey ()))
+    (hCore : storage_contract_aeneas.set_limit_core env value = ok next) :
+    next.state.store slot = env.state.store slot := by
+  rw [set_core_eq_host] at hCore
+  exact HostBridge.storageSet_preserves_other_slots hCore slot hOther
+
+/-- Consecutive commits each become visible to the following public read. -/
+theorem two_sets_read_each (start middle finish : EnvState) (first second : Std.U32)
+    (hFirst : storage_contract_aeneas.set_limit_core start first = ok middle)
+    (hSecond : storage_contract_aeneas.set_limit_core middle second = ok finish) :
+    storage_contract_aeneas.LimitContract.get_limit middle = ok (some first) ∧
+    storage_contract_aeneas.LimitContract.get_limit finish = ok (some second) :=
+  ⟨next_call_reads_committed start middle first hFirst,
+   next_call_reads_committed middle finish second hSecond⟩
+
+/-- Run the extracted write core as a transaction with an explicit commit. -/
+def runSet (env : EnvState) (value : Std.U32) : Result (Unit × EnvState) := do
+  let next ← storage_contract_aeneas.set_limit_core env value
+  ok ((), next)
+
+/-- The modeled transaction commits the state read by the next public call. -/
+theorem atomic_set_commits_and_next_reads (env next : EnvState) (value : Std.U32)
+    (hCore : storage_contract_aeneas.set_limit_core env value = ok next) :
+    HostBridge.runAtomic runSet env value = (ok (), next) ∧
+    storage_contract_aeneas.LimitContract.get_limit next = ok (some value) := by
+  have hRun : runSet env value = ok ((), next) := by simp [runSet, hCore]
+  exact ⟨HostBridge.runAtomic_ok hRun,
+    next_call_reads_committed env next value hCore⟩
+
+/-- A failed write transaction leaves the original state committed. -/
+theorem failed_set_rolls_back (env : EnvState) (value : Std.U32) (err : Error)
+    (hFail : storage_contract_aeneas.set_limit_core env value = fail err) :
+    HostBridge.runAtomic runSet env value = (fail err, env) := by
+  apply HostBridge.runAtomic_fail_rolls_back
+  simp [runSet, hFail]
+
+#assert_module_standard_axioms
+
+end StorageContractProof

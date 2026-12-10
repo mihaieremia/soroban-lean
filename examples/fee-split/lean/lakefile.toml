@@ -1,0 +1,10 @@
+name = "fee_split_verification"
+version = "0.1.0"
+defaultTargets = ["FeeSplitAeneas"]
+
+[[require]]
+name = "soroban_lean_aeneas"
+path = "../../../aeneas-bridge"
+
+[[lean_lib]]
+name = "FeeSplitAeneas"
