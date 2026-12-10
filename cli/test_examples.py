@@ -19,7 +19,18 @@ class ExampleVerificationTests(unittest.TestCase):
         executable = os.environ.get("SRBL_BIN", "srbl")
         result = subprocess.run([executable, *map(str, args), "--json"], cwd=ROOT,
                                 capture_output=True, text=True, timeout=600)
-        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        if result.returncode != expected:
+            details = result.stdout + result.stderr
+            if args[0] == "verify" and "--out" in args:
+                output = Path(args[args.index("--out") + 1])
+                report_path = output / "report.json"
+                if report_path.is_file():
+                    stages = json.loads(report_path.read_text())["stages"]
+                    if stages:
+                        log = output / f"{stages[-1]['name']}.log"
+                        if log.is_file():
+                            details += "\n" + "\n".join(log.read_text().splitlines()[-25:])
+            self.fail(f"Expected exit {expected}, got {result.returncode}\n{details}")
         return json.loads(result.stdout)
 
     def test_examples(self):
