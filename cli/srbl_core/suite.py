@@ -20,6 +20,7 @@ from .manifest import project_path, string_list, suite_manifest
 
 
 def workspace_files(root, excluded):
+    root, excluded = root.resolve(), excluded.resolve()
     repo = Path(run(["git", "rev-parse", "--show-toplevel"], root).strip()).resolve()
     require(root == repo, "suite regeneration requires a Git workspace root")
     files = run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], root)

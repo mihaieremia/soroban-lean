@@ -113,6 +113,8 @@ def _package(root, manifest, selector=None, *, audit=False):
 
 
 def _llbc(path, cwd, root, package, issues, funs=None):
+    # Compare resolved source paths against the same physical checkout root.
+    root = root.resolve()
     raw = json.loads(path.read_text())
     translated = raw["translated"]
     if translated["crate_name"] != package["crate"] or raw["has_errors"]:

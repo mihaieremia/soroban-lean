@@ -14,7 +14,7 @@ class DemoTests(unittest.TestCase):
     def test_existing_directory_unchanged(self):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work) / "previous run"
-            self.assertEqual(new_run(folder), folder)
+            self.assertEqual(new_run(folder), folder.resolve())
             with self.assertRaises(FileExistsError):
                 new_run(folder)
 

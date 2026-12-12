@@ -98,6 +98,8 @@ class BundleTests(unittest.TestCase):
             self.assertIn("missing tool", data["diagnostics"])
 
     def test_llbc_relocation_preserves_import_identity_and_body(self):
+        alias = self.root / "checkout"
+        alias.symlink_to(self.root.resolve(), target_is_directory=True)
         path = self.root / "contract.llbc"
         (self.root / "lib.rs").write_text("source")
 
@@ -109,7 +111,7 @@ class BundleTests(unittest.TestCase):
                        "target_information": [], "trait_decls": [], "trait_impls": [], "fun_decls": [], "files": files}})
             package = {"crate": "audit", "source": "lib.rs"}
             issues = []
-            provenance._llbc(path, self.root, self.root, package, issues)
+            provenance._llbc(path, alias, alias, package, issues)
             self.assertFalse(issues)
             return package["llbc_fingerprint"]
 

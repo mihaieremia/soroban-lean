@@ -27,6 +27,7 @@ def string_list(value):
 
 def project_path(root, value):
     require(string(value) and not Path(value).is_absolute(), "expected a relative project path")
+    root = root.resolve()
     path = (root / value).resolve()
     require(path.is_relative_to(root), f"path escapes the project: {value}")
     return path

@@ -200,7 +200,12 @@ class CliTests(unittest.TestCase):
 
     def test_suite_extraction_requires_fresh_matching_files(self):
         with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
+            physical = Path(work) / "physical"
+            physical.mkdir()
+            root = Path(work) / "checkout"
+            root.symlink_to(physical, target_is_directory=True)
+            with self.assertRaisesRegex(execution.CheckError, "escapes the project"):
+                manifests.project_path(root, "../outside.lean")
             subprocess.run(["git", "init", "-q", root], check=True)
             out = root / "result"
             out.mkdir()
