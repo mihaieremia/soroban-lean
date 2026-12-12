@@ -79,11 +79,20 @@
       ],
       "paths": "cli/srbl_core/project.py, templates.py, starters/",
       "decision": "extend",
-      "state": "planned",
+      "state": "active",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Install from a built wheel, check pinned tools, and add an offline example chooser and one-command demo. Emit an exact recovery command for a missing tool. Run in fresh directories. Never replace existing files."
+      "evidence": [
+        "docs/verification/DEMO.md",
+        "cli/test_demo.py"
+      ],
+      "next": "B2. Check repeat from allowlisted wheel.",
+      "base": "c114cd53a250b4ef3292ca07487c254dca124852",
+      "tests": "srbl demo fee --json in empty directory with spaces passed; test_demo.py 2 passed",
+      "sha256": {
+        "docs/verification/DEMO.md": "b5b8e04c057fdd96e01f955a2dd77ef0a33690aebf883b186ee02f14bac20e08",
+        "cli/test_demo.py": "ee44431b616b093f11cf736f475773f250801ae1860b27023a9a23ce218bf192"
+      }
     },
     "B2": {
       "owner": "UX",

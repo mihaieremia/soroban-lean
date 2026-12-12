@@ -9,6 +9,7 @@ import tempfile
 
 from srbl_core import __version__, project, templates
 from srbl_core.agents import assist, propose, prove
+from srbl_core.demo import DEMOS, demo
 from srbl_core.execution import CheckError, doctor, require
 from srbl_core.extraction import discovered_calls, extract, inventory
 from srbl_core.lean import write_statement_candidate
@@ -25,6 +26,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"srbl {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     for name, description in (
+        ("demo", "List or run offline examples from the wheel"),
         ("assist", "Preview or draft advisory stages without changing a project"),
         ("init", "Create a manifest or scaffold an audit around an existing contract"),
         ("doctor", "Check local tool availability and extraction versions"),
@@ -42,6 +44,10 @@ def main():
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
             sub.add_argument("--manifest", type=Path, default=None if name == "doctor" else Path(MANIFEST))
+        if name == "demo":
+            sub.add_argument("name", choices=DEMOS, nargs="?")
+            sub.add_argument("--out", type=Path)
+            sub.add_argument("--soroban-lean", type=Path)
         if name == "assist":
             sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
             sub.add_argument("--property", required=True)
@@ -115,6 +121,10 @@ def main():
     args = parser.parse_args()
     failed = False
     try:
+        if args.command == "demo":
+            result, code = demo(args)
+            print(json.dumps(result, indent=2))
+            return code
         if args.command == "assist":
             result = assist(args)
             print(json.dumps(result, indent=2))
