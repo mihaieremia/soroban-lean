@@ -10,7 +10,7 @@ def matches(row, inputs, outputs, effects):
             or not isinstance(abi.get("inputs"), list)
             or not all(isinstance(arg, dict) for arg in abi["inputs"])
             or [(arg.get("name"), arg.get("type")) for arg in abi["inputs"]] != inputs
-            or not isinstance(evidence, list) or len(evidence) != 1):
+            or not isinstance(evidence, list) or len(evidence) != 1 or not isinstance(evidence[0], dict)):
         return False
     ev = evidence[0]
     lean = ev.get("lean")

@@ -35,6 +35,25 @@ class ScalarTests(unittest.TestCase):
                 self.file.write_text(original.replace(before, after))
                 self.assertIsNone(recognize(*args))
 
+    def test_rounded_fee(self):
+        abi = self.entry["abi"]
+        abi.update(inputs=[dict(type="u32", name=n) for n in ("amount", "rate")],
+                   outputs=[{"tuple": {"value_types": ["u32", "u32"]}}])
+        for operation in ("fee-floor-2", "fee-ceiling-4294967295", "fee-floor-10000"):
+            args = self.inputs(operation)
+            self.assertEqual(recognize(*args)["shape"], f"u32_{operation}_v1")
+            abi["inputs"].reverse()
+            self.assertIsNone(recognize(*args))
+            abi["inputs"].reverse()
+            original = self.file.read_text()
+            for before, after in (("charged.val =", "net.val ="), ("rate.val ≤", "rate.val <"),
+                                  ("net.val + charged.val", "amount.val")):
+                self.file.write_text(original.replace(before, after))
+                self.assertIsNone(recognize(*args))
+        for bad in ("floor-1", "floor-0", "ceiling-4294967296", "floor-02", "nearest-10"):
+            with self.assertRaises(CheckError):
+                self.inputs("fee-" + bad)
+
     def test_subject(self):
         for path, replacement in (((0, "statement_lock"), None), ((0, "properties", 0, "theorem"), "Other"),
                                   ((1, "goals", 0, "statement"), "Unrelated"),

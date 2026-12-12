@@ -42,7 +42,8 @@ def main():
         ("review", "Copy an unsigned review draft from a completed check"),
         ("explain", "Inspect the recorded scope of a property"),
         ("check", "Rebuild and evaluate requested evidence scopes"),
-        ("scalar", "Draft a total min/max rule for an extracted u32 method"),
+        ("host", "List protocol 30 imports and decoded Lean model references"),
+        ("scalar", "Draft a u32 minimum, maximum or rounded fee rule"),
         ("start", "Draft obligations across a local Cargo workspace"),
         ("demo", "List or run offline examples from the wheel"),
         ("assist", "Preview or draft advisory stages without changing a project"),
@@ -90,12 +91,16 @@ def main():
             sub.add_argument("--technical", action="store_true", help="Report technical scope without release approval")
             sub.add_argument("--offline", action="store_true", help="Use cached dependencies (default)")
             sub.add_argument("--require", action="append", choices=SCOPES, default=[])
+        if name == "host":
+            sub.add_argument("--wasm", type=Path)
+            sub.add_argument("--lean", type=Path, help="write candidate aliases to a new Lean file")
         if name == "scalar":
             sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
             for key in ("inventory", "out"):
                 sub.add_argument("--" + key, type=Path, required=True)
             sub.add_argument("--endpoint", required=True)
-            sub.add_argument("--operation", choices=("min", "max"), required=True)
+            sub.add_argument("--operation", choices=("min", "max", "fee-floor", "fee-ceiling"), required=True)
+            sub.add_argument("--denominator", type=int, help="Positive fee scale, for example 10000 for basis points")
             sub.add_argument("--source", required=True, help="Requirement reference")
         if name in ("scan", "start"):
             sub.add_argument("--features", default="", help="Cargo features separated by commas or spaces (package/feature in workspaces)")
@@ -113,6 +118,9 @@ def main():
         if name == "demo":
             sub.add_argument("name", choices=DEMOS, nargs="?")
         if name == "assist":
+            sub.add_argument("--implementation", type=Path,
+                             help="Include an explicit Rust or Lean excerpt in local prompts with --plan")
+            sub.add_argument("--plan", type=Path, help="Local plan.json with attributed obligations for this property")
             sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
             sub.add_argument("--property", required=True)
             sub.add_argument("--out", type=Path, required=True)
@@ -203,6 +211,14 @@ def main():
             data = check(args)
             print(json.dumps(data, indent=2))
             return data["exit_code"]
+        if args.command == "host":
+            from srbl_core.host import bindings, report
+            data = report(args.wasm)
+            if args.lean:
+                with args.lean.open("x") as stream:
+                    stream.write(bindings(data))
+            print(json.dumps(data, indent=2))
+            return 0
         if args.command == "scalar":
             from srbl_core.scalar import draft
             print(json.dumps(draft(args), indent=2))

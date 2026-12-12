@@ -3,6 +3,7 @@ import SorobanLean.Host.AddressExecutable
 import SorobanLean.Host.Auth
 import SorobanLean.Host.AuthNonce
 import SorobanLean.Host.AuthPayload
+import SorobanLean.Host.Budget
 import SorobanLean.Host.Bytes
 import SorobanLean.Host.ClassicAccountAuth
 import SorobanLean.Host.ContractCreation
@@ -16,10 +17,12 @@ import SorobanLean.Host.Endian
 import SorobanLean.Host.Error
 import SorobanLean.Host.Events
 import SorobanLean.Host.Int256Codec
+import SorobanLean.Host.Invocation
 import SorobanLean.Host.InvokerAuth
 import SorobanLean.Host.Keccak256
 import SorobanLean.Host.LedgerContext
 import SorobanLean.Host.LedgerState
+import SorobanLean.Host.LinearMemory
 import SorobanLean.Host.MapModel
 import SorobanLean.Host.Math
 import SorobanLean.Host.MuxedStrKey
@@ -50,6 +53,7 @@ import SorobanLean.SDK.Bytes
 import SorobanLean.SDK.Crypto
 import SorobanLean.SDK.Events
 import SorobanLean.SDK.Int256
+import SorobanLean.SDK.Invocation
 import SorobanLean.SDK.Ledger
 import SorobanLean.SDK.Map
 import SorobanLean.SDK.Math

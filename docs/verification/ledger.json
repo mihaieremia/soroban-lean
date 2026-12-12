@@ -74,7 +74,7 @@
         "examples/verification/fee-export.goals.json": "9b9a6c7ce6634a89bd0706921390622b3a8259ff6609baa871571419f85286c2",
         "examples/verification/fee.goals.json": "b7f6bbc5a8ba17a28fb1465d6920258fdef57b15a3202a8bec2d9a99870d192c",
         "examples/verification/storage.goals.json": "f764307ad00c91f3199d40a48223ef2e2de84d5d25e8f14d6630a8d47d9422b3",
-        "docs/verification/CONTRACT.md": "809946a4f8c6c387523f66e280ba932bcf7070e23cb54dde4ffff0605a2f5ed2",
+        "docs/verification/CONTRACT.md": "931d3e7a6eac31bc228dbc31ea709a098f26f7cd6b5e894b82ef5e502f1dcc46",
         "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c"
       }
     },
@@ -737,9 +737,9 @@
         "cli/srbl_core/manifest.py": "ad833e5a73f5d466e3c349801aaa97fee59cff325865cbbdbe87d9d9ea31dd2a",
         "cli/srbl_core/provenance.py": "3bcc663c9ce22d3352104c532b3c0ed0f56d07c4544b9adeebc50daddc92cc38",
         "cli/srbl_core/suite.py": "3f7fa6a3db1e40a3e2ddc0c6497575e34b84a3ecec2952265114bed190c77fb6",
-        "README.md": "2197379b605d00d927bb00a62c45af9dff9df5c9792559cb9fa518bd412ac55e",
-        "cli/README.md": "bcc2cb35d2e38a62dbbe158d209337aac8f2abbe8c8ee98930c101daeb69152b",
-        "docs/README.md": "b3fc30306a4cf4e0e01222b52b0f3370f11bbfed03d4810fb9588cfbaa909f56",
+        "README.md": "b17fb9406af938af2fe0c28df38157a1c6aea45c0a7adb5d8aa2eb6ae2c57b27",
+        "cli/README.md": "b79b3c6488f6029e1fa61b155e2a952f67890bd4ea66b7b957078e4882c48f8b",
+        "docs/README.md": "da31bdf5b4752d41a75c2f0e4066165f5e4807c2baef24d23d7e4bea4d034981",
         "docs/tutorials/quickstart.md": "215ab38cf836dc23ba91a958c58c75a1d7629968adbe3accb1641ad4721dc417",
         "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
         "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"

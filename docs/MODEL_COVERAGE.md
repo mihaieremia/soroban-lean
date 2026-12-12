@@ -45,6 +45,43 @@ Module names below are relative to [SorobanLean](../SorobanLean/). The last colu
 | Integer operations | [SDK.Math](../SorobanLean/SDK/Math.lean) · U256.checked_add_spec, I256.checked_div_spec | Range and arithmetic error behavior are checked in Lean. The extracted fee example separately covers a u32 operation. Wide integer XDR samples check representation only. |
 | Cryptography | [SDK.Crypto](../SorobanLean/SDK/Crypto.lean) · sha256_bytes, ed25519_verify_spec, secp256r1_verify_spec | SHA-256 has 19 independent digest comparisons. Other wrappers and field operations are model-level claims. No general cryptographic correctness claim. |
 | Deployment | [Host.ContractCreation](../SorobanLean/Host/ContractCreation.lean) · stage_effect, stage_load_instance | Modeled creation and instance lookup. Deployment transactions, code validation and deployed code identity need separate evidence. |
-| Metering and protocol changes | No full budget or execution-cost model in this scope | Record the actual runtime, limits and protocol for each test. Recheck reference inputs and model assumptions on upgrades. |
+| Invocation | [SDK actions](../SorobanLean/SDK/Invocation.lean) and [host frames](../SorobanLean/Host/Invocation.lean) | Callee context, direct parent authorization under the unsigned model, persistent writes with codec and access hypotheses, nested success, recoverable failure and parent rollback. Dispatch and append-only event history are assumptions. |
+| Metering | [Budget](../SorobanLean/Host/Budget.lean) | Selected protocol 30 cost components, saturation, scale, CPU and memory failure order, refund and fuel. Full execution charge traces and network cost parameters remain external. |
 
 The storage and fee examples exercise selected behaviors on SDK 28. Their results should stay separate from the protocol 30 model target. A consumer upgrading dependencies should review the operation-specific assumptions, regenerated definitions, external bindings, new model fingerprints and theorem types.
+
+## Inspect host imports
+
+`srbl host` targets the production interface in `soroban-env-common 30.0.0`.
+The [generator](../scripts/compat/host.py) pins the input digest and excludes
+the two test declarations. The resulting 200 imports have 98 candidate
+references to existing Lean operations. The other 102 lack a mapping in this
+index. A reference can cover just a decoded operation within a larger host
+call. These counts measure the index only.
+
+Run from the tool checkout with the installed wheel and a local contract.
+
+```bash
+work=$(mktemp -d)
+srbl host --wasm "$WASM" --lean "$work/Bindings.lean" --json > "$work/imports.json"
+jq '.imports[] | {module, export, name, status, lean}' "$work/imports.json"
+lake env lean "$work/Bindings.lean"
+```
+
+Omit `--wasm` to generate all aliases. The reader expects core Wasm function
+imports and simple numeric types. It compares guest i64 parameter counts
+and result types. Unknown names, signature mismatches and unmapped imports
+receive no aliases. The inventory includes imports regardless of reachability.
+It cannot validate the module, infer the runtime protocol, decode every host
+object, supply the application dispatch relation or prove equivalence.
+`correspondence` stays open. Use the actual SDK and host versions in reports.
+
+To reproduce the index and check the focused models with local caches, run
+
+```bash
+python3 scripts/compat/host.py ~/.cargo/registry/src/*/soroban-env-common-30.0.0/env.json
+lake build
+lake env lean tests/host/Invocation.lean
+lake env lean tests/host/Budget.lean
+lake env lean tests/host/LinearMemory.lean
+```

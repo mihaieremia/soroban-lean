@@ -45,9 +45,10 @@ statement, and connect the theorem to the implementation before using it as
 a CI gate. [Follow the contract workflow](cli/README.md#bring-your-own-contract).
 
 For a complete example outside this checkout, [check a quota rule twice](docs/tutorials/consumer.md).
-The CLI drafts a minimum or maximum rule from your choice of requirement,
-checks the extracted Rust method against its Lean signature and keeps
-independent approval separate.
+Or [check fee rounding](docs/tutorials/consumer.md#prove-how-a-percentage-fee-rounds)
+and replay a contradictory requirement. For stateful contracts, start with
+[policy drafts](docs/tutorials/policies.md) and [host imports](docs/MODEL_COVERAGE.md#inspect-host-imports).
+A draft stays open until a proof connects it to the implementation.
 
 ## Choose the evidence you need
 

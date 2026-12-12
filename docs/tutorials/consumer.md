@@ -159,3 +159,44 @@ following from the trusted tool checkout with the same wheel settings.
 bash scripts/compat/scalar.sh "$WHEEL" "$work/minimum" min
 bash scripts/compat/scalar.sh "$WHEEL" "$work/maximum" max
 ```
+
+## Prove how a percentage fee rounds
+
+The [percentage fixture](../../tests/fixtures/rounded/src/lib.rs) uses a widened
+product, integer division and a checked subtraction. Both rounding directions
+conserve the input. They disagree over who receives the last unit. Choose the
+rule from the contract requirements before checking the implementation.
+
+With the same pinned wheel, installed `SRBL_BIN`, digest and primed caches
+as the quota example, run each direction in a new directory.
+
+```bash
+bash scripts/compat/scalar.sh "$WHEEL" "$work/floor" fee-floor
+bash scripts/compat/scalar.sh "$WHEEL" "$work/ceiling" fee-ceiling
+jq '.claims[0] | {audit, evidence, counterexample}' "$work/floor/refutation.json"
+```
+
+For your own initialized project, after extraction, the draft step is
+
+```bash
+status=0
+srbl scalar --inventory extracted/rust-inventory.json --operation fee-floor \
+  --denominator 10000 --endpoint quote --source policy.md --out rule --json || status=$?
+test "$status" -eq 3
+```
+
+Follow the quota procedure for review, the external environment, signatures,
+lock and technical check. Use `fee-ceiling` to round the **charged amount** up.
+The supported pure method takes `amount: u32, rate: u32` in order and returns
+`(net, charge)` as two u32s. The theorem requires success, conservation and
+exact rounding for every amount and rate at most the selected denominator
+(2 through 4294967295). Rates above that bound and host effects are outside
+the claim. The proof generator targets direct u64 multiplication and division,
+with a numerator adjustment of denominator minus one for ceiling.
+
+For amount 1 and rate 1, floor returns (1, 0) and ceiling returns (0, 1).
+The CLI tries this witness against the extracted method. A refutation
+requires Lean to check both the observed output and the negation. A different
+implementation can stay open. Inspect `first.json`, `refutation.json`,
+`changed.json` and `unconfirmed.json` separately. The Wasm tests exercise
+sample inputs. The universal claim applies to the extraction.

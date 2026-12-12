@@ -8,6 +8,9 @@
 | Write a Lean proof without the contract toolchain | [Storage model](../examples/storage-update/README.md) |
 | Verify my own Rust package | [Contract workflow](../cli/README.md#bring-your-own-contract) |
 | Check a quota rule and pin the wheel in CI | [Consumer guide](tutorials/consumer.md) |
+| Draft storage, authorization, context and financial rules | [Policy templates and offline agents](tutorials/policies.md) |
+| Check floor and ceiling charges | [Percentage fee](tutorials/consumer.md#prove-how-a-percentage-fee-rounds) |
+| Map Wasm imports to Lean models | [Host inventory](MODEL_COVERAGE.md#inspect-host-imports) |
 | Turn a written rule into a theorem | [Plan and check a requirement](../cli/README.md#plan-and-check-a-requirement) |
 | Use an agent without giving it approval authority | [Advisory sessions](agent/README.md) |
 | Interpret results and exit codes | [Evidence contract](verification/CONTRACT.md) |

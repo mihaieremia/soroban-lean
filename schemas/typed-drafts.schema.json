@@ -6,7 +6,8 @@
     "type": "object",
     "required": ["template", "status", "source", "endpoints", "assumptions", "binders", "obligations"],
     "properties": {
-      "template": {"enum": ["capped-fee", "read-after-write", "typed-slot"]},
+      "template": {"$ref": "#/$defs/text"},
+      "requirement": {"$ref": "#/$defs/requirement"},
       "status": {"const": "review_required"},
       "source": {
         "type": "object", "minProperties": 1,
@@ -32,6 +33,50 @@
         "additionalProperties": {"$ref": "#/$defs/text"}
       }
     },
+    "oneOf": [
+      {
+        "properties": {"template": {"enum": ["capped-fee", "read-after-write", "typed-slot"]}},
+        "not": {"required": ["requirement"]}
+      },
+      {
+        "required": ["requirement"],
+        "properties": {
+          "endpoints": {"maxItems": 1},
+          "source": {"maxProperties": 1},
+          "obligations": {"required": ["preservation"]}
+        },
+        "oneOf": [
+          {"properties": {
+            "template": {"const": "storage-persistence"},
+            "requirement": {"properties": {"template": {"const": "storage-persistence"}}},
+            "source": {"required": ["write"]},
+            "obligations": {"required": ["persistence"]}
+          }},
+          {"properties": {
+            "template": {"const": "authorization-success"},
+            "requirement": {"properties": {"template": {"const": "authorization-success"}}},
+            "source": {"required": ["invoke"]}
+          }},
+          {"properties": {
+            "template": {"const": "scoped-context"},
+            "requirement": {"properties": {"template": {"const": "scoped-context"}}},
+            "source": {"required": ["invoke"]},
+            "obligations": {"required": ["append", "frame", "rollback"]}
+          }},
+          {"properties": {
+            "template": {"const": "financial-conservation"},
+            "requirement": {"properties": {"template": {"const": "financial-conservation"}}},
+            "source": {"required": ["split"]}
+          }},
+          {"properties": {
+            "template": {"const": "rounded-fee"},
+            "requirement": {"properties": {"template": {"const": "rounded-fee"}}},
+            "source": {"required": ["split"]},
+            "obligations": {"required": ["rounding"]}
+          }}
+        ]
+      }
+    ],
     "if": {"properties": {"template": {"const": "typed-slot"}}},
     "then": {
       "properties": {
@@ -43,6 +88,35 @@
     "else": {"properties": {"obligations": {"required": ["success", "failure"]}}}
   },
   "$defs": {
+    "requirement": {
+      "type": "object",
+      "required": ["id", "endpoint", "source", "statement", "theorem", "template"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "endpoint": {"$ref": "#/$defs/text"},
+        "source": {"$ref": "#/$defs/text"},
+        "statement": {"$ref": "#/$defs/text"},
+        "theorem": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z_0-9]*([.][A-Za-z_][A-Za-z_0-9]*)*$"},
+        "template": {"$ref": "#/$defs/text"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"template": {"const": "storage-persistence"}}},
+          "then": {"required": ["key"], "properties": {"key": {"$ref": "#/$defs/text"}}}
+        },
+        {
+          "if": {"properties": {"template": {"const": "rounded-fee"}}},
+          "then": {
+            "required": ["rounding", "denominator"],
+            "properties": {
+              "rounding": {"enum": ["floor", "ceiling"]},
+              "denominator": {"type": "integer", "minimum": 2, "maximum": 4294967295}
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
     "text": {"type": "string", "pattern": "\\S"},
     "list": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/text"}}
   }

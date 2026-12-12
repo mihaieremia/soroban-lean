@@ -26,7 +26,7 @@ an ABI and source location to its assumptions, binders and obligations.
 These are proposals. They do not populate approved properties.
 
 For a [total scalar rule](../tutorials/consumer.md), the scoped checker
-requires an exact min or max specification, ABI order, a direct original
+requires an exact minimum, maximum or bounded-rate rounded fee specification, ABI order, a direct original
 root and no outstanding provenance obligations. Lean checks the independent
 signature against the proof and statement lock. Changing the proof or
 inputs invalidates the previous review. Sampled execution and compiled

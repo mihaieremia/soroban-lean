@@ -1,9 +1,10 @@
-"""Draft and recognize total min/max rules for direct, pure u32 methods."""
+"""Draft and recognize specific total rules for direct, pure u32 methods."""
 import json
 from pathlib import Path
 import re
 import tempfile
 
+from . import fee_rule
 from .execution import require, run, write_json
 from .lean import statement_hashes, theorem_commands
 from .manifest import load
@@ -13,9 +14,12 @@ NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def template(module, root, endpoint, operation, source):
-    require(operation in OPERATIONS and source.strip(), "specify a min/max rule and its requirement source")
+    require((operation in OPERATIONS or fee_rule.parameters(operation)) and source.strip(),
+            "specify an attributed min/max or fee rule with scale 2 through 4294967295")
     require(all(NAME.fullmatch(n) for n in [module, endpoint, *root.split(".")])
             and root.endswith("." + endpoint), "expected a direct generated method")
+    if fee_rule.parameters(operation):
+        return fee_rule.rule(module, root, endpoint, operation, source)
     statement = f"{endpoint} succeeds and returns the {operation} of both u32 inputs."
     common = dict(id=f"u32-{operation}", kind="rule", endpoints=[endpoint], statement=statement)
     goal = dict(**common, requires=["extracted_source"], source=source,
@@ -52,8 +56,14 @@ def draft(args):
     matches = [r for r in rows if r["name"] == args.endpoint and r["local"] and r["public"]]
     require(len(matches) == 1 and len(matches[0]["lean_candidates"]) == 1,
             "select one unambiguous extracted method")
+    operation = args.operation
+    scale = getattr(args, "denominator", None)
+    if operation.startswith("fee-"):
+        operation += f"-{scale}"
+    else:
+        require(scale is None, "--denominator applies only to fee rules")
     prop, goal, signature, proof = template(manifest["module"], matches[0]["lean_candidates"][0],
-                                            args.endpoint, args.operation, args.source)
+                                            args.endpoint, operation, args.source)
     out.mkdir(parents=True)
     manifest.update(properties=[prop], proof=(out / "Proof.lean").relative_to(home).as_posix())
     write_json(out / "candidate.json", manifest)
@@ -73,11 +83,15 @@ def recognize(manifest, goals, signatures, provenance, *, require_lock=True):
     op = goal["id"].removeprefix("u32-")
     ep = goal["endpoints"][0]
     entry = provenance["endpoints"].get(ep)
-    if op not in OPERATIONS or not entry or entry["kind"] != "original" or not entry["abi"]:
+    fee = fee_rule.parameters(op)
+    if (op not in OPERATIONS and not fee) or not entry or entry["kind"] != "original" or not entry["abi"]:
         return None
     abi = entry["abi"]
-    if ([a["type"] for a in abi["inputs"]] != ["u32", "u32"] or abi["outputs"] != ["u32"]
+    outputs = [{"tuple": {"value_types": ["u32", "u32"]}}] if fee else ["u32"]
+    if ([a["type"] for a in abi["inputs"]] != ["u32", "u32"] or abi["outputs"] != outputs
             or abi["name"] != ep):
+        return None
+    if fee and [a["name"] for a in abi["inputs"]] != ["amount", "rate"]:
         return None
     prop, expected, signature, _ = template(manifest["module"], entry["root"], ep, op, goal["source"])
     if (manifest["properties"] == [prop] and goal == expected
@@ -90,7 +104,18 @@ def counterexample(module, audit, goal, lean, out):
     root = audit["computation"]
     operation = goal["id"].removeprefix("u32-")
     _, _, signature, _ = template(module, root, goal["endpoints"][0], operation, goal["source"])
-    expected, opposite = (1, 2) if operation == "min" else (2, 1)
+    if fee_rule.parameters(operation):
+        inputs, expected, opposite, body = fee_rule.witness(root, operation)
+    else:
+        inputs = [2, 1]
+        expected, opposite = (1, 2) if operation == "min" else (2, 1)
+        body = f"""  have observed := valid () (⟨2#32⟩ : Std.U32) (⟨1#32⟩ : Std.U32)
+  have computed : {root} () (⟨2#32⟩ : Std.U32) (⟨1#32⟩ : Std.U32) =
+      ok (⟨{opposite}#32⟩ : Std.U32) := by rfl
+  rw [computed, WP.spec_ok] at observed
+  change ({opposite} : Nat) = {expected} at observed
+  omega
+"""
     name = "ScalarRule.refuted"
     proof = signature + f"""
 open Lean in
@@ -106,18 +131,12 @@ run_cmd do
 
 theorem {name} : ¬ ScalarRule.exact := by
   intro valid
-  have observed := valid () (⟨2#32⟩ : Std.U32) (⟨1#32⟩ : Std.U32)
-  have computed : {root} () (⟨2#32⟩ : Std.U32) (⟨1#32⟩ : Std.U32) =
-      ok (⟨{opposite}#32⟩ : Std.U32) := by rfl
-  rw [computed, WP.spec_ok] at observed
-  change ({opposite} : Nat) = {expected} at observed
-  omega
-""" + theorem_commands([name], True) + "#assert_module_standard_axioms\n"
+""" + body + theorem_commands([name], True) + "#assert_module_standard_axioms\n"
     log = out / "counterexample.log"
     (out / "Counterexample.lean").write_text(proof)
     with tempfile.TemporaryDirectory(prefix="srbl-counterexample-") as work:
         path = Path(work) / "Counterexample.lean"
         path.write_text(proof)
         run(["lake", "env", "lean", "--root", work, path], lean, log, timeout=90)
-    return dict(inputs=[2, 1], expected=expected, observed=opposite, theorem=name,
+    return dict(inputs=inputs, expected=expected, observed=opposite, theorem=name,
                 negation_sha256=statement_hashes(log, [name])[name], proof="Counterexample.lean")

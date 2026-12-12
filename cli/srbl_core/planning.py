@@ -5,6 +5,8 @@ from pathlib import Path
 from .drafts import typed_drafts, write_drafts
 from .execution import digest, require, write_json
 from .extraction import endpoint_sources
+from .goals import unique_object
+from .intent import POLICIES, policy_draft
 from .manifest import IDENT, string
 from .providers import provider_complete
 
@@ -36,7 +38,7 @@ def draft_rule(item, endpoints, roots):
     rule = {"kind": "rule", "endpoints": [endpoint],
             **{k: item[k] for k in ("id", "statement", "theorem")}}
     template = item.get("template", "custom")
-    require(template in (*TEMPLATES, "read-back"), "unknown property template")
+    require(string(template) and template in (*TEMPLATES, "read-back"), "unknown property template")
     signature = item.get("signature")
     if signature is not None:
         require(template == "custom" and string(signature), "use a custom template for an explicit signature")
@@ -79,11 +81,19 @@ def plan(args):
         require(isinstance(inventory, list) and all(isinstance(fn, dict) for fn in inventory),
                 "expected the Rust inventory from srbl extract")
         roots = endpoint_sources(endpoints, [fn for fn in inventory if fn["body_available"]])
-    items = json.loads(args.requirements.read_text()) if args.requirements else []
+    items = json.loads(args.requirements.read_text(), object_pairs_hook=unique_object) if args.requirements else []
     require(isinstance(items, list), "requirements must be an array")
     drafts = [draft_rule(item, endpoints, roots) for item in items]
     for key in ("id", "theorem"):
         require(len({d["property"][key] for d in drafts}) == len(drafts), f"duplicate {key}")
+    typed = typed_drafts(package)
+    for item, draft in zip(items, drafts):
+        if draft["template"] in POLICIES:
+            policy = policy_draft(item, endpoints[item["endpoint"]])
+            if policy and package["status"] == "discovered":
+                typed.append(policy)
+            else:
+                draft["question"] = "Confirm the ABI, unique native binding and exact effects for this policy."
     result = {
         "format": "srbl-plan-v1", "status": "review_required", "package": name,
         "revision": scan["revision"], "scan_status": scan["status"], "inventory_status": package["status"],
@@ -94,7 +104,7 @@ def plan(args):
                        "inferred_questions": questions(row),
                        "requirements": [d["property"]["id"] for d in drafts
                                         if row["name"] in d["property"]["endpoints"]]} for row in rows],
-        "requirements": drafts, "typed_drafts": typed_drafts(package),
+        "requirements": drafts, "typed_drafts": typed,
         "project": package.get("project", {}), "blockers": package.get("blockers", []),
     }
     if args.module:
@@ -126,6 +136,7 @@ def plan(args):
 
 
 TEMPLATES = {
+    **POLICIES,
     "typed-slot": "Name the key, codec, initialization and preservation proof for every transition.",
     "read-after-write": "Name the writer, successful write core and getter.",
     "unchanged-fields": "List other keys and fields that must remain unchanged.",
