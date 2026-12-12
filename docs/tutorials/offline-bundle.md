@@ -6,21 +6,10 @@ This first bundle format covers the canonical `examples/fee-split/exact-fee.json
 
 Use the same trusted checkout revision, installed srbl wheel, host target and tool versions on both machines. Inspect `bundle.json` for the originating tool versions. See the [tool matrix](../../cli/compatibility.json) and [installation workflow](../../.github/workflows/srbl.yml) for Linux setup. Use Python 3.10 or later. Set `AENEAS_HOME` and put Stellar, Cargo, Lean and the installed `srbl` command on PATH. Ensure the same Rust toolchain and wasm32v1-none target are available to builds in the temporary directory as well as in the repository.
 
-Before disconnecting, prime a clean checkout from its root. The following commands preserve existing locks and stop if their contents differ.
-
-```sh
-set -eu
-fee=examples/fee-split
-for pair in "contract experiments/wasm/fee.lock" "aeneas tests/fixtures/baseline/fee-audit.lock"; do
-  set -- $pair
-  lock="$fee/$1/Cargo.lock"
-  if test ! -e "$lock"; then cp "$2" "$lock"; fi
-  cmp "$2" "$lock"
-  cargo fetch --locked --manifest-path "$fee/$1/Cargo.toml"
-done
-(cd "$fee/lean" && lake exe cache get && lake build FeeSplitAeneas)
-srbl doctor --json
-```
+Before disconnecting, [prime the fee example](quickstart.md#prime-the-fee-example)
+on each machine. Use the same Rustup configuration as the producer, then run
+`srbl doctor --json` from the checkout. The restricted export additionally
+requires `wasm-tools` 1.263.0.
 
 Keep the Cargo registry, Rust and Lean toolchains, Lake package checkouts and compiled dependencies available locally. Reserve several GiB for a fresh Cargo target. Run offline in an isolated environment if network isolation is required. The CLI enables Cargo offline mode and disables remote Git transports. It relies on locally installed toolchains and trusted dependencies.
 

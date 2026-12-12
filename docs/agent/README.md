@@ -1,13 +1,66 @@
-# Advisory sessions
+# Agent-assisted verification
 
-Run `srbl assist --manifest examples/fee-split/exact-fee.json --property exact-fee --out .srbl/preview --json` to preview all five prompts. The default uses zero provider calls. Drafts are advisory text. Translation, elaboration and proof checking still run through extract, statements and verify. No stage can approve a claim.
+Use an agent to propose statements or tactics. Keep requirement approval and
+proof checking separate. You can run every example here without a provider
+account.
 
-Use a new directory and `--fixture responses.json` for deterministic local drafts. Supply a JSON object with draft, translation, formalization, proof and review text. With explicit provider selection the same prompts contain the selected manifest property. Only use this with permission to send that property. A maximum of ten calls per session, a per-request timeout and payload limits constrain usage. The call budget defaults to zero. Provider billing is external and the adapters cannot enforce a currency limit. Use local mode for a hard zero-cost budget.
+## Preview a session
 
-After cancellation or failure, repeat with the same options and `--resume`. Each provider call consumes budget before dispatch. Completed stages remain in place. A changed manifest or different provider requires a new directory. A session is local working data and cannot serve as verification evidence.
+After the [quickstart](../tutorials/quickstart.md), run from the repository root.
+
+```bash
+work=$(mktemp -d)
+srbl assist --manifest examples/fee-split/exact-fee.json \
+  --property exact-fee --out "$work/preview" --json
+```
+
+Expect `status` to be `draft`, `calls` to be zero and `review` to be
+`required`. Inspect the prompts for drafting, translation, formalization,
+proof and review. For deterministic local responses add `--fixture FILE`
+with a JSON object containing text for `draft`, `translation`,
+`formalization`, `proof` and `review`. Use a new output directory.
+
+## From a draft to a checked claim
+
+1. Run [`srbl start`](../../cli/README.md#bring-your-own-contract) to inventory
+   the workspace. Keep unresolved endpoints and assumptions visible.
+2. Collect the requirement from its author. Review the domain, failure cases,
+   state changes and witnesses before accepting a proposed Lean statement.
+3. Use `srbl extract` and [`srbl statements`](../../cli/README.md#plan-and-check-a-requirement)
+   to check the implementation and compare elaborated theorem types.
+4. Use `srbl prove` for bounded tactic attempts. Review any passing candidate
+   before changing project files. Run `srbl verify` on the selected proof.
+5. Keep [independent review](../verification/REVIEW.md) outside the session.
+   An agent's review text cannot approve the claim or replace a missing proof.
 
 ## Frozen local proof attempts
 
-Supply `srbl prove` with `--signatures`, `--frozen review-draft.json`, a locked manifest, a template replacing a single proof line with `srbl_hole` and one or more local `--candidate` JSON tactic arrays. A frozen packet fixes the technical target. Even an unsigned packet can be used to explore tactics. This grants no release approval.
+The [repair fixture](../../scripts/compat/repair.py) tries four candidates
+against the exact fee statement. The checker reruns extraction, native and
+Wasm tests, then checks the Lean candidate and compares the frozen inputs.
+Only the proof file may change. The packet can be unsigned for exploration.
 
-The checker compares the elaborated type, regenerates the source, runs native and Wasm tests again, checks the scratch proof in a new Lean process and compares the subject and dependency inputs. Only the proof file may change. The output remains a candidate. Keep the existing proof until the change has been reviewed. To exercise the fee fixture from the installed wheel set SRBL_BIN and run `python3 scripts/compat/repair.py --packet /path/to/review-draft.json --out /new/path`.
+```bash
+work=$(mktemp -d)
+srbl check --manifest examples/fee-split/exact-fee.json \
+  --goals examples/verification/fee.goals.json --technical --offline \
+  --out "$work/check" --json
+SRBL_BIN="$(command -v srbl)" python3 scripts/compat/repair.py \
+  --packet "$work/check/review-draft.json" --out "$work/attempts"
+```
+
+For another frozen attempt, supply `--signatures`, `--frozen`, a locked
+manifest, a template with one indented `srbl_hole` and local `--candidate`
+JSON tactic arrays. Keep the existing proof until review.
+
+## Optional providers
+
+`srbl doctor --providers` lists available integrations. Explicit provider
+selection can send the selected property outside the machine. Inspect the
+payload first and obtain permission. The default call budget is zero.
+`--max-calls` allows up to ten requests. A timeout and payload limits apply
+per request. Provider billing is external.
+
+After cancellation or failure, repeat the same command with `--resume`.
+A call consumes budget before dispatch. Completed stages remain in place.
+A changed manifest or provider requires a new directory.

@@ -4,7 +4,16 @@
 
 ## Local wheel evidence
 
-### Current development wheel
+### Hosted compatibility checks
+
+The [Linux and macOS matrix](https://github.com/mihaieremia/soroban-lean/actions/runs/49021790897)
+at `6eb88e8` passed two rounds of 55 portable tests and four compatibility
+checks per operating system. The previous macOS run exposed inconsistent
+handling of temporary directories reached through symlinks. The fix resolves
+the project root before comparing paths. Full extraction and artifact proofs
+remain Linux-only in this workflow.
+
+### Reproducible development wheel
 
 The [rebuild record](status/Rebuild.json) identifies the clean wheel by SHA-256.
 The earlier `0d204aa2…` wheel included a stale Python bytecode file from

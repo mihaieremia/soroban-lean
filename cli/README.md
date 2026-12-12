@@ -1,45 +1,88 @@
-# srbl
+# srbl command guide
 
-`srbl` runs the Rust build, Wasm tests, Aeneas extraction, and Lean proofs for a Soroban contract. The report shows what passed and what the proofs assume. Verification runs locally.
+[Install and run a proof](../docs/tutorials/quickstart.md) · [Your contract](#bring-your-own-contract) · [Requirements](#plan-and-check-a-requirement) · [CI review](#require-a-reviewed-evidence-record)
+
+`srbl` builds Stellar contracts, translates supported Rust into Lean and checks
+the properties you register. The default workflow is local and provider-free.
+Use trusted workspaces because builds and tests execute project code.
 
 ## Run your first proof
 
-You’ll need Python 3.10+, Cargo, Stellar CLI, and Lake. Download the [pinned Aeneas bundle](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e) and set `AENEAS_HOME` to the directory containing `aeneas` and `charon`. The [toolchain matrix](compatibility.json) lists the versions used in CI.
-
-From the Soroban Lean checkout:
+After [setup](../docs/tutorials/quickstart.md), try the fee example from the
+Soroban Lean checkout.
 
 ```bash
-pipx install ./cli
-srbl doctor --manifest examples/fee-split/srbl.json
-srbl verify --manifest examples/fee-split/srbl.json --require-coverage
+export SRBL_HOME="$PWD"
+srbl demo fee --json
 ```
 
-Open `report.md` in the run directory printed by `srbl`. It sits next to `report.json` and the build logs. Use `--json` in CI or an agent session.
-
-The [CI workflow](../.github/workflows/srbl.yml) packages the tested wheel with its checksum and both example reports after the tests pass.
+Open `verification/report.md` under the returned run directory. The JSON
+includes the property, evidence scope, review status and repeat command.
 
 ## Local development wheel
 
-The [verification guide](../docs/verification/README.md) covers the additional commands in this checkout. Build from the complete repository with GNU patch available and prime the [offline examples](../docs/verification/DEMO.md) first. Use a fresh output directory for each run.
+The [qualification workflow](../.github/workflows/qualify.yml) checks repeat
+builds and runs the installed CLI. Build from the complete repository with
+Python 3.10+ and GNU patch. Run the following in a fresh virtual environment.
 
-```sh
-export SRBL_HOME="$PWD"
-srbl demo fee --json
-srbl start --workspace examples/storage-contract/contract --goals examples/verification/storage.goals.json --non-interactive --json
+```bash
+work=$(mktemp -d)
+bash scripts/compat/wheel.sh "$work/wheels"
+python -m pip install --no-deps "$work"/wheels/srbl-*.whl
+srbl demo --json
 ```
 
-A draft returns exit 3. Inspect the package inventory, unresolved requirements and generated files before adapting them. The scoped fee policy and the three external property checks have fixed subjects. Other contracts need their own signatures, bindings and proof review. The established workflow below remains available.
+| Command | Output to inspect |
+| --- | --- |
+| `doctor` | Tool versions and compatibility |
+| `start` | Workspace inventory, draft plan and open questions |
+| `scan`, `extract` | Translation attempts, generated Lean and external bindings |
+| `plan`, `assist`, `propose` | Candidate requirements or advisory text |
+| `prove`, `statements` | Checked candidate proofs or proposed statement locks |
+| `verify`, `suite` | Contract or multi-contract reports and logs |
+| `check`, `explain`, `review` | Scoped evidence, missing obligations and unsigned review draft |
+| `bundle`, `recheck` | [Offline reproduction](../docs/tutorials/offline-bundle.md) for the canonical fee project |
+| `bench` | [External property panel](../benchmarks/recheck/README.md) with three pinned projects |
+
+Use `srbl COMMAND --help` for options. Use `--json` for automation and a
+fresh directory for every `--out`.
 
 ## Bring your own contract
 
-Run `srbl scan --workspace /path/to/repo --out /tmp/contract-scan` to find the endpoints before writing a proof. It builds each Cargo contract with the workspace lockfile, reads the Wasm interface, and tries to translate the exported Rust methods, including dependency methods called directly by the generated dispatcher. Repeat `--package` to select contracts. Add `--soroban-lean /path/to/soroban-lean` to try the SDK shim, or `--adapter srbl.pool.json` to include an existing audit manifest with a package and registered endpoints.
+Set `SRBL_HOME` to the Soroban Lean checkout. In your Cargo workspace,
+start with a committed lockfile and select the package you want to check.
 
-Open the scan’s `report.json` for each endpoint’s Lean definition, opaque calls, or blocking build or extraction log. For an isolated trait method, the report also lists the sibling entrypoints kept opaque. `translated`, `translated_with_shim`, and `translated_with_adapter` identify where Lean generation succeeded. `adapter_required` marks endpoints left unresolved by the run. The report records lockfile hashes and any extraction-only dependency override. For known older `ethnum` versions, the scan retries the pinned dependency from a copy with a compatible Rust error constructor. Use `srbl verify` to check a theorem about a translation.
+```bash
+srbl start --workspace . --package my-contract --non-interactive --json
+```
 
-1. Run `srbl init --soroban-lean /path/to/soroban-lean` from your contract repo. Use `--package` if the workspace has several contracts. If your crate needs a custom audit build, create it first and run `srbl init --help` to point the manifest at it.
-2. Run `srbl extract --out .srbl/first-extraction`. Add the generated Lean files and fill in the external bindings. The [storage example](../examples/storage-contract/README.md) shows what a binding looks like.
-3. Add a Wasm regression and register your Lean properties in `srbl.json`. A rule names a theorem. An invariant names an initialization theorem and a preservation theorem for each listed endpoint.
-4. Run `srbl verify --require-coverage`. That flag checks the mappings against the compiled contract’s public interface. Review the Lean statements to see what the proofs actually cover.
+Replace `my-contract` with the Cargo package name. Omit `--package` to
+inventory all packages. A draft returns **exit 3**. Inspect `plan.json`,
+`scan/report.json` and the draft files in the reported run directory.
+Supply `--previous PATH/plan.json` to compare revisions. A written goal
+document such as [the storage goals](../examples/verification/storage.goals.json)
+can be supplied with `--goals`.
+
+1. **Check coverage.** Read the endpoint inventory. A translated endpoint
+   has generated code. An endpoint marked `adapter_required` needs additional
+   modeling. Inspect opaque calls, dependency overrides and unsupported paths.
+2. **Create the audit workspace.** Run `srbl init --soroban-lean "$SRBL_HOME" --package my-contract`.
+   Inspect the new `srbl.json` and setup instructions. For custom layouts,
+   see `srbl init --help`.
+3. **Translate.** Run `srbl extract --out .srbl/first-extraction`. Add the
+   generated Lean files and implement the required external bindings.
+   The [storage example](../examples/storage-contract/README.md) shows a binding.
+4. **Define the requirement.** Register a rule with its theorem, or an invariant
+   with initialization and a preservation theorem for each listed endpoint.
+   Add a Wasm regression and [review the statement](#plan-and-check-a-requirement).
+5. **Verify.** Run `srbl verify --require-coverage --json`. Compare the compiled
+   interface with the mappings in `report.json`. Read each theorem to determine
+   what the proof constrains.
+
+For a separate inventory use `srbl scan --workspace . --out .srbl/inventory`.
+Repeat `--package` to select more than one crate. Use `--soroban-lean` for the
+SDK shim or `--adapter` for an existing audit manifest. The report identifies
+extraction-only dependency changes and sibling methods left opaque.
 
 ## Start from a Lean model
 
@@ -62,10 +105,9 @@ all features enabled, as in the storage example.
 ## Plan and check a requirement
 
 From `examples/fee-split`, try a second claim using the locally installed CLI. Each
-output directory must be new. The first build resolves the example Cargo lockfile.
+output directory must be new. Use the [pinned locks](../docs/tutorials/quickstart.md#prime-the-fee-example).
 
 ```bash
-cargo generate-lockfile --manifest-path contract/Cargo.toml
 srbl scan --workspace contract --out .srbl/inventory
 srbl extract --manifest exact-fee.json --out .srbl/audit
 srbl plan --scan .srbl/inventory/report.json \
@@ -111,13 +153,23 @@ approves a requirement or updates a lock.
 
 ## Review a proof with an agent
 
-Use `srbl propose` to draft a theorem. It can print an offline prompt or call Claude, Codex, Antigravity (`agy`), or Grok. Run `srbl doctor --providers` to see which are available. Choose `--provider grok-cli` to use your Grok Build login, or `--provider grok` for the API with `XAI_API_KEY` and `--model`. [Grok Build sign-in](https://docs.grok.com/build/overview)
+Run `srbl assist` to preview a session or `srbl propose` for a single
+property. [Advisory sessions](../docs/agent/README.md) explains what leaves
+the machine when you opt in to an external provider and how to resume work.
+Use `srbl doctor --providers` to see which integrations are available.
 
-Already happy with the statement? Put an indented `srbl_hole` in a copy of the proof and run `srbl prove --help`. It checks suggested tactics in Lean and keeps the failed attempts so you can see what went wrong. It writes any passing candidate separately for review.
+For a fixed statement, put an indented `srbl_hole` in a copy of the proof.
+Use `srbl prove --help` for bounded tactic attempts. The command keeps a
+passing candidate separate from the original proof.
 
 Use `srbl statements --manifest srbl.json --out .srbl/review` to check the Lean types before locking them. Once reviewed, put the candidate `theorems.lock.json` in your project and set `"statement_lock": "theorems.lock.json"` in the manifest. Changing a theorem’s type then fails the check. The lock covers its elaborated type. The report tracks other proof inputs separately.
 
 ## Require a reviewed evidence record
+
+The following steps cover `srbl verify` and its v1 review format. For
+`srbl check`, use the separate [v2 review procedure](../docs/verification/REVIEW.md).
+The v2 scoped checker currently recognizes the bundled fee goals. Use
+`verify` and `suite` for project-specific manifests.
 
 A successful single-contract verification writes `evidence.json` with the
 checked statements, helper references, candidate roots, assumptions, fingerprints
@@ -141,7 +193,9 @@ They cannot establish semantic correspondence on their own.
 The [two-counter project](../examples/two-contract/README.md) runs from this
 checkout and includes both commit and rollback cases.
 
-The [lending pilot](pilots/net-settlement.json) builds three contracts, checks two consecutive settlements in Wasm, and audits the Lean theorems for the modeled storage changes.
+The [lending pilot](pilots/net-settlement.json) specifies a two-settlement
+check. It requires project-specific proofs and a regression missing from
+the [public trial revision](../benchmarks/recheck/lending/README.md).
 
 ```bash
 srbl suite --workspace /path/to/rs-lending-xlm \
@@ -156,15 +210,17 @@ A suite can add a `compiled_replay` stage for a pinned Wasm. Its local driver re
 
 - `srbl discover --wasm contract.wasm` lists public endpoints. Pass `--rust-inventory` with the file from a run to see their static Rust calls.
 - Set `"wasm_trace": true` if your test records calls to `SRBL_WASM_TRACE`. Each JSON array entry has an `endpoint`, `args`, and `result`. The storage example records what three reads returned around two writes.
-- Run `SRBL_E2E=1 python3 -m unittest discover -s cli` to test an installed CLI. Set `SRBL_BIN` if needed. Add `SRBL_LIVE_PROVIDER=codex` and `-k test_live_provider` for one live proof attempt. Set `SRBL_LIVE_MODEL` for Grok. The live test sends the public fee proof and Lean diagnostics to that provider.
 
-The evals plant four bugs in the example contracts. Each bug leaves the native and Wasm samples passing. `srbl` regenerates Lean from the changed Rust, checks that the original property fails, and checks a counterexample against the mutated code.
+## Test the installed CLI
 
-| Planted bug | Property checked |
-| --- | --- |
-| Fee split creates value | Net amount plus fee equals the input |
-| Setter commits the wrong value | The next read returns the exact committed input |
-| Announcement emits the wrong payload | Success appends one event with the expected contract, topic, and value |
-| Announcement skips its guard | Denial fails without committing state or events |
+From the repository root with the wheel environment active, run
+`python -I scripts/compat/installed.py --portable`. For the complete Linux
+suite, follow the [qualification setup](../docs/verification/QUALIFICATION.md)
+and omit `--portable`. The authenticated provider test stays disabled.
 
-[Roadmap](ROADMAP.md)
+The [arithmetic evaluation](../benchmarks/evals/README.md) checks known
+correct and incorrect implementations. The [example tests](test_examples.py)
+also exercise storage, event and authorization properties. A proof failure
+leaves a claim open until a separately checked negation establishes it is false.
+
+[Tool versions](compatibility.json) · [Roadmap](ROADMAP.md) · [Documentation](../docs/README.md)

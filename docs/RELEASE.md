@@ -1,6 +1,8 @@
 # srbl 0.2.0rc1
 
-Local release candidate · 12 December 2026 · CLI source `3b483d2` · baseline `7a4cc40`
+Historical release candidate · 12 December 2026 · CLI source `3b483d2` · baseline `7a4cc40`
+
+For later development builds, see [qualification and current limits](verification/QUALIFICATION.md).
 
 The supported release claim is repeatable checking of specified properties of Lean models and supported Rust extractions. The release includes independent Wasm regressions and an opt-in checked fee arithmetic fragment. General deployed-Wasm equivalence remains open.
 

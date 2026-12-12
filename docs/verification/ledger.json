@@ -102,7 +102,7 @@
       "tests": "srbl demo fee --json twice with SRBL_HOME set and empty cwd containing spaces. test_demo.py 2 passed. Rechecked all three demos from /tmp with spaces in output paths and a third unit test for counter report assumptions. Five fresh demo and warm verification pairs on the verified Linux wheel gave identical report hashes. See DEMO.md for timing methodology.",
       "sha256": {
         "docs/verification/status/B1.json": "45ac4a587c7b5c148f147337b1a23446cfabba64d4fb3ca170f20d06a5e735a1",
-        "docs/verification/DEMO.md": "d568b6da93765092032cfe10b88a60e9ce527d84b4d717d5c622622a523b87c7",
+        "docs/verification/DEMO.md": "5a0afac7b9ffbec5722c76cc726d71fe77992754c647eca0e911f3b9b0647704",
         "cli/test_demo.py": "883a42e6f668e9ecbd8f0918dc365d5b2b027855871b6be6b5761f0c0cc652b0",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "scripts/compat/demo_timings.py": "ed0d7be00e5ec20299fe8fb76ea04837351632eddd9ae315e384e010bd7d7bf0",
@@ -150,7 +150,7 @@
       "tests": "5 test_assist.py pass, two mocked providers, cancellation, retry and call caps",
       "sha256": {
         "cli/test_assist.py": "ecbecd31c7c4bbdee5da6f5dcc42d2dcdafa8a2dbcf517221ece92e68e1d1457",
-        "docs/agent/README.md": "9697f6e7670ca5051eee7181d7540a577c7112d728c0c61e7760fbed36cd1810"
+        "docs/agent/README.md": "1ce578d51ede030b2cf347c09684a67375ec3c3102a1f12f26239b64e19e14ae"
       }
     },
     "C1": {
@@ -651,7 +651,7 @@
       "sha256": {
         "docs/verification/status/G1.json": "0a59bca0dfc76fc99d701bc4fb8004caf19fb32c9e474215e262af26c0895e24",
         "cli/test_bundle.py": "164650573282db02ef4b79798cfa86706fbb6fd6719a9b894274ccc453917748",
-        "docs/tutorials/offline-bundle.md": "0dfdf2a1d7474d38b8c7a3fe70d0514823e518e073678646c8c2f0a1d7ff81e0",
+        "docs/tutorials/offline-bundle.md": "40604f85982b4be986de0958e427b96f4ed1390f7e71e746256c6b749aceb4c3",
         "cli/srbl_core/bundle.py": "7711b631b98ebc7e20947d5394e588c21784f72f59d031e0484a3a02ca400119",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
@@ -692,17 +692,21 @@
         "cli/test_srbl.py",
         "cli/srbl_core/manifest.py",
         "cli/srbl_core/provenance.py",
-        "cli/srbl_core/suite.py"
+        "cli/srbl_core/suite.py",
+        "README.md",
+        "docs/README.md",
+        "docs/tutorials/quickstart.md",
+        "cli/README.md"
       ],
       "next": "Run the hosted matrix and obtain E3 review. Full macOS verification requires a compatible extractor.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
-      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations. Hosted macOS job 150784080768 had five failures and three errors. Reproduced through a symlinked TMPDIR. After canonicalizing paths, all 55 installed portable tests passed with both Linux paths.",
+      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations. Hosted macOS job 150784080768 had five failures and three errors. Reproduced through a symlinked TMPDIR. After canonicalizing paths, all 55 installed portable tests passed with both Linux paths. Hosted run 49021790897 passed both portable jobs at 6eb88e8. Checked the quickstart, agent preview, frozen repair, draft exit 3, 155 local documentation links and 26 shell blocks.",
       "sha256": {
         ".github/workflows/qualify.yml": "b540c3f5ec54a548450bba1f758ad477fd7ac74db74e495f3db29011f819f00a",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
-        "docs/verification/QUALIFICATION.md": "9511e52ea9f7c3f27bb8065913566ff81b4fc4add1c81517e9a174a6f30c1c93",
+        "docs/verification/QUALIFICATION.md": "3e97667d9174218bec89a3ec2f7544ca91f9b5b3d59482f4c4318a2a5bb5250a",
         "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
@@ -714,7 +718,11 @@
         "cli/test_srbl.py": "ff38c082a917e88b6463f0634f93ce7f20a168694b74a2969b88a6642f1b8a89",
         "cli/srbl_core/manifest.py": "c8d08e0666699ffe5dde17d3809520b5715900d02988b8271b6598ff1d01346e",
         "cli/srbl_core/provenance.py": "3bcc663c9ce22d3352104c532b3c0ed0f56d07c4544b9adeebc50daddc92cc38",
-        "cli/srbl_core/suite.py": "7e17002dfebc0bc369327ae392bc74d9cb850ce186267bb451b29a77dffa6e87"
+        "cli/srbl_core/suite.py": "7e17002dfebc0bc369327ae392bc74d9cb850ce186267bb451b29a77dffa6e87",
+        "README.md": "4be822288057faad1b36d3e6b6e28789cfb4986d587e8ebf7907b4d4f451be17",
+        "cli/README.md": "2c0e53fdfeed9894f3d66e624633cdb43a6c883f5a2d9c4f03d324a8d81eeea5",
+        "docs/README.md": "6842812c99784c699a5cd9e6a022341f53d587517aa3076c6f6dc3a6a5118210",
+        "docs/tutorials/quickstart.md": "215ab38cf836dc23ba91a958c58c75a1d7629968adbe3accb1641ad4721dc417"
       }
     },
     "G3": {

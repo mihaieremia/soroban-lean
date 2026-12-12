@@ -1,10 +1,23 @@
 # Local examples
 
-Build from a complete checkout with Python 3.10+, GNU patch and the [pinned tools](../../cli/compatibility.json). Install the wheel with pip. Set SRBL_HOME to that checkout and AENEAS_HOME to the pinned extraction bundle. Prime Lake and Cargo as in the [baseline setup](../../tests/fixtures/baseline/README.md), also fetching crates for [the historical fee lock](../../experiments/wasm/fee.lock). The wheel includes example inputs and the checkout supplies shared Lean libraries and SDK shims.
+Follow the [quickstart](../tutorials/quickstart.md) for installation and fee
+dependencies. For storage and counters also prepare the Cargo locks and caches
+shown in the [qualification workflow](../../.github/workflows/qualify.yml).
 
-From an empty directory run `srbl demo` to list examples or `srbl demo fee --json` to run one. The other names are storage and counters. Each run creates a fresh directory beneath .srbl/runs. Use the returned run directory to resolve the report. An existing --out directory is refused. No inference provider is contacted. Cargo uses cached crates and Git transport is limited to files. This is intended for trusted projects with installed toolchains and cached dependencies. It provides no process or network sandbox.
+| Command | Scope |
+| --- | --- |
+| `srbl demo fee --json` | Exact extracted fee rule with separate Wasm samples |
+| `srbl demo storage --json` | Typed persistent limit, initialization and preservation under modeled host calls |
+| `srbl demo counters --json` | A handwritten model and two sampled Wasm binaries |
 
-The fee check runs the source verification and separate Wasm samples. Storage includes modeled effects. Counters combines a handwritten model with observations on two binaries. These examples still require review.
+Set `SRBL_HOME` to a primed checkout. Run `srbl demo` to list the choices.
+Each demo uses a new directory beneath `.srbl/runs` unless you provide
+`--out`. Existing directories are refused. Resolve the report path relative
+to the returned `run` directory. Each result still needs review.
+
+Demos use cached Cargo dependencies and restrict Git transport to local
+files. They execute build tools and project code. Use a separate sandbox
+if you require network isolation.
 
 ## Time to first result
 
