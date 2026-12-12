@@ -75,7 +75,11 @@ def demo(args):
     manifest = project / file
     suite = args.name == "counters"
     folder = out / "verification"
-    report = run_suite(manifest, project, folder) if suite else verify(manifest, folder, True)
+    if suite:
+        summary = run_suite(manifest, project, folder)
+        report = json.loads(Path(summary["report"]).read_bytes())
+    else:
+        report = verify(manifest, folder, True)
     passed = report["status"] in ("passed", "checks_passed")
     result = dict(format="srbl-demo-v1", status=report["status"], property=title, scope=scope,
                   review="required", assumptions=report["assumptions"], run=str(out),
