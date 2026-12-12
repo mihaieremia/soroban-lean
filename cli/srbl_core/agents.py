@@ -98,9 +98,11 @@ def prove(args):
                         "signature differs from the statement lock")
             expected_statements = approved
             result["signature_types"] = approved
+
         def inputs():
             return (digest(args.manifest), lean_inputs(lean), digest(args.template),
-                    digest(signatures) if signatures else None)
+                    digest(signatures) if signatures else None, reviewed_statements(root, manifest))
+
         before = inputs()
         with tempfile.TemporaryDirectory(prefix="srbl-proof-") as scratch:
             check = Path(scratch) / PROOF_FILE

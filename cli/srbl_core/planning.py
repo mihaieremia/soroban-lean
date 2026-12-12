@@ -8,6 +8,8 @@ from .providers import provider_complete
 
 
 def questions(row):
+    require(isinstance(row, dict) and isinstance(row.get("evidence"), list),
+            "expected endpoint evidence from srbl scan")
     calls = {call for ev in row["evidence"] for call in ev["opaque_callees"]}
     prompts = ["What inputs are allowed, what must succeed, and what must fail?"]
     if not row["evidence"]:
@@ -36,7 +38,8 @@ def draft_rule(item, endpoints, roots):
     signature = item.get("signature")
     if signature is not None:
         require(template == "custom" and string(signature), "use a custom template for an explicit signature")
-    symbols = [symbol for root in roots.get(endpoint, []) for symbol in root["lean"]]
+    candidates = roots.get(endpoint, [])
+    symbols = candidates[0]["lean"] if len(candidates) == 1 and endpoints[endpoint]["evidence"] else []
     if template == "capped-fee" and len(symbols) == 1 and IDENT.fullmatch(symbols[0]):
         signature = ("∀ (env : soroban_sdk_aeneas_shim.Env) (amount requested_fee : Std.U32),\n"
                      f"  {symbols[0]} env amount requested_fee\n"
@@ -64,11 +67,15 @@ def plan(args):
     require(name in packages, "select one scanned --package")
     package = packages[name]
     rows = package["endpoints"]
+    require(isinstance(rows, list) and all(isinstance(row, dict) and string(row.get("name")) for row in rows),
+            "invalid endpoint inventory")
     endpoints = {row["name"]: row for row in rows}
     require(len(endpoints) == len(rows), "duplicate ABI endpoint")
     roots = {}
     if args.rust_inventory:
         inventory = json.loads(args.rust_inventory.read_text())
+        require(isinstance(inventory, list) and all(isinstance(fn, dict) for fn in inventory),
+                "expected the Rust inventory from srbl extract")
         roots = endpoint_sources(endpoints, [fn for fn in inventory if fn["body_available"]])
     items = json.loads(args.requirements.read_text()) if args.requirements else []
     require(isinstance(items, list), "requirements must be an array")

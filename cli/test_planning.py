@@ -60,8 +60,8 @@ class PlanningTests(unittest.TestCase):
     def test_read_back_needs_writer_and_core(self):
         rule = dict(self.rule, endpoint="get", template="read-back")
         with self.assertRaises(CheckError):
-            draft_rule(rule, {"get", "set"}, {})
+            draft_rule(rule, {"get": {"evidence": [{}]}, "set": {"evidence": [{}]}}, {})
         draft = draft_rule(dict(rule, writer="set", write_core="App.write"),
-                           {"get", "set"}, {"get": [{"lean": ["App.read"]}]})
+                           {"get": {"evidence": [{}]}, "set": {"evidence": [{}]}}, {"get": [{"lean": ["App.read"]}]})
         self.assertEqual(draft["property"]["endpoints"], ["get", "set"])
         self.assertIn("App.read next", draft["signature"])

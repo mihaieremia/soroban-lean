@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from srbl_core import project, templates
+from srbl_core import __version__, project, templates
 from srbl_core.agents import propose, prove
 from srbl_core.execution import CheckError, doctor, require
 from srbl_core.extraction import discovered_calls, extract, inventory
@@ -22,7 +22,7 @@ from srbl_core.verify import verify
 
 def main():
     parser = argparse.ArgumentParser(prog="srbl", description=__doc__)
-    parser.add_argument("--version", action="version", version="srbl 0.1.0")
+    parser.add_argument("--version", action="version", version=f"srbl {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     for name, description in (
         ("init", "Create a manifest or scaffold an audit around an existing contract"),

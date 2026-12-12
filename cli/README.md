@@ -47,6 +47,56 @@ The example runners delegate to `srbl verify --audit-check`, which also checks
 the audit Cargo crate. Add `--all-features-test` to test the contract library with
 all features enabled, as in the storage example.
 
+## Plan and check a requirement
+
+From `examples/fee-split`, try a second claim using the locally installed CLI. Each
+output directory must be new. The first build resolves the example Cargo lockfile.
+
+```bash
+cargo generate-lockfile --manifest-path contract/Cargo.toml
+srbl scan --workspace contract --out .srbl/inventory
+srbl extract --manifest exact-fee.json --out .srbl/audit
+srbl plan --scan .srbl/inventory/report.json \
+  --rust-inventory .srbl/audit/rust-inventory.json --module FeeSplitAeneas \
+  --requirements additional/requirements.json --out .srbl/plan
+```
+
+Open `plan.json` and review the requirement source, audit symbol, input order,
+types, failure cases and opaque calls. Review any generated Lean before executing
+it. This example already contains a complete proof in `additional/ExactFee.lean`.
+Compare its checked type with the independently elaborated, reviewed proposition.
+
+```bash
+srbl statements --manifest exact-fee.json --out .srbl/types \
+  --signatures .srbl/plan/Signatures.lean.in
+srbl verify --manifest exact-fee.json --require-coverage
+```
+
+For a new project, omit `--requirements` to get an inventory and unanswered
+questions. Supply an array like [requirements.json](../examples/fee-split/additional/requirements.json)
+when the business rules are known. Select `--package` for multi-package scans.
+Each entry names a rule ID, endpoint, source, statement and Lean theorem. The
+`capped-fee` template assumes an Env, two u32 arguments and a net/fee pair.
+`read-back` needs a read endpoint, a distinct `writer` endpoint and an explicit
+`write_core` Lean name for a state-threading u32 setter. With `custom`, supply a
+Lean proposition in `signature` or leave the question open. Confirm that scan
+and audit inventory refer to the same project and revision. Generated types
+remain drafts until checked.
+
+Copy accepted rule objects into the manifest. For an invariant, supply the
+initialization and preservation proofs separately. Review `Signatures.lean.in`
+before proof search. Supply a trusted proof skeleton with one indented
+`srbl_hole` to `prove --signatures PATH`. The checker compares each accepted
+candidate with the reviewed proposition definitions and any existing lock.
+Adopt the candidate only after reading it, then use `statements --signatures PATH`
+to compare the complete checked file before creating a lock. A plain template
+may require case splits or domain lemmas beyond the supported tactics.
+
+Planning is offline by default. Selecting a provider for `plan` sends the
+serialized plan, including paths, endpoint information and requirements.
+The optional response is written to `draft.txt` separately. No provider
+approves a requirement or updates a lock.
+
 ## Review a proof with an agent
 
 Use `srbl propose` to draft a theorem. It can print an offline prompt or call Claude, Codex, Antigravity (`agy`), or Grok. Run `srbl doctor --providers` to see which are available. Choose `--provider grok-cli` to use your Grok Build login, or `--provider grok` for the API with `XAI_API_KEY` and `--model`. [Grok Build sign-in](https://docs.grok.com/build/overview)
@@ -55,7 +105,29 @@ Already happy with the statement? Put an indented `srbl_hole` in a copy of the p
 
 Use `srbl statements --manifest srbl.json --out .srbl/review` to check the Lean types before locking them. Once reviewed, put the candidate `theorems.lock.json` in your project and set `"statement_lock": "theorems.lock.json"` in the manifest. Changing a theorem’s type then fails the check. The lock covers its elaborated type. The report tracks other proof inputs separately.
 
+## Require a reviewed evidence record
+
+A successful single-contract verification writes `evidence.json` with the
+checked statements, helper references, candidate roots, assumptions, fingerprints
+and open questions. Reference matches help the reviewer locate the computation.
+They cannot establish semantic correspondence on their own.
+
+1. Copy the nested `review` object into a separate file such as `reviewed.json`.
+2. Leave its inputs untouched. Record the reviewer, explain each property's
+   `correspondence`, and set its `witness` to a checked theorem reference such as
+   `{"theorem":"StorageContractProof.set_core_can_succeed"}` or a justified
+   `{"not_required":"The statement proves success for every input."}`.
+   Explain every entry in `obligations`. Keep unresolved cases open.
+3. Run `srbl verify --review reviewed.json`. This requires a statement lock
+   and complete endpoint mappings. It rejects changed inputs and incomplete
+   dispositions. Inspect `changed` and `unresolved` in the evidence output.
+   Reviewer names and explanations are recorded declarations. Approval authority
+   and the soundness of the explanations belong to the project's review process.
+
 ## Check contracts together
+
+The [two-counter project](../examples/two-contract/README.md) runs from this
+checkout and includes both commit and rollback cases.
 
 The [lending pilot](pilots/net-settlement.json) builds three contracts, checks two consecutive settlements in Wasm, and audits the Lean theorems for the modeled storage changes.
 

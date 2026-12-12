@@ -1,5 +1,8 @@
 {
-  "cli": "0.1.0",
+  "cli": "0.2.0rc1",
+  "plan": "srbl-plan-v1",
+  "evidence": "srbl-evidence-v1",
+  "review": "srbl-review-v1",
   "manifest": 1,
   "report": 1,
   "python_min": "3.10",
