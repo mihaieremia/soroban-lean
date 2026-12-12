@@ -216,5 +216,83 @@
   "live_provider": "skipped",
   "hosted_linux": "pending",
   "macos": "pending",
-  "review": "required"
+  "review": "required",
+  "offline_qualification": {
+    "base": "6141e3be63bd897dd254b04113ed7d82e6b955c0",
+    "wheel_sha256": "0d204aa2164c32ae0e211df7ad9f2f10c9eac5e72c407d30301eaa8ac804f33c",
+    "scope": "Shared Linux x86_64 host, installed wheel and primed caches. No hosted job, separate machine or maintainer review.",
+    "portable": [
+      {
+        "tests": 55,
+        "passed": 55,
+        "skipped": 0,
+        "seconds": 0.98,
+        "log_sha256": "8a2f96ee9b478e5b971ff93a5127026fd2bc5af9da84e04c1735690570b07da9"
+      },
+      {
+        "tests": 55,
+        "passed": 55,
+        "skipped": 0,
+        "seconds": 1.002,
+        "log_sha256": "dc7fef2f813af85bdca29a75a03e7d3071a4f3f5ec71bcc6359de6e928bc6156"
+      }
+    ],
+    "full": {
+      "tests": 66,
+      "passed": 65,
+      "skipped": 1,
+      "seconds": 377.492,
+      "log_sha256": "47598bf824248b10696d1f9ae88e84b8933b7e64e899292a23a06db46cd6f49b"
+    },
+    "expected_skip": "Authenticated provider disabled",
+    "controls": [
+      "No tests rejected",
+      "Unexpected skip rejected",
+      "Inherited provider selection removed"
+    ],
+    "network_disabled": {
+      "image": "sha256:6b0e88abac49025fe49fd8a3bb860e3a343e48c2d482f2e9e8430f1625b6e9b6",
+      "scope": "Local container ran the full suite before portable mode was added. The two smoke runs used test_srbl.py. The expanded portable checks and final full suite ran separately on the host.",
+      "setup": "First offline fetch failed for jiff-static 1.1.1. Primed all five Cargo locks before the fresh run.",
+      "script_sha256": "0da2969994983144935b79b2fa3c5c83b49a5de5375b9e6b2bdd8f420361db0b",
+      "full": {
+        "tests": 66,
+        "passed": 65,
+        "skipped": 1,
+        "seconds": 628.275,
+        "log_sha256": "f46b69d31dc02317497e569104ee351b537096fafbbff085c212aa9d7a6167b0"
+      },
+      "v1": "passed",
+      "source_exit": 0,
+      "export_without_certificate_exit": 3,
+      "storage": "passed",
+      "counters": "checks_passed",
+      "arithmetic_sha256": "910338ea76552e65490087189115ad56b490551363a5e394a711a6b3fb095d7f",
+      "restricted_export_exit": 0,
+      "replays": {
+        "source": "e4af99c0fafc18c619df06db57251b4ea09918f08d41d2bcf492495b975f2db8",
+        "compiled": "09b880b7fd4e4e645379e2b8e68ca33448d6a824b88d65bf0b504407cda37cd9"
+      }
+    },
+    "reviewer_kit": {
+      "sha256": "b4ef673891151222c60b0d78e330405a5611cc390c5982d4f9b820b123534815",
+      "source": {
+        "bundle_sha256": "0117ea8aadfe5627bdccff30fa013e774004361638b2b974f995e2209f1c8952",
+        "review_inputs": 1810,
+        "requested": [
+          "extracted_source",
+          "wasm_test"
+        ],
+        "review": "required"
+      },
+      "compiled": {
+        "bundle_sha256": "0fae12c6aa69ce3819ab782af4f08485495bc400962133060a3dc593ca7efb08",
+        "review_inputs": 1811,
+        "requested": [
+          "wasm_export"
+        ],
+        "review": "required"
+      }
+    }
+  }
 }

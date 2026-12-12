@@ -32,6 +32,9 @@ def subject(folder, case, row):
     if governor:
         require(data["id"] == key and data["revision"] == case["revision"]
                 and data["proof_sha256"] == digest(root / "Governor.lean"), "Governor proof changed")
+        for name, expected in case["wasm_sha256"].items():
+            path = root / "source/target" / case["target"] / "release" / name
+            require(digest(path) == expected, f"Governor build input changed: {name}")
     else:
         require(data["case"] == case and data["panel_sha256"] == digest(PANEL), f"{key} inputs changed")
     scan = json.loads((root / "scan.json").read_bytes())
@@ -46,8 +49,13 @@ def subject(folder, case, row):
                if line.startswith("SRBL_THEOREM_TYPE ")]
     types = {x["name"]: sha256(x["type"].encode()).hexdigest() for x in records}
     adapter = PANEL.parent / "external" / key.split("-")[-1]
-    expected = (json.loads((adapter / "types.json").read_bytes()) if governor else
-                json.loads((adapter / "subject.json").read_bytes())["theorem_type_sha256"])
+    if governor:
+        expected = json.loads((adapter / "types.json").read_bytes())
+    else:
+        locked = json.loads((adapter / "subject.json").read_bytes())
+        require(data["subject"] == locked and locked["review_id"] == case["review_id"],
+                f"{key} review subject changed")
+        expected = locked["theorem_type_sha256"]
     require(len(records) == len(expected) and types == expected == row["theorems"] == data["theorems"],
             f"{key} statements differ")
     for rel, value in data.get("files", {}).items():

@@ -6,6 +6,15 @@
 
 The [Linux matrix](status/G2.json) identifies each development build and the changed Python modules between them. The 11 baseline attempts covered cold and warm runs of fee, storage and counters plus five expected negative results. The 63 stages include a deliberately failing build. All outcomes matched the frozen baseline. The [compatibility checks](status/G2.json) include public Lean declarations, Rust, consumers, templates, scaffold and bridge tests. The final wheel passed 65 of 66 integrated tests. The only skip required an authenticated provider. All three property checks also matched the earlier comparison on this wheel.
 
+The [installed test runner](../../scripts/compat/installed.py) loads tests by file so the checkout cannot shadow the installed CLI. After installing the wheel in a separate environment, run these commands from the repository root using its Python executable. The full command needs the five pinned Cargo locks and primed Lean projects from [manual qualification](../../.github/workflows/qualify.yml).
+
+```bash
+"$CONSUMER" -I scripts/compat/installed.py --portable
+"$CONSUMER" -I scripts/compat/installed.py
+```
+
+Both local portable passes ran 55 tests without the example and Lean verdict suites. The full Linux pass ran 66 tests and allowed only the authenticated provider skip. An empty suite and an unexpected skip each failed the runner. A network-disabled Linux container also ran the full suite using the earlier smoke step. The expanded portable step ran separately on Linux. See [fee timing measurements](DEMO.md#time-to-first-result) for five fresh and cached pairs.
+
 The [compiled matrix](status/G3.json) records the artifact supplied before the build. When a test replaced mismatched input bytes during the build, the CLI returned 4 and kept the export open. The pinned restricted check returned 0 under technical policy. Offline bundle replay reran the verifier and reproduced the full unsigned review draft. [The demos](status/Demos.json) also passed from outside the repository. The counter demo initially failed when reading assumptions from the CLI summary. It now reads the complete suite report.
 [Isolated runs](status/Isolated.json) reproduced both bundles with fresh home directories, no network and the same host kernel. An explicit Rustup override correctly invalidated both build identities. See the [replay instructions](../tutorials/offline-bundle.md#isolated-linux-replay).
 
