@@ -116,11 +116,22 @@
       ],
       "paths": "SorobanLean/ProofAudit.lean, new SorobanLean/Spec/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Elaborate trusted propositions independently. Record quantified inputs, computation head, success and failure branches, state observations and permitted assumptions. Check the expected result is constrained, flag unsupported shapes for review and check meaningful success witnesses for conditional rules."
+      "evidence": [
+        "scripts/compat/signatures.py",
+        "examples/fee-split/additional/Signatures.lean",
+        "examples/fee-split/additional/theorems.lock.json"
+      ],
+      "next": "D2 after B2, C3 after C2. Unsupported shapes stay open.",
+      "base": "c437277b470aa5f750cc576198093fdc1d61ca3c",
+      "tests": "Installed Python scripts/compat/signatures.py -v (3 passed with five shape mutations, axiom rejection and lock match)",
+      "sha256": {
+        "scripts/compat/signatures.py": "e89861fb8ccf0e381ebef58262c5341720bac632b190c15ad20f651a9f7567f5",
+        "examples/fee-split/additional/Signatures.lean": "1a5b0e036b44e56d2d866ca7fcfca470e7db93db874b502ffe8f5c5edae74c56",
+        "examples/fee-split/additional/theorems.lock.json": "07e94e71180daf03d2b16b8c5c5eb8ea8ae348a7cf31672a3d082174dcdd0c58"
+      }
     },
     "C2": {
       "owner": "Bridge",
