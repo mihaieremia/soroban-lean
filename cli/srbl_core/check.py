@@ -12,6 +12,7 @@ from .goals import SCOPES, STATUS, load_goals, policy, verdict
 from .lean import proof_declarations, signature_hashes
 from .manifest import load, proof_names
 from .provenance import claim_obligations
+from .review import assess_review, build_review
 from .verify import verify
 
 
@@ -114,7 +115,10 @@ def check(args):
     if args.artifact and digest(args.artifact) != report["wasm_sha256"]:
         changed = True
         diagnostics.append("artifact_digest_mismatch")
-    review = {"status": "required", "missing": ["independent_review"]}
+    draft = build_review(out, goals, signatures, required=args.require)
+    write_json(out / "review-draft.json", draft)
+    review = assess_review(draft, args.review, expected_digest=os.getenv("SRBL_REVIEW_SHA256"))
+    changed |= bool(review["changed"])
     claims = []
     for goal in goals["goals"]:
         prop = props[goal["id"]]
@@ -154,3 +158,20 @@ def check(args):
                             source=report["source"], tools=report["tools"], packages=1,
                             exports=len(report["endpoints"]), verification="report.json",
                             provenance="provenance.json", goals_sha256=digest(out / "goals.json")))
+
+
+def inspect_run(args):
+    record = read(args.run / "result.json")
+    require(record["format"] == "srbl-result-v2", "expected a scoped check")
+    if args.command == "explain":
+        claim = next((c for c in record["claims"] if c["id"] == args.property), None)
+        require(claim, "unknown property")
+        return {"format": "srbl-explain-v1", "claim": claim, "next_action": record["next_action"]}
+    draft_path = args.run / "review-draft.json"
+    require(record["artifacts"].get(draft_path.name) == digest(draft_path), "draft changed")
+    draft = read(draft_path)
+    draft.update(author="", reviewer="", decision="pending", rationale="")
+    with args.out.open("x") as f:
+        json.dump(draft, f, indent=2)
+        f.write("\n")
+    return {"format": "srbl-review-export-v1", "decision": "pending", "path": str(args.out)}

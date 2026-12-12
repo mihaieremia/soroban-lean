@@ -194,11 +194,22 @@
       ],
       "paths": "cli/srbl_core/evidence.py, cli/test_evidence.py",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Bind accepted propositions to the transitive definition and model inputs, extractor pins, build fingerprint, reviewed assumptions and scope. Show old versus new dependencies. Separate author and reviewer roles. Lock externally approved decisions through repository policy."
+      "evidence": [
+        "cli/test_review.py",
+        "docs/verification/REVIEW.md",
+        "docs/verification/status/C3.json"
+      ],
+      "next": "D3 D5. Actual external review remains pending.",
+      "base": "f6aa844ec7ae7398849fdd00c8651c1eb3f53f07",
+      "tests": "7 test_review.py cases; installed check and review then check --review draft.json exit 3, unsigned, 1810 inputs",
+      "sha256": {
+        "cli/test_review.py": "4208bc41b9450078afdd27313483dbb83629214452b5bbda62ed5694dcb25bcd",
+        "docs/verification/REVIEW.md": "02ef5ae4b2fc22ed8e72142a7639bd80b3b1fa087fff641c72dd9d918e41bf08",
+        "docs/verification/status/C3.json": "9f61a7bd2276f7393fbab5895329900a10286bbdb40f997a3690e013bb5db4e0"
+      }
     },
     "D1": {
       "owner": "Lead",

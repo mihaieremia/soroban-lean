@@ -9,7 +9,7 @@ import tempfile
 
 from srbl_core import __version__, project, templates
 from srbl_core.agents import assist, propose, prove
-from srbl_core.check import check, result as check_result
+from srbl_core.check import check, inspect_run, result as check_result
 from srbl_core.goals import SCOPES
 from srbl_core.demo import DEMOS, demo
 from srbl_core.execution import CheckError, doctor, require
@@ -25,7 +25,7 @@ from srbl_core.verify import verify
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        if "--json" in sys.argv and sys.argv[1] in ("check", "start", "demo", "assist"):
+        if "--json" in sys.argv and sys.argv[1] in ("check", "start", "demo", "assist", "review", "explain"):
             print(json.dumps(check_result(2, [], [message])))
             self.exit(2)
         super().error(message)
@@ -36,6 +36,8 @@ def main():
     parser.add_argument("--version", action="version", version=f"srbl {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     for name, description in (
+        ("review", "Copy an unsigned review draft from a completed check"),
+        ("explain", "Inspect the recorded scope of a property"),
         ("check", "Rebuild and evaluate requested evidence scopes"),
         ("start", "Draft obligations across a local Cargo workspace"),
         ("demo", "List or run offline examples from the wheel"),
@@ -56,6 +58,12 @@ def main():
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
             sub.add_argument("--manifest", type=Path, default=None if name == "doctor" else Path(MANIFEST))
+        if name in ("review", "explain"):
+            sub.add_argument("--run", type=Path, required=True)
+            if name == "review":
+                sub.add_argument("--out", type=Path, required=True)
+            else:
+                sub.add_argument("--property", required=True)
         if name == "check":
             sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
             for key in ("goals", "signatures", "artifact", "review", "out"):
@@ -147,6 +155,9 @@ def main():
     args = parser.parse_args()
     failed = False
     try:
+        if args.command in ("review", "explain"):
+            print(json.dumps(inspect_run(args), indent=2))
+            return 0
         if args.command == "check":
             data = check(args)
             print(json.dumps(data, indent=2))
@@ -213,7 +224,7 @@ def main():
             result = prove(args)
             failed = result["status"] != "candidate_checked"
     except (OSError, ValueError, KeyError, TypeError, CheckError, subprocess.TimeoutExpired) as e:
-        if args.json and args.command in ("check", "start", "demo", "assist"):
+        if args.json and args.command in ("check", "start", "demo", "assist", "review", "explain"):
             print(json.dumps(check_result(2, [], [str(e)])))
         elif args.json:
             print(json.dumps({"status": "error", "error": str(e)}))
