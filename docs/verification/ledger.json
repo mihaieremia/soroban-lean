@@ -103,11 +103,20 @@
       ],
       "paths": "cli/srbl_core/planning.py, cli/test_planning.py",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Extend the existing planner with named requirement templates, multiple packages, invariant initialization and preservation. Support custom propositions and a conservative unresolved draft. Preserve attribution and original requirements."
+      "evidence": [
+        "docs/verification/status/B2.json",
+        "cli/test_planning.py"
+      ],
+      "next": "D1 D2. Template questions require project-specific signatures beyond fee and read-back.",
+      "base": "e87e59c2a18324902f284242c925cae6de1f5e30",
+      "tests": "test_planning.py (5 pass); installed srbl start --workspace examples/storage-contract/contract --goals examples/verification/storage.goals.json and --workspace examples/two-contract then --package mirror --previous prior/plan.json. Exit 3 on drafts.",
+      "sha256": {
+        "docs/verification/status/B2.json": "c18051197a691a5a077e88ee39d78d44b62c56c334544c40df9b1886558609b6",
+        "cli/test_planning.py": "3e8a09ad81f92796cdd04f3319bf56e01f0b09963d01f6233dc7982f84544657"
+      }
     },
     "B3": {
       "owner": "Agents",

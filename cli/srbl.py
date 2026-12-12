@@ -14,7 +14,7 @@ from srbl_core.execution import CheckError, doctor, require
 from srbl_core.extraction import discovered_calls, extract, inventory
 from srbl_core.lean import write_statement_candidate
 from srbl_core.manifest import MANIFEST, load, project_path
-from srbl_core.planning import plan
+from srbl_core.planning import plan, start
 from srbl_core.providers import provider_availability
 from srbl_core.scan import scan_workspace
 from srbl_core.suite import run_suite
@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"srbl {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     for name, description in (
+        ("start", "Draft obligations across a local Cargo workspace"),
         ("demo", "List or run offline examples from the wheel"),
         ("assist", "Preview or draft advisory stages without changing a project"),
         ("init", "Create a manifest or scaffold an audit around an existing contract"),
@@ -44,10 +45,17 @@ def main():
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
             sub.add_argument("--manifest", type=Path, default=None if name == "doctor" else Path(MANIFEST))
-        if name == "demo":
-            sub.add_argument("name", choices=DEMOS, nargs="?")
+        if name == "start":
+            sub.add_argument("--workspace", type=Path, default=Path.cwd())
+            sub.add_argument("--package", action="append", default=[])
+            sub.add_argument("--goals", type=Path, action="append", default=[])
+            sub.add_argument("--previous", type=Path)
+            sub.add_argument("--non-interactive", action="store_true")
+        if name in ("demo", "start"):
             sub.add_argument("--out", type=Path)
             sub.add_argument("--soroban-lean", type=Path)
+        if name == "demo":
+            sub.add_argument("name", choices=DEMOS, nargs="?")
         if name == "assist":
             sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
             sub.add_argument("--property", required=True)
@@ -121,6 +129,9 @@ def main():
     args = parser.parse_args()
     failed = False
     try:
+        if args.command == "start":
+            print(json.dumps(start(args), indent=2))
+            return 3
         if args.command == "demo":
             result, code = demo(args)
             print(json.dumps(result, indent=2))

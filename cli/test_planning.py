@@ -65,3 +65,20 @@ class PlanningTests(unittest.TestCase):
                            {"get": {"evidence": [{}]}, "set": {"evidence": [{}]}}, {"get": [{"lean": ["App.read"]}]})
         self.assertEqual(draft["property"]["endpoints"], ["get", "set"])
         self.assertIn("App.read next", draft["signature"])
+
+    def test_workspace_matrix(self):
+        from srbl_core.goals import load_goals
+        from srbl_core.planning import matrix
+        doc = load_goals(Path(__file__).resolve().parents[1] / "examples/verification/storage.goals.json")
+        entry = {"name": "get_limit", "status": "adapter_required", "evidence": []}
+        package = {"status": "discovered", "endpoints": [entry, dict(entry, name="unseen")]}
+        scan = {"packages": {"storage-contract": package, "other": package,
+                             "failed": {"status": "build_failed", "endpoints": []}}}
+        rows = matrix(scan, {"storage-contract": doc}, {"storage-contract"})
+        self.assertEqual(rows["other"]["endpoints"]["get_limit"]["state"], "excluded")
+        self.assertEqual(rows["failed"]["inventory"], "build_failed")
+        chosen = rows["storage-contract"]
+        self.assertEqual(chosen["missing_exports"], ["announce_limit", "set_limit"])
+        self.assertEqual(chosen["endpoints"]["get_limit"]["state"], "unresolved")
+        self.assertIn(["limit-slot-type", "preservation/unseen", None], chosen["obligations"])
+        self.assertEqual(chosen["goals"], doc["goals"])

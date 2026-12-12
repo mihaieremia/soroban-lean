@@ -1,5 +1,6 @@
 """Turn scan evidence and attributed requirements into editable, unapproved drafts."""
 import json
+from pathlib import Path
 
 from .execution import digest, require, write_json
 from .extraction import endpoint_sources
@@ -34,7 +35,7 @@ def draft_rule(item, endpoints, roots):
     rule = {"kind": "rule", "endpoints": [endpoint],
             **{k: item[k] for k in ("id", "statement", "theorem")}}
     template = item.get("template", "custom")
-    require(template in ("custom", "capped-fee", "read-back"), "unknown property template")
+    require(template in (*TEMPLATES, "read-back"), "unknown property template")
     signature = item.get("signature")
     if signature is not None:
         require(template == "custom" and string(signature), "use a custom template for an explicit signature")
@@ -45,7 +46,7 @@ def draft_rule(item, endpoints, roots):
                      f"  {symbols[0]} env amount requested_fee\n"
                      "    ⦃ net charged => net.val + charged.val = amount.val ∧\n"
                      "        charged.val = min amount.val requested_fee.val ∧ charged.val ≤ requested_fee.val ⦄")
-    if template == "read-back":
+    if template in ("read-back", "read-after-write"):
         writer = item.get("writer")
         core = item.get("write_core")
         require(string(writer) and writer in endpoints and writer != endpoint, "read-back needs a distinct writer")
@@ -119,3 +120,101 @@ def plan(args):
     return {"status": result["status"], "report": str(out / "plan.json"), "endpoints": len(rows),
             "unassigned": [e["name"] for e in result["endpoints"] if not e["requirements"]],
             "drafts": len(drafts)}
+
+
+TEMPLATES = {
+    "typed-slot": "Name the key, codec, initialization and preservation proof for every transition.",
+    "read-after-write": "Name the writer, successful write core and getter.",
+    "unchanged-fields": "List other keys and fields that must remain unchanged.",
+    "error-rollback": "Which errors restore which pre-call observations?",
+    "event-payload": "Which emitter, topics, payload and order are required?",
+    "reconciliation": "Name both packages, their linked calls and shared state.",
+    "custom": "Supply a reviewed Lean proposition for this goal.",
+    "capped-fee": "Confirm the ABI order and the net and charged outputs.",
+}
+
+
+def matrix(scan, documents, selected):
+    packages = scan["packages"]
+    require(selected <= packages.keys(), "unknown selected package")
+    require(documents.keys() <= packages.keys(), "unknown goals package")
+    result = {}
+    for package, record in packages.items():
+        goals = documents.get(package, {}).get("goals", [])
+        names = [e["name"] for e in record["endpoints"]]
+        require(len(set(names)) == len(names), "ambiguous ABI entry")
+        requested = {ep for g in goals for ep in g["endpoints"]}
+        excluded = bool(selected and package not in selected)
+        rows = {}
+        for e in record["endpoints"]:
+            name = e["name"]
+            state = ("excluded" if excluded else "unresolved" if not e["evidence"]
+                     else "assigned" if name in requested else "needs_requirement")
+            rows[name] = dict(state=state, translation=e["status"], questions=questions(e),
+                              goals=[g["id"] for g in goals if name in g["endpoints"]])
+        obligations, properties = [], []
+        for i, g in enumerate(goals, 1):
+            prefix = f"Draft.goal{i}"
+            prop = {k: g[k] for k in ("kind", "id", "statement", "endpoints")}
+            if g["kind"] == "invariant":
+                prop["initialization"] = prefix + "_initial"
+                prop["preservation"] = {ep: prefix + f"_step{j}" for j, ep in enumerate(g["endpoints"], 1)}
+                obligations.append([g["id"], "initialization", g["initial"]])
+                for ep in names:
+                    obligations.append([g["id"], "preservation/" + ep, g["preserve"].get(ep)])
+            else:
+                prop["theorem"] = prefix
+                obligations.append([g["id"], "signature", g["statement"]])
+            obligations.append([g["id"], "witness", g["witness"]])
+            properties.append(prop)
+        result[package] = dict(inventory=record["status"], excluded=excluded, endpoints=rows,
+                               missing_exports=sorted(requested - set(names)), goals=goals,
+                               obligations=obligations, properties=properties)
+    return result
+
+
+def start(args):
+    from argparse import Namespace
+    from .demo import new_run, offline
+    from .goals import load_goals
+    from .project import init
+    from .scan import scan_workspace
+
+    documents = {}
+    for path in args.goals:
+        doc = load_goals(path)
+        key = doc["package"]
+        require(key not in documents, "duplicate package input")
+        documents[key] = doc
+    offline()
+    out = new_run(args.out)
+    scan = scan_workspace(Namespace(workspace=args.workspace, soroban_lean=args.soroban_lean,
+                                    out=out / "scan", timeout=300, adapter=[], package=[]))
+    rows = matrix(scan, documents, set(args.package))
+    for package, row in rows.items():
+        if row["excluded"] or row["inventory"] != "discovered":
+            continue
+        folder = out / "draft" / package
+        folder.mkdir(parents=True)
+        path = folder / "srbl.json"
+        init(Namespace(manifest=path, contract="Cargo.toml", audit="aeneas/Cargo.toml",
+                       lean="lean", proof=None, module="ContractAeneas", legacy_lean=False,
+                       wasm=None, wasm_test="wasm_endpoint", package=package, soroban_lean=None))
+        draft = json.loads(path.read_text())
+        draft["properties"] = row["properties"]
+        draft["wasm"] = "target/wasm32v1-none/release/" + Path(
+            scan["packages"][package]["wasm"]["path"]).name
+        write_json(path, draft)
+        row["draft"] = str(path.relative_to(out))
+    result = dict(format="srbl-start-v1", status="incomplete", packages=rows,
+                  templates=TEMPLATES, scan="scan/report.json", run=str(out),
+                  next_action="Review the draft paths, bindings and missing obligations. Supply independent signatures.")
+    if args.previous:
+        import difflib
+        old = json.loads(args.previous.read_text())["packages"]
+        def lines(value):
+            return json.dumps(value, sort_keys=True, indent=2).splitlines(True)
+        (out / "changes.diff").write_text("".join(difflib.unified_diff(lines(old), lines(rows), "previous", "draft")))
+        result["diff"] = "changes.diff"
+    write_json(out / "plan.json", result)
+    return result
