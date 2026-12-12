@@ -150,7 +150,8 @@ def check(args):
         if not changed:
             export = recheck_export(certificate, goals, out / "implementation/contract.wasm", out)
         if export:
-            draft["subject"]["export"] = export
+            # The complete execution log is authenticated per run. Timings and paths vary.
+            draft["subject"]["export"] = {k: v for k, v in export.items() if k != "lean_log_sha256"}
         else:
             diagnostics.append("certificate incomplete, inspect certificate.log and export/report.json")
     write_json(out / "review-draft.json", draft)

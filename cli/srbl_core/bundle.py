@@ -48,7 +48,15 @@ def _validate(files, example):
             require(_sha(files[name]) == record["artifacts"][name], f"changed run artifact {name}")
     draft = _json(files["review-draft.json"])
     subject, inputs = draft["subject"], draft["inputs"]
-    require(subject["goals"] == _json(example["fee/goals.json"])
+    expected_goals = example["fee/goals.json"]
+    if "certificate" in inputs:
+        with ZipFile(Path(__file__).with_name("examples.zip")) as archive:
+            expected_goals = archive.read("export/goals.json")
+            require(inputs["certificate"] == _sha(archive.read("export/certificate.json")),
+                    "unknown export certificate")
+        require("export" in subject and subject["export"]["inputs_sha256"] == inputs["certificate"],
+                "require a completed certificate check")
+    require(subject["goals"] == _json(expected_goals)
             and set(subject["additional_scopes"]) <= set(SCOPES), "only exact fee goals are supported")
     # Canonical checkout layout only. Never substitute arbitrary project files.
     names = {"manifest": "exact-fee.json", "proof": "additional/ExactFee.lean",
@@ -145,7 +153,14 @@ def recheck(args):
             review = folder / "decision.json"
             review.write_bytes(files["decision.json"])
         scopes = sorted(set(draft["subject"]["additional_scopes"]) | set(args.require))
-        data = check(SimpleNamespace(manifest=root / "exact-fee.json", goals=root / "goals.json",
+        certificate = None
+        goals = root / "goals.json"
+        if "certificate" in draft["inputs"]:
+            # Replay only the installed policy with the pinned checker in a trusted checkout.
+            certificate = home / "experiments/wasm/certificate.json"
+            goals = folder / "restricted.json"
+            goals.write_bytes(_encode(draft["subject"]["goals"]))
+        data = check(SimpleNamespace(manifest=root / "exact-fee.json", goals=goals, certificate=certificate,
                                     signatures=None, artifact=artifact, review=review, require=scopes,
                                     technical=args.technical and record["technical"], out=fresh))
     code, diagnostics = data["exit_code"], list(data["diagnostics"])
