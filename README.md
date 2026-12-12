@@ -30,3 +30,4 @@ signatures and proof before locking the theorem types. In CI, `srbl verify
 
 See [model coverage](docs/MODEL_COVERAGE.md), [compiled evidence](docs/COMPILED_EVIDENCE.md)
 and [compatibility checks](baseline/README.md) for what each stage establishes.
+The [release notes](docs/RELEASE.md) cover migration, CI and measured scope.

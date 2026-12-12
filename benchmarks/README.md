@@ -38,3 +38,7 @@ All packages built and reported an interface. The unresolved rows were
 vesting-wallet-linear, `claim` on merkle-distribution and ten token endpoints.
 The 47 translated endpoints with no recorded opaque functions still require
 review of extraction, environment assumptions and the actual properties.
+
+The cold and warm runs gave identical counts per workspace and unchanged Cargo
+lockfile hashes. Elapsed scan times summed to 367.16 and 189.89 seconds
+respectively, excluding checkout and tool discovery outside the scans.

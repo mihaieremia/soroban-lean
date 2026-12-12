@@ -1,6 +1,6 @@
 # Soroban Lean execution plan
 
-Baseline `7a4cc40` · proposed work · no implementation changes in this plan
+Baseline `7a4cc40` · [execution record and remaining proof obligations](RELEASE.md)
 
 ## Decision and scope
 
