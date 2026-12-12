@@ -25,7 +25,7 @@ from srbl_core.verify import verify
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        if "--json" in sys.argv and sys.argv[1] in ("check", "start", "demo", "assist", "review", "explain"):
+        if "--json" in sys.argv and sys.argv[1] in ("check", "start", "demo", "assist", "review", "explain", "bundle", "recheck"):
             print(json.dumps(check_result(2, [], [message])))
             self.exit(2)
         super().error(message)
@@ -36,6 +36,8 @@ def main():
     parser.add_argument("--version", action="version", version=f"srbl {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     for name, description in (
+        ("bundle", "Package a supported check for offline reproduction"),
+        ("recheck", "Rebuild a supported bundle from trusted local inputs"),
         ("review", "Copy an unsigned review draft from a completed check"),
         ("explain", "Inspect the recorded scope of a property"),
         ("check", "Rebuild and evaluate requested evidence scopes"),
@@ -58,6 +60,16 @@ def main():
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
             sub.add_argument("--manifest", type=Path, default=None if name == "doctor" else Path(MANIFEST))
+        if name == "bundle":
+            sub.add_argument("--run", type=Path, required=True)
+            sub.add_argument("--out", type=Path, required=True)
+        if name == "recheck":
+            sub.add_argument("bundle", type=Path)
+            sub.add_argument("--technical", action="store_true")
+            sub.add_argument("--require", action="append", choices=SCOPES, default=[])
+            sub.add_argument("--out", type=Path)
+            sub.add_argument("--soroban-lean", type=Path)
+            sub.add_argument("--offline", action="store_true", default=True)
         if name in ("review", "explain"):
             sub.add_argument("--run", type=Path, required=True)
             if name == "review":
@@ -156,6 +168,11 @@ def main():
     args = parser.parse_args()
     failed = False
     try:
+        if args.command in ("bundle", "recheck"):
+            from srbl_core.bundle import bundle, recheck
+            data = bundle(args) if args.command == "bundle" else recheck(args)
+            print(json.dumps(data, indent=2))
+            return data.get("exit_code", 0)
         if args.command in ("review", "explain"):
             print(json.dumps(inspect_run(args), indent=2))
             return 0
@@ -225,7 +242,7 @@ def main():
             result = prove(args)
             failed = result["status"] != "candidate_checked"
     except (OSError, ValueError, KeyError, TypeError, CheckError, subprocess.TimeoutExpired) as e:
-        if args.json and args.command in ("check", "start", "demo", "assist", "review", "explain"):
+        if args.json and args.command in ("check", "start", "demo", "assist", "review", "explain", "bundle", "recheck"):
             print(json.dumps(check_result(2, [], [str(e)])))
         elif args.json:
             print(json.dumps({"status": "error", "error": str(e)}))

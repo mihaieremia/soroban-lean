@@ -492,11 +492,22 @@
       ],
       "paths": "cli/srbl_core/bundle.py, docs/tutorials/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Package reviewed requirements, source and artifact identities, proofs, locks, reports and a reproducible tool manifest. Implement offline recheck with cached dependencies and path-independent evidence comparison."
+      "evidence": [
+        "docs/verification/status/G1.json",
+        "cli/test_bundle.py",
+        "docs/tutorials/offline-bundle.md"
+      ],
+      "next": "G2 awaits E3 and cross-platform qualification. Canonical fee only.",
+      "base": "c01b9cb6d3406b128887c3782001b769b37d28b6",
+      "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.",
+      "sha256": {
+        "docs/verification/status/G1.json": "0a59bca0dfc76fc99d701bc4fb8004caf19fb32c9e474215e262af26c0895e24",
+        "cli/test_bundle.py": "05b7fb8717d84162fccbeb11dd7e2919f03b81fedf1f7bce25bd5ec2e072a7b9",
+        "docs/tutorials/offline-bundle.md": "09328447802acf8de4d6f31f747e864247c1610c03d6fd940fadd05b125d8d68"
+      }
     },
     "G2": {
       "owner": "Lead",

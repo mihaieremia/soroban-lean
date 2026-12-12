@@ -31,7 +31,7 @@ class BuildExamples(build_py):
                               "aeneas/Cargo.toml"]
                     if key == "fee":
                         module = "FeeSplitAeneas"
-                        paths += ["exact-fee.json", "additional/theorems.lock.json",
+                        paths += ["exact-fee.json", "lean/FeeSplitProof.lean", "additional/theorems.lock.json",
                                   "additional/ExactFee.lean", "additional/Signatures.lean"]
                     else:
                         module = "StorageContractAeneas"

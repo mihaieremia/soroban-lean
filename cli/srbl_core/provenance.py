@@ -124,6 +124,11 @@ def _llbc(path, cwd, root, package, issues, funs=None):
     sources = {}
     for file in filter(None, translated["files"]):
         local = file["name"].get("Local")
+        # Charon remaps Cargo registry paths but leaves the checkout prefix on
+        # bridge imports. Keep the crate, relative path and source contents.
+        if (local and file["crate_name"] != package["crate"]
+                and Path(local).is_absolute() and "/aeneas-bridge/rust/" in local):
+            file["name"]["Local"] = "<checkout>/aeneas-bridge/rust/" + local.rsplit("/aeneas-bridge/rust/", 1)[1]
         if not local or file["crate_name"] != package["crate"]:
             continue
         source = (cwd / local).resolve()

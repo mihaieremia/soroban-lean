@@ -1,0 +1,51 @@
+# Repeat an exact fee check offline
+
+This first bundle format covers the canonical `examples/fee-split/exact-fee.json` project, its independent signature, and its reviewed input format. The technical check proves the extracted fee calculation for every pair of u32 inputs under the recorded assumptions. The Wasm regression samples three calls. The bundle establishes no whole-export equivalence.
+
+## Prepare a machine
+
+Use the same trusted checkout revision, installed srbl wheel, host target and tool versions on both machines. Inspect `bundle.json` for the originating tool versions. See the [tool matrix](../../cli/compatibility.json) and [installation workflow](../../.github/workflows/srbl.yml) for Linux setup. Use Python 3.10 or later. Set `AENEAS_HOME` and put Stellar, Cargo, Lean and the installed `srbl` command on PATH. Ensure the same Rust toolchain and wasm32v1-none target are available to builds in the temporary directory as well as in the repository.
+
+Before disconnecting, prime a clean checkout from its root. The following commands preserve existing locks and stop if their contents differ.
+
+```sh
+set -eu
+fee=examples/fee-split
+for pair in "contract experiments/wasm/fee.lock" "aeneas tests/fixtures/baseline/fee-audit.lock"; do
+  set -- $pair
+  lock="$fee/$1/Cargo.lock"
+  if test ! -e "$lock"; then cp "$2" "$lock"; fi
+  cmp "$2" "$lock"
+  cargo fetch --locked --manifest-path "$fee/$1/Cargo.toml"
+done
+(cd "$fee/lean" && lake exe cache get && lake build FeeSplitAeneas)
+srbl doctor --json
+```
+
+Keep the Cargo registry, Rust and Lean toolchains, Lake package checkouts and compiled dependencies available locally. Reserve several GiB for a fresh Cargo target. Run offline in an isolated environment if network isolation is required. The CLI enables Cargo offline mode and disables remote Git transports. It relies on locally installed toolchains and trusted dependencies.
+
+## Create and repeat
+
+From the repository root, choose unused output paths. The original source and lock bytes must match the installed example.
+
+```sh
+srbl check --manifest examples/fee-split/exact-fee.json --offline --technical --out original --json
+srbl bundle --run original --out fee.srbl --json
+sha256sum fee.srbl
+```
+
+Transfer the bundle and compare its SHA-256 with a value obtained independently from the producer. On the prepared destination, run the following command from the trusted checkout.
+
+```sh
+srbl recheck fee.srbl --soroban-lean "$PWD" --offline --technical --out repeated --json
+```
+
+Open `repeated/result.md` and `repeated/result.json`. Check the status, claims, assumptions, missing obligations and changed input names. The fresh logs and review draft are in `repeated/verification/`. Each attempt needs a new directory. Remove `--technical` to require independent approval. A replay can add requirements such as `--require wasm_export`. The latter remains incomplete with this example. A release check always retains the review requirement. Supply the [protected review pin](../verification/REVIEW.md) independently for an approved decision.
+
+## What travels
+
+The archive contains only the installed fee example inputs and locks, original contract Wasm for digest comparison, JSON reports, review draft, optional supplied decision and a tool manifest with member digests. It omits build caches, raw logs, provider configuration, unrelated project files and the original run path. Check that the included reports and reviewer text are suitable for the recipient before sharing.
+
+The archive is an unsigned ZIP. Digests detect corruption. The checker compares the source bytes with the installed example and rebuilds from that trusted copy in a new directory. It does not execute programs from the archive or import a saved verdict. It rebuilds Wasm, samples the rebuilt artifact, reruns extraction, checks the Lean proof and independent signature, and compares implementation, dependency, tool and statement fingerprints. Run paths and Charon output destinations are excluded from the comparison. A different target, toolchain, dependency body or generated implementation can change the fingerprint.
+
+Exit 0 means the selected scope was satisfied. Missing toolchains, unavailable dependencies or malformed archives return 2. Repeat the preparation steps on a connected machine if caches are absent. Missing review or unsupported scope returns 3. Changed reviewed inputs or artifact mismatches return 4. Consult [the evidence contract](../verification/CONTRACT.md) for all priorities.

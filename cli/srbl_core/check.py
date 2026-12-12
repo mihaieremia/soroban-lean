@@ -76,7 +76,7 @@ def check(args):
     out = new_run(args.out)
     goals_path = args.goals or root / "goals.json"
     signatures = args.signatures or (root / m["proof"]).with_name("Signatures.lean")
-    if not goals_path.is_file() and not args.goals and (root / "additional/Signatures.lean").is_file():
+    if not goals_path.is_file() and not args.goals and (root / "exact-fee.json").is_file():
         # A checkout stores the sample authoring document outside the project.
         goals_path = root.parent / "verification/fee.goals.json"
     if not goals_path.is_file():
@@ -118,6 +118,8 @@ def check(args):
     draft = build_review(out, goals, signatures, required=args.require)
     write_json(out / "review-draft.json", draft)
     review = assess_review(draft, args.review, expected_digest=os.getenv("SRBL_REVIEW_SHA256"))
+    if args.review:
+        (out / "decision.json").write_bytes(args.review.read_bytes())
     changed |= bool(review["changed"])
     claims = []
     for goal in goals["goals"]:
