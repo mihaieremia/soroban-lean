@@ -370,19 +370,21 @@
       ],
       "paths": "benchmarks/external/, per-project bridge modules",
       "decision": "extend",
-      "state": "active",
+      "state": "review",
       "reviewer": null,
       "blockers": [],
       "evidence": [
         "docs/verification/status/Increment.json",
-        "docs/verification/status/Governor.json"
+        "docs/verification/status/Governor-v2.json",
+        "docs/verification/status/Capped.json"
       ],
-      "next": "Capped and independent specification review pending.",
-      "base": "f7e6e31f997588cbf6fd6e9a95a6936ae3f12650",
-      "tests": "python benchmarks/external/{increment,governor}/run.py --panel .srbl/panel/frozen --out <new>. Separate SDK bindings, no host correspondence claim.",
+      "next": "All three ran locally. Independent approval of requirements and adapters remains pending.",
+      "base": "d102f663f241e9331e5c6cce4b91640e7f236187",
+      "tests": "SRBL_BIN=<wheel>/bin/srbl python benchmarks/external/{increment,governor,capped}/run.py --panel .srbl/panel/frozen --out <new>",
       "sha256": {
         "docs/verification/status/Increment.json": "e50b04a8dcd6a1e6dc9de41bd26f8b3ea6492ef46951e8eccda1d4de82a311bd",
-        "docs/verification/status/Governor.json": "a47b1909e388e4d2c09f1188da0a8661e99291e381c8cb1b7d1b1f74f3b031e8"
+        "docs/verification/status/Governor-v2.json": "bca2589057e58d5734e41dbf89ae590b901c76d9379caac69c0cc391190ca6f7",
+        "docs/verification/status/Capped.json": "47a2be87fc67bfa4f7dba01fcf1a2159f4c231b6f44275967a2e679962586965"
       }
     },
     "E3": {

@@ -93,9 +93,10 @@ def run(panel, out):
     with (out / "lean.log").open("w") as log:
         subprocess.run(["lake", "build", "SorobanLean.ProofAudit"], cwd=lean, stdout=log, stderr=log, check=True)
         subprocess.run(["lake", "env", "lean", "--root", out, proof], cwd=lean, stdout=log, stderr=log, check=True)
-    record, = [json.loads(l.split(" ", 1)[1]) for l in (out / "lean.log").read_text().splitlines()
+    records = [json.loads(l.split(" ", 1)[1]) for l in (out / "lean.log").read_text().splitlines()
                if l.startswith("SRBL_THEOREM_TYPE ")]
-    require(sha(record["type"].encode()) == "2e0a01c4cb7198bf558db8b20735522c7cb10695802ea58b5058a5a161adaac5", "statement changed")
+    types = {r["name"]: sha(r["type"].encode()) for r in records}
+    require(len(records) == 2 and types == json.loads((HERE / "types.json").read_bytes()), "statement changed")
     harness = out / "harness"
     (harness / "src").mkdir(parents=True)
     shutil.copyfile(wasm, harness / "governor.wasm")
@@ -108,7 +109,7 @@ def run(panel, out):
                        cwd=harness, stdout=log, stderr=log, check=True)
     require("test tests::initialized_query ... ok" in (out / "observe.log").read_text(), "test did not run")
     report = dict(id=case["id"], revision=case["revision"], wasm_sha256=sha(wasm.read_bytes()),
-                  theorem=record["name"], type_sha256=sha(record["type"].encode()), slice_sha256=code,
+                  theorems=types, status="checked", wasm_export="open", slice_sha256=code,
                   proof_sha256=sha(proof.read_bytes()), wasm_test="passed", review="required",
                   extracted_source="proved_under_assumptions", assumptions=["model of live read-only instance",
                   "typed field decoder replaces the opaque SDK codec", "extraction-only dependency override"],

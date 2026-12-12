@@ -1,0 +1,56 @@
+import Aeneas
+import SorobanLean.ProofAudit
+
+open Aeneas Aeneas.Std Result Error
+
+noncomputable section
+set_option linter.dupNamespace false
+namespace fungible_capped_example
+
+structure Snapshot where
+  cap : Std.I128
+  supply : Option Std.I128
+
+-- One initialized cap and one live or absent persistent supply key.
+abbrev soroban_sdk.env.Env := Snapshot
+abbrev soroban_sdk.address.Address := Nat
+def soroban_sdk.env.Env.storage (s : Snapshot) := ok s
+def soroban_sdk.storage.Storage.persistent (s : Snapshot) := ok s
+def stellar_tokens.fungible.extensions.capped.storage.query_cap (s : Snapshot) := ok s.cap
+def stellar_tokens.fungible.extensions.total_supply.storage.TotalSupplyStorageKey.TotalSupply := ()
+def stellar_tokens.fungible.TOTAL_SUPPLY_TTL_THRESHOLD := ok 501120#u32
+def stellar_tokens.fungible.TOTAL_SUPPLY_EXTEND_AMOUNT := ok 518400#u32
+def soroban_sdk.storage.Persistent.extend_ttl (_ : Unit) (_ : Snapshot) (_ : Unit)
+    (_ _ : Std.U32) := ok ()
+
+-- Only the successful balance/event continuation is in scope. It does not write supply.
+def stellar_tokens.fungible.storage.Base.mint (_ : Snapshot) (_ : Nat) (_ : Std.I128) := ok ()
+
+-- Conversion dictionaries for the single storage key and i128 payload.
+def soroban_env_common.error.Error.Insts.CoreFmtDebug := ()
+def soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever := ()
+def soroban_env_common.val.Val.Insts.Soroban_env_commonConvertTryFromValEnvTotalSupplyStorageKeyConversionErrorNever := ()
+def I128.Insts.Soroban_env_commonConvertTryFromValEValErrorClause0_Clause0_Error (_ : Unit) := ()
+def soroban_env_common.val.Val.Insts.Soroban_env_commonConvertTryFromValEI128ErrorClause0_Clause0_Error (_ : Unit) := ()
+def soroban_sdk.env.FromVal.Blanket (_ _ : Unit) := ()
+def soroban_sdk.env.IntoVal.Blanket (_ _ : Unit) := ()
+def soroban_sdk.storage.Persistent.get (_ _ _ : Unit) (e : Snapshot) (_ : Unit) := ok e.supply
+def soroban_sdk.storage.Persistent.set (_ _ : Unit) (_ : Snapshot) (_ : Unit) (_ : Std.I128) := ok ()
+
+-- SRBL_ROOT
+
+namespace Stateful
+abbrev Result := StateT Snapshot Aeneas.Std.Result
+def ok {α : Type} (x : α) : Result α := pure x
+def fail {α : Type} (e : Error) : Result α := fun _ => Aeneas.Std.Result.fail e
+def soroban_sdk.storage.Persistent.get (_ _ _ : Unit) (_ : Snapshot) (_ : Unit) :
+    Result (Option Std.I128) := fun s => Aeneas.Std.Result.ok (s.supply, s)
+def soroban_sdk.storage.Persistent.set (_ _ : Unit) (_ : Snapshot) (_ : Unit) (v : Std.I128) :
+    Result Unit := fun s => Aeneas.Std.Result.ok ((), { s with supply := some v })
+
+-- SRBL_ROOT
+
+end Stateful
+end fungible_capped_example
+
+#assert_module_standard_axioms

@@ -67,7 +67,43 @@ theorem settings_read (e : soroban_sdk.env.Env) (f : Fields)
 theorem feasible (f : Fields) : ∃ e : soroban_sdk.env.Env, e (toStr "Settings") = some f :=
   ⟨fun _ => some f, rfl⟩
 
+namespace Stateful
+abbrev Result := StateT soroban_sdk.env.Env Aeneas.Std.Result
+def soroban_sdk.storage.Instance.get (_ _ : Unit) (read : Fields → types.GovernorSettings)
+    (_ : soroban_sdk.env.Env) (key : Str) : Result (Option types.GovernorSettings) :=
+  fun slots => ok (((slots key).map read), slots)
+
+-- EXTRACTED_QUERY
+
+end Stateful
+
+private theorem runBind (c : Stateful.Result α) (f : α → Stateful.Result β) (s : soroban_sdk.env.Env) :
+    (c >>= f) s = (c s >>= fun x => f x.1 x.2) := by rfl
+
+private theorem runLift (x : Result α) (s : soroban_sdk.env.Env) :
+    (liftM x : Stateful.Result α) s = (x >>= fun y => ok (y, s)) := by rfl
+
+theorem committed (slots : soroban_sdk.env.Env) (f : Fields)
+    (live : slots (toStr "Settings") = some f) :
+    contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings slots = ok (decode f) ∧
+    Stateful.contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings slots slots =
+      ok (decode f, slots) := by
+  constructor
+  · unfold contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings
+      storage.get_settings storage.SETTINGS_KEY
+    simp only [soroban_sdk.env.Env.storage, soroban_sdk.storage.Storage.instance,
+      soroban_sdk.symbol.Symbol.new, soroban_sdk.storage.Instance.get, bind_ok, live]
+    rfl
+  · unfold Stateful.contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings
+      Stateful.storage.get_settings Stateful.storage.SETTINGS_KEY
+    simp [runBind, runLift, soroban_sdk.env.Env.storage,
+      soroban_sdk.storage.Storage.instance, soroban_sdk.symbol.Symbol.new,
+      Stateful.soroban_sdk.storage.Instance.get, live,
+      core.option.Option.Insts.Soroban_sdkUnwrapUnwrapOptimized.unwrap_optimized]
+
 end soroban_governor
+#audit_local_soroban_theorem soroban_governor.committed
+#emit_soroban_theorem_type soroban_governor.committed
 #audit_local_soroban_theorem soroban_governor.settings_read
 #emit_soroban_theorem_type soroban_governor.settings_read
 #assert_module_standard_axioms

@@ -1,0 +1,21 @@
+{
+  "status": "checked",
+  "revision": "a6e004220a5fa5319ab400aa509d24229fa3ba4a",
+  "review": "required",
+  "extracted_source": "proved_under_assumptions",
+  "wasm_test": "passed",
+  "wasm_sha256": "a737336f34586f006ff97144ab47a337f7313aba28ecbd83690669fb92ca03b8",
+  "theorems": {
+    "CappedProof.mint": "ac6e3b23ffbd92dffa0a8710b6ccb9089db1ca07e8346851929df169811b7801",
+    "CappedProof.feasible": "a6a9e67ea7b3192a68f39992f49970b734399aed8ea3456f76e21c28a9d508a0"
+  },
+  "no_write_control": "rejected",
+  "seconds": 143.673,
+  "assumptions": [
+    "Initialized nonnegative instance cap returned by query_cap and live or absent persistent supply.",
+    "Successful get, set, conversion and TTL operations on the designated key. TTL and diagnostics are unobserved.",
+    "Successful Base.mint continuation leaves both keys unchanged. Balance and event details are out of scope.",
+    "Rust extraction and the four nonreturning SDK panic conversions preserve the selected computation.",
+    "Wasm observations are finite and do not establish compiler or host correspondence."
+  ]
+}
