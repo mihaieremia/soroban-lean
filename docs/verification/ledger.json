@@ -406,16 +406,18 @@
         "docs/verification/status/Increment.json",
         "docs/verification/status/Governor-v2.json",
         "docs/verification/status/Capped.json",
-        "docs/verification/status/Panel.json"
+        "docs/verification/status/Panel.json",
+        "docs/verification/status/Rebuild.json"
       ],
       "next": "All three ran locally. Independent approval of requirements and adapters remains pending.",
       "base": "d102f663f241e9331e5c6cce4b91640e7f236187",
-      "tests": "SRBL_BIN=<wheel>/bin/srbl python benchmarks/external/{increment,governor,capped}/run.py --panel .srbl/panel/frozen --out <new>",
+      "tests": "SRBL_BIN=<wheel>/bin/srbl python benchmarks/external/{increment,governor,capped}/run.py --panel .srbl/panel/frozen --out <new> Three external checks repeated with the clean wheel.",
       "sha256": {
         "docs/verification/status/Increment.json": "e50b04a8dcd6a1e6dc9de41bd26f8b3ea6492ef46951e8eccda1d4de82a311bd",
         "docs/verification/status/Governor-v2.json": "bca2589057e58d5734e41dbf89ae590b901c76d9379caac69c0cc391190ca6f7",
         "docs/verification/status/Capped.json": "47a2be87fc67bfa4f7dba01fcf1a2159f4c231b6f44275967a2e679962586965",
-        "docs/verification/status/Panel.json": "68c39a89375c61a2603681ff8c54d0e394345ce1ef43c3bd3ab5d1fb55584e31"
+        "docs/verification/status/Panel.json": "68c39a89375c61a2603681ff8c54d0e394345ce1ef43c3bd3ab5d1fb55584e31",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
       }
     },
     "E3": {
@@ -454,11 +456,12 @@
         "benchmarks/recheck/lending/one-step.lock.json",
         "benchmarks/recheck/lending/run.py",
         "benchmarks/recheck/controls.py",
-        "docs/verification/status/F4.json"
+        "docs/verification/status/F4.json",
+        "docs/verification/status/Rebuild.json"
       ],
       "next": "Obtain independent review and a separate maintainer replay of a frozen project property.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
-      "tests": "srbl bench --panel benchmarks/panel.lock.json --offline --json. Compare three fresh adapter runs to the earlier worker replay. See benchmarks/recheck/README.md. Replayed both observed Increment artifacts with benchmarks/recheck/compare.py --increment-out and rejected six altered scorecards with controls.py. Recompared the retained external panels. Changed Increment and Capped subjects and a changed Governor votes input were rejected.",
+      "tests": "srbl bench --panel benchmarks/panel.lock.json --offline --json. Compare three fresh adapter runs to the earlier worker replay. See benchmarks/recheck/README.md. Replayed both observed Increment artifacts with benchmarks/recheck/compare.py --increment-out and rejected six altered scorecards with controls.py. Recompared the retained external panels. Changed Increment and Capped subjects and a changed Governor votes input were rejected. Compared all three clean-wheel panel results to the earlier wheel. Independent review remains open.",
       "sha256": {
         "docs/verification/status/E3.json": "c136c0c538d371b11bb4fb1519a0b4e094b42d85cc91864830b62c7141fa0ae0",
         "benchmarks/recheck/README.md": "a0dd65be328cca5a5c32a3f9a1a655055e6ecaed58d267c7b25d20b7b825815c",
@@ -480,7 +483,8 @@
         "benchmarks/recheck/lending/one-step.lock.json": "844f4b9254c85d9f00bcd0a4c9ca571b5fc4c4c45225e6f574de4e2ad9041c05",
         "benchmarks/recheck/lending/run.py": "da00f7d04b456dd983fa8aa5a4480a4c150a4414fe438640bd57b9c714be43db",
         "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3",
-        "docs/verification/status/F4.json": "caf8b4ae0cfbf24a85b261439c83646e71a1b4e733105590c6a434a92b7e67a5"
+        "docs/verification/status/F4.json": "caf8b4ae0cfbf24a85b261439c83646e71a1b4e733105590c6a434a92b7e67a5",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
       }
     },
     "F1": {
@@ -598,11 +602,12 @@
         "experiments/wasm/increment/README.md",
         "benchmarks/recheck/README.md",
         "benchmarks/recheck/compare.py",
-        "benchmarks/recheck/controls.py"
+        "benchmarks/recheck/controls.py",
+        "docs/verification/status/Rebuild.json"
       ],
       "next": "Await E2 approval and independent host semantics review. Resource sufficiency and runtime fidelity are assumptions.",
       "base": "bc22d6c94464398f4ce88de89629b7c79aaf54a3",
-      "tests": "python3 experiments/wasm/increment/recheck.py <optimized Increment.wasm> --out <new>. Separate replay on the rebuilt panel output. Artifact, statement and host modifications rejected. Replayed both observed Increment artifacts with benchmarks/recheck/compare.py --increment-out and rejected six altered scorecards with controls.py.",
+      "tests": "python3 experiments/wasm/increment/recheck.py <optimized Increment.wasm> --out <new>. Separate replay on the rebuilt panel output. Artifact, statement and host modifications rejected. Replayed both observed Increment artifacts with benchmarks/recheck/compare.py --increment-out and rejected six altered scorecards with controls.py. Repeated both Increment certificate checks during the clean-wheel comparison.",
       "sha256": {
         "docs/verification/status/F4.json": "caf8b4ae0cfbf24a85b261439c83646e71a1b4e733105590c6a434a92b7e67a5",
         "experiments/wasm/increment/certificate.json": "24061d462d1086af52dbfe34f7b42362cbab8bf81c41a6c89befb303eaa67d30",
@@ -612,7 +617,8 @@
         "experiments/wasm/increment/README.md": "cd5a8601c9d720f98412c812c20a45d973bef9da8d2e1e99d5b0c74dc2a7d595",
         "benchmarks/recheck/README.md": "a0dd65be328cca5a5c32a3f9a1a655055e6ecaed58d267c7b25d20b7b825815c",
         "benchmarks/recheck/compare.py": "3ea318e55b71bc382c08289bc6e4729fc0b73618190c7137a46e8e3691700d41",
-        "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3"
+        "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
       }
     },
     "G1": {
@@ -636,11 +642,12 @@
         "scripts/compat/isolated.sh",
         "scripts/compat/compare_replay.py",
         "docs/verification/status/Isolated.json",
-        "docs/verification/status/G2.json"
+        "docs/verification/status/G2.json",
+        "docs/verification/status/Rebuild.json"
       ],
       "next": "Repeat the source and restricted bundles from a second computer.",
       "base": "c01b9cb6d3406b128887c3782001b769b37d28b6",
-      "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.. Fresh installed restricted bundle replay, no changed inputs. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Unpacked the reviewer kit at 6141e3b and rechecked both bundles locally.",
+      "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.. Fresh installed restricted bundle replay, no changed inputs. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Unpacked the reviewer kit at 6141e3b and rechecked both bundles locally. Both retained bundles replayed with the clean wheel.",
       "sha256": {
         "docs/verification/status/G1.json": "0a59bca0dfc76fc99d701bc4fb8004caf19fb32c9e474215e262af26c0895e24",
         "cli/test_bundle.py": "05b7fb8717d84162fccbeb11dd7e2919f03b81fedf1f7bce25bd5ec2e072a7b9",
@@ -649,7 +656,8 @@
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
-        "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea"
+        "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
       }
     },
     "G2": {
@@ -677,22 +685,28 @@
         "scripts/compat/isolated.sh",
         "scripts/compat/compare_replay.py",
         "docs/verification/status/Isolated.json",
-        "scripts/compat/installed.py"
+        "scripts/compat/installed.py",
+        "docs/verification/status/Rebuild.json",
+        "cli/setup.py",
+        "scripts/compat/wheel.sh"
       ],
       "next": "Run the hosted matrix and obtain E3 review. Full macOS verification requires a compatible extractor.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
-      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json.",
+      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations.",
       "sha256": {
-        ".github/workflows/qualify.yml": "765d528e0269dff11cfe04ab2ecfc4687f641d97168c1ccc7ed57b96d26b822d",
+        ".github/workflows/qualify.yml": "c61da42b6b2bb5fec6b0f8bffdbf45b501041771de4fa78d2c9735a28abe3da3",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
-        "docs/verification/QUALIFICATION.md": "7dd1d4d645a6937b84646afafd6ea7b5d6cc778333a09014b3b6cfd596302a18",
+        "docs/verification/QUALIFICATION.md": "56fa7f6cf2b4432475dd74ad7cb07bf95367d8fa85ba3f7b76b7280a92230c9a",
         "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
-        "scripts/compat/installed.py": "d301616b4aa9bd9826f0a28872d2231488f10ee453611a189440498e6f07efa4"
+        "scripts/compat/installed.py": "d301616b4aa9bd9826f0a28872d2231488f10ee453611a189440498e6f07efa4",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
+        "cli/setup.py": "d9bd9b9d0d878a54ed88eb7b62edc0453260f99e90e4acbf14c8ca3d80ecc1de",
+        "scripts/compat/wheel.sh": "48c7914b659214d7b474ef817a151f76eaaf3e750003c3e39b6cc5c8cb1fc8a6"
       }
     },
     "G3": {
@@ -717,11 +731,12 @@
         "scripts/compat/isolated.sh",
         "scripts/compat/compare_replay.py",
         "docs/verification/status/Isolated.json",
-        "docs/verification/status/G2.json"
+        "docs/verification/status/G2.json",
+        "docs/verification/status/Rebuild.json"
       ],
       "next": "G2 and fresh-machine replay are outstanding. Maintain separate goal for production resources.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
-      "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. The isolated Linux run rebuilt and rechecked the restricted export. See offline_qualification in G2.json.",
+      "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. The isolated Linux run rebuilt and rechecked the restricted export. See offline_qualification in G2.json. Clean wheel replayed the restricted fee certificate under technical policy.",
       "sha256": {
         "scripts/compat/export_policy.py": "5ad4ac2b5a4f9ca04d5ef4f176be5f88b03c547896b15b9326b5bf39d6b35270",
         "cli/srbl_core/check.py": "53d6201ab5ff3bdafb639d2b9c0b2d358151b5f0f9dd8b100c8e44704558d6e1",
@@ -730,7 +745,8 @@
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
-        "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea"
+        "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
       }
     }
   }

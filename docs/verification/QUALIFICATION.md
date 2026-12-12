@@ -4,6 +4,30 @@
 
 ## Local wheel evidence
 
+### Current development wheel
+
+The [rebuild record](status/Rebuild.json) identifies the clean wheel by SHA-256.
+The earlier `0d204aa2…` wheel included a stale Python bytecode file from
+`cli/build/lib`. The current builder stages files in a new temporary directory
+and normalizes permissions on the copies. The 34 shared payload files matched byte
+for byte. The archive index changed to reflect the removed file. Historical checks
+below retain the wheel hash they actually used.
+
+To repeat the build on Linux, use the complete committed checkout with GNU
+patch, Python 3.12 and the recorded setuptools version. Use the same timestamp
+for both archives. The script compares a local build with an archived checkout
+containing deliberate stale output and a different starter file mode.
+
+```bash
+SOURCE_DATE_EPOCH=1797105261 bash scripts/compat/wheel.sh "$(mktemp -d)/wheels"
+```
+
+The manual workflow uses the commit time by default. A different timestamp,
+backend or platform can produce a different archive hash. The fixed timestamp
+above identifies this comparison run.
+
+### Earlier runs and compatibility
+
 The [Linux matrix](status/G2.json) identifies each development build and the changed Python modules between them. The 11 baseline attempts covered cold and warm runs of fee, storage and counters plus five expected negative results. The 63 stages include a deliberately failing build. All outcomes matched the frozen baseline. The [compatibility checks](status/G2.json) include public Lean declarations, Rust, consumers, templates, scaffold and bridge tests. The final wheel passed 65 of 66 integrated tests. The only skip required an authenticated provider. All three property checks also matched the earlier comparison on this wheel.
 
 The [installed test runner](../../scripts/compat/installed.py) loads tests by file so the checkout cannot shadow the installed CLI. After installing the wheel in a separate environment, run these commands from the repository root using its Python executable. The full command needs the five pinned Cargo locks and primed Lean projects from [manual qualification](../../.github/workflows/qualify.yml).

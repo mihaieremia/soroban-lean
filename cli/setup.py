@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 from setuptools import setup
@@ -12,6 +13,11 @@ from setuptools.command.build_py import build_py
 class BuildExamples(build_py):
     def run(self):
         super().run()
+        # Git tracks executability but not group write bits. Standardize the
+        # copies only, so a shared checkout produces the same wheel metadata.
+        for path in Path(self.build_lib).rglob("*"):
+            if path.is_file():
+                path.chmod(0o644)
         root = Path(__file__).resolve().parents[1]
         cases = {"fee": "fee-split", "storage": "storage-contract", "counters": "two-contract"}
         locks = root / "tests/fixtures/baseline"
@@ -62,4 +68,7 @@ class BuildExamples(build_py):
                 add(f"{key}/" + ("Cargo.lock" if key == "counters" else "contract/Cargo.lock"), lock)
 
 
-setup(cmdclass={"build_py": BuildExamples})
+# Setuptools copies the whole build library into a wheel, including files
+# left behind by previous builds. Never stage a release in a shared tree.
+with TemporaryDirectory(prefix="srbl-build-") as build_base:
+    setup(cmdclass={"build_py": BuildExamples}, options={"build": {"build_base": build_base}})

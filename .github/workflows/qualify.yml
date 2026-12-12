@@ -38,7 +38,7 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
-          python -m pip wheel --no-deps ./cli --wheel-dir "$RUNNER_TEMP/wheels"
+          bash scripts/compat/wheel.sh "$RUNNER_TEMP/wheels"
           python -m venv "$RUNNER_TEMP/consumer"
           echo "SRBL_BIN=$RUNNER_TEMP/consumer/bin/srbl" >> "$GITHUB_ENV"
           echo "CONSUMER=$RUNNER_TEMP/consumer/bin/python" >> "$GITHUB_ENV"
