@@ -1,0 +1,11 @@
+[
+  {
+    "id": "persist-limit",
+    "theorem": "StoragePolicy.checked",
+    "endpoint": "set_limit",
+    "source": "examples/storage-contract/contract/src/lib.rs#two_calls_read_committed_limit and examples/storage-contract/srbl.json#isolation",
+    "statement": "Commit LIMIT on successful writes, keep it through edits to other slots, preserve every unrelated slot and roll back all slots on error.",
+    "template": "storage-persistence",
+    "key": "LIMIT"
+  }
+]

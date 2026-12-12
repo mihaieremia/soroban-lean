@@ -1,10 +1,10 @@
-"""Draft and recognize specific total rules for direct, pure u32 methods."""
+"""Draft and recognize arithmetic rules for direct, pure u32 methods."""
 import json
 from pathlib import Path
 import re
 import tempfile
 
-from . import fee_rule
+from . import fee_rule, formula
 from .execution import require, run, write_json
 from .lean import statement_hashes, theorem_commands
 from .manifest import load
@@ -14,12 +14,14 @@ NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def template(module, root, endpoint, operation, source):
-    require((operation in OPERATIONS or fee_rule.parameters(operation)) and source.strip(),
-            "specify an attributed min/max or fee rule with scale 2 through 4294967295")
+    require((formula.supported(operation) or fee_rule.parameters(operation)) and source.strip(),
+            "specify an attributed scalar expression or a fee rule with scale 2 through 4294967295")
     require(all(NAME.fullmatch(n) for n in [module, endpoint, *root.split(".")])
             and root.endswith("." + endpoint), "expected a direct generated method")
     if fee_rule.parameters(operation):
         return fee_rule.rule(module, root, endpoint, operation, source)
+    if operation not in OPERATIONS:
+        return formula.rule(module, root, endpoint, operation, source)
     statement = f"{endpoint} succeeds and returns the {operation} of both u32 inputs."
     common = dict(id=f"u32-{operation}", kind="rule", endpoints=[endpoint], statement=statement)
     goal = dict(**common, requires=["extracted_source"], source=source,
@@ -58,10 +60,13 @@ def draft(args):
             "select one unambiguous extracted method")
     operation = args.operation
     scale = getattr(args, "denominator", None)
+    expr, sample = getattr(args, "formula", None), getattr(args, "observation", None)
     if operation.startswith("fee-"):
+        require(expr is None and sample is None, "fee rules use a fixed shape and witness")
         operation += f"-{scale}"
     else:
         require(scale is None, "--denominator applies only to fee rules")
+        operation = formula.operation(operation, expr, sample)
     prop, goal, signature, proof = template(manifest["module"], matches[0]["lean_candidates"][0],
                                             args.endpoint, operation, args.source)
     out.mkdir(parents=True)
@@ -72,7 +77,8 @@ def draft(args):
     (out / "TypesExternal.lean").write_text("import Aeneas\nabbrev soroban_sdk_aeneas_shim.Env := Unit\n")
     (out / "Proof.lean").write_text(proof)
     return dict(status="review_required", directory=str(out),
-                next_action="Review the generated files. Place candidate.json next to the original manifest before running statements.")
+                next_action="Copy candidate.json next to the original manifest, run srbl statements, "
+                            "then reference the new statement lock in the copy and run srbl qualify.")
 
 
 def recognize(manifest, goals, signatures, provenance, *, require_lock=True):
@@ -84,8 +90,16 @@ def recognize(manifest, goals, signatures, provenance, *, require_lock=True):
     ep = goal["endpoints"][0]
     entry = provenance["endpoints"].get(ep)
     fee = fee_rule.parameters(op)
-    if (op not in OPERATIONS and not fee) or not entry or entry["kind"] != "original" or not entry["abi"]:
+    if not entry or entry["kind"] != "original" or not entry["abi"]:
         return None
+    if not fee:
+        if not formula.supported(op):
+            return None
+        # A statement lock covers the universal rule, not the extra example
+        # in a generated proof. Only the refutation path may use a conflicting row.
+        expression = formula.parse(op)
+        if require_lock and expression.observation and expression.observation[2] != expression.expected:
+            return None
     abi = entry["abi"]
     outputs = [{"tuple": {"value_types": ["u32", "u32"]}}] if fee else ["u32"]
     if ([a["type"] for a in abi["inputs"]] != ["u32", "u32"] or abi["outputs"] != outputs
@@ -100,12 +114,25 @@ def recognize(manifest, goals, signatures, provenance, *, require_lock=True):
 
 
 def counterexample(module, audit, goal, lean, out):
-    """Try one separating pair. Lean must compute the other result by reduction."""
+    """Prove a separating pair against the original generated definition."""
     root = audit["computation"]
     operation = goal["id"].removeprefix("u32-")
     _, _, signature, _ = template(module, root, goal["endpoints"][0], operation, goal["source"])
     if fee_rule.parameters(operation):
         inputs, expected, opposite, body = fee_rule.witness(root, operation)
+    elif operation not in OPERATIONS:
+        if formula.parse(operation).observation:
+            sample = formula.witness(root, operation)
+        else:
+            probe_log = out / "probes.log"
+            with tempfile.TemporaryDirectory(prefix="srbl-probes-") as work:
+                path = Path(work) / "Probes.lean"
+                path.write_text(formula.probes(module, root))
+                run(["lake", "env", "lean", "--root", work, path], lean, probe_log, timeout=90)
+            sample = formula.candidate(root, operation, probe_log.read_text())
+        if sample is None:
+            return None
+        inputs, expected, opposite, body = sample
     else:
         inputs = [2, 1]
         expected, opposite = (1, 2) if operation == "min" else (2, 1)
@@ -131,7 +158,7 @@ run_cmd do
 
 theorem {name} : ¬ ScalarRule.exact := by
   intro valid
-""" + body + theorem_commands([name], True) + "#assert_module_standard_axioms\n"
+""" + body + theorem_commands([name], True) + "\n#assert_module_standard_axioms\n"
     log = out / "counterexample.log"
     (out / "Counterexample.lean").write_text(proof)
     with tempfile.TemporaryDirectory(prefix="srbl-counterexample-") as work:

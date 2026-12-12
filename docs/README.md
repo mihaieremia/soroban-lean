@@ -7,6 +7,10 @@
 | Install the CLI and check a contract | [Quickstart](tutorials/quickstart.md) |
 | Write a Lean proof without the contract toolchain | [Storage model](../examples/storage-update/README.md) |
 | Verify my own Rust package | [Contract workflow](../cli/README.md#bring-your-own-contract) |
+| Repeat a proof automatically | [Qualification receipts](tutorials/qualification.md) |
+| Connect stateful drafts to extracted methods | [Storage policy](tutorials/storage-policy.md) |
+| Prove a nested expression or check a counterexample | [Arithmetic formulas](tutorials/formulas.md) |
+| Compare the compiled fee example with the protocol 30 host | [Host replay](../experiments/wasm/host30/README.md) |
 | Check a quota rule and pin the wheel in CI | [Consumer guide](tutorials/consumer.md) |
 | Draft storage, authorization, context and financial rules | [Policy templates and offline agents](tutorials/policies.md) |
 | Check floor and ceiling charges | [Percentage fee](tutorials/consumer.md#prove-how-a-percentage-fee-rounds) |

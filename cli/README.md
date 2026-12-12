@@ -39,7 +39,8 @@ srbl demo --json
 | `scan`, `extract` | Translation attempts, generated Lean and external bindings |
 | `plan`, `assist`, `propose` | Candidate requirements or advisory text |
 | `host` | [Protocol 30 import inventory and model aliases](../docs/MODEL_COVERAGE.md#inspect-host-imports) |
-| `scalar` | [Total u32 minimum, maximum and rounded fee rules](../docs/tutorials/consumer.md) for a direct extracted method |
+| `scalar` | [Nested u32 formulas and checked counterexamples](../docs/tutorials/formulas.md) or [rounded fees](../docs/tutorials/consumer.md) |
+| `qualify` | [Two automated offline checks and a comparable receipt](../docs/tutorials/qualification.md) |
 | `prove`, `statements` | Checked candidate proofs or proposed statement locks |
 | `verify`, `suite` | Contract or multi-contract reports and logs |
 | `check`, `explain`, `review` | Scoped evidence, missing obligations and unsigned review draft |

@@ -720,7 +720,7 @@
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
       "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations. Hosted macOS job 150784080768 had five failures and three errors. Reproduced through a symlinked TMPDIR. After canonicalizing paths, all 55 installed portable tests passed with both Linux paths. Hosted run 49021790897 passed both portable jobs at 6eb88e8. Checked the quickstart, agent preview, frozen repair, draft exit 3, 155 local documentation links and 26 shell blocks. Main manual run 49025622417 passed. See status/Next.json for the separate 2bc6146 local wheel.",
       "sha256": {
-        ".github/workflows/qualify.yml": "adc7c259cb6de48e752f5a1dcaf6ad151eebe1da812b1b88bfc5b7e26e389a6b",
+        ".github/workflows/qualify.yml": "8c811e4db3396849793985a4ef511be9a6c1b6089c6635f772afafa89f0f4c23",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
@@ -738,8 +738,8 @@
         "cli/srbl_core/provenance.py": "3bcc663c9ce22d3352104c532b3c0ed0f56d07c4544b9adeebc50daddc92cc38",
         "cli/srbl_core/suite.py": "3f7fa6a3db1e40a3e2ddc0c6497575e34b84a3ecec2952265114bed190c77fb6",
         "README.md": "b17fb9406af938af2fe0c28df38157a1c6aea45c0a7adb5d8aa2eb6ae2c57b27",
-        "cli/README.md": "b79b3c6488f6029e1fa61b155e2a952f67890bd4ea66b7b957078e4882c48f8b",
-        "docs/README.md": "da31bdf5b4752d41a75c2f0e4066165f5e4807c2baef24d23d7e4bea4d034981",
+        "cli/README.md": "fb9eab877e7220d33e7dc0f138f67c559dadc43abd80565fab3ea508bbd43dcf",
+        "docs/README.md": "719efd88e0758b3c086a4b9d5888f0cf3e4eb846c13e38bb50f4e2c070d8f162",
         "docs/tutorials/quickstart.md": "215ab38cf836dc23ba91a958c58c75a1d7629968adbe3accb1641ad4721dc417",
         "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
         "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"

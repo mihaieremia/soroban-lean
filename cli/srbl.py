@@ -41,9 +41,10 @@ def main():
         ("recheck", "Rebuild a supported bundle from trusted local inputs"),
         ("review", "Copy an unsigned review draft from a completed check"),
         ("explain", "Inspect the recorded scope of a property"),
+        ("qualify", "Automatically repeat and compare scoped proofs offline"),
         ("check", "Rebuild and evaluate requested evidence scopes"),
         ("host", "List protocol 30 imports and decoded Lean model references"),
-        ("scalar", "Draft a u32 minimum, maximum or rounded fee rule"),
+        ("scalar", "Draft a u32 arithmetic or rounded fee rule"),
         ("start", "Draft obligations across a local Cargo workspace"),
         ("demo", "List or run offline examples from the wheel"),
         ("assist", "Preview or draft advisory stages without changing a project"),
@@ -84,11 +85,15 @@ def main():
                 sub.add_argument("--out", type=Path, required=True)
             else:
                 sub.add_argument("--property", required=True)
-        if name == "check":
+        if name in ("check", "qualify"):
             sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
-            for key in ("goals", "signatures", "artifact", "certificate", "review", "out"):
+            for key in ("goals", "signatures", "artifact", "certificate", "out"):
                 sub.add_argument("--" + key, type=Path)
-            sub.add_argument("--technical", action="store_true", help="Report technical scope without release approval")
+            if name == "check":
+                sub.add_argument("--review", type=Path)
+                sub.add_argument("--technical", action="store_true", help="Report technical scope without release approval")
+            else:
+                sub.add_argument("--expect", help="Require a matching qualification receipt SHA-256")
             sub.add_argument("--offline", action="store_true", help="Use cached dependencies (default)")
             sub.add_argument("--require", action="append", choices=SCOPES, default=[])
         if name == "host":
@@ -99,7 +104,9 @@ def main():
             for key in ("inventory", "out"):
                 sub.add_argument("--" + key, type=Path, required=True)
             sub.add_argument("--endpoint", required=True)
-            sub.add_argument("--operation", choices=("min", "max", "fee-floor", "fee-ceiling"), required=True)
+            sub.add_argument("--operation", choices=("min", "max", "add", "sub", "mul", "expr", "fee-floor", "fee-ceiling"), required=True)
+            sub.add_argument("--formula", help="Arithmetic expression in x and y for --operation expr")
+            sub.add_argument("--observation", type=Path, help="Local JSON observation to check against the selected rule")
             sub.add_argument("--denominator", type=int, help="Positive fee scale, for example 10000 for basis points")
             sub.add_argument("--source", required=True, help="Requirement reference")
         if name in ("scan", "start"):
@@ -207,6 +214,11 @@ def main():
         if args.command in ("review", "explain"):
             print(json.dumps(inspect_run(args), indent=2))
             return 0
+        if args.command == "qualify":
+            from srbl_core.qualification import qualify
+            data = qualify(args)
+            print(json.dumps(data, indent=2))
+            return data["exit_code"]
         if args.command == "check":
             data = check(args)
             print(json.dumps(data, indent=2))

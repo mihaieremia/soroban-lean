@@ -1,0 +1,30 @@
+{
+  "fee_certificate": "ce77411890a9de558a772ccf281a8329ec1f2e191e373239dd7c3e608df6ac02",
+  "sources": {
+    "experiments/wasm/host30/main.rs": "8282c51614877cd652a3c97539fc0c9ffa6d431746cc6e7e9d6450869d011c33",
+    "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987",
+    "experiments/wasm/host30/Cargo.toml": "badd2e6df7ee599fddf4275384f43787aac052f6b46e2f22afad618e75a069e7",
+    "experiments/wasm/host30/Correspondence.lean": "ad3b015a486d0d98e2b54925f6a2774d705ddecd40647086124a44517f3c5f44",
+    "SorobanLean/Host/Int256Codec.lean": "3bec75ad9a2a33abfb550dca02c319385af0950f86cbb80d26fecc274708b53d",
+    "SorobanLean/Host/ValueOrder.lean": "0eac7b6793d420404d4bae603afe754fcec7da637503ddb299ddaafa642fcc64",
+    "SorobanLean/Host/Math.lean": "1f69ae225b4036c4ac401879458e2ecd7c0f28b97ba5cfbd4b4f272bb61d4b99",
+    "SorobanLean/Host/RuntimeVal.lean": "2c169ca62b00c6d47b202f7fc45668d235e2a3ed9200595af1b8889e53942238",
+    "SorobanLean/Host/Endian.lean": "6190e7cb3c36269340261b881329bf58259792b81d6020f1c42cb89035947b3f",
+    "SorobanLean/Host/ScValEncode.lean": "f215e44db5359bc08f014b3cd7032d335f14200b3af142bba04ebe861eeeb20b"
+  },
+  "statements": {
+    "Host30.match_of_bytes": "e875d6831f1706560d876433784c1d2ec98e91b93cb56f25261a7d990c04ef22",
+    "sample_0": "9ba2c018dc11c7e44359da16960ed4bbb5c23d46f12767569978be2f03e53d7e",
+    "sample_1": "cfd28e121ead685337e8e3b275281eee29913e8bad48c0573d5cbce0d605360a",
+    "sample_2": "05d78e618de83e273dcff0561fecd85a9980558f8ee5bace7059c7d20cbc196f",
+    "sample_3": "94fc1676bf283daf13c1017f164ddd897f249fa8a26935d088297fef308facde",
+    "sample_4": "a6eff6691d39c3d6f5ffafbde8a9afc7350128c070a817391ac49a0aee7fe320",
+    "sample_5": "9a2604888cf3c9acd073ef19d67166a64adae9bde788a2da40de69e5030d03cd",
+    "sample_6": "518f4a2db6efeb8552fe1cb861d4379156770ccb5f9a89ffe241d00a83b8b16a",
+    "sample_7": "d00205209a84f589b735fbf38acf1094844af08c88865ddf05b37bcff5c4c09e"
+  },
+  "assumptions": [
+    "Trust the checker, pinned sources, hash functions, cached Cargo and Lake dependencies, host harness, Lean and Rust toolchains.",
+    "Each result compares one synthetic enforcing invocation against the restricted protocol 28 fee model. No general VM correspondence, production cost bound, deployment identity or approval."
+  ]
+}

@@ -54,10 +54,13 @@ The storage and fee examples exercise selected behaviors on SDK 28. Their result
 
 `srbl host` targets the production interface in `soroban-env-common 30.0.0`.
 The [generator](../scripts/compat/host.py) pins the input digest and excludes
-the two test declarations. The resulting 200 imports have 98 candidate
-references to existing Lean operations. The other 102 lack a mapping in this
-index. A reference can cover just a decoded operation within a larger host
-call. These counts measure the index only.
+the two test declarations. All 200 production imports have candidate Lean
+references. The generated aliases elaborate under the standard axiom policy.
+A reference can cover just a decoded operation within a larger host call.
+For example, the logging model assumes diagnostics are disabled. The
+lifecycle bindings accept supplied validation and dispatch functions.
+The [fee replay](../experiments/wasm/host30/README.md) separately checks
+eight exact output encodings on the protocol 30 Rust host.
 
 Run from the tool checkout with the installed wheel and a local contract.
 
@@ -81,7 +84,42 @@ To reproduce the index and check the focused models with local caches, run
 ```bash
 python3 scripts/compat/host.py ~/.cargo/registry/src/*/soroban-env-common-30.0.0/env.json
 lake build
+work=$(mktemp -d)
+srbl host --lean "$work/All.lean" --json > "$work/host.json"
+jq -e '.model_references == 200 and .catalog_size == 200' "$work/host.json"
+lake env lean "$work/All.lean"
+lake env lean tests/host/Bindings.lean
+lake env lean tests/host/Guest.lean
+lake env lean tests/host/CurveGroup.lean
 lake env lean tests/host/Invocation.lean
 lake env lean tests/host/Budget.lean
 lake env lean tests/host/LinearMemory.lean
 ```
+
+## Compare selected host operations offline
+
+The [guest tests](../tests/host/Guest.lean) exercise decoded values and
+memory. Lean also proves the u32 ScVal round trip and dense and sparse map
+field round trips following successful construction. The
+[SDK tests](../tests/host/Bindings.lean) exercise address, ledger and
+lifecycle operations. These projections omit parts of metering and error
+priority when several arguments are malformed.
+
+Run the comparisons after building the library, with the local Cargo
+registry primed for the host, Wycheproof 0.7.0 and PRNG fixtures.
+
+```bash
+python3 tests/host/poseidon_vectors.py
+python3 tests/host/mldsa_vectors.py --all --jobs 4
+bash tests/host/prng.sh
+bash tests/host/hash_to_curve.sh
+bash tests/host/pairing.sh
+```
+
+| Comparison | Coverage |
+| --- | --- |
+| Poseidon and Poseidon2 | Four width-three vectors on BN254 and BLS12-381 |
+| ML-DSA | 631 Wycheproof verification cases across three variants. The Lean sampler has bounded fuel. |
+| PRNG | 192 observations including stream positions across eight seeds using Rust library primitives |
+| Hash to curve | 18 points and five error outcomes on the pinned BLS12-381 host |
+| Pairing | 15 cases on two curves. General equivalence of the Tate and optimized Ate identity tests remains open. |

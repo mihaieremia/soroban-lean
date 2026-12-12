@@ -1,0 +1,17 @@
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "oracle"
+path = "main.rs"
+
+[dependencies]
+rand = "=0.8.5"
+rand_chacha = "=0.3.1"
+sha2 = "=0.10.9"
+hmac = "=0.12.1"
+
+[workspace]

@@ -1,6 +1,7 @@
-name: Wheel checks and manual fee qualification
+name: Wheel checks and fee qualification
 
 on:
+  push:
   pull_request:
     paths:
       - ".github/workflows/qualify.yml"
@@ -19,20 +20,30 @@ permissions:
 
 jobs:
   qualify:
-    name: ${{ github.event_name == 'pull_request' && 'Portable wheel' || 'Manual qualification' }} (${{ matrix.os }})
+    name: Fee checks (${{ matrix.os }}, ${{ matrix.lane }})
     if: >-
+      github.event_name == 'push' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        include: >-
+          ${{ fromJSON(github.event_name == 'push' &&
+          '[{"os":"ubuntu-24.04","lane":"first"},{"os":"ubuntu-24.04","lane":"second"}]' ||
+          '[{"os":"ubuntu-24.04","lane":"linux"},{"os":"macos-15","lane":"macos"}]') }}
+    # Each push runner writes only its own output key. No source or proof
+    # artifacts move between runners.
+    outputs:
+      first: ${{ steps.receipts.outputs.first }}
+      second: ${{ steps.receipts.outputs.second }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
       run:
         shell: bash
     env:
+      PROOF_TOOLS: ${{ github.event_name != 'pull_request' && matrix.os == 'ubuntu-24.04' }}
       FULL_CHECK: ${{ github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-24.04' }}
       CARGO_BUILD_JOBS: "3"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -60,7 +71,7 @@ jobs:
 
       # Only Linux x86_64 has a pinned extractor bundle in cli/compatibility.json.
       - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
-        if: env.FULL_CHECK == 'true'
+        if: env.PROOF_TOOLS == 'true'
         with:
           auto-config: "false"
           build: "false"
@@ -69,7 +80,7 @@ jobs:
           use-github-cache: "false"
           use-mathlib-cache: "false"
       - name: Prefetch pinned Linux tools and proof dependencies
-        if: env.FULL_CHECK == 'true'
+        if: env.PROOF_TOOLS == 'true'
         run: |
           python cli/install_ci_tools.py "$RUNNER_TEMP/tools" > "$RUNNER_TEMP/tools.json"
           jq -er '.stellar_bin' "$RUNNER_TEMP/tools.json" >> "$GITHUB_PATH"
@@ -114,6 +125,55 @@ jobs:
           SRBL_WHEEL_SHA256="$(printf '%064d' 0)" python -I scripts/consumer.py "${wheel[0]}" --help || status=$?
           test "$status" -eq 2
 
+      - name: Elaborate all production host aliases and check guest and SDK models
+        if: env.PROOF_TOOLS == 'true'
+        run: |
+          lake build
+          "$SRBL_BIN" host --lean "$RUNNER_TEMP/All.lean" --json |
+            jq -e '.model_references == 200 and .catalog_size == 200'
+          lake env lean "$RUNNER_TEMP/All.lean"
+          for fixture in Bindings Guest CurveGroup; do
+            lake env lean "tests/host/$fixture.lean"
+          done
+
+      - name: Independently qualify the source and restricted export offline
+        id: receipts
+        if: github.event_name == 'push'
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          python3 - "$RUNNER_TEMP/fee.wasm" <<'PYTHON'
+          from pathlib import Path
+          import sys
+          Path(sys.argv[1]).write_bytes(bytes.fromhex(Path("experiments/wasm/fee.wasm.hex").read_text()))
+          PYTHON
+          qualify() {
+            local scope="$1"
+            shift
+            "$SRBL_BIN" qualify --offline --manifest examples/fee-split/exact-fee.json \
+              --out "$RUNNER_TEMP/$scope" "$@" | tee "$RUNNER_TEMP/$scope.json"
+          }
+          qualify source --goals examples/verification/fee.goals.json
+          qualify compiled --goals examples/verification/fee-restricted.goals.json \
+            --artifact "$RUNNER_TEMP/fee.wasm" --certificate experiments/wasm/certificate.json
+          wheel=$(cut -d' ' -f1 "$RUNNER_TEMP/wheels/SHA256SUMS")
+          receipts=$(jq -er -s --arg wheel "$wheel" '
+            select(length == 2 and
+              (.[0].properties[0] | .requested == ["extracted_source","wasm_test"] and
+                .evidence.extracted_source == "proved_under_assumptions" and .evidence.wasm_test == "passed") and
+              (.[1].properties[0] | .requested == ["wasm_export"] and
+                .evidence.wasm_export == "proved_under_assumptions") and
+              all(.[];
+              [.properties[].id] == ["exact-fee"] and
+              .format == "srbl-qualification-v1" and .status == "qualified" and
+              .exit_code == 0 and (.runs | length == 2) and
+              (.sha256 as $sha | all(.runs[]; .sha256 == $sha and .exit_code == 0))))
+            | [$wheel, .[0].sha256, .[1].sha256] | join(" ")
+          ' "$RUNNER_TEMP/source.json" "$RUNNER_TEMP/compiled.json")
+          [[ "$receipts" =~ ^[0-9a-f]{64}(\ [0-9a-f]{64}){2}$ ]]
+          echo "$LANE=$receipts" >> "$GITHUB_OUTPUT"
+          echo "Wheel, source and export SHA-256 ($LANE)  $receipts" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run every installed CLI test offline except the authenticated provider
         if: env.FULL_CHECK == 'true'
         run: |
@@ -124,6 +184,12 @@ jobs:
           mkdir -p "$storage/.lake"
           ln -s "$GITHUB_WORKSPACE/$fee/.lake/packages" "$storage/.lake/packages"
           "$CONSUMER" -I scripts/compat/installed.py
+
+      - name: Prove generated stateful and arithmetic obligations
+        if: env.FULL_CHECK == 'true'
+        run: |
+          python scripts/compat/storage_policy.py --out "$RUNNER_TEMP/policy" --controls
+          bash scripts/compat/formula.sh "$RUNNER_TEMP/formula"
 
       - name: Verify the original fee manifest and repeat scoped source checks
         if: env.FULL_CHECK == 'true'
@@ -190,3 +256,19 @@ jobs:
         run: |
           export SRBL_WHEEL_SHA256="$(cut -d' ' -f1 "$RUNNER_TEMP/wheels/SHA256SUMS")"
           bash scripts/compat/scalar.sh "$RUNNER_TEMP"/wheels/srbl-*.whl "$RUNNER_TEMP/quota"
+
+  compare:
+    name: Compare both fresh fee qualifications
+    if: github.event_name == 'push'
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require identical wheel, source and restricted export digests
+        shell: bash
+        env:
+          FIRST: ${{ needs.qualify.outputs.first }}
+          SECOND: ${{ needs.qualify.outputs.second }}
+        run: |
+          [[ -n "$FIRST" && "$FIRST" == "$SECOND" ]]
+          echo "Matching wheel, source and export SHA-256  $FIRST" >> "$GITHUB_STEP_SUMMARY"
