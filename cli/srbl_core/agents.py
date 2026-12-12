@@ -121,7 +121,7 @@ def derive_template(prop, signatures, inventory):
 def prove(args):
     auto = getattr(args, "auto", False)
     require(sum(map(bool, (args.provider, args.candidate, auto))) == 1,
-            "select exactly one of --auto, --provider or local --candidate files")
+            "select --provider or local --candidate files or --auto (exactly one)")
     if auto:
         from .demo import offline
         offline()
