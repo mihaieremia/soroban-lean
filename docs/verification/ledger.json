@@ -334,15 +334,29 @@
       "evidence": [
         "cli/test_verdicts.py",
         "docs/verification/status/D5.json",
-        "tests/fixtures/verdicts/README.md"
+        "tests/fixtures/verdicts/README.md",
+        "benchmarks/evals/run.py",
+        "benchmarks/evals/Refute.lean.in",
+        "benchmarks/evals/README.md",
+        "benchmarks/evals/test_run.py",
+        "benchmarks/evals/SumOnly.lean",
+        "benchmarks/evals/calibrate.sh",
+        "docs/verification/status/Arithmetic.json"
       ],
       "next": "Repeat all controls when changing the evidence policy.",
       "base": "29acafd8d1bf6e1f0b4bf67dafb9fceb03e6be0c",
-      "tests": "SRBL_BIN=<c3 wheel command> SRBL_VERDICTS_OUT=.srbl/d5.dgBw python -m unittest discover -s cli -p test_verdicts.py. 12 neutral fixture outcomes and 5 installed checks.",
+      "tests": "SRBL_BIN=<c3 wheel command> SRBL_VERDICTS_OUT=.srbl/d5.dgBw python -m unittest discover -s cli -p test_verdicts.py. 12 neutral fixture outcomes and 5 installed checks. Installed CLI toy arithmetic panel, independently audited negations and two controls. See benchmarks/evals/README.md.",
       "sha256": {
         "cli/test_verdicts.py": "e8e267a894c5c3d4fea01594f1c05a13627649c72756d2404b57e7e0d18cdf1b",
         "docs/verification/status/D5.json": "9d330dc5fbeb58e046923b49e13dc48dadff9f23bb5cedbbdf79d0a988b6c67a",
-        "tests/fixtures/verdicts/README.md": "167122d86b6796c49100e0d82b3d1784bdefeb9407e4c14a3b7bd8ba79725129"
+        "tests/fixtures/verdicts/README.md": "167122d86b6796c49100e0d82b3d1784bdefeb9407e4c14a3b7bd8ba79725129",
+        "benchmarks/evals/run.py": "0983f807abeb44214e0b0dab30d017066334299562b399718e16d26f79ee2bae",
+        "benchmarks/evals/Refute.lean.in": "1d1c2485a930ba9797ea52f9ddecee5555a9bac78f346c21fbdba906d027b89b",
+        "benchmarks/evals/README.md": "9712a47fbcf43dc4c0dae341866768b873c80ddf82aadea5c222c1488b098a05",
+        "benchmarks/evals/test_run.py": "d13db83fcdad3794df18586e7a8d7072afb7b74c16b762c3c9c054c9dcb15024",
+        "benchmarks/evals/SumOnly.lean": "704262051df3fbf9d725fdd0a257da1a213eee035f954bef7043e601e3159f5a",
+        "benchmarks/evals/calibrate.sh": "96899cdc0e85a4d5f9278156d32aae936ca2a2da4870154098542f05672d3d6b",
+        "docs/verification/status/Arithmetic.json": "b12bb1ae7be61a68a146d8cd0a96e508d2080292e549c57515895e50c785c027"
       }
     },
     "E1": {
@@ -652,11 +666,11 @@
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
       "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine.",
       "sha256": {
-        ".github/workflows/qualify.yml": "c1c551d96d1f1491c445e634e201c79c1587964c4df76136d4154c7656714bc4",
+        ".github/workflows/qualify.yml": "45fe5e284b382f7f9a0dc6b518d54c565220d06acf494c17566746f8f0673974",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "docs/verification/status/G2.json": "fc599a646402c9ffda9eec820a6c479a53396b5e7b71ae9d02a4988c28e32017",
-        "docs/verification/QUALIFICATION.md": "7b18009993fbbe683ea165d6b10220b56cf736de2ce8b74f2c5b08c91da8f4d7",
+        "docs/verification/QUALIFICATION.md": "9aa3ec32734e82a3e24e4f7991329030e4613f86b21d742dfdabf3a172f989a0",
         "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",

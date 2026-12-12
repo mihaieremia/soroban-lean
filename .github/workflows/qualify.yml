@@ -102,6 +102,16 @@ jobs:
               --out "$RUNNER_TEMP/$demo" --json | jq -e '.review == "required" and (.status == "passed" or .status == "checks_passed")'
           done
 
+      - name: Check synthetic arithmetic regressions and specification strength
+        if: runner.os == 'Linux'
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          python3 -m unittest benchmarks.evals.test_run
+          python3 benchmarks/evals/run.py --bin "$SRBL_BIN" --out "$RUNNER_TEMP/arithmetic" --jobs 2
+          bash benchmarks/evals/calibrate.sh "$RUNNER_TEMP/arithmetic"
+
       - name: Recheck the restricted split certificate on the archived bytes
         if: runner.os == 'Linux'
         run: |

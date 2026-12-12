@@ -9,6 +9,8 @@ The [Linux matrix](status/G2.json) identifies each development build and the cha
 The [compiled matrix](status/G3.json) records the artifact supplied before the build. When a test replaced mismatched input bytes during the build, the CLI returned 4 and kept the export open. The pinned restricted check returned 0 under technical policy. Offline bundle replay reran the verifier and reproduced the full unsigned review draft. [The demos](status/Demos.json) also passed from outside the repository. The counter demo initially failed when reading assumptions from the CLI summary. It now reads the complete suite report.
 [Isolated runs](status/Isolated.json) reproduced both bundles with fresh home directories, no network and the same host kernel. An explicit Rustup override correctly invalidated both build identities. See the [replay instructions](../tutorials/offline-bundle.md#isolated-linux-replay).
 
+The [arithmetic panel](../../benchmarks/evals/README.md) recorded [14 expected outcomes](status/Arithmetic.json). All 12 seeded incorrect implementations passed the sample tests and failed the exact proof. Separate Lean proofs refuted all 12 claims on the extracted models. The unchanged implementation with an unfinished proof remained open.
+
 ## External properties
 
 Each row requires a checked proposition on an extracted computation or its stated adaptation plus a separate test on the pinned artifact. The [first run](status/Panel.json) and [comparison](status/Comparison.json) record the actual counts, excluded exports, durations and assumptions. All cases needed custom bindings. Setup and manual editing time were not isolated from development time. The times below include contention with other builds and do not measure throughput.
