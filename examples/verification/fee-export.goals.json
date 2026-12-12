@@ -1,0 +1,28 @@
+{
+  "format": "srbl-goals-v1",
+  "package": "fee-split-contract",
+  "goals": [
+    {
+      "requires": [
+        "wasm_export"
+      ],
+      "id": "exact-fee",
+      "kind": "rule",
+      "source": "examples/fee-split/additional/requirements.json#exact-fee",
+      "statement": "Return a net and fee summing to the input. Charge the lesser of requested fee and input.",
+      "endpoints": [
+        "split"
+      ],
+      "inputs": "Canonical encoded u32 pairs, with a pinned host protocol, valid frame and proved sufficient resource bound.",
+      "assumptions": [
+        "Use the approved vector import semantics and explicitly stated host relation."
+      ],
+      "observations": [
+        "decoded returned vector",
+        "application state after invocation"
+      ],
+      "failure": "Show success under stated bounds and classify out-of-domain outcomes separately.",
+      "witness": "Prove the resource domain is inhabited and give a terminating execution for each in-domain input."
+    }
+  ]
+}

@@ -35,11 +35,30 @@
       ],
       "paths": "cli/srbl_core/manifest.py, schemas/, cli/srbl.py",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Specify versioned goals, obligation IDs, verdicts, trust fields, stage inputs, JSON diagnostics, compatibility and exit codes. Generate sample files and negative fixtures. Keep existing manifest v1 authoritative for execution."
+      "evidence": [
+        "schemas/goals.schema.json",
+        "schemas/result.schema.json",
+        "cli/test_goals.py",
+        "examples/verification/fee-export.goals.json",
+        "examples/verification/fee.goals.json",
+        "examples/verification/storage.goals.json",
+        "docs/verification/CONTRACT.md"
+      ],
+      "next": "B3 C1 C2 F1 and B1 E1 after A2",
+      "base": "b1b81380e03f846bac125c2176f9346492381ec6",
+      "tests": "python -m unittest discover -s cli (25 pass, 8 skipped), Draft202012Validator on both schemas and 3 inputs, A1 wheel flag compatibility",
+      "sha256": {
+        "schemas/goals.schema.json": "7cdefa4e3d0356b595e0d4170426c90055d122bc1918147d028b2ea2a00408e3",
+        "schemas/result.schema.json": "345b35cf764be74e8ac0ec0c26f916c45aa3a3a489455f217727e1f8efd7f5d9",
+        "cli/test_goals.py": "a77589e4988ed5668e103abbad52284ad552ba9a765dd6fb9624b498e14c1aa3",
+        "examples/verification/fee-export.goals.json": "9b9a6c7ce6634a89bd0706921390622b3a8259ff6609baa871571419f85286c2",
+        "examples/verification/fee.goals.json": "b7f6bbc5a8ba17a28fb1465d6920258fdef57b15a3202a8bec2d9a99870d192c",
+        "examples/verification/storage.goals.json": "f764307ad00c91f3199d40a48223ef2e2de84d5d25e8f14d6630a8d47d9422b3",
+        "docs/verification/CONTRACT.md": "6fde8e6243380aa2c6596f8d5261a9ae2fb2924aabe54a06f9de052e5620d2d9"
+      }
     },
     "B1": {
       "owner": "UX",

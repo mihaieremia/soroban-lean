@@ -1,0 +1,29 @@
+{
+  "format": "srbl-goals-v1",
+  "package": "fee-split-contract",
+  "goals": [
+    {
+      "requires": [
+        "extracted_source",
+        "wasm_test"
+      ],
+      "id": "exact-fee",
+      "kind": "rule",
+      "source": "examples/fee-split/additional/requirements.json#exact-fee",
+      "statement": "Return a net and fee summing to the input. Charge the lesser of requested fee and input.",
+      "endpoints": [
+        "split"
+      ],
+      "inputs": "Every pair of unsigned 32-bit arguments in ABI order.",
+      "assumptions": [
+        "The environment is unused by this arithmetic computation."
+      ],
+      "observations": [
+        "net",
+        "charged"
+      ],
+      "failure": "The source computation must return success for all in-domain arguments.",
+      "witness": "The total-success theorem covers all inputs, including zero."
+    }
+  ]
+}
