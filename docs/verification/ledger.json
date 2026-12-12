@@ -1,0 +1,338 @@
+{
+  "base": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
+  "initial_dirty_paths": [],
+  "tasks": {
+    "A1": {
+      "owner": "Lead",
+      "depends": [],
+      "paths": "docs/verification/status, baseline/",
+      "decision": "keep",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "status/A1.json"
+      ],
+      "next": "A2, A3"
+    },
+    "A2": {
+      "owner": "QA",
+      "depends": [
+        "A1"
+      ],
+      "paths": "cli/test_examples.py, tests/fixtures/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Test the installed wheel outside the source path. Capture the fee, storage and two-counter results, v1 parser behavior, exit codes, stdout JSON, lock hashes, cold/warm timing and artifact sizes. Keep failed stages in totals."
+    },
+    "A3": {
+      "owner": "Lead",
+      "depends": [
+        "A1"
+      ],
+      "paths": "cli/srbl_core/manifest.py, schemas/, cli/srbl.py",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Specify versioned goals, obligation IDs, verdicts, trust fields, stage inputs, JSON diagnostics, compatibility and exit codes. Generate sample files and negative fixtures. Keep existing manifest v1 authoritative for execution."
+    },
+    "B1": {
+      "owner": "UX",
+      "depends": [
+        "A2",
+        "A3"
+      ],
+      "paths": "cli/srbl_core/project.py, templates.py, starters/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Install from a built wheel, check pinned tools, and add an offline example chooser and one-command demo. Emit an exact recovery command for a missing tool. Run in fresh directories. Never replace existing files."
+    },
+    "B2": {
+      "owner": "UX",
+      "depends": [
+        "B1"
+      ],
+      "paths": "cli/srbl_core/planning.py, cli/test_planning.py",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Extend the existing planner with named requirement templates, multiple packages, invariant initialization and preservation. Support custom propositions and a conservative unresolved draft. Preserve attribution and original requirements."
+    },
+    "B3": {
+      "owner": "Agents",
+      "depends": [
+        "A3"
+      ],
+      "paths": "cli/srbl_core/agents.py, providers.py, docs/agent/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Use an explicit stage state machine for draft, translation, formalization, proof and review. Bound retries, time and cost. Store drafts separately. Allow deterministic fixture providers and no-provider verification. Keep prompt payloads previewable."
+    },
+    "C1": {
+      "owner": "Lean",
+      "depends": [
+        "A3"
+      ],
+      "paths": "SorobanLean/ProofAudit.lean, new SorobanLean/Spec/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Elaborate trusted propositions independently. Record quantified inputs, computation head, success and failure branches, state observations and permitted assumptions. Check the expected result is constrained, flag unsupported shapes for review and check meaningful success witnesses for conditional rules."
+    },
+    "C2": {
+      "owner": "Bridge",
+      "depends": [
+        "A3"
+      ],
+      "paths": "cli/srbl_core/extraction.py, scan.py, aeneas-bridge/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Connect ABI names to package, dispatcher, root, source spans, LLBC, generated symbol, external calls and exact files. Preserve overrides, environment, flags, generated templates and audit crate identity. Distinguish original, adapted and modeled roots."
+    },
+    "C3": {
+      "owner": "Review",
+      "depends": [
+        "C1",
+        "C2"
+      ],
+      "paths": "cli/srbl_core/evidence.py, cli/test_evidence.py",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Bind accepted propositions to the transitive definition and model inputs, extractor pins, build fingerprint, reviewed assumptions and scope. Show old versus new dependencies. Separate author and reviewer roles. Lock externally approved decisions through repository policy."
+    },
+    "D1": {
+      "owner": "Lead",
+      "depends": [
+        "B2",
+        "C1",
+        "C2"
+      ],
+      "paths": "cli/srbl_core/verify.py, lean.py, CLI registration",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Compose existing stages through one command. Check the exact fee proposition with the installed wheel and the independent signature. Emit parallel evidence fields, preserve v1, and exit nonzero when a requested scope is missing."
+    },
+    "D2": {
+      "owner": "Lean",
+      "depends": [
+        "C1",
+        "B2"
+      ],
+      "paths": "SorobanLean/Spec/, examples/storage-contract/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Prove initialization and preservation over every covered transition. Include read-only obligations, committed effects, a successful witness and specified failure behavior. Use existing host models for storage, transaction outcomes, TTL and event observations."
+    },
+    "D3": {
+      "owner": "Agents",
+      "depends": [
+        "B3",
+        "C3",
+        "D1"
+      ],
+      "paths": "cli/srbl_core/agents.py, cli/test_srbl.py",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Keep a fixed, reviewed statement and implementation. Let the assistant propose proof terms only in a scratch module. Rebuild independently, audit allowed axioms and compare the elaborated type and dependencies. Record all unresolved goals."
+    },
+    "D4": {
+      "owner": "Bridge",
+      "depends": [
+        "D1",
+        "D2"
+      ],
+      "paths": "cli/srbl_core/suite.py, examples/two-contract/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Extend the suite to produce a per-contract dependency and observation report. Keep caller, callee, shared host state, rollback and external assumptions explicit. Preserve the existing handwritten example as a model baseline."
+    },
+    "D5": {
+      "owner": "QA",
+      "depends": [
+        "D1",
+        "C3"
+      ],
+      "paths": "cli/test_verdicts.py, tests/fixtures/verdicts/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Build a small neutral fixture suite covering reviewed proofs, failed proofs, admitted terms, missing evidence, unsupported semantics and an independently proved negation of a deliberately false arithmetic exercise. Test cold and warm cache results."
+    },
+    "E1": {
+      "owner": "QA",
+      "depends": [
+        "A2",
+        "A3"
+      ],
+      "paths": "benchmarks/registry, benchmark lock generation",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Reconcile existing benchmark work before adding files. Record source URLs, licenses, exact revisions, build inputs, chosen subjects, goal sources and independent acceptance criteria. Separate demonstrations from production-source and owner-provided projects."
+    },
+    "E2": {
+      "owner": "Bridge",
+      "depends": [
+        "E1",
+        "D2",
+        "D3"
+      ],
+      "paths": "benchmarks/external/, per-project bridge modules",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Complete the external targets in BENCHMARKS.md using the installed CLI, with real bundles and checked propositions. Start with one target per owner. Report unsupported environments separately and preserve original source hashes."
+    },
+    "E3": {
+      "owner": "Review",
+      "depends": [
+        "E2",
+        "D4",
+        "D5"
+      ],
+      "paths": "benchmarks/recheck/, consumer review files",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "A different reviewer checks the specification and runs each proof from its pinned source in a fresh environment. Compare theorem types, roots, assumptions and observed outputs. Add one partner-maintained acceptance trial for the production milestone."
+    },
+    "F1": {
+      "owner": "Wasm",
+      "depends": [
+        "A3"
+      ],
+      "paths": "docs/compiled-backend-decision.md, experiments/wasm/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Prototype the fee fragment against a pinned candidate semantics. Compare reuse of Talos and an independently checkable proof-producing route. Identify exact decoder, execution and host obligations. Preserve the bounded replay label."
+    },
+    "F2": {
+      "owner": "Wasm",
+      "depends": [
+        "F1"
+      ],
+      "paths": "optional Wasm library, examples/fee-split/compiled/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Decode and validate the exact module, resolve the export and imports, and prove execution from ABI entry to returns or specified failures. Address memory, stack, bounds, control flow and the vector import. Replace fragment assumptions with checked links."
+    },
+    "F3": {
+      "owner": "Lean",
+      "depends": [
+        "F2",
+        "D1"
+      ],
+      "paths": "optional Wasm refinement modules and certificate checker",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Prove direct observable behavior or compose a checked refinement with the frozen source theorem. State the host and protocol assumptions, quantifiers, resource limits and termination scope. Audit the final proof closure."
+    },
+    "F4": {
+      "owner": "Wasm",
+      "depends": [
+        "F3",
+        "E2",
+        "D4"
+      ],
+      "paths": "optional Wasm stateful examples/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Add a complete stateful export for the upstream increment example. Connect exact host calls, committed storage, return value and specified unsuccessful outcomes under explicit assumptions."
+    },
+    "G1": {
+      "owner": "UX",
+      "depends": [
+        "D3",
+        "D5"
+      ],
+      "paths": "cli/srbl_core/bundle.py, docs/tutorials/",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Package reviewed requirements, source and artifact identities, proofs, locks, reports and a reproducible tool manifest. Implement offline recheck with cached dependencies and path-independent evidence comparison."
+    },
+    "G2": {
+      "owner": "Lead",
+      "depends": [
+        "G1",
+        "E3"
+      ],
+      "paths": "CI workflows, release checklist, user and agent docs",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Exercise the wheel in clean Linux and macOS jobs, including installation, existing projects, multi-package selection, migration, JSON consumers and a repeat run. Publish no external artifacts without authorization."
+    },
+    "G3": {
+      "owner": "Lead",
+      "depends": [
+        "F3",
+        "G2"
+      ],
+      "paths": "CLI evidence policy, CI compiled lane",
+      "decision": "extend",
+      "state": "planned",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [],
+      "next": "Require a verified certificate for every requested export. Run the independent rechecker on a fresh machine, record explicit TCB and supported subset, and version the result schema."
+    }
+  }
+}
