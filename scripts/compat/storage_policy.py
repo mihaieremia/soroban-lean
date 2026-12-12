@@ -137,9 +137,22 @@ def mutations(out, lean, generated, compiler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--out", type=Path)
+    group.add_argument("--write-bridge", type=Path, help="write the example srbl stateful configuration")
     parser.add_argument("--controls", action="store_true")
     args = parser.parse_args()
+    if args.write_bridge:
+        names = ("readBack", "typedSlot", "checked")
+        config = dict(format="srbl-stateful-bridge-v1", module="GeneratedPersistence",
+                      proof=PROOF.relative_to(PROJECT).as_posix(), requirements=INTENT.relative_to(PROJECT).as_posix(),
+                      drafts=[dict(template=template, alias=alias, theorem="StoragePolicy." + name,
+                                   adapters={role: "StoragePolicy." + role for role in roles})
+                              for (template, (alias, roles)), name in zip(ADAPTERS.items(), names)])
+        with args.write_bridge.open("x") as stream:
+            json.dump(config, stream, indent=2)
+            stream.write("\n")
+        return
     out = args.out.resolve()
     out.mkdir(parents=True)
     for name in ("LEAN_PATH", "PYTHONPATH", "CARGO_TARGET_DIR"):

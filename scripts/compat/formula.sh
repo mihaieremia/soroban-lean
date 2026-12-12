@@ -71,3 +71,7 @@ check_rule unconfirmed-rule 3 open
 draft_rule automatic --operation expr --formula 'add(x,y)' --source "synthetic addition control"
 check_rule automatic 1 refuted
 jq -e '.claims[0].counterexample | .inputs == [0,1] and .observed == 0 and .expected == 1' automatic-result.json
+draft_rule conditional --operation expr --formula 'ifle(x,y,mul(2,x),add(y,x))' --source policy.md
+invoke_srbl statements --manifest conditional-manifest.json --signatures conditional/Signatures.lean --out conditional-lock
+jq '.statement_lock="conditional-lock/theorems.lock.json"' conditional/candidate.json > conditional-manifest.json
+check_rule conditional 0 proved_under_assumptions

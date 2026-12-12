@@ -34,7 +34,9 @@ class FormulaTests(unittest.TestCase):
 
     def test_closed_language(self):
         for expr in ("add", "add(x,z)", "add(x)", "min(x,y,z)", "x", "add(x,y) := True", "x + y",
-                     "min(x,y)\n#check Bool", "mul(x,2)", "add(x," * 16 + "y" + ")" * 16):
+                     "min(x,y)\n#check Bool", "mul(x,02)", "mul(x,-1)", "mul(x,1 2)",
+                     "add(0x10,y)", "add(4294967296,y)", "iflt(x,y,x)", "ifle(x,y,x,y,z)",
+                     "ifeq(x,y,x,#eval 0)", "add(x," * 16 + "y" + ")" * 16):
             with self.subTest(expr=expr), self.assertRaises(CheckError):
                 formula.operation("expr", expr, None)
         with self.assertRaises(CheckError):
@@ -98,3 +100,45 @@ class FormulaTests(unittest.TestCase):
         self.assertIsNone(formula.candidate("C.sum", "sub", log))
         sample = formula.candidate("C.sum", "sub", log + "srbl-sample 3 2 5\n")
         self.assertEqual(sample[:3], ([3, 2], 1, 5))
+
+    def test_constants_and_domain_witness(self):
+        for text, example in (("sub(x,12)", (12, 0, 0)), ("add(x,1)", (0, 0, 1)),
+                              ("min(4294967295,y)", (0, 0, 0))):
+            op = formula.operation("expr", text, None)
+            self.assertEqual(formula.parse(op).example, example)
+        with self.assertRaisesRegex(CheckError, "no in-domain witness"):
+            formula.operation("expr", "sub(0,1)", None)
+        with self.assertRaisesRegex(CheckError, "no in-domain witness"):
+            formula.operation("expr", "add(4294967295,1)", None)
+        op = formula.operation("expr", "sub(x,12)", None)
+        _, goal, signature, proof = formula.rule("M", "C.sum", "sum", op, "policy")
+        self.assertIn("Inputs (12, 0)", goal["witness"])
+        self.assertIn("refine ⟨12#u32, 0#u32, ?_⟩", signature)
+        self.assertIn("C.sum () 12#u32 0#u32", proof)
+
+    def test_observation_supplies_restricted_domain_witness(self):
+        text = "add(add(sub(x,13),sub(13,x)),add(sub(y,19),sub(19,y)))"
+        with self.assertRaisesRegex(CheckError, "no in-domain witness"):
+            formula.operation("expr", text, None)
+        op = self.operation(text, 13, 19, 0)
+        self.assertEqual(formula.parse(op).example, (13, 19, 0))
+
+    def test_guarded_branch_bounds(self):
+        text = "ifle(x,y,sub(y,x),sub(x,y))"
+        for x, y in ((1, 2), (2, 1), (2, 2)):
+            expr = formula.parse(self.operation(text, x, y, abs(x - y)))
+            self.assertEqual(expr.expected, abs(x - y))
+            self.assertEqual(expr.conditions, ("((x.val ≤ y.val) → x.val ≤ y.val)",
+                                               "(¬ (x.val ≤ y.val) → y.val ≤ x.val)"))
+        nested = "iflt(x,1,7,ifeq(x,y,sub(x,1),add(x,1)))"
+        for x, y, result in ((0, 2, 7), (2, 2, 1), (2, 1, 3)):
+            self.assertEqual(formula.parse(self.operation(nested, x, y, result)).expected, result)
+        for text in (nested, "ifeq(add(x,1),0,x,y)"):
+            with self.assertRaisesRegex(CheckError, "outside"):
+                self.operation(text, 2**32 - 1, 0, 0)
+
+    def test_constant_branch_counterexample(self):
+        op = self.operation("ifle(x,y,mul(3,x),add(y,x))", 3, 7, 6)
+        pair, expected, actual, body = formula.witness("C.sum", op)
+        self.assertEqual((pair, expected, actual), ([3, 7], 9, 6))
+        self.assertIn("valid () 3#u32 7#u32 (by scalar_tac) (by scalar_tac)", body)

@@ -14,7 +14,6 @@ from srbl_core.goals import SCOPES
 from srbl_core.demo import DEMOS, demo
 from srbl_core.execution import CheckError, doctor, require
 from srbl_core.extraction import discovered_calls, extract, inventory
-from srbl_core.lean import write_statement_candidate
 from srbl_core.manifest import MANIFEST, load, project_path
 from srbl_core.planning import plan, start
 from srbl_core.providers import provider_availability
@@ -25,6 +24,9 @@ from srbl_core.verify import verify
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
+        if "--json" in sys.argv and sys.argv[1] in ("pipeline", "stateful", "qualify", "prove", "statements"):
+            print(json.dumps({"status": "error", "exit_code": 2, "diagnostics": [message]}))
+            self.exit(2)
         if "--json" in sys.argv and sys.argv[1] in ("check", "start", "demo", "assist", "review", "explain", "bundle", "recheck"):
             print(json.dumps(check_result(2, [], [message])))
             self.exit(2)
@@ -41,6 +43,8 @@ def main():
         ("recheck", "Rebuild a supported bundle from trusted local inputs"),
         ("review", "Copy an unsigned review draft from a completed check"),
         ("explain", "Inspect the recorded scope of a property"),
+        ("pipeline", "Inventory a workspace and qualify its bound contracts offline"),
+        ("stateful", "Check generated stateful drafts against extracted methods"),
         ("qualify", "Automatically repeat and compare scoped proofs offline"),
         ("check", "Rebuild and evaluate requested evidence scopes"),
         ("host", "List protocol 30 imports and decoded Lean model references"),
@@ -64,6 +68,12 @@ def main():
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
             sub.add_argument("--manifest", type=Path, default=None if name == "doctor" else Path(MANIFEST))
+        if name == "pipeline":
+            from srbl_core import pipeline
+            pipeline.configure(sub)
+        if name == "stateful":
+            from srbl_core import stateful
+            stateful.configure(sub)
         if name == "bench":
             sub.add_argument("--panel", type=Path, required=True)
             sub.add_argument("--cache", type=Path, default=Path(".srbl/panel/frozen"))
@@ -87,6 +97,7 @@ def main():
                 sub.add_argument("--property", required=True)
         if name in ("check", "qualify"):
             sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
+            sub.add_argument("--formal-spec", type=Path, help="Bind explicit Lean propositions to goals and extracted methods")
             for key in ("goals", "signatures", "artifact", "certificate", "out"):
                 sub.add_argument("--" + key, type=Path)
             if name == "check":
@@ -164,6 +175,8 @@ def main():
             sub.add_argument("--signatures", type=Path, help="Trusted reviewed Lean proposition definitions to match")
         if name == "statements":
             sub.add_argument("--workspace", type=Path, help="Workspace root for a cross-contract suite manifest")
+            sub.add_argument("--formal-goals", type=Path, help="Bind formal goals alongside the candidate lock")
+            sub.add_argument("--inventory", type=Path, help="Use rust-inventory.json to select extracted methods")
         if name == "verify":
             sub.add_argument("--out", type=Path, help="Artifact directory (default: a new directory under .srbl)")
             sub.add_argument("--review", type=Path, help="Require a matching, completed evidence review and full coverage")
@@ -191,8 +204,10 @@ def main():
         if name == "propose":
             sub.add_argument("--context", type=Path, help="Explicit Lean excerpt to send with the selected property")
         if name == "prove":
+            sub.add_argument("--auto", action="store_true", help="Try a bounded set of built-in Lean tactics offline")
             sub.add_argument("--frozen", type=Path, help="Re-extract and recheck against a fixed v2 review packet")
-            sub.add_argument("--template", type=Path, required=True, help="Trusted Lean file with a single srbl_hole line")
+            sub.add_argument("--template", type=Path, help="Trusted Lean file with one srbl_hole line")
+            sub.add_argument("--inventory", type=Path, help="With --auto and --signatures, derive a single-rule template using extracted roots")
             sub.add_argument("--out", type=Path, required=True, help="New directory for drafts and diagnostics")
             sub.add_argument("--attempts", type=int, choices=range(1, 6), default=2)
             sub.add_argument("--candidate", type=Path, action="append", default=[],
@@ -214,6 +229,14 @@ def main():
         if args.command in ("review", "explain"):
             print(json.dumps(inspect_run(args), indent=2))
             return 0
+        if args.command == "pipeline":
+            data = pipeline.pipeline(args)
+            print(json.dumps(data, indent=2))
+            return data["exit_code"]
+        if args.command == "stateful":
+            data = stateful.stateful(args)
+            print(json.dumps(data, indent=2))
+            return data["exit_code"]
         if args.command == "qualify":
             from srbl_core.qualification import qualify
             data = qualify(args)
@@ -274,7 +297,8 @@ def main():
         elif args.command == "plan":
             result = plan(args)
         elif args.command == "statements":
-            result = write_statement_candidate(args.manifest, args.out.resolve(), args.workspace, args.signatures)
+            from srbl_core.authoring import statements
+            result = statements(args)
         elif args.command == "verify":
             if args.out:
                 output = args.out.resolve()
@@ -299,6 +323,8 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, CheckError, subprocess.TimeoutExpired) as e:
         if args.json and args.command in ("check", "start", "demo", "assist", "review", "explain", "bundle", "recheck"):
             print(json.dumps(check_result(2, [], [str(e)])))
+        elif args.json and args.command in ("pipeline", "stateful", "qualify"):
+            print(json.dumps({"status": "error", "exit_code": 2, "diagnostics": [str(e)], "error": str(e)}))
         elif args.json:
             print(json.dumps({"status": "error", "error": str(e)}))
         else:

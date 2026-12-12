@@ -44,6 +44,9 @@ Module names below are relative to [SorobanLean](../SorobanLean/). The last colu
 | ScVal and XDR | [Host.ScValEncode](../SorobanLean/Host/ScValEncode.lean) · encode_discriminant, encode_word_aligned | 19 byte comparisons. Validated inputs and ordered map entries are assumed. No full guest admission, size-limit or depth-limit proof. |
 | Integer operations | [SDK.Math](../SorobanLean/SDK/Math.lean) · U256.checked_add_spec, I256.checked_div_spec | Range and arithmetic error behavior are checked in Lean. The extracted fee example separately covers a u32 operation. Wide integer XDR samples check representation only. |
 | Cryptography | [SDK.Crypto](../SorobanLean/SDK/Crypto.lean) · sha256_bytes, ed25519_verify_spec, secp256r1_verify_spec | SHA-256 has 19 independent digest comparisons. Other wrappers and field operations are model-level claims. No general cryptographic correctness claim. |
+| Curve points | [Host.PointCodec](../SorobanLean/Host/PointCodec.lean) · decode_encode, encode_decode | Round trips for successfully encoded or decoded uncompressed coordinates. Curve and subgroup membership require separate checks. |
+| SDK curve operations | [AdvancedCrypto](../SorobanLean/SDK/AdvancedCrypto.lean) · Affine.checked_add_spec, Fr.mul_inv | Typed operations on decoded values. The pairing wrappers inherit the assumptions of the host model. |
+| SDK environment | [SDK.Environment](../SorobanLean/SDK/Environment.lean) · u32_from_xdr, Frame.copy_into_slice_spec, Frame.gen_range_half_open | The caller provides guest memory and frame-local random state. Sampling has bounded fuel. |
 | Deployment | [Host.ContractCreation](../SorobanLean/Host/ContractCreation.lean) · stage_effect, stage_load_instance | Modeled creation and instance lookup. Deployment transactions, code validation and deployed code identity need separate evidence. |
 | Invocation | [SDK actions](../SorobanLean/SDK/Invocation.lean) and [host frames](../SorobanLean/Host/Invocation.lean) | Callee context, direct parent authorization under the unsigned model, persistent writes with codec and access hypotheses, nested success, recoverable failure and parent rollback. Dispatch and append-only event history are assumptions. |
 | Metering | [Budget](../SorobanLean/Host/Budget.lean) | Selected protocol 30 cost components, saturation, scale, CPU and memory failure order, refund and fuel. Full execution charge traces and network cost parameters remain external. |
@@ -67,7 +70,8 @@ Run from the tool checkout with the installed wheel and a local contract.
 ```bash
 work=$(mktemp -d)
 srbl host --wasm "$WASM" --lean "$work/Bindings.lean" --json > "$work/imports.json"
-jq '.imports[] | {module, export, name, status, lean}' "$work/imports.json"
+jq '{coverage, module_coverage, limitation_details}' "$work/imports.json"
+jq '.imports[] | {module, export, name, status, lean, scope, limitations, signature_status, wasm_signature}' "$work/imports.json"
 lake env lean "$work/Bindings.lean"
 ```
 
@@ -78,6 +82,29 @@ receive no aliases. The inventory includes imports regardless of reachability.
 It cannot validate the module, infer the runtime protocol, decode every host
 object, supply the application dispatch relation or prove equivalence.
 `correspondence` stays open. Use the actual SDK and host versions in reports.
+
+`coverage` counts import declarations. `module_coverage` gives the same
+counts for each Wasm module key, including unknown modules. Two identical
+imports count twice, even though the generated Lean file contains a single
+alias for their name. `signature_matches` counts known imports whose observed
+parameters and results match the expected Wasm types.
+In catalog mode every `signature_status` is `not_checked` and the match
+count is zero. When reading Wasm, `wasm_signature` records the observed
+types, and `signature_status` is `matched`, `mismatched` or `unknown`.
+
+| Import scope | How to use the row |
+| --- | --- |
+| `decoded_operation` | Check the Lean definition on decoded inputs. The guest ABI and metering still need separate evidence. |
+| `projection` | Also inspect the additional assumptions or omitted behavior in `limitations`. These rows are included in both `projections` and `model_references`. |
+| `unavailable` | Inspect `status` for an unknown name, mismatched signature or missing mapping. No alias is emitted. |
+
+The top-level `limitation_details` explains each code used in the report.
+For example, the pinned fee module imports `v.g`, or
+`vec_new_from_linear_memory`. Its two i64 arguments and single i64 result
+match the catalog. The [Lean projection](../SorobanLean/Host/LinearMemory.lean)
+still requires the caller to translate handles and check words against a
+stable object table. These annotations identify selected obligations and
+cannot establish that all assumptions are satisfied.
 
 To reproduce the index and check the focused models with local caches, run
 

@@ -1,0 +1,19 @@
+{
+  "format": "srbl-goals-v1",
+  "package": "quota-policy",
+  "goals": [
+    {
+      "id": "quota-stability",
+      "kind": "rule",
+      "endpoints": ["allowed"],
+      "statement": "Capping a request succeeds within the limit. Capping the result again at the same limit returns it unchanged.",
+      "requires": ["extracted_source"],
+      "source": "formal/Signatures.lean#QuotaLaw.stable",
+      "inputs": "Every unsigned 32-bit demand and limit, in ABI order.",
+      "assumptions": ["The method ignores the environment. The extraction represents it by Unit."],
+      "observations": ["first allowance", "second allowance"],
+      "failure": "Both calls must succeed.",
+      "witness": "The universal statement includes demand 10 and limit 4."
+    }
+  ]
+}

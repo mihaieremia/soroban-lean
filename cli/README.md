@@ -35,6 +35,8 @@ srbl demo --json
 | Command | Output to inspect |
 | --- | --- |
 | `doctor` | Tool versions and compatibility |
+| `pipeline` | [Workspace coverage, repeated checks and aggregate receipt](../docs/tutorials/pipeline.md) |
+| `stateful` | [Generated stateful drafts checked against project adapters](../docs/tutorials/storage-policy.md) |
 | `start` | Workspace inventory, draft plan and open questions |
 | `scan`, `extract` | Translation attempts, generated Lean and external bindings |
 | `plan`, `assist`, `propose` | Candidate requirements or advisory text |
@@ -176,7 +178,16 @@ property. [Advisory sessions](../docs/agent/README.md) explains what leaves
 the machine when you opt in to an external provider and how to resume work.
 Use `srbl doctor --providers` to see which integrations are available.
 
+For a standalone rule, [derive a proof from a signature](../docs/tutorials/formal-spec.md)
+with `srbl prove --auto --signatures PATH --inventory PATH`. Use
+`statements --formal-goals PATH --signatures PATH --inventory PATH` to
+create a candidate statement lock and formal binding. Pass that binding to
+`check` or `qualify` with `--formal-spec PATH`. A successful check establishes
+the supplied Lean theorem under the reported assumptions.
+
 For a fixed statement, put an indented `srbl_hole` in a copy of the proof.
+With a statement lock or separate signatures, `--auto --template PATH`
+tries local tactics without sending code to a provider.
 Use `srbl prove --help` for bounded tactic attempts. The command keeps a
 passing candidate separate from the original proof.
 

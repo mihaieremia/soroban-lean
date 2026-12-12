@@ -83,14 +83,61 @@ def recheck_candidate(manifest, candidate, packet, signatures, out):
             "verification": "independent/report.json"}
 
 
+# Only built-in strings can take this path. Provider and file input must
+# continue to pass the restricted proof_tactics grammar.
+LOCAL_STRATEGIES = (
+    ("first | rfl | assumption | contradiction | omega",),
+    ("intros", "simp_all <;> omega"),
+    ("intros", "repeat' first | split | simp only [bind_ok, WP.spec_ok, WP.uncurry'] | step",
+     "all_goals scalar_tac"),
+    ("intros", "grind"),
+    ("intros", "simp_all <;> split_ifs <;> simp_all <;> omega"),
+)
+
+
+def derive_template(prop, signatures, inventory):
+    """Support a standalone Prop definition. Lean checks the exact elaborated target separately."""
+    from .authoring import method_roots
+    require(prop["kind"] == "rule", "provide a template for an invariant")
+    name = prop["theorem"]
+    source = signatures.read_text()
+    decl = re.search(rf"^def +{re.escape(name)} *: *Prop *:=", source, re.MULTILINE)
+    require(decl, f"provide a template or a final standalone def {name} : Prop :=")
+    template = (source[:decl.start()] + f"theorem {name} :" + source[decl.end():].rstrip()
+                + " := by\n  srbl_hole\n")
+    roots = method_roots(inventory, prop["endpoints"])
+    unfold = "unfold " + " ".join(".".join(f"«{p}»" for p in root.split(".")) for root in roots.values())
+    start = ("intros", unfold)
+    tactics = (
+        start + ("split <;> simp [WP.spec_ok, WP.uncurry'] <;> scalar_tac",),
+        start + LOCAL_STRATEGIES[2][1:],
+        start + ("simp_all [WP.spec_ok, WP.uncurry'] <;> omega",),
+        start + ("grind",),
+        start + ("simp_all <;> split_ifs <;> simp_all <;> omega",),
+    )
+    return template, tactics
+
+
 def prove(args):
-    require(bool(args.provider) != bool(args.candidate), "select --provider or local --candidate files")
+    auto = getattr(args, "auto", False)
+    require(sum(map(bool, (args.provider, args.candidate, auto))) == 1,
+            "select exactly one of --auto, --provider or local --candidate files")
+    if auto:
+        from .demo import offline
+        offline()
     require(len(args.candidate) <= args.attempts, "raise --attempts to check all candidate files")
     root, manifest = load(args.manifest)
     prop = next((p for p in manifest["properties"] if p["id"] == args.property), None)
     require(prop is not None, f"unknown property: {args.property}")
     lean = project_path(root, manifest["lean"])
-    template = args.template.read_text()
+    inventory = getattr(args, "inventory", None)
+    if inventory:
+        require(auto and args.signatures and not args.template and not args.frozen,
+                "--inventory requires --auto and --signatures without a template or frozen packet")
+        template, strategies = derive_template(prop, args.signatures, inventory)
+    else:
+        require(args.template, "supply --template or derive one with --auto --signatures --inventory")
+        template, strategies = args.template.read_text(), LOCAL_STRATEGIES
     require(len(template.encode()) <= 48_000, "proof template must be at most 48 KB")
     marker = re.compile(r"^( +)srbl_hole[ \t]*$", re.MULTILINE)
     matches = list(marker.finditer(template))
@@ -98,6 +145,9 @@ def prove(args):
     match = matches[0]
     expected_statements = reviewed_statements(root, manifest)
     names = sorted(set(proof_names(prop)))
+    if auto:
+        require(expected_statements or getattr(args, "signatures", None),
+                "--auto needs a statement lock or --signatures to fix the target")
     signatures = getattr(args, "signatures", None)
     packet_path = getattr(args, "frozen", None)
     if packet_path:
@@ -122,6 +172,8 @@ def prove(args):
     out.mkdir(parents=True, exist_ok=False)
     result = {"status": "open", "property": prop["id"], "provider": args.provider or "local",
               "template_sha256": hashlib.sha256(template.encode()).hexdigest(), "attempts": []}
+    if auto:
+        result["strategy"] = "builtin"
     report_path = out / "attempts.json"
 
     def content(tactics, include_audit=True):
@@ -140,7 +192,7 @@ def prove(args):
             result["signature_types"] = approved
 
         def inputs():
-            return (digest(args.manifest), lean_inputs(lean), digest(args.template),
+            return (digest(args.manifest), lean_inputs(lean), digest(inventory or args.template),
                     digest(signatures) if signatures else None, reviewed_statements(root, manifest))
 
         before = inputs()
@@ -159,12 +211,14 @@ def prove(args):
                     f"Lean did not reach the proof hole. See {baseline}")
             diagnostics = baseline_text[-6000:]
             previous = ""
-            count = args.attempts if args.provider else len(args.candidate)
+            count = args.attempts if args.provider or auto else len(args.candidate)
             for attempt in range(1, count + 1):
                 entry = {"number": attempt, "status": "rejected"}
                 result["attempts"].append(entry)
                 try:
-                    if args.provider:
+                    if auto:
+                        draft = json.dumps(strategies[attempt - 1])
+                    elif args.provider:
                         prompt = (
                             "Fill srbl_hole in this trusted Lean 4 proof template. "
                             "Return only a JSON array of tactic strings. Allowed tactics: rfl, omega, "
@@ -179,7 +233,8 @@ def prove(args):
                     require(len(draft.encode()) <= 8192, "draft is too large")
                     previous = draft
                     (out / f"attempt-{attempt}.json.txt").write_text(draft)
-                    tactics = [render_tactic(t) for t in proof_tactics(draft)]
+                    tactics = (strategies[attempt - 1] if auto else
+                               [render_tactic(t) for t in proof_tactics(draft)])
                     check.write_text(content(tactics))
                     log = out / f"attempt-{attempt}.log"
                     try:

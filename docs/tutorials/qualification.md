@@ -96,10 +96,12 @@ technical check retains its own `review-draft.json` when generated.
 ## Compare two runners automatically
 
 On a push, the [qualification workflow](../../.github/workflows/qualify.yml)
-builds the wheel and runs both qualifications independently on two Ubuntu
-runners. Each also replays the [eight host observations](../../experiments/wasm/host30/README.md)
-against the same fee bytes. A final job compares four SHA-256 values for
-the wheel, source receipt, restricted export receipt and host observations.
+builds the wheel on two Ubuntu runners. Each runs the [workspace
+pipeline](pipeline.md) for the fee contract, checks the restricted export
+and replays [eight fee calls](../../experiments/wasm/host30/README.md)
+and [twelve storage calls](../../experiments/wasm/storage30/README.md).
+A final job compares six SHA-256 values for the wheel, workspace, source,
+restricted export, fee observations and storage observations.
 Only the digests pass between jobs. The host samples have their own digest
 and do not extend the scope of the restricted export theorem.
 

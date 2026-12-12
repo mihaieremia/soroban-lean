@@ -139,11 +139,11 @@ jobs:
           "$SRBL_BIN" host --lean "$RUNNER_TEMP/All.lean" --json |
             jq -e '.model_references == 200 and .catalog_size == 200'
           lake env lean "$RUNNER_TEMP/All.lean"
-          for fixture in Bindings Guest CurveGroup; do
+          for fixture in Bindings Guest CurveGroup PointCodec AdvancedCrypto Environment; do
             lake env lean "tests/host/$fixture.lean"
           done
 
-      - name: Independently qualify the source and restricted export offline
+      - name: Qualify the fee workspace, restricted export and host observations offline
         id: receipts
         if: github.event_name == 'push'
         env:
@@ -154,23 +154,40 @@ jobs:
           import sys
           Path(sys.argv[1]).write_bytes(bytes.fromhex(Path("experiments/wasm/fee.wasm.hex").read_text()))
           PYTHON
-          qualify() {
-            local scope="$1"
-            shift
-            "$SRBL_BIN" qualify --offline --manifest examples/fee-split/exact-fee.json \
-              --out "$RUNNER_TEMP/$scope" "$@" | tee "$RUNNER_TEMP/$scope.json"
-          }
-          qualify source --goals examples/verification/fee.goals.json
-          qualify compiled --goals examples/verification/fee-restricted.goals.json \
-            --artifact "$RUNNER_TEMP/fee.wasm" --certificate experiments/wasm/certificate.json
+          jq -n --arg root "$GITHUB_WORKSPACE/examples" '{
+            format: "srbl-pipeline-v1",
+            packages: {"fee-split-contract": {
+              manifest: ($root + "/fee-split/exact-fee.json"),
+              goals: ($root + "/verification/fee.goals.json")
+            }}
+          }' > "$RUNNER_TEMP/fee-plan.json"
+          "$SRBL_BIN" pipeline --workspace examples/fee-split/contract --plan "$RUNNER_TEMP/fee-plan.json" \
+            --out "$RUNNER_TEMP/pipeline" --offline --json
+          source_receipt="$RUNNER_TEMP/pipeline/qualify/fee-split-contract/qualification.json"
+          pipeline=$(jq -er --slurpfile source "$source_receipt" '
+            select(.format == "srbl-pipeline-result-v1" and .status == "qualified" and .exit_code == 0 and
+              (.packages | keys) == ["fee-split-contract"] and
+              .packages["fee-split-contract"].qualification.sha256 == $source[0].sha256 and
+              .coverage.known_endpoints == 1 and .coverage.qualified_endpoints == 1 and
+              .coverage.unknown_packages == 0) | .sha256
+          ' "$RUNNER_TEMP/pipeline/pipeline.json")
+          "$SRBL_BIN" qualify --offline --manifest examples/fee-split/exact-fee.json \
+            --goals examples/verification/fee-restricted.goals.json --artifact "$RUNNER_TEMP/fee.wasm" \
+            --certificate experiments/wasm/certificate.json --out "$RUNNER_TEMP/compiled" --json
           python3 experiments/wasm/host30/test_recheck.py
           python3 experiments/wasm/host30/recheck.py "$RUNNER_TEMP/fee.wasm" --out "$RUNNER_TEMP/observed"
           host=$(jq -er --slurpfile pins experiments/wasm/certificate.json '
             select(.status == "sampled_agreement" and .host == "30.0.1" and .protocol == 30 and
               .cases == 8 and .artifact == $pins[0].artifact and .altered_xdr == "rejected")
             | .observations_sha256' "$RUNNER_TEMP/observed/report.json")
+          python3 experiments/wasm/storage30/test_recheck.py
+          python3 experiments/wasm/storage30/recheck.py --out "$RUNNER_TEMP/storage-observed"
+          storage=$(jq -er --slurpfile pins experiments/wasm/storage30/pins.json '
+            select(.status == "sampled_agreement" and .host == "30.0.1" and .protocol == 30 and
+              .calls == 12 and .writes == 4 and .artifact == $pins[0].artifact and .altered_read == "rejected")
+            | .observations_sha256' "$RUNNER_TEMP/storage-observed/report.json")
           wheel=$(cut -d' ' -f1 "$RUNNER_TEMP/wheels/SHA256SUMS")
-          receipts=$(jq -er -s --arg wheel "$wheel" '
+          receipts=$(jq -er -s --arg wheel "$wheel" --arg pipeline "$pipeline" --arg host "$host" --arg storage "$storage" '
             select(length == 2 and
               (.[0].properties[0] | .requested == ["extracted_source","wasm_test"] and
                 .evidence.extracted_source == "proved_under_assumptions" and .evidence.wasm_test == "passed") and
@@ -181,12 +198,11 @@ jobs:
               .format == "srbl-qualification-v1" and .status == "qualified" and
               .exit_code == 0 and (.runs | length == 2) and
               (.sha256 as $sha | all(.runs[]; .sha256 == $sha and .exit_code == 0))))
-            | [$wheel, .[0].sha256, .[1].sha256] | join(" ")
-          ' "$RUNNER_TEMP/source.json" "$RUNNER_TEMP/compiled.json")
-          receipts="$receipts $host"
-          [[ "$receipts" =~ ^[0-9a-f]{64}(\ [0-9a-f]{64}){3}$ ]]
+            | [$wheel, $pipeline, .[0].sha256, .[1].sha256, $host, $storage] | join(" ")
+          ' "$source_receipt" "$RUNNER_TEMP/compiled/qualification.json")
+          [[ "$receipts" =~ ^[0-9a-f]{64}(\ [0-9a-f]{64}){5}$ ]]
           echo "$LANE=$receipts" >> "$GITHUB_OUTPUT"
-          echo "Wheel, source, export and host observation SHA-256 ($LANE)  $receipts" >> "$GITHUB_STEP_SUMMARY"
+          echo "Wheel, pipeline, source, export, fee and storage observation SHA-256 ($LANE)  $receipts" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run every installed CLI test offline except the authenticated provider
         if: env.FULL_CHECK == 'true'
@@ -199,11 +215,20 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/$fee/.lake/packages" "$storage/.lake/packages"
           "$CONSUMER" -I scripts/compat/installed.py
 
-      - name: Prove generated stateful and arithmetic obligations
+      - name: Prove generated stateful, arithmetic and project-defined obligations
         if: env.FULL_CHECK == 'true'
         run: |
+          # Keep reports and proofs but release each disposable Cargo cache before the next build.
           python scripts/compat/storage_policy.py --out "$RUNNER_TEMP/policy" --controls
+          rm -rf -- "$RUNNER_TEMP/policy/demo/storage/contract/target"
+          python scripts/compat/storage_policy.py --write-bridge "$RUNNER_TEMP/storage-bridge.json"
+          "$SRBL_BIN" stateful --manifest examples/storage-contract/srbl.json \
+            --bridge "$RUNNER_TEMP/storage-bridge.json" --out "$RUNNER_TEMP/stateful" --json |
+            jq -e '.status == "checked" and (.drafts | length == 3)'
           bash scripts/compat/formula.sh "$RUNNER_TEMP/formula"
+          rm -rf -- "$RUNNER_TEMP/formula/target"
+          bash scripts/compat/formal_spec.sh "$RUNNER_TEMP/formal-spec"
+          rm -rf -- "$RUNNER_TEMP/formal-spec/target"
 
       - name: Verify the original fee manifest and repeat scoped source checks
         if: env.FULL_CHECK == 'true'
@@ -272,17 +297,17 @@ jobs:
           bash scripts/compat/scalar.sh "$RUNNER_TEMP"/wheels/srbl-*.whl "$RUNNER_TEMP/quota"
 
   compare:
-    name: Compare both fresh fee qualifications
+    name: Compare both fresh qualifications
     if: github.event_name == 'push'
     needs: qualify
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require identical wheel, source, restricted export and host observation digests
+      - name: Require identical wheel, pipeline, source, restricted export and host observation digests
         shell: bash
         env:
           FIRST: ${{ needs.qualify.outputs.first }}
           SECOND: ${{ needs.qualify.outputs.second }}
         run: |
           [[ -n "$FIRST" && "$FIRST" == "$SECOND" ]]
-          echo "Matching wheel, source, export and host observation SHA-256  $FIRST" >> "$GITHUB_STEP_SUMMARY"
+          echo "Matching wheel, pipeline, source, export, fee and storage observation SHA-256  $FIRST" >> "$GITHUB_STEP_SUMMARY"

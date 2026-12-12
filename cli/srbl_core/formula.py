@@ -1,6 +1,7 @@
 """Small two-input arithmetic language. No user text is pasted into Lean."""
 from dataclasses import dataclass
 import json
+import operator
 import re
 
 from .execution import CheckError, require
@@ -8,7 +9,10 @@ from .goals import unique_object
 from .manifest import shape
 
 OPS = {"add": "+", "sub": "-", "mul": "*", "min": "min", "max": "max"}
+COMPARE = {"iflt": ("<", operator.lt), "ifle": ("≤", operator.le), "ifeq": ("=", operator.eq)}
+BINARY = {"add": operator.add, "sub": operator.sub, "mul": operator.mul, "min": min, "max": max}
 LIMIT = 2**32
+PAIRS = ((0, 0), (0, 1), (1, 0), (1, 1), (2, 1), (1, 2), (3, 7), (7, 3))
 
 
 @dataclass(frozen=True)
@@ -18,15 +22,72 @@ class Formula:
     conditions: tuple
     observation: tuple | None
     expected: int
+    example: tuple
+
+
+@dataclass(frozen=True)
+class Node:
+    op: str
+    text: str
+    term: str
+    bounds: tuple = ()
+    args: tuple = ()
+
+    def evaluate(self, x, y):
+        if not self.args:
+            return x if self.op == "x" else y if self.op == "y" else int(self.op)
+        left, right = (a.evaluate(x, y) for a in self.args[:2])
+        if self.op in COMPARE:
+            branch = 2 if COMPARE[self.op][1](left, right) else 3
+            return self.args[branch].evaluate(x, y)
+        result = BINARY[self.op](left, right)
+        require(0 <= result < LIMIT, "observation outside the formula domain")
+        return result
+
+
+def expression(tokens):
+    require(3 <= len(tokens) <= 61 and tokens[0] in (*OPS, *COMPARE)
+            and sum(t in OPS or t in COMPARE for t in tokens) <= 15, "use at most 15 calls")
+
+    def node():
+        require(tokens, "incomplete formula")
+        op = tokens.pop(0)
+        if op in ("x", "y"):
+            return Node(op, op, op + ".val")
+        if re.fullmatch("0|[1-9][0-9]{0,9}", op):
+            require(int(op) < LIMIT, "literal exceeds u32")
+            return Node(op, op, f"({op} : Nat)")
+        require(op in OPS or op in COMPARE, "unknown formula operand")
+        args = tuple(node() for _ in range(4 if op in COMPARE else 2))
+        left, right = args[:2]
+        bounds = left.bounds + right.bounds
+        lhs, rhs = left.term, right.term
+        if op in COMPARE:
+            guard = f"({lhs} {COMPARE[op][0]} {rhs})"
+            yes, no = args[2:]
+            term = f"(if {guard} then {yes.term} else {no.term})"
+            bounds += tuple(f"({guard} → {b})" for b in yes.bounds)
+            bounds += tuple(f"(¬ {guard} → {b})" for b in no.bounds)
+        elif op in ("min", "max"):
+            term = f"({op} {lhs} {rhs})"
+        else:
+            term = f"({lhs} {OPS[op]} {rhs})"
+            bounds += (f"{rhs} ≤ {lhs}" if op == "sub" else f"{term} ≤ Std.U32.max",)
+        return Node(op, f"{op}({','.join(a.text for a in args)})", term, bounds, args)
+
+    expr = node()
+    require(not tokens, "extra operands in formula")
+    return expr
 
 
 def operation(name, formula, observation):
     """Encode the closed grammar and optional trace in a stable v1 goal ID."""
+    compact = None
     if name == "expr":
         require(isinstance(formula, str) and len(formula) <= 256, "supply --formula, e.g. add(min(x,y),x)")
+        require(not re.search(r"[0-9]\s+[0-9]", formula), "use decimal integers without spaces")
         compact = "".join(formula.split())
-        name = "expr-" + "-".join(re.findall("[a-z]+", compact))
-        require(parse(name).text == compact, "expected a binary formula using x and y")
+        name = "expr-" + "-".join(re.findall("[a-z]+|[0-9]+", compact))
     else:
         require(formula is None, "--formula requires --operation expr")
     if observation:
@@ -37,7 +98,8 @@ def operation(name, formula, observation):
         values = [*inputs, row["observed"]]
         require(all(type(v) is int and 0 <= v < LIMIT for v in values), "expected u32 inputs and observed output")
         name += "-at-" + "-".join(map(str, values))
-    parse(name)
+    parsed = parse(name)
+    require(compact is None or parsed.text == compact, "expected a formula using x, y and u32 literals")
     return name
 
 
@@ -50,30 +112,24 @@ def parse(name):
         sample = tuple(map(int, trace.split("-")))
         require(max(sample) < LIMIT and "-".join(map(str, sample)) == trace, "expected canonical u32 values")
     tokens = base.split("-")[1:] if base.startswith("expr-") else [base, "x", "y"]
-    require(3 <= len(tokens) <= 31 and tokens[0] in OPS, "use at most 15 binary min/max/add/sub/mul calls")
-    conditions = []
-
-    def node():
-        require(tokens, "incomplete formula")
-        op = tokens.pop(0)
-        if op in ("x", "y"):
-            value = sample[int(op == "y")] if sample else 0
-            return op, op + ".val", value
-        require(op in OPS, "unknown formula operand")
-        a, lhs, x = node()
-        b, rhs, y = node()
-        value = {"min": min(x, y), "max": max(x, y), "add": x + y, "mul": x * y, "sub": x - y}[op]
-        require(0 <= value < LIMIT, "observation outside the formula domain")
-        if op in ("min", "max"):
-            term = f"({op} {lhs} {rhs})"
-        else:
-            term = f"({lhs} {OPS[op]} {rhs})"
-            conditions.append(f"{rhs} ≤ {lhs}" if op == "sub" else f"{term} ≤ Std.U32.max")
-        return f"{op}({a},{b})", term, value
-
-    text, term, expected = node()
-    require(not tokens, "extra operands in formula")
-    return Formula(text, term, tuple(dict.fromkeys(conditions)), sample, expected)
+    literals = [int(t) for t in tokens if re.fullmatch("[0-9]{1,10}", t) and int(t) < LIMIT]
+    expr = expression(tokens)
+    # A concrete domain witness is mandatory. The observation can supply one
+    # when none of the bounded probes fits a more restrictive domain.
+    expected = expr.evaluate(*sample[:2]) if sample else None
+    pairs = list(PAIRS)
+    for n in dict.fromkeys(literals + [LIMIT - 1]):
+        pairs.extend(((n, 0), (0, n), (n, n)))
+    if sample:
+        pairs.append(sample[:2])
+    for x, y in pairs:
+        try:
+            result = expr.evaluate(x, y)
+        except CheckError:
+            continue
+        return Formula(expr.text, expr.term, tuple(dict.fromkeys(expr.bounds)), sample,
+                       result if expected is None else expected, (x, y, result))
+    raise CheckError("no in-domain witness found, supply a valid --observation")
 
 
 def supported(name):
@@ -96,7 +152,9 @@ def rule(module, root, endpoint, operation, source):
     domain = " and ".join(expression.conditions) or "all inputs"
     statement = f"{endpoint} succeeds and returns {expression.text} on its u32 domain ({domain})."
     common = dict(id="u32-" + operation, kind="rule", endpoints=[endpoint], statement=statement)
-    witness = "Zero inputs satisfy every intermediate bound and return zero."
+    x, y, value = expression.example
+    witness = ("Zero inputs satisfy every intermediate bound and return zero." if expression.example == (0, 0, 0)
+               else f"Inputs ({x}, {y}) satisfy the domain and return {value}.")
     observation = ""
     if expression.observation:
         a, b, result = expression.observation
@@ -119,7 +177,13 @@ open Aeneas Aeneas.Std Result
 def {name} : Prop :=
   {claim}
 """
-    proof = header + f"""example : {compute(root, 0, 0, 0)}
+    if expression.conditions and re.search(r"[0-9]|if", expression.text):
+        domain_claim = " ∧ ".join(expression.conditions)
+        signature += f"""example : ∃ x y : Std.U32, {domain_claim} := by
+  refine ⟨{x}#u32, {y}#u32, ?_⟩
+  scalar_tac
+"""
+    proof = header + f"""example : {compute(root, x, y, value)}
 {observation}
 theorem {name} : {claim} := by
   intro env x y
@@ -157,7 +221,7 @@ open Aeneas Aeneas.Std Result
 open Lean Meta Elab Tactic
 set_option linter.unusedTactic false
 """]
-    for x, y in ((0, 0), (0, 1), (1, 0), (1, 1), (2, 1), (1, 2), (3, 7), (7, 3)):
+    for x, y in PAIRS:
         call = f"{root} () {x}#u32 {y}#u32"
         lines.append(f"""example : {call} = {call} := by
   conv_lhs => simp [{root}, bind_ok]

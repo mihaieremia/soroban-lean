@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from srbl_core.execution import CheckError
 from srbl_core.host import bindings, report
@@ -29,6 +30,38 @@ class HostTests(unittest.TestCase):
         self.assertEqual(bindings(data).count("\nabbrev "), 200)
         self.assertEqual(len({r["name"] for r in data["imports"]}), 200)
         self.assertFalse(any(r["module"] == "t" for r in data["imports"]))
+        self.assertEqual(data["coverage"]["signature_matches"], 0)
+        self.assertEqual({row["signature_status"] for row in data["imports"]}, {"not_checked"})
+        for field, total in data["coverage"].items():
+            self.assertEqual(total, sum(module[field] for module in data["module_coverage"].values()))
+        used = {key for row in data["imports"] for key in row["limitations"]}
+        self.assertEqual(set(data["limitation_details"]), used)
+        self.assertFalse(any("wasm_signature" in row for row in data["imports"]))
+
+    def test_scopes(self):
+        data = report()
+        rows = {r["name"]: r for r in data["imports"]}
+        self.assertEqual(rows["bytes_len"]["scope"], "decoded_operation")
+        for row in rows.values():
+            self.assertTrue({"guest_abi", "metering"}.issubset(row["limitations"]))
+        for name, limitation in {
+            "log_from_linear_memory": "diagnostics_disabled",
+            "create_contract": "dispatch",
+            "upload_wasm": "wasm_validation",
+            "vec_new_from_linear_memory": "handles",
+            "sparse_map_unpack_to_linear_memory": "symbol_keys",
+            "vec_binary_search": "search_result",
+            "prng_vec_shuffle": "sampling_fuel",
+            "verify_sig_ml_dsa_87": "sampling_fuel",
+            "bn254_multi_pairing_check": "pairing",
+            "poseidon2_permutation": "permutation",
+        }.items():
+            with self.subTest(name=name):
+                self.assertEqual(rows[name]["scope"], "projection")
+                self.assertIn(limitation, rows[name]["limitations"])
+        self.assertNotIn("sampling_fuel", rows["prng_bytes_new"]["limitations"])
+        self.assertNotIn("dispatch", rows["update_current_contract_wasm"]["limitations"])
+        self.assertNotIn("memory", rows["log_from_linear_memory"]["limitations"])
 
     def test_decoded_models(self):
         refs = {row["name"]: row["lean"] for row in report()["imports"]}
@@ -56,12 +89,46 @@ class HostTests(unittest.TestCase):
         data = self.inspect(module())
         self.assertEqual(data["correspondence"], "open")
         self.assertEqual(data["imports"][0]["name"], "require_auth")
+        self.assertEqual(data["imports"][0]["signature_status"], "matched")
         self.assertIn("abbrev require_auth := @SorobanLean.SDK.Invocation.requireAuth", bindings(data))
+
+    def test_mixed_imports(self):
+        # Five declarations, including two identical imports and a wrong result type.
+        types = b"\x02\x60\x01\x7e\x01\x7e\x60\x01\x7e\x01\x7f"
+        entries = b"\x05" + b"".join(b"\x01" + name + b"\x010\x00" + bytes([index]) for name, index in
+                                    [(b"a", 0), (b"a", 0), (b"a", 1), (b"z", 0), (b"i", 0)])
+        data = self.inspect(b"\0asm\1\0\0\0\x01" + bytes([len(types)]) + types
+                            + b"\x02" + bytes([len(entries)]) + entries)
+        self.assertEqual(data["coverage"], dict(imports=5, model_references=3, signature_matches=3,
+                                               signature_mismatches=1, unknown=1, unmapped=0, projections=2))
+        self.assertEqual(data["module_coverage"]["a"]["imports"], 3)
+        self.assertEqual(data["module_coverage"]["a"]["signature_matches"], 2)
+        self.assertEqual(data["module_coverage"]["z"]["unknown"], 1)
+        self.assertEqual(data["imports"][2]["wasm_signature"], dict(params=["i64"], results=["i32"]))
+        self.assertEqual(data["imports"][2]["signature_status"], "mismatched")
+        self.assertEqual(data["imports"][3]["signature_status"], "unknown")
+        self.assertEqual(bindings(data).count("\nabbrev "), 2)
+
+    def test_unmapped_signature_and_empty_module(self):
+        with patch("srbl_core.host.json.loads", return_value={"a.0": ["demo", ["Val"], "Void", None]}):
+            data = self.inspect(module())
+        self.assertEqual(data["coverage"]["signature_matches"], 1)
+        self.assertEqual(data["coverage"]["unmapped"], 1)
+        self.assertEqual(data["model_references"], 0)
+        self.assertEqual(data["imports"][0]["scope"], "unavailable")
+        self.assertNotIn("abbrev", bindings(data))
+        empty = self.inspect(b"\0asm\1\0\0\0")
+        self.assertFalse(any(empty["coverage"].values()))
+        self.assertEqual(empty["module_coverage"], {})
+        self.assertEqual(empty["correspondence"], "open")
 
     def test_unknown_and_mismatched(self):
         for raw, status in ((module(b"\x7f"), "signature_mismatch"), (module(name=b"z"), "unknown")):
             data = self.inspect(raw)
             self.assertEqual(data["imports"][0]["status"], status)
+            self.assertEqual(data["imports"][0]["scope"], "unavailable")
+            self.assertEqual(data["imports"][0]["limitations"], [status])
+            self.assertEqual(data["coverage"]["signature_matches"], 0)
             self.assertNotIn("abbrev", bindings(data))
 
     def test_invalid(self):

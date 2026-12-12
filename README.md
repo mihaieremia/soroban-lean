@@ -36,13 +36,20 @@ Separate Lean proofs establish the counterexamples.
 Start in a trusted Cargo workspace with its lockfile committed.
 
 ```bash
-srbl start --workspace . --non-interactive --json
+srbl pipeline --workspace . --json
 ```
 
-An initial draft returns exit code **3**. Read `plan.json` for the endpoints,
-translation gaps and open questions. Choose a requirement, review the Lean
-statement, and connect the theorem to the implementation before using it as
-a CI gate. [Follow the contract workflow](cli/README.md#bring-your-own-contract).
+A successful inventory without a plan returns exit code **3**. Read
+`pipeline.json` and `intake/plan.json` in the reported directory for endpoints,
+translation gaps and open questions. Supply [formal properties](docs/tutorials/formal-spec.md)
+or [stateful adapters](docs/tutorials/storage-policy.md) and rerun with
+`--plan PLAN.json`. The [workspace pipeline](docs/tutorials/pipeline.md)
+checks every contract twice, compares the results and reports adapter
+assumptions separately. The command needs no human sign-off.
+
+All 200 protocol 30 imports have [Lean references](docs/MODEL_COVERAGE.md).
+These cover decoded operations with explicit limits. Arbitrary Rust
+extraction, proof search and production runtime equivalence remain incomplete.
 
 For a complete example outside this checkout, [check a quota rule twice](docs/tutorials/consumer.md).
 Or [check fee rounding](docs/tutorials/consumer.md#prove-how-a-percentage-fee-rounds)

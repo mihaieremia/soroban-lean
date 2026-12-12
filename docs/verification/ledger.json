@@ -720,7 +720,7 @@
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
       "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations. Hosted macOS job 150784080768 had five failures and three errors. Reproduced through a symlinked TMPDIR. After canonicalizing paths, all 55 installed portable tests passed with both Linux paths. Hosted run 49021790897 passed both portable jobs at 6eb88e8. Checked the quickstart, agent preview, frozen repair, draft exit 3, 155 local documentation links and 26 shell blocks. Main manual run 49025622417 passed. See status/Next.json for the separate 2bc6146 local wheel.",
       "sha256": {
-        ".github/workflows/qualify.yml": "4ee27a4cf0562d74168002175c614a8e5443530e7b3054e00d4094308ea7021d",
+        ".github/workflows/qualify.yml": "f5f9d54a6a9696be971c61999d0a1a3f3c56a338bb72d1f4a93e03450a093fef",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
@@ -737,9 +737,9 @@
         "cli/srbl_core/manifest.py": "ad833e5a73f5d466e3c349801aaa97fee59cff325865cbbdbe87d9d9ea31dd2a",
         "cli/srbl_core/provenance.py": "3bcc663c9ce22d3352104c532b3c0ed0f56d07c4544b9adeebc50daddc92cc38",
         "cli/srbl_core/suite.py": "3f7fa6a3db1e40a3e2ddc0c6497575e34b84a3ecec2952265114bed190c77fb6",
-        "README.md": "b17fb9406af938af2fe0c28df38157a1c6aea45c0a7adb5d8aa2eb6ae2c57b27",
-        "cli/README.md": "fb9eab877e7220d33e7dc0f138f67c559dadc43abd80565fab3ea508bbd43dcf",
-        "docs/README.md": "719efd88e0758b3c086a4b9d5888f0cf3e4eb846c13e38bb50f4e2c070d8f162",
+        "README.md": "26645b9c3a32b6ea8aaac9a96e3fb1bdbd307200e181d3ea52c2d9ca2008fb10",
+        "cli/README.md": "fb621a4af5d62282704d2b29bd468356d49f3bfac470503e48d5f64380bc8ca0",
+        "docs/README.md": "0cafb56de704f72e0bc95aff4d63f6e6e821e43b30e33e463c2828140e052c4c",
         "docs/tutorials/quickstart.md": "215ab38cf836dc23ba91a958c58c75a1d7629968adbe3accb1641ad4721dc417",
         "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
         "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"
@@ -777,7 +777,7 @@
       "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. The isolated Linux run rebuilt and rechecked the restricted export. See offline_qualification in G2.json. Clean wheel replayed the restricted fee certificate under technical policy.",
       "sha256": {
         "scripts/compat/export_policy.py": "5ad4ac2b5a4f9ca04d5ef4f176be5f88b03c547896b15b9326b5bf39d6b35270",
-        "cli/srbl_core/check.py": "152c93849354ae491d03ea669fed3b7cd002ffa2f69fb4ac372bdbc242343b2c",
+        "cli/srbl_core/check.py": "3bfb35230cdfa3cef6a0f3bf21a2360d58d44d7e78e21297697d4d8353d76aec",
         "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c",
         "docs/verification/status/G3.json": "27ab3b5bdb228d3f2085f07cf3efdd9e60d95b9482283ecd779f64bf5c00c38f",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",

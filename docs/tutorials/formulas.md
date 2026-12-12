@@ -31,11 +31,32 @@ test "$status" -eq 3
 
 `x` and `y` mean the first and second u32 arguments in ABI order. Use
 `--operation add`, `sub`, `mul`, `min` or `max` for one operation on that pair.
-With `--operation expr`, combine up to 15 binary calls using only those names
-and variables. Every addition and multiplication must fit in u32. Every
-subtraction must have a right operand no larger than its left operand. All
-intermediate bounds appear as hypotheses, even inside a minimum or maximum.
-All-zero inputs meet these conditions. No property is claimed outside them.
+With `--operation expr`, combine up to 15 calls in 256 characters. Operands
+can also be canonical unsigned decimal literals from 0 to 4294967295.
+
+| Expression | Result |
+| --- | --- |
+| `add(x,1)` | Increment x when x is below the u32 maximum |
+| `iflt(x,7,x,7)` | Use x when x is below 7, otherwise use 7 |
+| `ifle(x,y,sub(y,x),sub(x,y))` | Absolute difference, including either argument order |
+| `ifeq(x,0,0,sub(x,1))` | Decrement x with a floor at zero |
+
+Both comparison arguments must be in range. The last two arguments are
+the true and false branches. Only the selected branch needs to satisfy its
+bounds. For example, `ifle(x,y,mul(2,x),add(y,x))` requires that twice x
+fits when x is at most y, and that y plus x fits when x exceeds y.
+Every evaluated addition and multiplication must fit in u32. Subtraction
+requires that the right operand is no larger than the left. Minimum and
+maximum evaluate both operands. All applicable bounds appear as hypotheses.
+No property is claimed outside them.
+
+A draft needs a concrete input pair satisfying all bounds. The planner tries
+eight small pairs, the formula literals and the u32 maximum paired with
+zero or themselves, then the supplied observation. If none works, supply
+an in-domain observation. For conditional or literal formulas with bounds,
+the generated signature file includes a Lean proof that the domain is
+inhabited. A separate generated example checks the predicted result for
+the witness against the extracted method.
 
 The optional observation is a JSON object such as
 `{"inputs":[3,7],"observed":6}`. All three numbers must fit in u32. The
@@ -54,11 +75,12 @@ pairs and tries to prove the first disagreement independently. Reduction
 can be incomplete or suggest an intermediate value. Only a separate audited
 proof of the negation earns a refutation.
 
-## Interpret the five results
+## Interpret the six results
 
 | Report | Result | Reason |
 | --- | --- | --- |
 | `nested-result.json` | Technical proof | Lean proves the nested formula for the entire stated domain. |
+| `conditional-result.json` | Technical proof | Lean proves the equivalent conditional rule using twice x on the first branch and y plus x on the second. |
 | `trace-rule-result.json` | Checked negation | For the separate addition rule, the supplied pair 3 and 7 returns 6 while the rule requires 10. |
 | `automatic-result.json` | Checked negation | Without a supplied observation the search finds that 0 and 1 return 0 while the addition rule requires 1. |
 | `agreement-rule-result.json` | Open | On 7 and 3 both calculations give 10. Agreement on that pair cannot establish a universal rule. |

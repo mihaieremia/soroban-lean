@@ -31,6 +31,7 @@ import SorobanLean.Host.Math
 import SorobanLean.Host.MlDsa
 import SorobanLean.Host.MuxedStrKey
 import SorobanLean.Host.Pairing
+import SorobanLean.Host.PointCodec
 import SorobanLean.Host.Poseidon
 import SorobanLean.Host.Prng
 import SorobanLean.Host.RuntimeVal
@@ -59,8 +60,10 @@ import SorobanLean.Host.VectorModel
 import SorobanLean.Host.XdrReader
 import SorobanLean.SDK.Address
 import SorobanLean.SDK.AddressBindings
+import SorobanLean.SDK.AdvancedCrypto
 import SorobanLean.SDK.Bytes
 import SorobanLean.SDK.Crypto
+import SorobanLean.SDK.Environment
 import SorobanLean.SDK.Events
 import SorobanLean.SDK.Int256
 import SorobanLean.SDK.Invocation

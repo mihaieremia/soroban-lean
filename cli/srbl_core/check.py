@@ -7,7 +7,7 @@ import subprocess
 import sys
 from zipfile import ZipFile
 
-from . import __version__
+from . import __version__, direct
 from .demo import new_run, offline
 from .execution import CheckError, digest, lean_inputs, require, write_json
 from .goals import SCOPES, STATUS, load_goals, policy, verdict
@@ -166,12 +166,21 @@ def check(args):
         return save(out, result(3, [], ["missing_goals", "Supply --goals FILE for the intended scope."]))
     goals = load_goals(goals_path)
     write_json(out / "goals.json", goals)
+    spec = None
+    if getattr(args, "formal_spec", None):
+        require(not getattr(args, "certificate", None), "formal specifications check extracted source only")
+        spec = direct.load_spec(args.formal_spec, out)
+        if not signatures.is_file() or not m.get("statement_lock"):
+            return save(out, result(3, [], ["formal specifications require independent signatures and a statement lock"]))
+        require(signatures.resolve() != (root / m["proof"]).resolve(), "use separate formal signatures")
+        if not direct.validate(spec, m, goals, goals_path, signatures):
+            return save(out, result(4, [], ["formal_spec_mismatch"]))
     # Cargo can replace the supplied path during verification. Bind the input first.
     supplied_sha256 = digest(args.artifact) if args.artifact else None
     report = verify(args.manifest.resolve(), out, True, provenance=True)
     if report["status"] != "passed":
         failure = next((s["name"] for s in report["stages"] if s["status"] != "passed"), "")
-        if (failure == "lean-proof" and args.technical and not args.review and not args.artifact
+        if (not spec and failure == "lean-proof" and args.technical and not args.review and not args.artifact
                 and not getattr(args, "certificate", None) and set(args.require) <= {"extracted_source"}):
             refutation = try_scalar_refutation(args, root, m, goals, goals_path, signatures, report, out)
             if refutation:
@@ -185,14 +194,24 @@ def check(args):
     require({g["id"] for g in goals["goals"]} == props.keys(), "goals must cover exactly the manifest claims")
     diagnostics = []
     changed = False
-    fee, sampled = fee_inputs(root, m, signatures, goals)
+    fee, sampled = (False, False) if spec else fee_inputs(root, m, signatures, goals)
+    if spec:
+        for row in spec["properties"].values():
+            for ep, name in row["roots"].items():
+                actual = provenance["endpoints"][ep]["root"]
+                if actual and actual != name:
+                    return save(out, result(4, [], [f"{ep}: generated root mismatch"]))
+    formal_checked = False
     audits = {}
     scalar = None
     if signatures.is_file():
         try:
-            actual = signature_hashes(signatures, proof_declarations(m), root / m["lean"], out)
+            source = direct.audited_signatures(spec, m, signatures, out) if spec else signatures
+            actual = signature_hashes(source, proof_declarations(m), root / m["lean"], out)
             changed = actual != report.get("theorem_type_sha256")
-            if not changed and actual:
+            if spec:
+                formal_checked = bool(actual) and not changed
+            elif not changed and actual:
                 scalar = recognize(m, goals, signatures, provenance)
             if changed:
                 diagnostics.append("statement_lock_mismatch")
@@ -209,6 +228,14 @@ def check(args):
         changed = True
         diagnostics.append("artifact_digest_mismatch")
     draft = build_review(out, goals, signatures, required=args.require)
+    if spec:
+        if not direct.unchanged(args, root, m, spec, goals_path, signatures, report, provenance, out):
+            changed = True
+            diagnostics.append("formal inputs changed during verification")
+        draft["inputs"]["formal_spec"] = digest(out / "formal-spec.json")
+        draft["subject"]["formal_spec"] = spec
+        if not formal_checked:
+            draft["missing"].append("independent formal signature audit required")
     certificate = getattr(args, "certificate", None)
     export = None
     if certificate:
@@ -239,7 +266,12 @@ def check(args):
         for ep in prop["endpoints"]:
             gaps.extend(claim_obligations(provenance, [ep], links[ep]))
         audit = scalar or audits.get(names[0], {})
-        if scalar and not changed and not gaps and not draft["missing"]:
+        if spec:
+            row = spec["properties"][prop["id"]]
+            gaps.extend(direct.obligations(row, provenance, evidence["theorems"]))
+            audit = dict(shape="formal_spec_v1", binding=row, scope="supplied Lean propositions",
+                         checked=formal_checked, intent="unassessed")
+        if (scalar or formal_checked) and not changed and not gaps and not draft["missing"]:
             levels["extracted_source"] = "proved_under_assumptions"
         if fee and not changed and audit.get("shape") == "exact_fee_v1" and not gaps and (
                 audit["computation"] == provenance["endpoints"]["split"]["root"]):
@@ -253,9 +285,9 @@ def check(args):
                    for s in scopes if verdict(s, levels[s])]
         if "extracted_source" in scopes:
             missing.extend(gaps)
-            if not fee and not scalar:
+            if not fee and not scalar and not spec:
                 missing.append("unsupported_requirement_or_signature")
-            if scalar:
+            if scalar or spec:
                 missing.extend(draft["missing"])
         if not args.technical or args.review:
             missing.extend(review["missing"])
@@ -264,6 +296,9 @@ def check(args):
                        roots={ep: provenance["endpoints"][ep]["root"] for ep in prop["endpoints"]},
                        wasm_sha256=report["wasm_sha256"])
         assumptions = list(report["assumptions"])
+        if spec:
+            subject["formal_spec_sha256"] = draft["inputs"]["formal_spec"]
+            assumptions.append(direct.LIMIT)
         if export:
             subject["export"] = export
             assumptions.extend(export["assumptions"])

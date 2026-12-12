@@ -7,6 +7,9 @@
 | Install the CLI and check a contract | [Quickstart](tutorials/quickstart.md) |
 | Write a Lean proof without the contract toolchain | [Storage model](../examples/storage-update/README.md) |
 | Verify my own Rust package | [Contract workflow](../cli/README.md#bring-your-own-contract) |
+| Check every package in a workspace | [End-to-end pipeline](tutorials/pipeline.md) |
+| Generate a proof of a custom Lean rule | [Formal specifications](tutorials/formal-spec.md) |
+| Compare storage calls with the protocol 30 host | [Storage replay](../experiments/wasm/storage30/README.md) |
 | Repeat a proof automatically | [Qualification receipts](tutorials/qualification.md) |
 | Connect stateful drafts to extracted methods | [Storage policy](tutorials/storage-policy.md) |
 | Prove a nested expression or check a counterexample | [Arithmetic formulas](tutorials/formulas.md) |
