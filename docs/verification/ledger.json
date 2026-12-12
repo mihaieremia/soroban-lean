@@ -243,11 +243,24 @@
       ],
       "paths": "SorobanLean/Spec/, examples/storage-contract/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Prove initialization and preservation over every covered transition. Include read-only obligations, committed effects, a successful witness and specified failure behavior. Use existing host models for storage, transaction outcomes, TTL and event observations."
+      "evidence": [
+        "docs/verification/status/D2.json",
+        "examples/storage-contract/additional/Signatures.lean",
+        "examples/storage-contract/additional/Effects.lean",
+        "scripts/compat/storage.py"
+      ],
+      "next": "D4 E2. Local Wasm differs from frozen A2 due to dependency inputs. Review pending.",
+      "base": "c44a680e99d0206dbcd38ddff5ac0c35bf918bf1",
+      "tests": "SRBL_BIN=<installed D1> python scripts/compat/storage.py --out .srbl/d2/final. Original 12 signatures, effects and two omissions checked.",
+      "sha256": {
+        "docs/verification/status/D2.json": "25929a89185b71566e330c501672e2fa4206851d6bb6bd57534ef52340698561",
+        "examples/storage-contract/additional/Signatures.lean": "5807de5e48cc2afdc115fe85de7251488e1a23948d8955e8840debaad6472180",
+        "examples/storage-contract/additional/Effects.lean": "c8b24662eaa7bd2ea16152df98d188b25129dc8310aee6f3ef969dd2df5c1251",
+        "scripts/compat/storage.py": "a352b73434dc8fe49f5fb0054d6725e89e70a8d10d658212613a3c5d9fc2c958"
+      }
     },
     "D3": {
       "owner": "Agents",
