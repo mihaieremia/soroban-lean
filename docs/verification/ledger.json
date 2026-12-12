@@ -209,11 +209,20 @@
       ],
       "paths": "cli/srbl_core/verify.py, lean.py, CLI registration",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Compose existing stages through one command. Check the exact fee proposition with the installed wheel and the independent signature. Emit parallel evidence fields, preserve v1, and exit nonzero when a requested scope is missing."
+      "evidence": [
+        "scripts/compat/scope.py",
+        "docs/verification/status/D1.json"
+      ],
+      "next": "D3 and D5 after C3. Recheck clean release wheel separately.",
+      "base": "59c980cfd766c8476bfba6e907fe8c430e1193fe",
+      "tests": "SRBL_BIN=<installed-srbl> python scripts/compat/scope.py --out <new-directory>. Exit 0 technical source, exit 3 same subject with export requested. Both reports validated with result.schema.json.",
+      "sha256": {
+        "scripts/compat/scope.py": "52f047cc6512e40cf5c8f7d1dc7b336c16edeebf03347eca954250aa4be40dc1",
+        "docs/verification/status/D1.json": "bd535eb875bc9d78f609f30017ea214854234559ac19de3bd30addfe0f7cab1b"
+      }
     },
     "D2": {
       "owner": "Lean",
