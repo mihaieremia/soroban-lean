@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 from zipfile import ZipFile
 
 from . import __version__
@@ -55,7 +57,7 @@ def fee_inputs(root, manifest, signatures, goals):
     if not packed.exists():
         return False, False
     with ZipFile(packed) as z:
-        supported = (json.loads(z.read("fee/goals.json")) == goals
+        supported = (goals in [json.loads(z.read(k)) for k in ("fee/goals.json", "export/goals.json")]
                      and json.loads(z.read("fee/exact-fee.json")) == manifest
                      and signatures.read_bytes() == z.read("fee/additional/Signatures.lean")
                      and (root / manifest["statement_lock"]).read_bytes() == z.read("fee/additional/theorems.lock.json"))
@@ -68,6 +70,30 @@ def fee_inputs(root, manifest, signatures, goals):
                 return False, False
         test = "contract/tests/wasm_endpoint.rs"
         return True, (root / test).read_bytes() == z.read("fee/" + test)
+
+
+def recheck_export(cert, goals, artifact, out):
+    """Only invoke the fixed verifier shipped with this wheel. Never import a saved verdict."""
+    verifier = cert.resolve().with_name("recheck.py")
+    with ZipFile(Path(__file__).with_name("examples.zip")) as z:
+        require(goals == json.loads(z.read("export/goals.json")),
+                "use the independent fee-restricted.goals.json to request the restricted export")
+        require(cert.name == "certificate.json" and cert.read_bytes() == z.read("export/certificate.json")
+                and verifier.read_bytes() == z.read("export/recheck.py"), "unexpected certificate or checker")
+    pins = read(cert)
+    if pins["artifact"] != digest(artifact):
+        return None
+    with (out / "certificate.log").open("w") as log:
+        proc = subprocess.run([sys.executable, "-I", verifier, artifact, "--out", out / "export"],
+                              stdout=log, stderr=subprocess.STDOUT, timeout=960)
+    if proc.returncode:
+        return None
+    report = read(out / "export/report.json")
+    require(report["format"] == "srbl-fee-certificate-v1" and report["status"] == "proved_under_assumptions"
+            and report["export"] == "split" and report["artifact"] == pins["artifact"]
+            and report["statement"] == pins["statement"] and report["inputs_sha256"] == digest(cert)
+            and report["lean_log_sha256"] == digest(out / "export/lean.log"), "certificate mismatch")
+    return report
 
 
 def check(args):
@@ -116,6 +142,17 @@ def check(args):
         changed = True
         diagnostics.append("artifact_digest_mismatch")
     draft = build_review(out, goals, signatures, required=args.require)
+    certificate = getattr(args, "certificate", None)
+    export = None
+    if certificate:
+        require(args.artifact and fee, "certificate checks require --artifact and the supported fee subject")
+        draft["inputs"]["certificate"] = digest(certificate)
+        if not changed:
+            export = recheck_export(certificate, goals, out / "implementation/contract.wasm", out)
+        if export:
+            draft["subject"]["export"] = export
+        else:
+            diagnostics.append("certificate incomplete, inspect certificate.log and export/report.json")
     write_json(out / "review-draft.json", draft)
     review = assess_review(draft, args.review, expected_digest=os.getenv("SRBL_REVIEW_SHA256"))
     if args.review:
@@ -140,6 +177,8 @@ def check(args):
         if sampled and re.search(r"^test wasm_endpoint_returns_conserved_split \.\.\. ok$",
                                  (out / "wasm-test.log").read_text(), re.M):
             levels["wasm_test"] = "passed"
+        if export and levels["extracted_source"] == "proved_under_assumptions":
+            levels["wasm_export"] = "proved_under_assumptions"
         missing = [("whole_export_correspondence" if s == "wasm_export" else s)
                    for s in scopes if verdict(s, levels[s])]
         if "extracted_source" in scopes:
@@ -152,9 +191,13 @@ def check(args):
                        generated=report["generated_sha256"], implementation=provenance["fingerprint"],
                        roots={ep: provenance["endpoints"][ep]["root"] for ep in prop["endpoints"]},
                        wasm_sha256=report["wasm_sha256"])
+        assumptions = list(report["assumptions"])
+        if export:
+            subject["export"] = export
+            assumptions.extend(export["assumptions"])
         claims.append(dict(id=goal["id"], goal=goal, package=goals["package"], endpoints=goal["endpoints"],
                            subject=subject, audit=audit, requested=scopes, evidence=levels,
-                           assumptions=report["assumptions"], review=review["status"], missing=sorted(set(missing))))
+                           assumptions=assumptions, review=review["status"], missing=sorted(set(missing))))
     code = policy(claims, changed=changed)
     return save(out, result(code, claims, diagnostics, review=review, technical=args.technical,
                             source=report["source"], tools=report["tools"], packages=1,

@@ -12,7 +12,7 @@ SAMPLES = ROOT / "examples/verification"
 
 class Goals(unittest.TestCase):
     def test_samples(self):
-        for name in ("fee", "storage", "fee-export"):
+        for name in ("fee", "storage", "fee-export", "fee-restricted"):
             load_goals(SAMPLES / f"{name}.goals.json")
 
     def test_bad_goals(self):

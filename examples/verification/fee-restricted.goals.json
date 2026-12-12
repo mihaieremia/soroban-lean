@@ -1,0 +1,28 @@
+{
+  "format": "srbl-goals-v1",
+  "package": "fee-split-contract",
+  "goals": [
+    {
+      "requires": [
+        "wasm_export"
+      ],
+      "id": "exact-fee",
+      "kind": "rule",
+      "source": "examples/fee-split/additional/requirements.json#exact-fee",
+      "statement": "Return a net and fee summing to the input. Charge the lesser of requested fee and input.",
+      "endpoints": [
+        "split"
+      ],
+      "inputs": "All canonical encoded u32 pairs in a fresh instance of the restricted protocol 28 model.",
+      "assumptions": [
+        "Fresh vector slot and the modeled vector import. Production host fidelity and sufficient resources are assumed."
+      ],
+      "observations": [
+        "decoded returned vector",
+        "application state after invocation"
+      ],
+      "failure": "Success for every in-domain pair. Invalid encodings and resource failures are outside the model.",
+      "witness": "A terminating modeled invocation returning the specified vector for each in-domain pair."
+    }
+  ]
+}

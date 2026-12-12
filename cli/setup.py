@@ -19,6 +19,9 @@ class BuildExamples(build_py):
             def add(name, data):
                 archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
 
+            for file in ("certificate.json", "recheck.py"):
+                add("export/" + file, (root / "experiments/wasm" / file).read_bytes())
+            add("export/goals.json", (root / "examples/verification/fee-restricted.goals.json").read_bytes())
             for key, folder in cases.items():
                 source = root / "examples" / folder
                 paths = ["lean/lakefile.toml", "lean/lake-manifest.json", "lean/lean-toolchain"]

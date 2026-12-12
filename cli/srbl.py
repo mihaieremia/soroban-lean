@@ -78,7 +78,7 @@ def main():
                 sub.add_argument("--property", required=True)
         if name == "check":
             sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
-            for key in ("goals", "signatures", "artifact", "review", "out"):
+            for key in ("goals", "signatures", "artifact", "certificate", "review", "out"):
                 sub.add_argument("--" + key, type=Path)
             sub.add_argument("--technical", action="store_true", help="Report technical scope without release approval")
             sub.add_argument("--offline", action="store_true", help="Use cached dependencies (default)")
