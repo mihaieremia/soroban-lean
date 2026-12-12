@@ -1,0 +1,273 @@
+{
+  "version": 1,
+  "status": "passed",
+  "source": {
+    "commit": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
+    "dirty": false
+  },
+  "manifest_sha256": "5c905b6bc5692165e3ad4dd8eb331cbfd3a235f802dc2d5095e7f8846fb6e732",
+  "stages": [
+    {
+      "name": "native",
+      "status": "passed"
+    },
+    {
+      "name": "wasm-build",
+      "status": "passed"
+    },
+    {
+      "name": "inventory",
+      "status": "passed"
+    },
+    {
+      "name": "wasm-test",
+      "status": "passed"
+    },
+    {
+      "name": "wasm-trace",
+      "status": "passed"
+    },
+    {
+      "name": "charon",
+      "status": "passed"
+    },
+    {
+      "name": "aeneas",
+      "status": "passed"
+    },
+    {
+      "name": "source-inventory",
+      "status": "passed"
+    },
+    {
+      "name": "compare",
+      "status": "passed"
+    },
+    {
+      "name": "lake-build",
+      "status": "passed"
+    },
+    {
+      "name": "lean-imports",
+      "status": "passed"
+    },
+    {
+      "name": "lean-proof",
+      "status": "passed"
+    },
+    {
+      "name": "statement-lock",
+      "status": "passed"
+    }
+  ],
+  "assumptions": [
+    "Charon and Aeneas preserve the Rust behavior within the extraction scope.",
+    "The Wasm regression samples the compiled entrypoint; compiler and host correspondence are outside the Lean theorem.",
+    "The explicit audit adapter and Lean HostBridge model the SDK's storage, authorization, event, and transaction commit behavior.",
+    "Consecutive reads use the modeled committed state and context, with no intervening changes or expiry.",
+    "The modeled deployment starts with no limit slot. The induction ranges over get_limit, set_limit, and announce_limit without other state transitions."
+  ],
+  "properties": [
+    {
+      "id": "commit-read",
+      "kind": "rule",
+      "statement": "A successful modeled write commits the exact value the next read sees.",
+      "endpoints": [
+        "set_limit",
+        "get_limit"
+      ],
+      "theorem": "StorageContractProof.atomic_set_commits_and_next_reads",
+      "status": "lean_checked"
+    },
+    {
+      "id": "consecutive",
+      "kind": "rule",
+      "statement": "Each of two successful writes is visible to the following read.",
+      "endpoints": [
+        "set_limit",
+        "get_limit"
+      ],
+      "theorem": "StorageContractProof.two_sets_read_each",
+      "status": "lean_checked"
+    },
+    {
+      "id": "isolation",
+      "kind": "rule",
+      "statement": "A successful write preserves unrelated storage slots.",
+      "endpoints": [
+        "set_limit"
+      ],
+      "theorem": "StorageContractProof.set_preserves_other_slot",
+      "status": "lean_checked"
+    },
+    {
+      "id": "rollback",
+      "kind": "rule",
+      "statement": "A failed modeled write preserves the original state.",
+      "endpoints": [
+        "set_limit"
+      ],
+      "theorem": "StorageContractProof.failed_set_rolls_back",
+      "status": "lean_checked"
+    },
+    {
+      "id": "write-possible",
+      "kind": "rule",
+      "statement": "A successful write exists when all slots are writable.",
+      "endpoints": [
+        "set_limit"
+      ],
+      "theorem": "StorageContractProof.set_core_can_succeed",
+      "status": "lean_checked"
+    },
+    {
+      "id": "announcement-authorization",
+      "kind": "rule",
+      "statement": "A denied announcement fails and commits neither state nor events.",
+      "endpoints": [
+        "announce_limit"
+      ],
+      "theorem": "StorageContractProof.denied_announcement_rolls_back",
+      "status": "lean_checked"
+    },
+    {
+      "id": "announcement-event",
+      "kind": "rule",
+      "statement": "A successful announcement appends exactly one event with the contract, topic, and supplied value.",
+      "endpoints": [
+        "announce_limit"
+      ],
+      "theorem": "StorageContractProof.announcement_appends_exact_event",
+      "status": "lean_checked"
+    },
+    {
+      "id": "limit-slot-type",
+      "kind": "invariant",
+      "statement": "The persistent limit slot is absent or contains a raw Soroban u32.",
+      "endpoints": [
+        "get_limit",
+        "set_limit",
+        "announce_limit"
+      ],
+      "initialization": "StorageContractProof.empty_limit_is_typed",
+      "preservation": {
+        "get_limit": "StorageContractProof.get_limit_preserves_type",
+        "set_limit": "StorageContractProof.set_limit_preserves_type",
+        "announce_limit": "StorageContractProof.announcement_preserves_limit_type"
+      },
+      "status": "lean_checked"
+    },
+    {
+      "id": "limit-type-after-calls",
+      "kind": "rule",
+      "statement": "Every finite sequence of the modeled atomic endpoints preserves the limit slot type.",
+      "endpoints": [
+        "get_limit",
+        "set_limit",
+        "announce_limit"
+      ],
+      "theorem": "StorageContractProof.limit_type_after_calls",
+      "status": "lean_checked"
+    }
+  ],
+  "tools": {
+    "cargo": {
+      "ok": true,
+      "version": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
+    },
+    "stellar": {
+      "ok": true,
+      "version": "stellar 30.0.1 (f2a7b74175c34585f3b30a1abf42a2d41cbcc390)\nstellar-xdr 30.0.0 (3c2aa43d2ab54d429ae44aa5143d805bf5dba7e2)\nxdr (4f524bbac80c781c06e4fb5fc93a2d0d331d6705)"
+    },
+    "lake": {
+      "ok": true,
+      "version": "Lake version 5.0.0-src+b35cb10 (Lean version 4.36.0-rc2)"
+    },
+    "charon": {
+      "ok": true,
+      "version": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+      "expected": "454586e9b770231e66d2062993e632dfc06463e2",
+      "release": "https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e"
+    },
+    "aeneas": {
+      "ok": true,
+      "version": "aeneas nightly-2026.11.12-0d21a9e",
+      "expected": "nightly-2026.11.12-0d21a9e",
+      "release": "https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e"
+    }
+  },
+  "wasm_sha256": "56b6d4a544e3313fe8e4642eb2f4f3a7764d7931d255485d1aca00dffde26fde",
+  "endpoints": [
+    "announce_limit",
+    "get_limit",
+    "set_limit"
+  ],
+  "unmapped_endpoints": [],
+  "invariants": {
+    "limit-slot-type": {
+      "unclassified_endpoints": []
+    }
+  },
+  "wasm_trace": {
+    "path": "wasm-trace.json",
+    "sha256": "2741cb2abe02b343cc83adfff452373f25d567eccc05741a920bab064a03658b",
+    "calls": 5,
+    "kind": "test_observations"
+  },
+  "endpoint_source_candidates": {
+    "announce_limit": [
+      {
+        "id": 30,
+        "lean": [
+          "storage_contract_aeneas.LimitContract.announce_limit"
+        ]
+      }
+    ],
+    "get_limit": [
+      {
+        "id": 29,
+        "lean": [
+          "storage_contract_aeneas.LimitContract.get_limit"
+        ]
+      }
+    ],
+    "set_limit": [
+      {
+        "id": 28,
+        "lean": [
+          "storage_contract_aeneas.LimitContract.set_limit"
+        ]
+      }
+    ]
+  },
+  "generated_sha256": {
+    "Funs.lean": "3e06e1f60d72f28ef4392088774e37ca5d0c74bcb30b54ac12d8a58e0a22a3f8",
+    "Types.lean": "13e1ca739407ee5e138333df29735eac63357b11a8f53b3096d0bcf59977e36d"
+  },
+  "lean_inputs_sha256": {
+    "StorageContractAeneas.lean": "2c75903ecc419f4cb26f4ce7f852817adf09b76f9aefe8de42c8520bb4802e3d",
+    "StorageContractProof.lean": "b867492bbcab5c6747e9aff8094e29b91288912c5bd5f2226a13c0c007c9a426",
+    "lake-manifest.json": "e6256ebde0060074a44fe89b75a95124f0300378dd7cd48bd216e44dd59c6dc0",
+    "lakefile.toml": "773b21e5b93156465d7977ad93672d20b15d68b0b62e3089b9fcfff0a9e9e78b",
+    "lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3",
+    "StorageContractAeneas/Funs.lean": "3e06e1f60d72f28ef4392088774e37ca5d0c74bcb30b54ac12d8a58e0a22a3f8",
+    "StorageContractAeneas/FunsExternal.lean": "d338401de7b8150e7373af6b716f1150b70a2262a85ded2d908a666330c02f3d",
+    "StorageContractAeneas/Types.lean": "13e1ca739407ee5e138333df29735eac63357b11a8f53b3096d0bcf59977e36d",
+    "StorageContractAeneas/TypesExternal.lean": "8f0da3fb4ef562bce29124e24b1ac13cebaf5d4bce3b4641965772cba1859bfb"
+  },
+  "proof_sha256": "b867492bbcab5c6747e9aff8094e29b91288912c5bd5f2226a13c0c007c9a426",
+  "theorem_type_sha256": {
+    "StorageContractProof.announcement_appends_exact_event": "ada411143e5334cee457f38375299a05214f7776ea88a286b35b1d4c3ad11126",
+    "StorageContractProof.announcement_preserves_limit_type": "3d966e6c0e59d0b2706f72851f01e843222a5bd7792778abfdc2a311b834eac4",
+    "StorageContractProof.atomic_set_commits_and_next_reads": "12682ed6a0a9f8e302a9025241f7ca3c3b8e03f323e35798952762349e5accdf",
+    "StorageContractProof.denied_announcement_rolls_back": "c622e2139c16fbf0bc70fcc1caaf3e157b503c46ec202c2e390300176f3e3469",
+    "StorageContractProof.empty_limit_is_typed": "ba585812bab96dd0c64294ef26a880cc92a2665f69476347a7e5b0ebf6f90df0",
+    "StorageContractProof.failed_set_rolls_back": "e48d76b69419420d2cb06aa46aac642e0993b7aa3ebd7167e62be7eee988d5c2",
+    "StorageContractProof.get_limit_preserves_type": "3610ed5efd6e9ef8a09f20e3b1e1d153edfe378aa231c9f443dcd189cde598a8",
+    "StorageContractProof.limit_type_after_calls": "70715d773a1b61ec898bd532a62a82d4d9a8ebd98134bd0dcb7516708100ca21",
+    "StorageContractProof.set_core_can_succeed": "a2ebc901c12072e927334fe6a5a36539a5f0c87ab70103cb2f4d717c3e1688b0",
+    "StorageContractProof.set_limit_preserves_type": "d4a66fd3a9b27a44721944860cfb1b1bd4e3442ba0f774ef5da2c77741ad9bed",
+    "StorageContractProof.set_preserves_other_slot": "ebe09306c76bc962e458ca7aa1ff2f6054c5323888ab96c97a37c4329c3ef85d",
+    "StorageContractProof.two_sets_read_each": "0fe3162c0060a0cc5a8fbb60444d4dd3923d907c7a32f5a582bdf317749ba52b"
+  }
+}

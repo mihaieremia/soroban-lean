@@ -1,0 +1,274 @@
+{
+  "format": "srbl-baseline-v1",
+  "revision": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
+  "wheel": {
+    "sha256": "767caf986affe683c4361eb799d39fb1f2a74d4f507b24296cc86baca3ea5e39",
+    "bytes": 94278,
+    "filename": "srbl-0.2.0rc1-py3-none-any.whl",
+    "jobs": 3
+  },
+  "doctor": {
+    "cargo": {
+      "ok": true,
+      "version": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
+    },
+    "stellar": {
+      "ok": true,
+      "version": "stellar 30.0.1 (f2a7b74175c34585f3b30a1abf42a2d41cbcc390)\nstellar-xdr 30.0.0 (3c2aa43d2ab54d429ae44aa5143d805bf5dba7e2)\nxdr (4f524bbac80c781c06e4fb5fc93a2d0d331d6705)"
+    },
+    "lake": {
+      "ok": true,
+      "version": "Lake version 5.0.0-src+b35cb10 (Lean version 4.36.0-rc2)"
+    },
+    "charon": {
+      "ok": true,
+      "version": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+      "expected": "454586e9b770231e66d2062993e632dfc06463e2",
+      "release": "https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e"
+    },
+    "aeneas": {
+      "ok": true,
+      "version": "aeneas nightly-2026.11.12-0d21a9e",
+      "expected": "nightly-2026.11.12-0d21a9e",
+      "release": "https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e"
+    }
+  },
+  "locks": {
+    "fee": {
+      "additional/theorems.lock.json": "07e94e71180daf03d2b16b8c5c5eb8ea8ae348a7cf31672a3d082174dcdd0c58",
+      "lean/lake-manifest.json": "5cdf0389bafe9199c9faa3ab3ec01fb2068753d9c7171b76473aa4b37250f39b",
+      "contract/Cargo.lock": "aa3c178b16b33890e8a764148f2af212d21ba3b2d1b2dfd949584b26748212b2",
+      "aeneas/Cargo.lock": "4d648665b620986b6d9a8dec741a3ea2e1e74db1fa718cc20939f393152dc4f4"
+    },
+    "storage": {
+      "theorems.lock.json": "082a5c3e354eb57e57faab1ab31d786069cd21e46247355fe59d5a465d90fbe5",
+      "lean/lake-manifest.json": "e6256ebde0060074a44fe89b75a95124f0300378dd7cd48bd216e44dd59c6dc0",
+      "contract/Cargo.lock": "75e2cee605f0465ad6fa3b08e4c4f6a2ef0158a2078151756c7e538308aee85d",
+      "aeneas/Cargo.lock": "94c0d513f54725dcf09ad92e74062a93c41be5bee22c4c6e73b01ca21f007e89"
+    },
+    "counters": {
+      "theorems.lock.json": "76f50bfde8c14445a68dd668576bb08acc939d14e19788319fb2169553bbcbd1",
+      "lean/lake-manifest.json": "76efe9af234c085be6f211a62bea11321a34b7b2472434208f45d38c232dcfa0",
+      "Cargo.lock": "2680da3430d4ce5538371c24ddaa4b4008e5a4a15e109352bb54efe002df9433"
+    }
+  },
+  "attempts": [
+    {
+      "case": "fee",
+      "phase": "cold",
+      "ok": true,
+      "stages": 12,
+      "failed_stages": [],
+      "seconds": 81.65,
+      "exit": 0,
+      "artifact_bytes": 1428058,
+      "report_sha256": "7cea5f311d84bcd53c2241d6ae23053a43e88281ee1681eb03b88ca6ca186b66",
+      "stdout": {
+        "status": "passed",
+        "report": "fee/cold/artifacts/report.json"
+      },
+      "review": "review_required",
+      "wasm_bytes": {
+        "fee": 1323
+      },
+      "wasm_sha256": {
+        "fee": "5e17689f7304a7f83699630530d98f1b314c006abbf388961e91a4842419298e"
+      }
+    },
+    {
+      "case": "fee",
+      "phase": "warm",
+      "ok": true,
+      "stages": 12,
+      "failed_stages": [],
+      "seconds": 8.504,
+      "exit": 0,
+      "artifact_bytes": 1419925,
+      "report_sha256": "7cea5f311d84bcd53c2241d6ae23053a43e88281ee1681eb03b88ca6ca186b66",
+      "stdout": {
+        "status": "passed",
+        "report": "fee/warm/artifacts/report.json"
+      },
+      "review": "review_required",
+      "wasm_bytes": {
+        "fee": 1323
+      },
+      "wasm_sha256": {
+        "fee": "5e17689f7304a7f83699630530d98f1b314c006abbf388961e91a4842419298e"
+      }
+    },
+    {
+      "case": "storage",
+      "phase": "cold",
+      "ok": true,
+      "stages": 13,
+      "failed_stages": [],
+      "seconds": 144.701,
+      "exit": 0,
+      "artifact_bytes": 1513001,
+      "report_sha256": "acbf71ffbdc3cb1297cf906efe2038fd4696dd1b2b74fa549154d4f31ff9f87c",
+      "stdout": {
+        "status": "passed",
+        "report": "storage/cold/artifacts/report.json"
+      },
+      "review": "review_required",
+      "wasm_bytes": {
+        "storage": 3208
+      },
+      "wasm_sha256": {
+        "storage": "56b6d4a544e3313fe8e4642eb2f4f3a7764d7931d255485d1aca00dffde26fde"
+      }
+    },
+    {
+      "case": "storage",
+      "phase": "warm",
+      "ok": true,
+      "stages": 13,
+      "failed_stages": [],
+      "seconds": 24.534,
+      "exit": 0,
+      "artifact_bytes": 1502044,
+      "report_sha256": "acbf71ffbdc3cb1297cf906efe2038fd4696dd1b2b74fa549154d4f31ff9f87c",
+      "stdout": {
+        "status": "passed",
+        "report": "storage/warm/artifacts/report.json"
+      },
+      "review": "review_required",
+      "wasm_bytes": {
+        "storage": 3208
+      },
+      "wasm_sha256": {
+        "storage": "56b6d4a544e3313fe8e4642eb2f4f3a7764d7931d255485d1aca00dffde26fde"
+      }
+    },
+    {
+      "case": "counters",
+      "phase": "cold",
+      "ok": true,
+      "stages": 6,
+      "failed_stages": [],
+      "seconds": 67.138,
+      "exit": 0,
+      "artifact_bytes": 60665,
+      "report_sha256": "5497c0bc87b5d6979a6e259ef3dc20fdd916f21bf765072e1c7031bf781647cb",
+      "stdout": {
+        "status": "checks_passed",
+        "report": "counters/cold/artifacts/report.json"
+      },
+      "wasm_bytes": {
+        "meter": 2366,
+        "mirror": 5420
+      },
+      "wasm_sha256": {
+        "meter": "5cbc9b798b7cc699a93e74a727e11ca8ee9f6ae3767530067f95fade8c712e66",
+        "mirror": "9a5a8c85d1a515752409328fa8479a75eae32c7c3abe15f4168c1ca7fa34ef2c"
+      }
+    },
+    {
+      "case": "counters",
+      "phase": "warm",
+      "ok": true,
+      "stages": 6,
+      "failed_stages": [],
+      "seconds": 1.992,
+      "exit": 0,
+      "artifact_bytes": 52910,
+      "report_sha256": "5497c0bc87b5d6979a6e259ef3dc20fdd916f21bf765072e1c7031bf781647cb",
+      "stdout": {
+        "status": "checks_passed",
+        "report": "counters/warm/artifacts/report.json"
+      },
+      "wasm_bytes": {
+        "meter": 2366,
+        "mirror": 5420
+      },
+      "wasm_sha256": {
+        "meter": "5cbc9b798b7cc699a93e74a727e11ca8ee9f6ae3767530067f95fade8c712e66",
+        "mirror": "9a5a8c85d1a515752409328fa8479a75eae32c7c3abe15f4168c1ca7fa34ef2c"
+      }
+    },
+    {
+      "case": "bad-version",
+      "phase": "attempt",
+      "ok": true,
+      "stages": 0,
+      "failed_stages": [],
+      "seconds": 0.044,
+      "exit": 2,
+      "artifact_bytes": 0,
+      "stdout": {
+        "status": "error",
+        "error": "unsupported manifest version"
+      }
+    },
+    {
+      "case": "build-failure",
+      "phase": "attempt",
+      "ok": true,
+      "stages": 1,
+      "failed_stages": [
+        "native"
+      ],
+      "seconds": 0.367,
+      "exit": 1,
+      "artifact_bytes": 2716,
+      "report_sha256": "4b289b619ea8b0f853d92aa0cfe69eb99515a8dfde241a188af3edb7cc6ff461",
+      "stdout": {
+        "status": "failed",
+        "report": "negative/build-failure/attempt/artifacts/report.json",
+        "error": "cargo exited 101. See negative/build-failure/attempt/artifacts/native.log"
+      }
+    },
+    {
+      "case": "empty",
+      "phase": "attempt",
+      "ok": true,
+      "stages": 0,
+      "failed_stages": [],
+      "seconds": 0.047,
+      "exit": 1,
+      "artifact_bytes": 994,
+      "report_sha256": "0db5d26fc376ee000fba63961bb2fea110fdba0bbea711c29b48dd3b422fb176",
+      "stdout": {
+        "status": "failed",
+        "report": "negative/empty/attempt/artifacts/report.json",
+        "error": "no properties registered; add a Lean theorem and its endpoint mapping"
+      }
+    },
+    {
+      "case": "missing-transition",
+      "phase": "attempt",
+      "ok": true,
+      "stages": 0,
+      "failed_stages": [],
+      "seconds": 0.04,
+      "exit": 2,
+      "artifact_bytes": 0,
+      "stdout": {
+        "status": "error",
+        "error": "invariant limit-slot-type needs a preservation theorem for each listed endpoint"
+      }
+    },
+    {
+      "case": "unknown-field",
+      "phase": "attempt",
+      "ok": true,
+      "stages": 0,
+      "failed_stages": [],
+      "seconds": 0.041,
+      "exit": 2,
+      "artifact_bytes": 0,
+      "stdout": {
+        "status": "error",
+        "error": "manifest must contain exactly: version, contract, audit, lean, proof, wasm, module, lean_modules, wasm_test, assumptions, properties, statement_lock"
+      }
+    }
+  ],
+  "totals": {
+    "attempts": 11,
+    "unexpected": 0,
+    "nonzero": 5,
+    "stages": 63,
+    "failed_stages": 1
+  }
+}

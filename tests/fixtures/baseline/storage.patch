@@ -1,0 +1,18 @@
+--- fee.lock
++++ storage.lock
+@@ -712,7 +711,0 @@
+-name = "fee-split-contract"
+-version = "0.1.0"
+-dependencies = [
+- "soroban-sdk",
+-]
+-
+-[[package]]
+@@ -1820,0 +1814,7 @@
++]
++
++[[package]]
++name = "storage-contract"
++version = "0.1.0"
++dependencies = [
++ "soroban-sdk",

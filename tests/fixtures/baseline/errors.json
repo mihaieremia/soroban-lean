@@ -1,0 +1,46 @@
+{
+  "bad-version": {
+    "exit": 2,
+    "stdout": {
+      "status": "error",
+      "error": "unsupported manifest version"
+    },
+    "failed_stages": []
+  },
+  "build-failure": {
+    "exit": 1,
+    "stdout": {
+      "status": "failed",
+      "report": "negative/build-failure/attempt/artifacts/report.json",
+      "error": "cargo exited 101. See negative/build-failure/attempt/artifacts/native.log"
+    },
+    "failed_stages": [
+      "native"
+    ]
+  },
+  "empty": {
+    "exit": 1,
+    "stdout": {
+      "status": "failed",
+      "report": "negative/empty/attempt/artifacts/report.json",
+      "error": "no properties registered; add a Lean theorem and its endpoint mapping"
+    },
+    "failed_stages": []
+  },
+  "missing-transition": {
+    "exit": 2,
+    "stdout": {
+      "status": "error",
+      "error": "invariant limit-slot-type needs a preservation theorem for each listed endpoint"
+    },
+    "failed_stages": []
+  },
+  "unknown-field": {
+    "exit": 2,
+    "stdout": {
+      "status": "error",
+      "error": "manifest must contain exactly: version, contract, audit, lean, proof, wasm, module, lean_modules, wasm_test, assumptions, properties, statement_lock"
+    },
+    "failed_stages": []
+  }
+}

@@ -22,11 +22,22 @@
       ],
       "paths": "cli/test_examples.py, tests/fixtures/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Test the installed wheel outside the source path. Capture the fee, storage and two-counter results, v1 parser behavior, exit codes, stdout JSON, lock hashes, cold/warm timing and artifact sizes. Keep failed stages in totals."
+      "evidence": [
+        "tests/fixtures/baseline/summary.json",
+        "tests/fixtures/baseline/errors.json",
+        "tests/fixtures/baseline/README.md"
+      ],
+      "next": "B1 E1",
+      "base": "c8ad0fd9cb2583417c7e900863bb82f2bd011347",
+      "tests": "scripts/compat/baseline.py --jobs 3 with installed wheel in isolated clones, 11/11 expected outcomes",
+      "sha256": {
+        "tests/fixtures/baseline/summary.json": "c3a1062179e60eadd64cf2fd4dfc2fcfe04e227ce51228f85858e09c71e25b01",
+        "tests/fixtures/baseline/errors.json": "d4392243162a9b49c8fb14163562a4b033b3b38480c53c6a21a7033f55267bb9",
+        "tests/fixtures/baseline/README.md": "c7999ce05bb5ac26e173e41cac37e1697397ce85327f4b8421b1dd6b14ac4725"
+      }
     },
     "A3": {
       "owner": "Lead",
