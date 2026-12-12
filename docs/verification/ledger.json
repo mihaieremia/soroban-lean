@@ -280,11 +280,22 @@
       ],
       "paths": "benchmarks/registry, benchmark lock generation",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Reconcile existing benchmark work before adding files. Record source URLs, licenses, exact revisions, build inputs, chosen subjects, goal sources and independent acceptance criteria. Separate demonstrations from production-source and owner-provided projects."
+      "evidence": [
+        "benchmarks/panel.lock.json",
+        "docs/verification/status/E1.json",
+        "benchmarks/registry/README.md"
+      ],
+      "next": "E2 awaits D2 and D3. Panel B 3/3 builds, 0/3 independently accepted.",
+      "base": "1a689a401009d459a74e2cb819696d4f144625b9",
+      "tests": "CARGO_BUILD_JOBS=6 python3 benchmarks/registry/replay.py --cache .srbl/panel --out .srbl/panel/frozen --build",
+      "sha256": {
+        "benchmarks/panel.lock.json": "cf102d539a2595828f978dde696c7bdc5afc04c447e058461ed46eb2fc7d145e",
+        "docs/verification/status/E1.json": "f2b97480fbcc79d0298c136308f8f1463c67fe63b3bbe68539bf1a8f12bc43be",
+        "benchmarks/registry/README.md": "548920f71a6830950b6fef48a2ad40d0a7be6b8d38bdc166d687efbfe5220bc4"
+      }
     },
     "E2": {
       "owner": "Bridge",

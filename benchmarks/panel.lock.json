@@ -1,0 +1,201 @@
+{
+  "format": "srbl-property-panel-v1",
+  "cases": [
+    {
+      "id": "stellar-increment",
+      "repo": "https://github.com/stellar/soroban-examples",
+      "revision": "53536cff84f45f2a436f00afd3a9e7eb208cc783",
+      "path": "increment",
+      "package": "soroban-increment-contract",
+      "source": "src/lib.rs",
+      "endpoint": "increment",
+      "goal": "Committed and returned counter equal prior value plus one on successful increment, with absence read as zero.",
+      "required": [
+        "extracted_source",
+        "wasm_test"
+      ],
+      "category": "SDK example",
+      "license": "Apache-2.0",
+      "review_id": "stellar-increment-v1",
+      "goal_sources": [
+        "increment/src/test.rs"
+      ],
+      "acceptance": "Require a live instance, a representable u32 successor and success. Check absence and presence, returned value, committed COUNTER and a success witness. Account separately for the instance TTL request (50, 100).",
+      "archive_sha256": "5dad75f75f3d870a6558368fd4ecb52020232d5c7c8ea70358e44bb545fab18d",
+      "workspace": "increment",
+      "sdk": "30.0.0",
+      "target": "wasm32v1-none",
+      "toolchain": "1.100.1",
+      "tools": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+        "stellar": "stellar 30.0.1 (f2a7b74175c34585f3b30a1abf42a2d41cbcc390)\nstellar-xdr 30.0.0 (3c2aa43d2ab54d429ae44aa5143d805bf5dba7e2)\nxdr (4f524bbac80c781c06e4fb5fc93a2d0d331d6705)"
+      },
+      "features": "default",
+      "profile": "release",
+      "inputs": {
+        "LICENSE": "1d8e79dfd4c7a8702e6fa49e45a2f1b4b553a9507b29b2dc14d3656b7c47862f",
+        "rust-toolchain.toml": "0d580459a122292ee7e7ec2c4968f1cd358857c5f4de0e88fd40a3f70fd17a8a",
+        "increment/src/test.rs": "114a88cafe8ca78f49ea90a7746085ac1c84c13da64f150287d543f9644eea6d",
+        "increment/Cargo.toml": "a188994dca0a533e2e90a100bc6067d6eccdc7ad919d140af8988eab8d8872fa",
+        "increment/Cargo.lock": "e9683c2d817e23d4134f19f65bde10f20f7d92a937fa429b3a916560270c9818",
+        "increment/src/lib.rs": "b425953fa0b323d4d896d8a90564d9e37563e14b2b59320403cbda7a9835bbb1"
+      },
+      "wasm_sha256": {
+        "soroban_increment_contract.wasm": "4612d5cbaa351e391f8a7a0ceb192e2c82fb0da3173e552a38ebd98530fa5047"
+      },
+      "commands": [
+        [
+          "stellar",
+          "contract",
+          "build",
+          "--locked",
+          "--package",
+          "soroban-increment-contract",
+          "--profile",
+          "release",
+          "--optimize=true"
+        ]
+      ]
+    },
+    {
+      "id": "oz-capped",
+      "repo": "https://github.com/OpenZeppelin/stellar-contracts",
+      "revision": "a6e004220a5fa5319ab400aa509d24229fa3ba4a",
+      "path": "examples/fungible-capped",
+      "package": "fungible-capped-example",
+      "source": "src/contract.rs",
+      "endpoint": "mint",
+      "goal": "A successful mint preserves the supply cap under approved constructor and token semantics.",
+      "required": [
+        "extracted_source",
+        "wasm_test"
+      ],
+      "category": "Library example",
+      "license": "MIT",
+      "review_id": "oz-capped-v1",
+      "goal_sources": [
+        "examples/fungible-capped/src/test.rs",
+        "packages/tokens/src/fungible/extensions/capped/mod.rs",
+        "packages/tokens/src/fungible/extensions/capped/storage.rs"
+      ],
+      "acceptance": "Require valid initialization and supply within cap before mint. Resolve Compose and the actual Capped implementation. Check successful mint at and below the boundary. This is a rule until initialization and all writers are proved. No authorization claim.",
+      "archive_sha256": "e1fdade367e6deac0ce4c4ff79a9816ffd6e93b57ae3d6972f25f69260a71545",
+      "workspace": ".",
+      "sdk": "28.0.0",
+      "target": "wasm32v1-none",
+      "toolchain": "1.100.1",
+      "tools": {
+        "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+        "stellar": "stellar 30.0.1 (f2a7b74175c34585f3b30a1abf42a2d41cbcc390)\nstellar-xdr 30.0.0 (3c2aa43d2ab54d429ae44aa5143d805bf5dba7e2)\nxdr (4f524bbac80c781c06e4fb5fc93a2d0d331d6705)"
+      },
+      "features": "default",
+      "profile": "release",
+      "inputs": {
+        "LICENSE": "7414c0b6f573947bb42dc8c547f79a131d80e37bb96b16d13e9a34f0d53af905",
+        "rust-toolchain.toml": "6faf45e000c269d596b3aa3b22682c74b3e3945d47c1af82cc6526bb844ed8bb",
+        "examples/fungible-capped/src/test.rs": "17460306318c721d5547abee7fefa948d7cc5114a86e56d22eea4b7f57d138dc",
+        "packages/tokens/src/fungible/extensions/capped/mod.rs": "c90e136ff3de41f4158b8e1b0dfe2158c922f8cfe7467bbbe325f9e17a799a45",
+        "packages/tokens/src/fungible/extensions/capped/storage.rs": "780972b3d22c65de9eb8d37a18cd273f4176465565c9834a181910ead78e5aa1",
+        "Cargo.toml": "bc13d1e52e1235271beed9f0d9dd5194923718dacf622d5e283b31e7e6383dea",
+        "Cargo.lock": "7b9975637cb4cd2c9decc93c1752e6264bdbf12ad4dc8e36fd1f8d61205c1052",
+        "examples/fungible-capped/Cargo.toml": "cecfffa952d061f90260a921c248ea5834b75730d0a7fdc404c27a782aea40ab",
+        "examples/fungible-capped/src/contract.rs": "f6d12e86a3563072f1cbc823afb472eac0f0ec01c1ed9fb4050ae1eabda7501f"
+      },
+      "wasm_sha256": {
+        "fungible_capped_example.wasm": "a737336f34586f006ff97144ab47a337f7313aba28ecbd83690669fb92ca03b8"
+      },
+      "commands": [
+        [
+          "stellar",
+          "contract",
+          "build",
+          "--locked",
+          "--package",
+          "fungible-capped-example",
+          "--profile",
+          "release",
+          "--optimize=true"
+        ]
+      ]
+    },
+    {
+      "id": "script3-governor",
+      "repo": "https://github.com/script3/soroban-governor",
+      "revision": "a2ac6de81055be5bd13e31f922c9546309bfdb8a",
+      "path": "contracts/governor",
+      "package": "soroban-governor",
+      "source": "src/contract.rs",
+      "endpoint": "settings",
+      "goal": "A successful settings query returns the decoded configuration and leaves its application value unchanged.",
+      "required": [
+        "extracted_source",
+        "wasm_test"
+      ],
+      "category": "Governance framework",
+      "license": "MIT",
+      "review_id": "script3-governor-v1",
+      "goal_sources": [
+        "contracts/governor/src/governor.rs",
+        "contracts/governor/src/types.rs",
+        "contracts/governor/src/storage.rs",
+        "contracts/governor/src/dependencies/votes.rs",
+        "contracts/votes/Cargo.toml"
+      ],
+      "acceptance": "Require initialized live storage. Connect settings to the Settings instance key and decode proposal_threshold, vote_delay, vote_period, timelock, grace_period, quorum, counting_type and vote_threshold. Check unchanged stored value and state host or lifetime assumptions. Scope ends at this query.",
+      "archive_sha256": "7f7606a5392b1fffa45d69acdeed6de7bd6142f7cc16388a77c22e09509823e1",
+      "workspace": ".",
+      "sdk": "20.5.0",
+      "target": "wasm32-unknown-unknown",
+      "toolchain": "1.81.0",
+      "tools": {
+        "cargo": "cargo 1.81.0 (2dbb1af80 2024-08-20)",
+        "rustc": "rustc 1.81.0 (eeb90cda1 2024-09-04)"
+      },
+      "features": "default",
+      "profile": "release",
+      "inputs": {
+        "LICENSE": "5b19d3eba01382d5feba17f571a924754e2285b0eb6660379c090cdf3b94e522",
+        "rust-toolchain.toml": "88c76d303afc8033245e1b5878911aba84cb706434b18a63413ba4a58faafdb3",
+        "contracts/governor/src/governor.rs": "2112064f67d529f9ea9844539779d8c515e43ec0ceb8cd54d5bf7d116b40e7f3",
+        "contracts/governor/src/types.rs": "e163fff831d88f494dce2dfe205d6e8a9893b6bbad8e7c0f859e68d9e9b477e8",
+        "contracts/governor/src/storage.rs": "f590c27d36059e0b1c1ede8b71d6d5c7226111420142c27e3473a5454a374286",
+        "contracts/governor/src/dependencies/votes.rs": "33040a7627452b9276feda625917f24a3306623784b8337a7e6018c2105aed38",
+        "contracts/votes/Cargo.toml": "846016bdb6e7d92d6bc3fe7ba1b30b9b14c67d02a6d0ba3a9c697462489347ce",
+        "Cargo.toml": "4663097118fe032eccde761ab0e556f4c0e28dbae401caa05f9b3e4a33bbfd88",
+        "Cargo.lock": "4ad9e3f06e25c6a8a3e2884110c189e243dff299578638cab89ac5953d6f133e",
+        "contracts/governor/Cargo.toml": "05fff2a1c11b8b336b5fa2db25220e127d6ea45b9866633c88fdc39c284618ba",
+        "contracts/governor/src/contract.rs": "e17c4009b51e5610db3cf9c20353f0ec942d4f16ab572a644de8d4dbcc2e52ce"
+      },
+      "wasm_sha256": {
+        "soroban_governor.wasm": "6175cf77df8202f166903d651315b0e8bc265472424e741401946537444b65b0",
+        "soroban_votes.wasm": "11e681a39b592e913081f59f7248b0e2bba88f2896ca0f63efd2bfbf54758ee6"
+      },
+      "commands": [
+        [
+          "cargo",
+          "rustc",
+          "--locked",
+          "-p",
+          "soroban-votes",
+          "--crate-type=cdylib",
+          "--target",
+          "wasm32-unknown-unknown",
+          "--release"
+        ],
+        [
+          "cargo",
+          "rustc",
+          "--locked",
+          "-p",
+          "soroban-governor",
+          "--crate-type=cdylib",
+          "--target",
+          "wasm32-unknown-unknown",
+          "--release"
+        ]
+      ]
+    }
+  ]
+}

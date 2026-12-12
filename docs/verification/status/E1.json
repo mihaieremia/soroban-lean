@@ -1,0 +1,83 @@
+{
+  "format": "srbl-property-inputs-v1",
+  "lock_sha256": "cf102d539a2595828f978dde696c7bdc5afc04c447e058461ed46eb2fc7d145e",
+  "required": 3,
+  "blocked": 0,
+  "cases": [
+    {
+      "id": "stellar-increment",
+      "status": "build_matched",
+      "commands": [
+        [
+          "stellar",
+          "contract",
+          "build",
+          "--locked",
+          "--package",
+          "soroban-increment-contract",
+          "--profile",
+          "release",
+          "--optimize=true"
+        ]
+      ],
+      "wasm_sha256": {
+        "soroban_increment_contract.wasm": "4612d5cbaa351e391f8a7a0ceb192e2c82fb0da3173e552a38ebd98530fa5047"
+      },
+      "seconds": 23.876
+    },
+    {
+      "id": "oz-capped",
+      "status": "build_matched",
+      "commands": [
+        [
+          "stellar",
+          "contract",
+          "build",
+          "--locked",
+          "--package",
+          "fungible-capped-example",
+          "--profile",
+          "release",
+          "--optimize=true"
+        ]
+      ],
+      "wasm_sha256": {
+        "fungible_capped_example.wasm": "a737336f34586f006ff97144ab47a337f7313aba28ecbd83690669fb92ca03b8"
+      },
+      "seconds": 35.223
+    },
+    {
+      "id": "script3-governor",
+      "status": "build_matched",
+      "commands": [
+        [
+          "cargo",
+          "rustc",
+          "--locked",
+          "-p",
+          "soroban-votes",
+          "--crate-type=cdylib",
+          "--target",
+          "wasm32-unknown-unknown",
+          "--release"
+        ],
+        [
+          "cargo",
+          "rustc",
+          "--locked",
+          "-p",
+          "soroban-governor",
+          "--crate-type=cdylib",
+          "--target",
+          "wasm32-unknown-unknown",
+          "--release"
+        ]
+      ],
+      "wasm_sha256": {
+        "soroban_governor.wasm": "6175cf77df8202f166903d651315b0e8bc265472424e741401946537444b65b0",
+        "soroban_votes.wasm": "11e681a39b592e913081f59f7248b0e2bba88f2896ca0f63efd2bfbf54758ee6"
+      },
+      "seconds": 28.531
+    }
+  ]
+}
