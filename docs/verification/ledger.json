@@ -370,11 +370,20 @@
       ],
       "paths": "benchmarks/external/, per-project bridge modules",
       "decision": "extend",
-      "state": "planned",
+      "state": "active",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Complete the external targets in BENCHMARKS.md using the installed CLI, with real bundles and checked propositions. Start with one target per owner. Report unsupported environments separately and preserve original source hashes."
+      "evidence": [
+        "docs/verification/status/Increment.json",
+        "docs/verification/status/Governor.json"
+      ],
+      "next": "Capped and independent specification review pending.",
+      "base": "f7e6e31f997588cbf6fd6e9a95a6936ae3f12650",
+      "tests": "python benchmarks/external/{increment,governor}/run.py --panel .srbl/panel/frozen --out <new>. Separate SDK bindings, no host correspondence claim.",
+      "sha256": {
+        "docs/verification/status/Increment.json": "e50b04a8dcd6a1e6dc9de41bd26f8b3ea6492ef46951e8eccda1d4de82a311bd",
+        "docs/verification/status/Governor.json": "a47b1909e388e4d2c09f1188da0a8661e99291e381c8cb1b7d1b1f74f3b031e8"
+      }
     },
     "E3": {
       "owner": "Review",

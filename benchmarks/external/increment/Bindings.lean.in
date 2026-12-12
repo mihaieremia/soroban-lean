@@ -1,0 +1,67 @@
+import Aeneas
+import SorobanLean.ProofAudit
+
+open Aeneas Aeneas.Std Result
+
+noncomputable section
+
+namespace soroban_increment_contract
+
+/- Specialization for the one Symbol key and u32 value at this root.
+   Conversion dictionaries carry no data in this interpretation. -/
+abbrev soroban_sdk.env.Env := Option Std.U32
+abbrev soroban_sdk.symbol.Symbol := Str
+def soroban_sdk.symbol.Symbol.short (s : Str) := ok s
+def soroban_sdk.env.Env.storage (env : soroban_sdk.env.Env) := ok env
+def soroban_sdk.storage.Storage.instance (s : soroban_sdk.env.Env) := ok s
+def soroban_sdk.env.Env.logs (_ : soroban_sdk.env.Env) := ok ()
+def soroban_sdk.logs.Logs.add (_ : Unit) (_ : Str) (_ : Slice Std.U32) := ok ()
+def soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever := ()
+def soroban_env_common.val.ConversionError.Insts.CoreFmtDebug := ()
+def soroban_env_common.val.Val.Insts.Soroban_env_commonConvertTryFromValEnvSymbolConversionErrorNever := ()
+def soroban_env_common.val.Val.Insts.Soroban_env_commonConvertTryFromValEU32ConversionErrorClause0_Clause0_Error
+    (_ : Unit) := ()
+def U32.Insts.Soroban_env_commonConvertTryFromValEValConversionErrorClause0_Clause0_Error
+    (_ : Unit) := ()
+def soroban_sdk.env.FromVal.Blanket (_ _ : Unit) := ()
+def soroban_sdk.env.IntoVal.Blanket (_ _ : Unit) := ()
+def soroban_sdk.env.IntoVal.Blanket.into_val (_ _ : Unit) (v : Std.U32)
+    (_ : soroban_sdk.env.Env) := ok v
+
+def soroban_sdk.storage.Instance.get (_ _ _ : Unit) (s : soroban_sdk.env.Env) (key : Str) :=
+  if key = toStr "COUNTER" then ok s else fail .panic
+
+def soroban_sdk.storage.Instance.set (_ _ : Unit) (_ : soroban_sdk.env.Env) (key : Str) (_ : Std.U32) :=
+  if key = toStr "COUNTER" then ok () else fail .panic
+
+def soroban_sdk.storage.Instance.extend_ttl (_ : soroban_sdk.env.Env) (_ _ : Std.U32) := ok ()
+
+-- SRBL_ROOT
+
+structure Snapshot where
+  counter : Option Std.U32
+  request : Option (Std.U32 × Std.U32)
+
+namespace Stateful
+
+abbrev Result := StateT Snapshot Aeneas.Std.Result
+def ok {α : Type} (x : α) : Result α := pure x
+
+def soroban_sdk.storage.Instance.get (_ _ _ : Unit) (_ : soroban_sdk.env.Env) (key : Str) :
+    Result (Option Std.U32) := fun s =>
+  if key = toStr "COUNTER" then Aeneas.Std.Result.ok (s.counter, s) else fail .panic
+
+def soroban_sdk.storage.Instance.set (_ _ : Unit) (_ : soroban_sdk.env.Env) (key : Str) (v : Std.U32) :
+    Result Unit := fun s =>
+  if key = toStr "COUNTER" then Aeneas.Std.Result.ok ((), { s with counter := some v }) else fail .panic
+
+def soroban_sdk.storage.Instance.extend_ttl (_ : soroban_sdk.env.Env) (lo hi : Std.U32) :
+    Result Unit := fun s => Aeneas.Std.Result.ok ((), { s with request := some (lo, hi) })
+
+-- SRBL_ROOT
+
+end Stateful
+
+end soroban_increment_contract
+
+#assert_module_standard_axioms
