@@ -3,9 +3,10 @@ from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from srbl_core.execution import CheckError
-from srbl_core.scalar import recognize, template
+from srbl_core.scalar import counterexample, recognize, template
 
 
 class ScalarTests(unittest.TestCase):
@@ -50,3 +51,25 @@ class ScalarTests(unittest.TestCase):
     def test_wrong_root(self):
         with self.assertRaises(CheckError):
             template("Quota", self.root, "limit", "min", "policy.md")
+
+    def test_unlocked_is_only_a_refutation_candidate(self):
+        manifest, goals, signature, provenance = self.inputs("max")
+        del manifest["statement_lock"]
+        self.assertIsNone(recognize(manifest, goals, signature, provenance))
+        audit = recognize(manifest, goals, signature, provenance, require_lock=False)
+        self.assertEqual(audit["computation"], self.root)
+        signature.write_text(signature.read_text().replace("max x.val", "min x.val"))
+        self.assertIsNone(recognize(manifest, goals, signature, provenance, require_lock=False))
+
+    def test_missing_audit_cannot_confirm_witness(self):
+        out = self.file.parent
+        _, goal, signature, _ = template("Capacity", "cargo.Lift.load", "load", "min", "spec")
+        with patch("srbl_core.scalar.run") as run:
+            (out / "counterexample.log").write_text("no theorem type\n")
+            with self.assertRaisesRegex(CheckError, "theorem types"):
+                counterexample("Capacity", {"computation": "cargo.Lift.load"}, goal, out, out)
+            run.assert_called_once()
+        source = (out / "Counterexample.lean").read_text()
+        self.assertTrue(source.startswith(signature))
+        self.assertIn("theorem ScalarRule.refuted : ¬ ScalarRule.exact", source)
+        self.assertIn("have computed : cargo.Lift.load ()", source)

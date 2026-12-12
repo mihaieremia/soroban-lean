@@ -6,13 +6,24 @@ wheel=$(realpath -e "${1:?pass the installed srbl wheel}")
 mkdir "${2:?pass a fresh consumer directory}"
 cd "$2"
 cp -R "$home/tests/fixtures/quota/." .
+operation=${3:-min}
+case "$operation" in
+  min) other=max; observed=1; expected=2 ;;
+  max)
+    other=min; observed=2; expected=1
+    sed -i 's/demand > limit/demand < limit/;s/10, 4), 4/10, 4), 10/' src/lib.rs
+    sed -i 's/), 3);/), 7);/g' tests/wasm_endpoint.rs
+    sed -i 's/smaller/larger/' policy.md
+    ;;
+  *) exit 2 ;;
+esac
 sed s/fee-split-contract/quota-policy/g "$home/experiments/wasm/fee.lock" > Cargo.lock
 export CARGO_NET_OFFLINE=true PIP_NO_INDEX=1 GIT_ALLOW_PROTOCOL=file MATHLIB_NO_CACHE_ON_UPDATE=1
 cli=${SRBL_BIN:?pass the installed srbl path}
 "$cli" init --soroban-lean "$home" --json
 "$cli" extract --out extracted --json
 status=0
-"$cli" scalar --inventory extracted/rust-inventory.json --operation min --endpoint allowed \
+"$cli" scalar --inventory extracted/rust-inventory.json --operation "$operation" --endpoint allowed \
   --source policy.md --out rule --json || status=$?
 test "$status" -eq 3
 cp -R extracted/ContractAeneas lean/
@@ -39,9 +50,41 @@ jq '.statement_lock="locks/theorems.lock.json"' rule/candidate.json > quota.json
 for pass in first second; do
   python3 -I "$home/scripts/consumer.py" "$wheel" --manifest quota.json --goals rule/goals.json \
     --technical --out "$pass" > "$pass.json"
-  jq -e '.status == "satisfied" and (.claims | length == 1) and
-    (.claims[0] | .review == "required" and .audit.shape == "u32_min_v1" and
+  jq -e --arg shape "u32_${operation}_v1" '.status == "satisfied" and (.claims | length == 1) and
+    (.claims[0] | .review == "required" and .audit.shape == $shape and
       .subject.roots.allowed == "quota_policy_srbl_audit.Quota.allowed" and
       .evidence.extracted_source == "proved_under_assumptions" and .evidence.wasm_export == "open")' "$pass.json"
 done
 cmp first/review-draft.json second/review-draft.json
+
+# Test a different requirement on the very same extracted method.
+status=0
+"$cli" scalar --inventory extracted/rust-inventory.json --operation "$other" --endpoint allowed \
+  --source "control-$other" --out opposite --json || status=$?
+test "$status" -eq 3
+cp opposite/candidate.json opposite.json
+check_rule() {
+  local status=0
+  "$cli" check --technical --manifest "$1.json" --goals "$2/goals.json" --out "$3" --json \
+    > "$3.json" || status=$?
+  test "$status" -eq "$4"
+  cmp <(jq -S . "$3.json") <(jq -S . "$3/result.json")
+}
+check_rule opposite opposite refutation 1
+jq -e --argjson actual "$observed" --argjson wanted "$expected" '
+  .status == "failed" and (.claims[0] |
+    .review == "required" and .evidence.extracted_source == "refuted" and .evidence.wasm_export == "open" and
+    .counterexample.inputs == [2,1] and .counterexample.observed == $actual and .counterexample.expected == $wanted and
+    .counterexample.proposition_sha256 == .subject.propositions["ScalarRule.exact"])' refutation.json
+grep -F 'ScalarRule.refuted : ¬ScalarRule.exact' refutation/counterexample.log
+
+# Keep the genuine lock untouched. Applying it to the opposite rule is stale.
+jq '.statement_lock="locks/theorems.lock.json"' opposite.json > stale.json
+check_rule stale opposite changed 4
+jq -e '.claims == [] and .diagnostics == ["statement_lock_mismatch"]' changed.json
+
+# Deliberately break a proof of the correct rule. No contrary result exists.
+printf 'import ContractAeneas\n#check missing_lemma\n' > rule/Unfinished.lean
+jq '.proof="rule/Unfinished.lean"' quota.json > unfinished.json
+check_rule unfinished rule unconfirmed 3
+jq -e '.claims[0] | .evidence.extracted_source == "open" and (has("counterexample") | not)' unconfirmed.json

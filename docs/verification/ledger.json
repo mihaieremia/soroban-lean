@@ -777,7 +777,7 @@
       "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. The isolated Linux run rebuilt and rechecked the restricted export. See offline_qualification in G2.json. Clean wheel replayed the restricted fee certificate under technical policy.",
       "sha256": {
         "scripts/compat/export_policy.py": "5ad4ac2b5a4f9ca04d5ef4f176be5f88b03c547896b15b9326b5bf39d6b35270",
-        "cli/srbl_core/check.py": "e6626e6579801d2974116d8df35be2a29bfedaac88e476b997c7e8ca139020d7",
+        "cli/srbl_core/check.py": "152c93849354ae491d03ea669fed3b7cd002ffa2f69fb4ac372bdbc242343b2c",
         "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c",
         "docs/verification/status/G3.json": "27ab3b5bdb228d3f2085f07cf3efdd9e60d95b9482283ecd779f64bf5c00c38f",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",

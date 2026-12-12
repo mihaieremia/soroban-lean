@@ -9,13 +9,13 @@ from zipfile import ZipFile
 
 from . import __version__
 from .demo import new_run, offline
-from .execution import CheckError, digest, require, write_json
+from .execution import CheckError, digest, lean_inputs, require, write_json
 from .goals import SCOPES, STATUS, load_goals, policy, verdict
-from .lean import proof_declarations, signature_hashes
+from .lean import proof_declarations, reviewed_statements, signature_hashes
 from .manifest import load, proof_names
 from .provenance import claim_obligations
 from .review import assess_review, build_review
-from .scalar import recognize
+from .scalar import counterexample, recognize
 from .verify import verify
 
 
@@ -45,6 +45,11 @@ def save(out, data):
                   *(f"- {s} — {v}" for s, v in c["evidence"].items()),
                   "### Missing", *(f"- {x}" for x in c["missing"]),
                   "### Assumptions", *(f"- {x}" for x in c["assumptions"])]
+        if "counterexample" in c:
+            w = c["counterexample"]
+            lines += ["### Checked counterexample",
+                      f"Inputs {w['inputs']} returned {w['observed']}. The rule requires {w['expected']}.",
+                      "[Lean proof](Counterexample.lean) · [Audit log](counterexample.log)"]
     lines += ["", data["next_action"], "", "[Evidence and digests](result.json)"]
     (out / "result.md").write_text("\n".join(lines) + "\n")
     return data
@@ -97,6 +102,57 @@ def recheck_export(cert, goals, artifact, out):
     return report
 
 
+def try_scalar_refutation(args, root, m, goals, goals_path, signatures, report, out):
+    """Only an independently checked negation can turn an unfinished proof into a failure."""
+    provenance = read(out / "provenance.json")
+    audit = recognize(m, goals, signatures, provenance, require_lock=False)
+    if not audit or goals["package"] != provenance["package"]:
+        return None
+    goal, = goals["goals"]
+    ep, = goal["endpoints"]
+    # The generated Lean check separately inspects the elaborated proposition's references.
+    if provenance["obligations"] or provenance["endpoints"][ep]["obligations"]:
+        return None
+    lean = root / m["lean"]
+    try:
+        types = signature_hashes(signatures, [audit["name"]], lean, out)
+        expected = reviewed_statements(root, m)
+        if expected is not None and types != expected:
+            return result(4, [], ["statement_lock_mismatch"], stage="statement-lock")
+    except (CheckError, subprocess.TimeoutExpired) as error:
+        return result(3, [], [report["error"], f"Counterexample unconfirmed: {error}"],
+                      stage="lean-proof", verification="report.json")
+    diagnostics = []
+    try:
+        witness = counterexample(m["module"], audit, goal, lean, out)
+    except (CheckError, subprocess.TimeoutExpired) as error:
+        witness = None
+        diagnostics = [report["error"], f"Counterexample unconfirmed: {error}"]
+    if (digest(args.manifest) != report["manifest_sha256"] or lean_inputs(lean) != report["lean_inputs_sha256"]
+            or digest(root / m["proof"]) != report["proof_sha256"]
+            or load_goals(goals_path) != goals
+            or reviewed_statements(root, m) != expected
+            or recognize(m, goals, signatures, provenance, require_lock=False) != audit
+            or any(digest(root / path) != sha for pkg in provenance["packages"].values()
+                   for path, sha in pkg["sources"].items())):
+        return result(4, [], ["scalar inputs changed during verification"], stage="counterexample")
+    levels = dict.fromkeys(SCOPES, "open")
+    subject = dict(propositions=types, generated=report["generated_sha256"],
+                   implementation=provenance["fingerprint"], roots={ep: audit["computation"]},
+                   wasm_sha256=report["wasm_sha256"], signatures_sha256=digest(signatures))
+    claim = dict(id=goal["id"], goal=goal, package=goals["package"], endpoints=[ep],
+                 subject=subject, audit=audit, requested=["extracted_source"], evidence=levels,
+                 assumptions=report["assumptions"], review="required", missing=[])
+    if witness:
+        levels["extracted_source"] = "refuted"
+        claim["counterexample"] = dict(**witness, proposition_sha256=types[audit["name"]],
+                                       proof_sha256=digest(out / witness["proof"]))
+    else:
+        claim["missing"].append("extracted_source")
+    return result(policy([claim]), [claim], diagnostics, technical=True, verification="report.json",
+                  provenance="provenance.json", goals_sha256=digest(out / "goals.json"))
+
+
 def check(args):
     offline()
     root, m = load(args.manifest)
@@ -115,6 +171,11 @@ def check(args):
     report = verify(args.manifest.resolve(), out, True, provenance=True)
     if report["status"] != "passed":
         failure = next((s["name"] for s in report["stages"] if s["status"] != "passed"), "")
+        if (failure == "lean-proof" and args.technical and not args.review and not args.artifact
+                and not getattr(args, "certificate", None) and set(args.require) <= {"extracted_source"}):
+            refutation = try_scalar_refutation(args, root, m, goals, goals_path, signatures, report, out)
+            if refutation:
+                return save(out, refutation)
         code = {"statement-lock": 4, "compare": 4, "lean-proof": 3, "inventory": 3}.get(failure, 2)
         return save(out, result(code, [], [report["error"]], stage=failure, verification="report.json"))
     provenance = read(out / "provenance.json")

@@ -114,3 +114,48 @@ For a reproducible unsigned test, set `SRBL_BIN` to the installed CLI,
 It uses the fee project's cached dependencies, generates a throwaway
 candidate lock, repeats the check twice and compares the complete review
 draft. Both runs must still request independent review.
+
+## Check an opposite rule automatically
+
+Suppose a proposed requirement says `allowed` must return the larger input.
+In the same quota project, keep the minimum rule and its lock untouched.
+Use a fresh directory for this alternative.
+
+```bash
+status=0
+srbl scalar --inventory extracted/rust-inventory.json --operation max \
+  --endpoint allowed --source proposed-maximum --out alternative --json || status=$?
+test "$status" -eq 3
+cp alternative/candidate.json maximum.json
+status=0
+srbl check --technical --manifest maximum.json --goals alternative/goals.json \
+  --out maximum-check --json > maximum-result.json || status=$?
+test "$status" -eq 1
+jq '.claims[0] | {evidence, counterexample, review}' maximum-result.json
+```
+
+For this direct method, Lean computes 1 on inputs `(2, 1)` where maximum
+requires 2. On a maximum implementation the minimum rule requires 1 and
+the method returns 2. After an unsuccessful positive proof, the CLI tries
+this single input pair on the fresh generated method. It checks the
+method's defining module, the selected signature and any existing lock.
+The generated Lean theorem proves the negation of the exact proposition.
+
+Exit 1 with `extracted_source: refuted` requires a checked negation.
+Inspect `Counterexample.lean`, `counterexample.log` and `result.json`.
+The claim records the inputs, expected and observed values, proposition,
+proof and negation digests. The positive attempt remains in `report.json`.
+A draft can be refuted before a positive lock exists. A positive proof
+still needs its lock. An inconclusive attempt stays open (exit 3).
+Changed generated inputs or an incompatible lock return 4.
+
+This check runs only in source-only technical mode, without a review,
+artifact or certificate. It assumes the same extraction and Unit model
+as the positive rule. It cannot determine which policy the owner wants.
+To exercise both directions with fresh disposable workspaces, run the
+following from the trusted tool checkout with the same wheel settings.
+
+```bash
+bash scripts/compat/scalar.sh "$WHEEL" "$work/minimum" min
+bash scripts/compat/scalar.sh "$WHEEL" "$work/maximum" max
+```

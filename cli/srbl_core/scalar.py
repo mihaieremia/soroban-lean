@@ -1,8 +1,11 @@
 """Draft and recognize total min/max rules for direct, pure u32 methods."""
 import json
+from pathlib import Path
 import re
+import tempfile
 
-from .execution import require, write_json
+from .execution import require, run, write_json
+from .lean import statement_hashes, theorem_commands
 from .manifest import load
 
 OPERATIONS = ("min", "max")
@@ -62,9 +65,9 @@ def draft(args):
                 next_action="Review the generated files. Place candidate.json next to the original manifest before running statements.")
 
 
-def recognize(manifest, goals, signatures, provenance):
+def recognize(manifest, goals, signatures, provenance, *, require_lock=True):
     if (len(goals["goals"]) != 1 or len(manifest["properties"]) != 1
-            or not signatures.is_file() or not manifest.get("statement_lock")):
+            or not signatures.is_file() or (require_lock and not manifest.get("statement_lock"))):
         return None
     goal = goals["goals"][0]
     op = goal["id"].removeprefix("u32-")
@@ -80,3 +83,41 @@ def recognize(manifest, goals, signatures, provenance):
     if (manifest["properties"] == [prop] and goal == expected
             and signatures.read_bytes() == signature.encode()):
         return dict(shape=f"u32_{op}_v1", computation=entry["root"], name=prop["theorem"])
+
+
+def counterexample(module, audit, goal, lean, out):
+    """Try one separating pair. Lean must compute the other result by reduction."""
+    root = audit["computation"]
+    operation = goal["id"].removeprefix("u32-")
+    _, _, signature, _ = template(module, root, goal["endpoints"][0], operation, goal["source"])
+    expected, opposite = (1, 2) if operation == "min" else (2, 1)
+    name = "ScalarRule.refuted"
+    proof = signature + f"""
+open Lean in
+run_cmd do
+  let env ← getEnv
+  let some (.defnInfo spec) := env.constants.map₂.find? `ScalarRule.exact
+    | throwError "expected the selected local proposition"
+  unless spec.value.getUsedConstants.contains `{root} do
+    throwError "proposition omits the generated method"
+  let some idx := env.getModuleIdxFor? `{root} | throwError "missing method"
+  unless env.header.moduleNames[idx.toNat]! == `{module}.Funs do
+    throwError "method is not the generated definition"
+
+theorem {name} : ¬ ScalarRule.exact := by
+  intro valid
+  have observed := valid () (⟨2#32⟩ : Std.U32) (⟨1#32⟩ : Std.U32)
+  have computed : {root} () (⟨2#32⟩ : Std.U32) (⟨1#32⟩ : Std.U32) =
+      ok (⟨{opposite}#32⟩ : Std.U32) := by rfl
+  rw [computed, WP.spec_ok] at observed
+  change ({opposite} : Nat) = {expected} at observed
+  omega
+""" + theorem_commands([name], True) + "#assert_module_standard_axioms\n"
+    log = out / "counterexample.log"
+    (out / "Counterexample.lean").write_text(proof)
+    with tempfile.TemporaryDirectory(prefix="srbl-counterexample-") as work:
+        path = Path(work) / "Counterexample.lean"
+        path.write_text(proof)
+        run(["lake", "env", "lean", "--root", work, path], lean, log, timeout=90)
+    return dict(inputs=[2, 1], expected=expected, observed=opposite, theorem=name,
+                negation_sha256=statement_hashes(log, [name])[name], proof="Counterexample.lean")
