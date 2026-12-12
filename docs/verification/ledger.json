@@ -272,11 +272,26 @@
       ],
       "paths": "docs/compiled-backend-decision.md, experiments/wasm/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Prototype the fee fragment against a pinned candidate semantics. Compare reuse of Talos and an independently checkable proof-producing route. Identify exact decoder, execution and host obligations. Preserve the bounded replay label."
+      "evidence": [
+        "docs/compiled-backend-decision.md",
+        "experiments/wasm/Fragment.lean",
+        "experiments/wasm/check.sh",
+        "experiments/wasm/fee.lock",
+        "docs/verification/status/F1.log"
+      ],
+      "next": "F2 decode pinned module and execute all reachable instructions",
+      "base": "e1b377f52ecdada9bb2589b7e33807f22fbbf503",
+      "tests": "bash experiments/wasm/check.sh",
+      "sha256": {
+        "docs/compiled-backend-decision.md": "be038b2d9bc97347f8b9503c40e05441fb89fe104e30c87bc560f126241708d0",
+        "experiments/wasm/Fragment.lean": "db28c085661abf7947e5310c6cbb5d302a2bdf6ce30aac52b5d21a725137e49f",
+        "experiments/wasm/check.sh": "d5b671fa50542006218c31582cd784b2787257a0d376ca2833b7876105e0e513",
+        "experiments/wasm/fee.lock": "10a8a960551ea95eb71cf284d52dc99e3f58e8bea0679cb6f6bb1de5f445b2bd",
+        "docs/verification/status/F1.log": "51373e7eda839c59e83f416f13c618e009be5eb90098f6d409faad9e8a2cb05f"
+      }
     },
     "F2": {
       "owner": "Wasm",
