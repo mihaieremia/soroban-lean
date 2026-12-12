@@ -109,6 +109,8 @@ def check(args):
         return save(out, result(3, [], ["missing_goals", "Supply --goals FILE for the intended scope."]))
     goals = load_goals(goals_path)
     write_json(out / "goals.json", goals)
+    # Cargo can replace the supplied path during verification. Bind the input first.
+    supplied_sha256 = digest(args.artifact) if args.artifact else None
     report = verify(args.manifest.resolve(), out, True, provenance=True)
     if report["status"] != "passed":
         failure = next((s["name"] for s in report["stages"] if s["status"] != "passed"), "")
@@ -138,7 +140,7 @@ def check(args):
             fee = False
     else:
         diagnostics.append("missing_independent_signature")
-    if args.artifact and digest(args.artifact) != report["wasm_sha256"]:
+    if args.artifact and supplied_sha256 != report["wasm_sha256"]:
         changed = True
         diagnostics.append("artifact_digest_mismatch")
     draft = build_review(out, goals, signatures, required=args.require)
@@ -202,7 +204,7 @@ def check(args):
     code = policy(claims, changed=changed)
     return save(out, result(code, claims, diagnostics, review=review, technical=args.technical,
                             source=report["source"], tools=report["tools"], packages=1,
-                            exports=len(report["endpoints"]), verification="report.json",
+                            supplied_sha256=supplied_sha256, exports=len(report["endpoints"]), verification="report.json",
                             provenance="provenance.json", goals_sha256=digest(out / "goals.json")))
 
 

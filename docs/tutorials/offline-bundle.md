@@ -49,3 +49,19 @@ The archive contains only the installed fee example inputs and locks, original c
 The archive is an unsigned ZIP. Digests detect corruption. The checker compares the source bytes with the installed example and rebuilds from that trusted copy in a new directory. It does not execute programs from the archive or import a saved verdict. It rebuilds Wasm, samples the rebuilt artifact, reruns extraction, checks the Lean proof and independent signature, and compares implementation, dependency, tool and statement fingerprints. Run paths and Charon output destinations are excluded from the comparison. A different target, toolchain, dependency body or generated implementation can change the fingerprint.
 
 Exit 0 means the selected scope was satisfied. Missing toolchains, unavailable dependencies or malformed archives return 2. Repeat the preparation steps on a connected machine if caches are absent. Missing review or unsupported scope returns 3. Changed reviewed inputs or artifact mismatches return 4. Consult [the evidence contract](../verification/CONTRACT.md) for all priorities.
+
+## Optional restricted export
+
+For the additional compiled property, install wasm-tools 1.263.0 and use the exact checkout containing the [verifier and certificate](../../experiments/wasm/README.md). From a prepared checkout with the historical fee lock, stage the archived bytes and choose unused output names.
+
+```sh
+python3 -c 'from pathlib import Path; open("split.wasm","xb").write(bytes.fromhex(Path("experiments/wasm/fee.wasm.hex").read_text()))'
+srbl check --manifest examples/fee-split/exact-fee.json \
+  --goals examples/verification/fee-restricted.goals.json \
+  --artifact split.wasm \
+  --certificate experiments/wasm/certificate.json --offline --technical --json --out compiled
+srbl bundle --run compiled --out compiled.srbl
+srbl recheck compiled.srbl --offline --technical --json --out replay
+```
+
+The check hashes the supplied artifact before rebuilding and compares the fresh build to that input. The review draft pins the certificate and the restricted goal. Replay selects the matching local verifier and reruns the Lean proof. Each execution retains its own log digest since paths and timings vary. The proof covers all canonical u32 inputs, a fresh instance, the modeled vector operation, preserved application state and restored stack. Production metering and fidelity of the restricted protocol 28 model are assumptions. The stronger resource requirement in `fee-export.goals.json` stays open. Supplying the restricted certificate for that goal is rejected.

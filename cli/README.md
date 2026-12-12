@@ -18,6 +18,18 @@ Open `report.md` in the run directory printed by `srbl`. It sits next to `report
 
 The [CI workflow](../.github/workflows/srbl.yml) packages the tested wheel with its checksum and both example reports after the tests pass.
 
+## Local development wheel
+
+The [verification guide](../docs/verification/README.md) covers the additional commands in this checkout. Build from the complete repository with GNU patch available and prime the [offline examples](../docs/verification/DEMO.md) first. Use a fresh output directory for each run.
+
+```sh
+export SRBL_HOME="$PWD"
+srbl demo fee --json
+srbl start --workspace examples/storage-contract/contract --goals examples/verification/storage.goals.json --non-interactive --json
+```
+
+A draft returns exit 3. Inspect the package inventory, unresolved requirements and generated files before adapting them. The scoped fee policy and the three external property checks have fixed subjects. Other contracts need their own signatures, bindings and proof review. The established workflow below remains available.
+
 ## Bring your own contract
 
 Run `srbl scan --workspace /path/to/repo --out /tmp/contract-scan` to find the endpoints before writing a proof. It builds each Cargo contract with the workspace lockfile, reads the Wasm interface, and tries to translate the exported Rust methods, including dependency methods called directly by the generated dispatcher. Repeat `--package` to select contracts. Add `--soroban-lean /path/to/soroban-lean` to try the SDK shim, or `--adapter srbl.pool.json` to include an existing audit manifest with a package and registered endpoints.
