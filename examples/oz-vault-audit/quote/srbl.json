@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "contract": "contract/Cargo.toml",
+  "audit": "aeneas/Cargo.toml",
+  "lean": "lean",
+  "proof": "lean/VaultQuoteProof.lean",
+  "wasm": "contract/target/wasm32v1-none/release/vault_quote_contract.wasm",
+  "module": "VaultQuoteAeneas",
+  "lean_modules": true,
+  "wasm_test": "wasm_endpoint",
+  "assumptions": [
+    "Charon and Aeneas preserve this local Rust quote. Its unused Env is interpreted as Unit.",
+    "The comparison uses SorobanLean.OpenZeppelin.FungibleVault's pure formulas with decimals offset zero and nonnegative u32 inputs. No upstream Rust implementation or stateful token transfer is extracted.",
+    "The hypothetical redemption uses the modeled post-deposit totals without any intervening changes. The Wasm regression samples the compiled quote."
+  ],
+  "properties": [
+    {
+      "id": "preview-and-redeem",
+      "kind": "rule",
+      "statement": "For every u32 input the quote succeeds, matches the offset-zero vault floor preview and cannot yield more assets on immediate modeled redemption than were deposited.",
+      "endpoints": ["quote"],
+      "theorem": "VaultQuoteProof.quote_spec"
+    }
+  ],
+  "statement_lock": "theorems.lock.json"
+}
