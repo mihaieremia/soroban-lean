@@ -167,3 +167,81 @@ def prove(args):
         result["report"] = str(report_path)
         write_json(report_path, result)
     return result
+
+
+STEPS = {
+    "draft": "List missing requirements and assumptions.",
+    "translation": "Identify required source bindings and unresolved host effects.",
+    "formalization": "Suggest a proposition and identify the observed result.",
+    "proof": "Suggest proof tactics only for the fixed proposition.",
+    "review": "List outstanding review questions. You cannot approve anything.",
+}
+
+
+def assist(args):
+    """Prepare a bounded advisory pass. No output is executed or taken as a review."""
+    _, m = load(args.manifest)
+    prop = next((p for p in m["properties"] if p["id"] == args.property), None)
+    require(prop, "unknown property")
+    remote = args.provider != "prompt"
+    require(not (args.fixture and remote), "choose fixture or provider")
+    require(1 <= args.timeout <= 180 and 0 <= args.max_calls <= 10, "invalid time or call budget")
+    require(not remote or args.max_calls, "explicit --max-calls required with provider")
+    out = args.out.resolve()
+    state = out / "session.json"
+    identity = dict(manifest=digest(args.manifest), property=args.property,
+                    provider="fixture" if args.fixture else args.provider, model=args.model,
+                    max_calls=args.max_calls, timeout=args.timeout)
+    fixture = json.loads(args.fixture.read_text()) if args.fixture else {}
+    require(isinstance(fixture, dict), "expected fixture object")
+    if args.resume:
+        data = json.loads(state.read_text())
+        require(data["identity"] == identity, "session inputs changed")
+        require(data["completed"] == list(STEPS)[:len(data["completed"])], "invalid stage sequence")
+    else:
+        out.mkdir(parents=True)
+        data = dict(format="srbl-assist-v1", identity=identity, completed=[], calls=0, attempts=[])
+    def save(status):
+        data.update(status=status, review="required", report="session.json")
+        temp = state.with_suffix(".tmp")
+        write_json(temp, data)
+        temp.replace(state)
+        return data
+
+    for stage, instruction in STEPS.items():
+        if stage in data["completed"]:
+            continue
+        prompt = instruction + " Respond with text only. Do not invoke tools.\n" + json.dumps(prop, indent=2)
+        require(len(prompt.encode()) <= 48000, "property too large")
+        preview = out / (stage + ".prompt.txt")
+        if preview.exists():
+            require(preview.read_text() == prompt, "prompt changed")
+        else:
+            preview.write_text(prompt)
+        if remote and data["calls"] >= args.max_calls:
+            return save("budget_exhausted")
+        entry = {"stage": stage, "prompt_sha256": digest(preview)}
+        data["attempts"].append(entry)
+        data["calls"] += int(remote)
+        save("running")
+        try:
+            if remote:
+                draft = provider_complete(args.provider, args.model, prompt, timeout=args.timeout)
+            elif args.fixture:
+                draft = fixture.get(stage)
+            else:
+                draft = None
+            if remote or args.fixture:
+                require(isinstance(draft, str) and 0 < len(draft.encode()) <= 48000, "missing or invalid draft")
+                path = out / (stage + ".draft.txt")
+                with path.open("x") as f:
+                    f.write(draft)
+                entry["draft_sha256"] = digest(path)
+            data["completed"].append(stage)
+            save("running")
+        except KeyboardInterrupt:
+            return save("cancelled")
+        except (OSError, ValueError, CheckError, subprocess.TimeoutExpired) as e:
+            entry["error"] = str(e)
+            return save("open")
+    return save("draft")

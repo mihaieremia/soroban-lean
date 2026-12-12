@@ -21,7 +21,7 @@ def provider_availability():
     }
 
 
-def provider_complete(provider, model, prompt):
+def provider_complete(provider, model, prompt, *, timeout=180):
     import urllib.request
 
     if provider == "grok":
@@ -32,7 +32,7 @@ def provider_complete(provider, model, prompt):
             data=json.dumps({"model": model, "input": prompt, "store": False}).encode(),
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=180) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = json.load(response)
         try:
             require(payload["status"] == "completed", "Grok did not complete the draft")
@@ -58,7 +58,7 @@ def provider_complete(provider, model, prompt):
                        "--print-timeout", "60s", "--disable-slash-commands",
                        "--settings", '{"toolPermission":"strict"}', *config]
             process = subprocess.run(cmd, input=prompt if provider in ("codex", "claude") else None,
-                                     cwd=scratch, capture_output=True, text=True, timeout=180)
+                                     cwd=scratch, capture_output=True, text=True, timeout=timeout)
             if provider == "agy" and process.returncode and "authentication required" in process.stderr.casefold():
                 raise CheckError("Antigravity requires sign-in. Run agy login on this host and retry.")
             require(process.returncode == 0, f"{provider} exited {process.returncode}: {process.stderr.strip()}")

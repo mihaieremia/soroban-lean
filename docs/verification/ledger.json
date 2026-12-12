@@ -94,11 +94,20 @@
       ],
       "paths": "cli/srbl_core/agents.py, providers.py, docs/agent/",
       "decision": "extend",
-      "state": "planned",
+      "state": "review",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Use an explicit stage state machine for draft, translation, formalization, proof and review. Bound retries, time and cost. Store drafts separately. Allow deterministic fixture providers and no-provider verification. Keep prompt payloads previewable."
+      "evidence": [
+        "cli/test_assist.py",
+        "docs/agent/README.md"
+      ],
+      "next": "D3 after C3 and D1. Provider cost bounded in calls only.",
+      "base": "d495d879c412d9c12a749a2a34dc0c76b78a04e0",
+      "tests": "python -m unittest discover -s cli (28 passed, 8 skipped) including two mocked providers, cancellation, retry, offline and budget",
+      "sha256": {
+        "cli/test_assist.py": "b4686a1a675b893694c2d94f24b6b6830ccd1e04e5b62e106ec0f460f6e13408",
+        "docs/agent/README.md": "b717831106c21816df31ac8e8d8c8cc9c917e1b91a4d0540e6d3ce7f8af2dd61"
+      }
     },
     "C1": {
       "owner": "Lean",

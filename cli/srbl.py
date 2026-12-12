@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from srbl_core import __version__, project, templates
-from srbl_core.agents import propose, prove
+from srbl_core.agents import assist, propose, prove
 from srbl_core.execution import CheckError, doctor, require
 from srbl_core.extraction import discovered_calls, extract, inventory
 from srbl_core.lean import write_statement_candidate
@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"srbl {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     for name, description in (
+        ("assist", "Preview or draft advisory stages without changing a project"),
         ("init", "Create a manifest or scaffold an audit around an existing contract"),
         ("doctor", "Check local tool availability and extraction versions"),
         ("discover", "Read the public endpoints from local Soroban Wasm"),
@@ -41,6 +42,14 @@ def main():
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
             sub.add_argument("--manifest", type=Path, default=None if name == "doctor" else Path(MANIFEST))
+        if name == "assist":
+            sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
+            sub.add_argument("--property", required=True)
+            sub.add_argument("--out", type=Path, required=True)
+            sub.add_argument("--fixture", type=Path)
+            sub.add_argument("--resume", action="store_true")
+            sub.add_argument("--timeout", type=int, default=60)
+            sub.add_argument("--max-calls", type=int, default=0)
         if name == "init":
             templates.add_arguments(sub)
             for key, default in (("contract", None), ("audit", "aeneas/Cargo.toml"),
@@ -83,7 +92,7 @@ def main():
             sub.add_argument("--rust-inventory", type=Path, help="Audit inventory from srbl extract")
             sub.add_argument("--module", help="Audit Lean module for draft proof templates")
             sub.add_argument("--out", type=Path, required=True)
-        if name in ("plan", "propose", "prove"):
+        if name in ("plan", "propose", "prove", "assist"):
             choices = ("claude", "codex", "agy", "grok", "grok-cli")
             sub.add_argument("--provider", choices=("prompt", *choices) if name != "prove" else choices,
                              default="prompt" if name != "prove" else None)
@@ -106,6 +115,10 @@ def main():
     args = parser.parse_args()
     failed = False
     try:
+        if args.command == "assist":
+            result = assist(args)
+            print(json.dumps(result, indent=2))
+            return 0 if result["status"] == "draft" else 3
         if args.command == "init":
             require(args.template or not (args.contract_name or args.target_dir),
                     "--contract-name and --target-dir require --template")
