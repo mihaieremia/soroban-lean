@@ -13,7 +13,7 @@ permissions:
 jobs:
   examples:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,11 +35,13 @@ jobs:
       - name: Prime the Lean workspaces
         run: |
           fee=examples/fee-split/lean
-          storage=examples/storage-contract/lean
-          diff -u <(jq -S '.packages' "$fee/lake-manifest.json") <(jq -S '.packages' "$storage/lake-manifest.json")
           (cd "$fee" && lake exe cache get)
-          mkdir -p "$storage/.lake"
-          ln -s "$GITHUB_WORKSPACE/$fee/.lake/packages" "$storage/.lake/packages"
+          for lean in examples/storage-contract/lean examples/oz-vault-audit/quote/lean; do
+            diff -u <(jq -S '.packages | map(select(.type == "git"))' "$fee/lake-manifest.json") \
+                    <(jq -S '.packages | map(select(.type == "git"))' "$lean/lake-manifest.json")
+            mkdir -p "$lean/.lake"
+            ln -s "$GITHUB_WORKSPACE/$fee/.lake/packages" "$lean/.lake/packages"
+          done
       - name: Build and install srbl from a wheel
         run: |
           cmp LICENSE cli/LICENSE
@@ -54,6 +56,17 @@ jobs:
           python3 scripts/compat/feature_matrix.py
           "$RUNNER_TEMP/srbl-venv/bin/python" -I cli/test_srbl.py
           python3 -m unittest discover -s cli -p test_examples.py -v
+      - name: Check planning, models and additional consumers
+        run: |
+          export SRBL_BIN="$RUNNER_TEMP/srbl-venv/bin/srbl"
+          reports="$RUNNER_TEMP/srbl-reports"
+          lake build
+          python3 scripts/compat/reference.py
+          python3 scripts/compat/review.py
+          examples/storage-contract/additional/check.sh
+          "$SRBL_BIN" verify --manifest examples/fee-split/exact-fee.json --require-coverage --out "$reports/exact-fee"
+          "$SRBL_BIN" verify --manifest examples/oz-vault-audit/quote/srbl.json --require-coverage --out "$reports/quote"
+          "$SRBL_BIN" suite --workspace examples/two-contract --manifest examples/two-contract/suite.json --out "$reports/two-contract"
       - name: Prepare the tested download
         run: |
           mkdir "$RUNNER_TEMP/srbl-download"
