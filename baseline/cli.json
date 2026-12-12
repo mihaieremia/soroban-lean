@@ -1,0 +1,36 @@
+{
+  "revision": "7a4cc40",
+  "commands": {
+    "init": "manifest contract audit lean proof wasm module wasm-test legacy-lean package soroban-lean",
+    "doctor": "manifest providers",
+    "discover": "wasm rust-inventory",
+    "scan": "workspace out package soroban-lean adapter timeout",
+    "extract": "manifest out",
+    "verify": "manifest out require-coverage",
+    "propose": "manifest provider model property context",
+    "prove": "manifest provider model property template out attempts candidate",
+    "statements": "manifest out workspace",
+    "suite": "manifest workspace out"
+  },
+  "providers": ["claude", "codex", "agy", "grok", "grok-cli"],
+  "scaffold": [
+    "aeneas/Cargo.toml",
+    "lean/ContractAeneas.lean",
+    "lean/Proof.lean",
+    "lean/lakefile.toml",
+    "lean/lean-toolchain",
+    "srbl.json"
+  ],
+  "errors": [
+    [["init"], "manifest already exists"],
+    [["statements", "--out", "lock"], "no theorems registered"],
+    [["scan", "--timeout", "0", "--out", "inventory"], "--timeout must be positive"],
+    [["propose", "--property", "missing"], "unknown property"],
+    [["prove", "--property", "missing", "--template", "proof", "--out", "try"], "select --provider or local --candidate"]
+  ],
+  "checks": {
+    "wheel": "SRBL_BIN=/path/to/venv/bin/srbl python3 scripts/compat/cli.py",
+    "provider_fixtures_scan_suite_and_compiled_replay_pins": "/path/to/venv/bin/python -I cli/test_srbl.py",
+    "coverage_statements_scan_and_local_retries": "SRBL_E2E=1 SRBL_BIN=/path/to/venv/bin/srbl python3 -m unittest discover -s cli -p test_examples.py"
+  }
+}

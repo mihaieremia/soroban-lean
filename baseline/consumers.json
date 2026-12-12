@@ -1,0 +1,114 @@
+{
+  "revision": "7a4cc40",
+  "standalone": [
+    "examples/storage-update/LimitProof.lean",
+    "examples/cross-contract-transfer/Proof.lean",
+    "examples/vault-quote/QuoteProof.lean",
+    "examples/host-arithmetic/Rounding.lean",
+    "examples/map-abi/SDKProof.lean",
+    "examples/vector-abi/SDKProof.lean",
+    "examples/stateful-vault/VaultProof.lean",
+    "examples/oz-vault-audit/OzVaultAudit.lean"
+  ],
+  "projects": {
+    "examples/fee-split/srbl.json": {
+      "assumptions": "bd6cb3eb0d9d7a69cc173190b4595a782aaa7aa3ebc4a2f0514f4e12992b5d0c",
+      "properties": {
+        "conservation": {
+          "theorems": [
+            "FeeSplitProof.split_conserves"
+          ],
+          "claim": "a72c197ca73e8e63a10e6dc0e79a3a92fc77ff28d9989d61ef31ce43ba2115bd"
+        }
+      }
+    },
+    "examples/storage-contract/srbl.json": {
+      "assumptions": "e5b8ea930eb758b07f5c579509c8ba2c229abf3b199281110b692f63320ae1a0",
+      "properties": {
+        "announcement-authorization": {
+          "theorems": [
+            "StorageContractProof.denied_announcement_rolls_back"
+          ],
+          "claim": "46f2d5ab1a3aa1c3e45404cd1992ddac7cc987e1408bbbb242898a56511f7d37"
+        },
+        "announcement-event": {
+          "theorems": [
+            "StorageContractProof.announcement_appends_exact_event"
+          ],
+          "claim": "9ff5bb0f1c965221b931197a803622087c3648e17975afe7649154f5eece0693"
+        },
+        "commit-read": {
+          "theorems": [
+            "StorageContractProof.atomic_set_commits_and_next_reads"
+          ],
+          "claim": "f052a77ccbf83f289767c82f3c18cb86bc236a8f48f65cc5f0f813610849ed68"
+        },
+        "consecutive": {
+          "theorems": [
+            "StorageContractProof.two_sets_read_each"
+          ],
+          "claim": "15365042410bcfa1de72bdfbbb38899cc93aabdb19c218c9fdb6edb425ce8742"
+        },
+        "isolation": {
+          "theorems": [
+            "StorageContractProof.set_preserves_other_slot"
+          ],
+          "claim": "32546f93e4eac9d015a94f21f221593284eb988a0b028b106822a0e4acaa6b16"
+        },
+        "limit-slot-type": {
+          "theorems": [
+            "StorageContractProof.empty_limit_is_typed",
+            "StorageContractProof.get_limit_preserves_type",
+            "StorageContractProof.set_limit_preserves_type",
+            "StorageContractProof.announcement_preserves_limit_type"
+          ],
+          "claim": "3cc4bf36be38df9da51f2ed41f7a720eb51e26b5efdd9e4f22c0bc440edfab3d"
+        },
+        "limit-type-after-calls": {
+          "theorems": [
+            "StorageContractProof.limit_type_after_calls"
+          ],
+          "claim": "f2f704a1864146765da7473f586f8cc2cc6788a8462c8047bed6145ab9c54b3b"
+        },
+        "rollback": {
+          "theorems": [
+            "StorageContractProof.failed_set_rolls_back"
+          ],
+          "claim": "7a1e0678e4f18538ec2882c0d6d8dcba3d9218686f513f695111cb051dba9877"
+        },
+        "write-possible": {
+          "theorems": [
+            "StorageContractProof.set_core_can_succeed"
+          ],
+          "claim": "d90f8c1de0437542a268887751e9408d4fc8ab9424773544aac586a9b689736a"
+        }
+      }
+    },
+    "cli/pilots/net-settlement.json": {
+      "assumptions": "384a0aeacdc1c35da770dc300908b180c112bb5920189fef10d2376c5605accf",
+      "properties": {
+        "committed_positions_and_totals": {
+          "theorems": [
+            "SorobanBridge.NetSettlement.chained_production_commits_visible",
+            "SorobanBridge.NetSettlement.consecutive_settlements_trace"
+          ],
+          "claim": "684bb6f1b9f636ab454ac6950e1ad88a9b4d3111944ddb6a196215eb0a4a8afa"
+        }
+      }
+    }
+  },
+  "templates": [
+    "minimal",
+    "oz-vault",
+    "oz-token"
+  ],
+  "evaluations": [
+    "fee-conservation",
+    "authorization",
+    "storage",
+    "event"
+  ],
+  "external": {
+    "cli/pilots/net-settlement.json": "Requires external rs-lending-xlm workspace with NetSettlement.lean, wasm_net_settlement and the six manifest extraction files. No consumer revision pinned by this manifest."
+  }
+}
