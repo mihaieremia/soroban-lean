@@ -177,7 +177,10 @@ def run_suite(manifest, workspace, output):
 
         mapped = {ep for prop in m["properties"].values() for ep in prop["endpoints"]}
         require(mapped <= endpoints, f"suite endpoints missing from ABI: {sorted(mapped - endpoints)}")
+        observations = {}
         for name, test in m["regressions"].items():
+            trace = out / f"observations-{name}.json"
+            env["SRBL_SUITE_TRACE"] = str(trace)
             case = test["case"]
 
             def ran(log):
@@ -187,6 +190,13 @@ def run_suite(manifest, workspace, output):
 
             stages.command(f"test-{name}", ["cargo", "test", *locked, "--package", test["package"], "--test", test["target"],
                                             "--", "--exact", case], root, check=ran, env=env)
+            if trace.exists():
+                events = json.loads(trace.read_text())
+                require(isinstance(events, list) and events, "empty suite observations")
+                for event in events:
+                    require(isinstance(event, dict) and event.get("caller") in endpoints
+                            and event.get("callee") in endpoints, "unidentified caller or callee")
+                observations[name] = dict(calls=events, sha256=digest(trace), path=trace.name)
         stages.command("lake-build", ["lake", "build", *modules], lean)
         report["lean_inputs_sha256"] = lean_inputs(lean)
         with tempfile.TemporaryDirectory(prefix="srbl-suite-") as scratch:
@@ -223,6 +233,13 @@ def run_suite(manifest, workspace, output):
             stages.check("source-consistency", lambda: check_workspace_snapshot(root, out, snapshot))
         for prop in report["properties"].values():
             prop["status"] = "checks_passed"
+        system = {"format": "srbl-composition-v1", "assumptions": report["assumptions"],
+                  "contracts": report["contracts"], "sampled_regressions": report["regressions"],
+                  "observations": observations, "checked_model_claims": report["properties"],
+                  "statement_types": report.get("theorem_type_sha256"), "composed_source": "open",
+                  "missing": [*(f"root correspondence/{name}" for name in report["contracts"]),
+                              "shared host state", "atomic commit and rollback correspondence"]}
+        write_json(out / "composition.json", system)
         report["status"] = "checks_passed"
     except (OSError, ValueError, CheckError, subprocess.TimeoutExpired) as e:
         report["error"] = str(e)
@@ -232,6 +249,9 @@ def run_suite(manifest, workspace, output):
                  f"Extraction regeneration: **{report['extraction_regeneration']}**", ""]
         if report.get("error"):
             lines += [report["error"], ""]
+        if report["status"] == "checks_passed":
+            lines += ["[Model claims and separate Wasm observations](composition.json)",
+                      "Composed source correspondence remains open.", ""]
         if replay := report.get("compiled_replay"):
             lines += ["## Bounded compiled replay", "",
                       f"Talos matched {replay['talos_cases']} fixtures. The pinned Rust host boundary matched "

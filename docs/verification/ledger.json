@@ -296,11 +296,20 @@
       ],
       "paths": "cli/srbl_core/suite.py, examples/two-contract/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Extend the suite to produce a per-contract dependency and observation report. Keep caller, callee, shared host state, rollback and external assumptions explicit. Preserve the existing handwritten example as a model baseline."
+      "evidence": [
+        "docs/verification/status/D4.json",
+        "examples/two-contract/mirror/tests/reconcile.rs"
+      ],
+      "next": "E3 after external proofs. No composition theorem for linked implementations.",
+      "base": "d774925c9dc1fad1a2900c67fd7b06e7c77227d7",
+      "tests": "Installed srbl suite --workspace examples/two-contract --manifest examples/two-contract/suite.json --out <new>. Two commits and two rollbacks, five locked model theorems.",
+      "sha256": {
+        "docs/verification/status/D4.json": "9a9fc0f8b3348b7935fe7426b0faa218d344ef027229af9c4ba4f8cded856514",
+        "examples/two-contract/mirror/tests/reconcile.rs": "a80f2f9d1ab25291fa9daa959a7a374e48ad4d62a237918642b39aedf9aaf5a1"
+      }
     },
     "D5": {
       "owner": "QA",
