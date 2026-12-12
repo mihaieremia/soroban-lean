@@ -7,8 +7,8 @@ import re
 import subprocess
 import tempfile
 
-from .execution import CheckError, require, run, write_json
-from .lean import PROOF_FILE, compare_statements, reviewed_statements, theorem_commands
+from .execution import CheckError, digest, lean_inputs, require, run, write_json
+from .lean import PROOF_FILE, compare_statements, reviewed_statements, signature_hashes, theorem_commands
 from .manifest import IDENT, load, project_path, proof_names, string_list
 from .providers import provider_complete
 
@@ -76,7 +76,8 @@ def prove(args):
     match = matches[0]
     expected_statements = reviewed_statements(root, manifest)
     names = sorted(set(proof_names(prop)))
-    audit = theorem_commands(names, expected_statements is not None)
+    signatures = getattr(args, "signatures", None)
+    audit = theorem_commands(names, expected_statements is not None or signatures is not None)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     result = {"status": "open", "property": prop["id"], "provider": args.provider or "local",
@@ -90,6 +91,17 @@ def prove(args):
 
     try:
         run(["lake", "build", manifest["module"]], lean, out / "lake-build.log", timeout=600)
+        if signatures:
+            approved = signature_hashes(signatures, names, lean, out)
+            if expected_statements is not None:
+                require(all(expected_statements[n] == approved[n] for n in names),
+                        "signature differs from the statement lock")
+            expected_statements = approved
+            result["signature_types"] = approved
+        def inputs():
+            return (digest(args.manifest), lean_inputs(lean), digest(args.template),
+                    digest(signatures) if signatures else None)
+        before = inputs()
         with tempfile.TemporaryDirectory(prefix="srbl-proof-") as scratch:
             check = Path(scratch) / PROOF_FILE
             command = ["lake", "env", "lean", "--root", scratch, check]
@@ -125,7 +137,8 @@ def prove(args):
                     require(len(draft.encode()) <= 8192, "draft is too large")
                     previous = draft
                     (out / f"attempt-{attempt}.json.txt").write_text(draft)
-                    check.write_text(content([render_tactic(t) for t in proof_tactics(draft)]))
+                    tactics = [render_tactic(t) for t in proof_tactics(draft)]
+                    check.write_text(content(tactics))
                     log = out / f"attempt-{attempt}.log"
                     try:
                         run(command, lean, log, timeout=90)
@@ -136,7 +149,8 @@ def prove(args):
                                                 if "SRBL_THEOREM_TYPE " not in line)[-6000:]
                         raise
                     candidate = out / "candidate.lean"
-                    candidate.write_text(check.read_text())
+                    require(before == inputs(), "proof inputs changed during repair")
+                    candidate.write_text(content(tactics, include_audit=False))
                     entry["status"] = result["status"] = "candidate_checked"
                     result["candidate"] = str(candidate)
                     break

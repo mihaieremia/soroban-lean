@@ -1,0 +1,10 @@
+[
+  {
+    "id": "exact-fee",
+    "theorem": "FeeSplitProof.split_exact_fee",
+    "statement": "For all u32 inputs, split succeeds, conserves the amount and charges exactly the smaller of the amount and requested fee.",
+    "endpoint": "split",
+    "template": "capped-fee",
+    "source": "contract/src/lib.rs, FeeSplitContract::split documentation"
+  }
+]

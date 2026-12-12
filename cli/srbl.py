@@ -13,6 +13,7 @@ from srbl_core.execution import CheckError, doctor, require
 from srbl_core.extraction import discovered_calls, extract, inventory
 from srbl_core.lean import write_statement_candidate
 from srbl_core.manifest import MANIFEST, load, project_path
+from srbl_core.planning import plan
 from srbl_core.providers import provider_availability
 from srbl_core.scan import scan_workspace
 from srbl_core.suite import run_suite
@@ -28,6 +29,7 @@ def main():
         ("doctor", "Check local tool availability and extraction versions"),
         ("discover", "Read the public endpoints from local Soroban Wasm"),
         ("scan", "Build workspace contracts and try to extract every public endpoint to Lean"),
+        ("plan", "Draft obligations from a scan and attributed requirements"),
         ("extract", "Generate Lean and external binding templates in a new directory"),
         ("verify", "Run native, Wasm, extraction, and Lean checks"),
         ("propose", "Draft Lean proof obligations using an optional provider"),
@@ -64,18 +66,29 @@ def main():
             sub.add_argument("--timeout", type=int, default=300, help="Maximum seconds for each build or extraction stage")
         if name in ("extract", "statements"):
             sub.add_argument("--out", type=Path, required=True)
+        if name in ("prove", "statements"):
+            sub.add_argument("--signatures", type=Path, help="Trusted reviewed Lean proposition definitions to match")
         if name == "statements":
             sub.add_argument("--workspace", type=Path, help="Workspace root for a cross-contract suite manifest")
         if name == "verify":
             sub.add_argument("--out", type=Path, help="Artifact directory (default: a new directory under .srbl)")
+            sub.add_argument("--review", type=Path, help="Require a matching, completed evidence review and full coverage")
             sub.add_argument("--audit-check", action="store_true", help="Check the audit Cargo crate before extraction")
             sub.add_argument("--all-features-test", action="store_true", help="Also test the contract library with all features")
             sub.add_argument("--require-coverage", action="store_true", help="Fail if any public endpoint has no registered property")
-        if name in ("propose", "prove"):
+        if name == "plan":
+            sub.add_argument("--scan", type=Path, required=True, help="report.json from srbl scan")
+            sub.add_argument("--package", help="Select one package from a workspace inventory")
+            sub.add_argument("--requirements", type=Path, help="JSON array of attributed requirements")
+            sub.add_argument("--rust-inventory", type=Path, help="Audit inventory from srbl extract")
+            sub.add_argument("--module", help="Audit Lean module for draft proof templates")
+            sub.add_argument("--out", type=Path, required=True)
+        if name in ("plan", "propose", "prove"):
             choices = ("claude", "codex", "agy", "grok", "grok-cli")
-            sub.add_argument("--provider", choices=("prompt", *choices) if name == "propose" else choices,
-                             default="prompt" if name == "propose" else None)
+            sub.add_argument("--provider", choices=("prompt", *choices) if name != "prove" else choices,
+                             default="prompt" if name != "prove" else None)
             sub.add_argument("--model")
+        if name in ("propose", "prove"):
             sub.add_argument("--property", required=True, help="Property ID from the manifest")
         if name == "suite":
             sub.add_argument("--manifest", type=Path, required=True)
@@ -118,8 +131,10 @@ def main():
             require(args.timeout > 0, "--timeout must be positive")
             result = scan_workspace(args)
             failed = result["status"] != "completed"
+        elif args.command == "plan":
+            result = plan(args)
         elif args.command == "statements":
-            result = write_statement_candidate(args.manifest, args.out.resolve(), args.workspace)
+            result = write_statement_candidate(args.manifest, args.out.resolve(), args.workspace, args.signatures)
         elif args.command == "verify":
             if args.out:
                 output = args.out.resolve()
@@ -128,7 +143,7 @@ def main():
                 parent.mkdir(exist_ok=True)
                 output = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
             report = verify(args.manifest.resolve(), output, args.require_coverage,
-                            audit_check=args.audit_check, all_features_test=args.all_features_test)
+                            audit_check=args.audit_check, all_features_test=args.all_features_test, review=args.review)
             failed = report["status"] != "passed"
             result = {"status": report["status"], "report": str(output / "report.json")}
             if failed:

@@ -95,7 +95,32 @@ def suite_theorem_source(manifest, emit_types):
     return modules, names, "\n".join(lines) + "\n"
 
 
-def write_statement_candidate(manifest, output, workspace=None):
+def signature_hashes(path, names, lean, out):
+    """Elaborate trusted propositions independently of any attempted proof."""
+    source = path.read_text() + "\n#assert_module_standard_axioms\n"
+    for name in names:
+        source += f"""
+run_cmd do
+  let env ← Lean.getEnv
+  let some (.defnInfo info) := env.constants.map₂.find? `{name}
+    | throwError "expected local definition {name}"
+  unless info.type == Lean.mkSort .zero do
+    throwError "{name} must be a proposition"
+  let payload := Lean.Json.mkObj [("name", Lean.toJson "{name}"),
+    ("type", Lean.toJson (reprStr info.value))]
+  Lean.logInfo m!"SRBL_THEOREM_TYPE {{payload.compress}}"
+"""
+    log = out / "signatures.log"
+    with tempfile.TemporaryDirectory(prefix="srbl-signatures-") as scratch:
+        check = Path(scratch) / PROOF_FILE
+        check.write_text(source)
+        run(["lake", "setup-file", check], lean, out / "signature-imports.log", timeout=600)
+        run(["lake", "env", "lean", "--root", scratch, check], lean, log, timeout=90)
+    return statement_hashes(log, names)
+
+
+def write_statement_candidate(manifest, output, workspace=None, signatures=None):
+    require(not (workspace and signatures), "--signatures applies to single-contract proofs")
     if workspace is None:
         root, m = load(manifest)
         lean = project_path(root, m["lean"])
@@ -117,6 +142,8 @@ def write_statement_candidate(manifest, output, workspace=None):
         log = output / "statements.log"
         run(["lake", "setup-file", check], lean, output / "lean-imports.log", timeout=600)
         run(["lake", "env", "lean", "--root", scratch, check], lean, log, timeout=90)
+    if signatures:
+        compare_statements(log, names, signature_hashes(signatures, names, lean, output))
     lock = output / "theorems.lock.json"
     write_json(lock, {"format": STATEMENT_FORMAT, "sha256": statement_hashes(log, names)})
     return {"status": "review_required", "lock": str(lock), "log": str(log)}
