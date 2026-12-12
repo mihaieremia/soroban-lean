@@ -297,11 +297,22 @@
       ],
       "paths": "cli/test_verdicts.py, tests/fixtures/verdicts/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Build a small neutral fixture suite covering reviewed proofs, failed proofs, admitted terms, missing evidence, unsupported semantics and an independently proved negation of a deliberately false arithmetic exercise. Test cold and warm cache results."
+      "evidence": [
+        "cli/test_verdicts.py",
+        "docs/verification/status/D5.json",
+        "tests/fixtures/verdicts/README.md"
+      ],
+      "next": "G1. No externally imported proof verdicts.",
+      "base": "29acafd8d1bf6e1f0b4bf67dafb9fceb03e6be0c",
+      "tests": "SRBL_BIN=<c3 wheel command> SRBL_VERDICTS_OUT=.srbl/d5.dgBw python -m unittest discover -s cli -p test_verdicts.py. 12 neutral fixture outcomes and 5 installed checks.",
+      "sha256": {
+        "cli/test_verdicts.py": "e8e267a894c5c3d4fea01594f1c05a13627649c72756d2404b57e7e0d18cdf1b",
+        "docs/verification/status/D5.json": "9d330dc5fbeb58e046923b49e13dc48dadff9f23bb5cedbbdf79d0a988b6c67a",
+        "tests/fixtures/verdicts/README.md": "167122d86b6796c49100e0d82b3d1784bdefeb9407e4c14a3b7bd8ba79725129"
+      }
     },
     "E1": {
       "owner": "QA",
