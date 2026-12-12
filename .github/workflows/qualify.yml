@@ -96,6 +96,13 @@ jobs:
           for crate in fee-split/contract fee-split/aeneas storage-contract/contract storage-contract/aeneas two-contract; do
             cargo fetch --locked --manifest-path "examples/$crate/Cargo.toml"
           done
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            host="$RUNNER_TEMP/host30"
+            mkdir "$host"
+            cp experiments/wasm/host30/{Cargo.toml,main.rs} "$host"
+            cp experiments/wasm/host30/host.lock "$host/Cargo.lock"
+            cargo fetch --locked --manifest-path "$host/Cargo.toml"
+          fi
           (cd examples/fee-split/lean && lake exe cache get)
 
       - name: Switch package managers to offline mode
@@ -156,6 +163,12 @@ jobs:
           qualify source --goals examples/verification/fee.goals.json
           qualify compiled --goals examples/verification/fee-restricted.goals.json \
             --artifact "$RUNNER_TEMP/fee.wasm" --certificate experiments/wasm/certificate.json
+          python3 experiments/wasm/host30/test_recheck.py
+          python3 experiments/wasm/host30/recheck.py "$RUNNER_TEMP/fee.wasm" --out "$RUNNER_TEMP/observed"
+          host=$(jq -er --slurpfile pins experiments/wasm/certificate.json '
+            select(.status == "sampled_agreement" and .host == "30.0.1" and .protocol == 30 and
+              .cases == 8 and .artifact == $pins[0].artifact and .altered_xdr == "rejected")
+            | .observations_sha256' "$RUNNER_TEMP/observed/report.json")
           wheel=$(cut -d' ' -f1 "$RUNNER_TEMP/wheels/SHA256SUMS")
           receipts=$(jq -er -s --arg wheel "$wheel" '
             select(length == 2 and
@@ -170,9 +183,10 @@ jobs:
               (.sha256 as $sha | all(.runs[]; .sha256 == $sha and .exit_code == 0))))
             | [$wheel, .[0].sha256, .[1].sha256] | join(" ")
           ' "$RUNNER_TEMP/source.json" "$RUNNER_TEMP/compiled.json")
-          [[ "$receipts" =~ ^[0-9a-f]{64}(\ [0-9a-f]{64}){2}$ ]]
+          receipts="$receipts $host"
+          [[ "$receipts" =~ ^[0-9a-f]{64}(\ [0-9a-f]{64}){3}$ ]]
           echo "$LANE=$receipts" >> "$GITHUB_OUTPUT"
-          echo "Wheel, source and export SHA-256 ($LANE)  $receipts" >> "$GITHUB_STEP_SUMMARY"
+          echo "Wheel, source, export and host observation SHA-256 ($LANE)  $receipts" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run every installed CLI test offline except the authenticated provider
         if: env.FULL_CHECK == 'true'
@@ -264,11 +278,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require identical wheel, source and restricted export digests
+      - name: Require identical wheel, source, restricted export and host observation digests
         shell: bash
         env:
           FIRST: ${{ needs.qualify.outputs.first }}
           SECOND: ${{ needs.qualify.outputs.second }}
         run: |
           [[ -n "$FIRST" && "$FIRST" == "$SECOND" ]]
-          echo "Matching wheel, source and export SHA-256  $FIRST" >> "$GITHUB_STEP_SUMMARY"
+          echo "Matching wheel, source, export and host observation SHA-256  $FIRST" >> "$GITHUB_STEP_SUMMARY"

@@ -92,3 +92,17 @@ A failed check can stop qualification before the second run. Inspect
 `diagnostics` and `runs` in `qualification.json`, then the available
 `first/result.json` or `repeat/result.json` and stage logs. Each completed
 technical check retains its own `review-draft.json` when generated.
+
+## Compare two runners automatically
+
+On a push, the [qualification workflow](../../.github/workflows/qualify.yml)
+builds the wheel and runs both qualifications independently on two Ubuntu
+runners. Each also replays the [eight host observations](../../experiments/wasm/host30/README.md)
+against the same fee bytes. A final job compares four SHA-256 values for
+the wheel, source receipt, restricted export receipt and host observations.
+Only the digests pass between jobs. The host samples have their own digest
+and do not extend the scope of the restricted export theorem.
+
+A successful local run supplies a comparison point. Evidence of a hosted
+replay requires the actual workflow results. The historical ledger tracks
+its original gates separately.
