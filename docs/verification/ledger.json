@@ -502,11 +502,28 @@
       ],
       "paths": "optional Wasm stateful examples/",
       "decision": "extend",
-      "state": "planned",
+      "state": "review",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Add a complete stateful export for the upstream increment example. Connect exact host calls, committed storage, return value and specified unsuccessful outcomes under explicit assumptions."
+      "evidence": [
+        "docs/verification/status/F4.json",
+        "experiments/wasm/increment/certificate.json",
+        "experiments/wasm/increment/Machine.lean",
+        "experiments/wasm/increment/Goal.lean",
+        "experiments/wasm/increment/recheck.py",
+        "experiments/wasm/increment/README.md"
+      ],
+      "next": "Await E2 approval and independent host semantics review. Resource sufficiency and runtime fidelity are assumptions.",
+      "base": "bc22d6c94464398f4ce88de89629b7c79aaf54a3",
+      "tests": "python3 experiments/wasm/increment/recheck.py <optimized Increment.wasm> --out <new>. Separate replay on the rebuilt panel output. Artifact, statement and host modifications rejected.",
+      "sha256": {
+        "docs/verification/status/F4.json": "9b82f5ff577e62225e0ee021fcda6541dd958831f878eec6d27844f8fe4982d1",
+        "experiments/wasm/increment/certificate.json": "24061d462d1086af52dbfe34f7b42362cbab8bf81c41a6c89befb303eaa67d30",
+        "experiments/wasm/increment/Machine.lean": "1070963fccf6e69961b5c6a6c061712e32c908f9afe7af2ee2f1b43c407aa10e",
+        "experiments/wasm/increment/Goal.lean": "cc7c39d602bb42d81e6b8742f640ee22c172caf7991bccc53278a619cf401ae5",
+        "experiments/wasm/increment/recheck.py": "d43462e430a133fbf8ca6708ae2798f2b1a836d4c13bb204a8491b9dfa39d7cf",
+        "experiments/wasm/increment/README.md": "cd5a8601c9d720f98412c812c20a45d973bef9da8d2e1e99d5b0c74dc2a7d595"
+      }
     },
     "G1": {
       "owner": "UX",
