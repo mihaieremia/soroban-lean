@@ -1,0 +1,203 @@
+{
+  "format": "srbl-local-matrix-v1",
+  "platform": "Linux x86_64",
+  "wheel_sha256": {
+    "verified": "0d204aa2164c32ae0e211df7ad9f2f10c9eac5e72c407d30301eaa8ac804f33c",
+    "candidate": "94e2d51719810c83094515bd2f86cd66ba0ecb44a84cea38284ecdf3803161fd",
+    "release": "c55d4f8b9acb2cbd8cdd906d506a06bb82d15ca88864de3b2f354e1855ecf44b",
+    "final": "49122d60cb6df79e5ec69a334c023c3e9eb8c6caed56c0e8746cd350a97b9f14"
+  },
+  "changed_modules_relative_to_verified": {
+    "verified": [],
+    "candidate": [
+      "srbl_core/check.py"
+    ],
+    "release": [
+      "srbl_core/check.py",
+      "srbl_core/demo.py"
+    ],
+    "final": [
+      "srbl_core/bundle.py",
+      "srbl_core/check.py",
+      "srbl_core/demo.py"
+    ]
+  },
+  "verified": {
+    "baseline": {
+      "attempts": 11,
+      "unexpected": 0,
+      "nonzero": 5,
+      "stages": 63,
+      "failed_stages": 1
+    },
+    "baseline_sha256": "18cb38c875e2de280db486305ee057fdef958c6835f247917adbfd2969488ba2",
+    "cold_warm": [
+      {
+        "case": "fee",
+        "phase": "cold",
+        "seconds": 230.732,
+        "wasm_sha256": {
+          "fee": "5e17689f7304a7f83699630530d98f1b314c006abbf388961e91a4842419298e"
+        }
+      },
+      {
+        "case": "fee",
+        "phase": "warm",
+        "seconds": 18.634,
+        "wasm_sha256": {
+          "fee": "5e17689f7304a7f83699630530d98f1b314c006abbf388961e91a4842419298e"
+        }
+      },
+      {
+        "case": "storage",
+        "phase": "cold",
+        "seconds": 367.735,
+        "wasm_sha256": {
+          "storage": "56b6d4a544e3313fe8e4642eb2f4f3a7764d7931d255485d1aca00dffde26fde"
+        }
+      },
+      {
+        "case": "storage",
+        "phase": "warm",
+        "seconds": 13.799,
+        "wasm_sha256": {
+          "storage": "56b6d4a544e3313fe8e4642eb2f4f3a7764d7931d255485d1aca00dffde26fde"
+        }
+      },
+      {
+        "case": "counters",
+        "phase": "cold",
+        "seconds": 117.884,
+        "wasm_sha256": {
+          "meter": "5cbc9b798b7cc699a93e74a727e11ca8ee9f6ae3767530067f95fade8c712e66",
+          "mirror": "9a5a8c85d1a515752409328fa8479a75eae32c7c3abe15f4168c1ca7fa34ef2c"
+        }
+      },
+      {
+        "case": "counters",
+        "phase": "warm",
+        "seconds": 2.852,
+        "wasm_sha256": {
+          "meter": "5cbc9b798b7cc699a93e74a727e11ca8ee9f6ae3767530067f95fade8c712e66",
+          "mirror": "9a5a8c85d1a515752409328fa8479a75eae32c7c3abe15f4168c1ca7fa34ef2c"
+        }
+      }
+    ],
+    "suite": {
+      "count": 66,
+      "passed": 56,
+      "skipped": 10,
+      "seconds": 246.352,
+      "log_sha256": "5815931da839d7d0374833f2a8e94d09ea9c60827241d82ec7482a9038e25727"
+    },
+    "panel_controls": 2,
+    "compatibility_checks": 4,
+    "consumers": "matched"
+  },
+  "candidate": {
+    "compatibility": {
+      "cargo": {
+        "command": "cargo check --manifest-path aeneas-bridge/rust/Cargo.toml",
+        "exit": 0,
+        "seconds": 0.069,
+        "log": "cargo.log",
+        "sha256": "6d77f64dfc8c5325b90fdbe05d8be367bdd578bcccec24f275c5ffee7d03dd6e"
+      },
+      "cli": {
+        "command": "python3 scripts/compat/cli.py",
+        "exit": 0,
+        "seconds": 2.896,
+        "log": "cli.log",
+        "sha256": "704b06232b1c26581b3613dbdf485f694d1a1bf611eadbb6421ebae04fd05465"
+      },
+      "consumers": {
+        "command": "python3 scripts/compat/consumers.py",
+        "exit": 0,
+        "seconds": 0.064,
+        "log": "consumers.log",
+        "sha256": "94672f10cbe614d9d62b5120581f532bcac91bf7a8ce8a27fe98ddad32f6e522"
+      },
+      "feature_matrix": {
+        "command": "python3 scripts/compat/feature_matrix.py",
+        "exit": 0,
+        "seconds": 3.596,
+        "log": "feature_matrix.log",
+        "sha256": "5e30b6dd9771be78dd2e549beb3bb24bd60ed2fd7dc7c5809a850af6ec3f040f"
+      },
+      "scaffold": {
+        "command": "python3 scaffold/test_scaffold.py",
+        "exit": 0,
+        "seconds": 0.722,
+        "log": "scaffold.log",
+        "sha256": "521c7e47c3ec0a7d72176e9d32bd1ad14128321cb4a74149630864fbee732298"
+      },
+      "standins": {
+        "command": "python3 aeneas-bridge/scripts/test_check_standins.py",
+        "exit": 0,
+        "seconds": 0.322,
+        "log": "standins.log",
+        "sha256": "e5cf9b155635ee3e281c2e756c262c9fce3cf9e2b7d29e8f3d1f3132ee894746"
+      },
+      "rust-scan": {
+        "command": "python3 scripts/compat/rust.py --scan",
+        "exit": 0,
+        "seconds": 16.054,
+        "log": "rust-scan.log",
+        "sha256": "b49dbe1fc96f675156c9f0e93940bec29856c93ee31a8b26eeea58e6cd7ef16b"
+      },
+      "public": {
+        "command": "python3 scripts/test_public.py",
+        "exit": 0,
+        "seconds": 32.833,
+        "log": "public.log",
+        "sha256": "dc8a92331e014a3215974257f32219580f1ea01cb5798ed8a36728eb8d5c11dc"
+      },
+      "reference": {
+        "command": "python3 scripts/compat/reference.py",
+        "exit": 0,
+        "seconds": 3.646,
+        "log": "reference.log",
+        "sha256": "e333c483382c6836aa67d2ed44c206c07aac2c00850e972cb1f7432150aa550a"
+      },
+      "lean": {
+        "command": "python3 scripts/compat/lean.py",
+        "exit": 0,
+        "seconds": 36.504,
+        "log": "lean.log",
+        "sha256": "fcc871c12b60e384af6ee4441e426753ed6ecf1e5f34ba4b7b4e5f18fe1c86a8"
+      },
+      "templates": {
+        "command": "python3 scripts/compat/templates.py",
+        "exit": 0,
+        "seconds": 35.348,
+        "log": "templates.log",
+        "sha256": "72ca1193a6aafe3eb73a37d089422dfcf7427101133cdedf4955ce44d968dd24"
+      },
+      "review": {
+        "command": "python3 scripts/compat/review.py",
+        "exit": 0,
+        "seconds": 120.978,
+        "log": "review.log",
+        "sha256": "2166445bed593b078d409956fd2fb790278690132df584afb3ab63fe970f0448"
+      }
+    },
+    "suite": {
+      "count": 66,
+      "passed": 65,
+      "skipped": 1,
+      "seconds": 870.566,
+      "log_sha256": "ad18e01bb2fb6dd18ba1e57726eb3d3454f1c7218e53632276c61206d818b197"
+    }
+  },
+  "first_integrated": {
+    "count": 63,
+    "passed": 62,
+    "skipped": 1,
+    "seconds": 766.092,
+    "log_sha256": "212fcd27aa570922a1e234f7f9f6fe2f295947b96cefc19f64edd87b4987babb"
+  },
+  "live_provider": "skipped",
+  "hosted_linux": "pending",
+  "macos": "pending",
+  "review": "required"
+}

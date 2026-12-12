@@ -1,6 +1,6 @@
 # Verification program
 
-[Immutable registry](backlog.json) · [Task ledger](ledger.json) · [Runs](status/)
+[Qualification](QUALIFICATION.md) · [Immutable registry](backlog.json) · [Task ledger](ledger.json) · [Runs](status/)
 
 The ledger inherits its top-level base unless overridden per task. Each evidence record identifies commands, results and hashes. Task acceptance records engineering tests only. A null reviewer means no independent sign-off. Keep release qualification separate.
 

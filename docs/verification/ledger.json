@@ -419,16 +419,46 @@
         "docs/verification/status/E3.json",
         "benchmarks/recheck/README.md",
         "benchmarks/recheck/compare.py",
-        "benchmarks/recheck/blend.sh"
+        "benchmarks/recheck/blend.sh",
+        "docs/verification/status/Comparison.json",
+        "docs/verification/status/Projects.json",
+        "benchmarks/recheck/comet/Bindings.lean.in",
+        "benchmarks/recheck/comet/README.md",
+        "benchmarks/recheck/comet/check.py",
+        "benchmarks/recheck/comet/run.sh",
+        "benchmarks/recheck/comet/subject.json",
+        "benchmarks/recheck/comet/test_check.py",
+        "benchmarks/recheck/factory/README.md",
+        "benchmarks/recheck/factory/check.sh",
+        "benchmarks/recheck/factory/observe.rs",
+        "benchmarks/recheck/factory/observe.toml",
+        "benchmarks/recheck/lending/README.md",
+        "benchmarks/recheck/lending/one-step.lock.json",
+        "benchmarks/recheck/lending/run.py"
       ],
       "next": "Obtain independent review and a separate maintainer replay of a frozen project property.",
-      "base": "82dcc53f6b79b66707ed69538203203f65a76efa",
+      "base": "e2caf161206e061095c191c4a3021dae3bb89fe4",
       "tests": "srbl bench --panel benchmarks/panel.lock.json --offline --json. Compare three fresh adapter runs to the earlier worker replay. See benchmarks/recheck/README.md.",
       "sha256": {
         "docs/verification/status/E3.json": "c136c0c538d371b11bb4fb1519a0b4e094b42d85cc91864830b62c7141fa0ae0",
-        "benchmarks/recheck/README.md": "8e1c2313e05ebbec1cf521815143a4cdaa31c7dd74722fe7dd591e14e0000bd4",
+        "benchmarks/recheck/README.md": "7b976a26d286b7793ca2e1de13ba6d4726b62bb77bb4f3eaac796913a32f7e8b",
         "benchmarks/recheck/compare.py": "104b7da6b41e508789c085a1fc582f3a99603b2c0721bc640d055f1bdb15c239",
-        "benchmarks/recheck/blend.sh": "100591ee5eab85846e1b8ddecb61acbdf0a52e6c2bf3f068c9a86016cf97cb2d"
+        "benchmarks/recheck/blend.sh": "100591ee5eab85846e1b8ddecb61acbdf0a52e6c2bf3f068c9a86016cf97cb2d",
+        "docs/verification/status/Comparison.json": "bf31944865628bffd335d25b35deec26b4f148e0135f2fc7859811bec1f688cc",
+        "docs/verification/status/Projects.json": "65d6004a527f6e31fd3aba72b586e835a31d742173ddf72b1cf8849b4b15ac27",
+        "benchmarks/recheck/comet/Bindings.lean.in": "04d34c8b9719febaf3403ce5163345993f1621f16686aa7248270ed798e7f8b3",
+        "benchmarks/recheck/comet/README.md": "61f6ae183de963f088bca594f737a190b1a16be67624e12f37f9966825d705b0",
+        "benchmarks/recheck/comet/check.py": "f13cf166002ed95e8cf7261e8ec44712bebb7671440773995f20307794d09c28",
+        "benchmarks/recheck/comet/run.sh": "a2591f188eaf0d12d0ed33f19064498b830e6912b069e6a2f267411cd0f4e19d",
+        "benchmarks/recheck/comet/subject.json": "a5c6894248197e7f81bd353fc1ff3ab2d7e844c3eb498fc7bc5fb4bd96980f1c",
+        "benchmarks/recheck/comet/test_check.py": "f477a5a6f28a1c7cbf848e61b0ef074c01a6fb30bc370efe2d9779966cb8e7c7",
+        "benchmarks/recheck/factory/README.md": "e2ca139c17f8e318b7ea1339f545cb15c4a45629ddaebaee1517496a97de9f63",
+        "benchmarks/recheck/factory/check.sh": "90644a0c9c97906745ce9541326207bc17b7cd9284d4dc7bd1bdf0431a899d6a",
+        "benchmarks/recheck/factory/observe.rs": "9c9d1e93beee0c507e4528133ea606fbaf769a625d8c1fdd7a4b90b813762f3f",
+        "benchmarks/recheck/factory/observe.toml": "b7f27844b469d36f9af07e84a5610a15596531aa79b8d5f867018fce5acb3460",
+        "benchmarks/recheck/lending/README.md": "bc9000e1cfe51502eb40c3427e11b39afd2f946fdcadd754a261896c8a254dc4",
+        "benchmarks/recheck/lending/one-step.lock.json": "844f4b9254c85d9f00bcd0a4c9ca571b5fc4c4c45225e6f574de4e2ad9041c05",
+        "benchmarks/recheck/lending/run.py": "da00f7d04b456dd983fa8aa5a4480a4c150a4414fe438640bd57b9c714be43db"
       }
     },
     "F1": {
@@ -604,15 +634,21 @@
       "evidence": [
         ".github/workflows/qualify.yml",
         "cli/test_panel.py",
-        "docs/verification/status/Demos.json"
+        "docs/verification/status/Demos.json",
+        "docs/verification/status/G2.json",
+        "docs/verification/QUALIFICATION.md",
+        "scripts/compat/ledger.py"
       ],
       "next": "Run the hosted matrix and obtain E3 review. Full macOS verification requires a compatible extractor.",
-      "base": "82dcc53f6b79b66707ed69538203203f65a76efa",
+      "base": "e2caf161206e061095c191c4a3021dae3bb89fe4",
       "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow.",
       "sha256": {
         ".github/workflows/qualify.yml": "435fd1c4742241561391345e7a5ddb347bacfc81047ffe68106a49b007519a6b",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
-        "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa"
+        "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
+        "docs/verification/status/G2.json": "9870b767820a18accfbdd73648935f6f4f98295d1e2b14c5ccae1f0220d69939",
+        "docs/verification/QUALIFICATION.md": "50597533f78ef52cd8ffc49be5fd00fa7b80dbba6116b863a56aec79a16f6e10",
+        "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0"
       }
     },
     "G3": {
@@ -632,15 +668,17 @@
       "evidence": [
         "scripts/compat/export_policy.py",
         "cli/srbl_core/check.py",
-        "examples/verification/fee-restricted.goals.json"
+        "examples/verification/fee-restricted.goals.json",
+        "docs/verification/status/G3.json"
       ],
       "next": "G2 and fresh-machine replay are outstanding. Maintain separate goal for production resources.",
-      "base": "82dcc53f6b79b66707ed69538203203f65a76efa",
+      "base": "e2caf161206e061095c191c4a3021dae3bb89fe4",
       "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending.",
       "sha256": {
         "scripts/compat/export_policy.py": "5ad4ac2b5a4f9ca04d5ef4f176be5f88b03c547896b15b9326b5bf39d6b35270",
         "cli/srbl_core/check.py": "53d6201ab5ff3bdafb639d2b9c0b2d358151b5f0f9dd8b100c8e44704558d6e1",
-        "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c"
+        "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c",
+        "docs/verification/status/G3.json": "27ab3b5bdb228d3f2085f07cf3efdd9e60d95b9482283ecd779f64bf5c00c38f"
       }
     }
   }

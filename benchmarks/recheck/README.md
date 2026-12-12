@@ -20,3 +20,5 @@ The project trials have separate inputs and never change the three-property deno
 ```sh
 SRBL_BIN="$(command -v srbl)" bash benchmarks/recheck/blend.sh ../blend-contracts-v2 .srbl/blend-run
 ```
+
+See the separate [factory membership observations](factory/README.md), [Comet getter proof](comet/README.md) and [one-step lending suite](lending/README.md). The lending suite uses a different lock and case from the two-settlement pilot. The one-step result cannot close the original pilot.
