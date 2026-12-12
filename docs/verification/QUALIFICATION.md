@@ -4,7 +4,7 @@
 
 ## Local wheel evidence
 
-The [Linux matrix](status/G2.json) identifies each development build and the changed Python modules between them. The 11 baseline attempts covered cold and warm runs of fee, storage and counters plus five expected negative results. The 63 stages include a deliberately failing build. All outcomes matched the frozen baseline. The [compatibility checks](status/G2.json) include public Lean declarations, Rust, consumers, templates, scaffold and bridge tests. The provider test was intentionally skipped.
+The [Linux matrix](status/G2.json) identifies each development build and the changed Python modules between them. The 11 baseline attempts covered cold and warm runs of fee, storage and counters plus five expected negative results. The 63 stages include a deliberately failing build. All outcomes matched the frozen baseline. The [compatibility checks](status/G2.json) include public Lean declarations, Rust, consumers, templates, scaffold and bridge tests. The final wheel passed 65 of 66 integrated tests. The only skip required an authenticated provider. All three property checks also matched the earlier comparison on this wheel.
 
 The [compiled matrix](status/G3.json) records the artifact supplied before the build. When a test replaced mismatched input bytes during the build, the CLI returned 4 and kept the export open. The pinned restricted check returned 0 under technical policy. Offline bundle replay reran the verifier and reproduced the full unsigned review draft. [The demos](status/Demos.json) also passed from outside the repository. The counter demo initially failed when reading assumptions from the CLI summary. It now reads the complete suite report.
 

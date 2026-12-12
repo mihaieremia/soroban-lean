@@ -437,7 +437,7 @@
         "benchmarks/recheck/lending/run.py"
       ],
       "next": "Obtain independent review and a separate maintainer replay of a frozen project property.",
-      "base": "e2caf161206e061095c191c4a3021dae3bb89fe4",
+      "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
       "tests": "srbl bench --panel benchmarks/panel.lock.json --offline --json. Compare three fresh adapter runs to the earlier worker replay. See benchmarks/recheck/README.md.",
       "sha256": {
         "docs/verification/status/E3.json": "c136c0c538d371b11bb4fb1519a0b4e094b42d85cc91864830b62c7141fa0ae0",
@@ -640,14 +640,14 @@
         "scripts/compat/ledger.py"
       ],
       "next": "Run the hosted matrix and obtain E3 review. Full macOS verification requires a compatible extractor.",
-      "base": "e2caf161206e061095c191c4a3021dae3bb89fe4",
+      "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
       "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow.",
       "sha256": {
         ".github/workflows/qualify.yml": "435fd1c4742241561391345e7a5ddb347bacfc81047ffe68106a49b007519a6b",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
-        "docs/verification/status/G2.json": "9870b767820a18accfbdd73648935f6f4f98295d1e2b14c5ccae1f0220d69939",
-        "docs/verification/QUALIFICATION.md": "50597533f78ef52cd8ffc49be5fd00fa7b80dbba6116b863a56aec79a16f6e10",
+        "docs/verification/status/G2.json": "fc599a646402c9ffda9eec820a6c479a53396b5e7b71ae9d02a4988c28e32017",
+        "docs/verification/QUALIFICATION.md": "25d7efafe1c5e831bdb6b31d45ea7463205dc6fdcf96f911fede1a9e35e99394",
         "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0"
       }
     },
@@ -672,7 +672,7 @@
         "docs/verification/status/G3.json"
       ],
       "next": "G2 and fresh-machine replay are outstanding. Maintain separate goal for production resources.",
-      "base": "e2caf161206e061095c191c4a3021dae3bb89fe4",
+      "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
       "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending.",
       "sha256": {
         "scripts/compat/export_policy.py": "5ad4ac2b5a4f9ca04d5ef4f176be5f88b03c547896b15b9326b5bf39d6b35270",
