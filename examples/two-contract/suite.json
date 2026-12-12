@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "lean": "lean",
+  "contracts": {
+    "meter": {"package": "meter", "artifact": "meter.wasm"},
+    "mirror": {"package": "mirror", "artifact": "mirror.wasm"}
+  },
+  "regressions": {
+    "sync_calls": {
+      "package": "mirror",
+      "target": "reconcile",
+      "case": "sync_commits_or_rolls_back_both_totals"
+    }
+  },
+  "properties": {
+    "reconciliation": {
+      "statement": "A successful sync commits the same checked sum in both modeled counters. The counters stay equal across any sync sequence starting from equal values.",
+      "endpoints": ["mirror.sync", "meter.add", "meter.total", "mirror.total"],
+      "proofs": [
+        {"module": "Reconcile", "theorem": "Reconcile.commits"},
+        {"module": "Reconcile", "theorem": "Reconcile.reconciled_after_calls"},
+        {"module": "Reconcile", "theorem": "Reconcile.witness"}
+      ],
+      "regressions": ["sync_calls"]
+    },
+    "rollback": {
+      "statement": "A cap rejection after a successful nested write or an overflowing nested addition leaves both modeled counters unchanged.",
+      "endpoints": ["mirror.sync", "meter.add"],
+      "proofs": [
+        {"module": "Reconcile", "theorem": "Reconcile.cap_rolls_back_nested_write"},
+        {"module": "Reconcile", "theorem": "Reconcile.overflow_rolls_back"}
+      ],
+      "regressions": ["sync_calls"]
+    }
+  },
+  "assumptions": [
+    "The Lean transition system is handwritten. The regression exercises fresh Wasm artifacts on a concrete trace. Extraction, compiler and host equivalence are outside the proofs.",
+    "Each sync targets the same Meter. No direct writes, expiry or upgrades intervene. Reads observe the modeled instance counters with missing entries interpreted as zero.",
+    "Rust u32 values map to natural numbers. The model represents only the two counters, checked addition, cap rejection and atomic rollback. Other host failures, resource accounting and error encodings are excluded."
+  ],
+  "statement_lock": "theorems.lock.json"
+}

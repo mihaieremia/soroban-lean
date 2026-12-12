@@ -1,0 +1,9 @@
+name = "reconciliation"
+defaultTargets = ["Reconcile"]
+
+[[require]]
+name = "soroban_lean"
+path = "../../.."
+
+[[lean_lib]]
+name = "Reconcile"
