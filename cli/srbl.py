@@ -42,6 +42,7 @@ def main():
         ("review", "Copy an unsigned review draft from a completed check"),
         ("explain", "Inspect the recorded scope of a property"),
         ("check", "Rebuild and evaluate requested evidence scopes"),
+        ("scalar", "Draft a total min/max rule for an extracted u32 method"),
         ("start", "Draft obligations across a local Cargo workspace"),
         ("demo", "List or run offline examples from the wheel"),
         ("assist", "Preview or draft advisory stages without changing a project"),
@@ -89,6 +90,17 @@ def main():
             sub.add_argument("--technical", action="store_true", help="Report technical scope without release approval")
             sub.add_argument("--offline", action="store_true", help="Use cached dependencies (default)")
             sub.add_argument("--require", action="append", choices=SCOPES, default=[])
+        if name == "scalar":
+            sub.add_argument("--manifest", type=Path, default=Path(MANIFEST))
+            for key in ("inventory", "out"):
+                sub.add_argument("--" + key, type=Path, required=True)
+            sub.add_argument("--endpoint", required=True)
+            sub.add_argument("--operation", choices=("min", "max"), required=True)
+            sub.add_argument("--source", required=True, help="Requirement reference")
+        if name in ("scan", "start"):
+            sub.add_argument("--features", default="", help="Cargo features separated by commas or spaces (package/feature in workspaces)")
+            sub.add_argument("--no-default-features", action="store_true", help="Disable Cargo default features")
+            sub.add_argument("--all-features", action="store_true", help="Enable all Cargo features")
         if name == "start":
             sub.add_argument("--workspace", type=Path, default=Path.cwd())
             sub.add_argument("--package", action="append", default=[])
@@ -191,6 +203,10 @@ def main():
             data = check(args)
             print(json.dumps(data, indent=2))
             return data["exit_code"]
+        if args.command == "scalar":
+            from srbl_core.scalar import draft
+            print(json.dumps(draft(args), indent=2))
+            return 3
         if args.command == "start":
             print(json.dumps(start(args), indent=2))
             return 3

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from .drafts import typed_drafts, write_drafts
 from .execution import digest, require, write_json
 from .extraction import endpoint_sources
 from .manifest import IDENT, string
@@ -93,13 +94,15 @@ def plan(args):
                        "inferred_questions": questions(row),
                        "requirements": [d["property"]["id"] for d in drafts
                                         if row["name"] in d["property"]["endpoints"]]} for row in rows],
-        "requirements": drafts,
+        "requirements": drafts, "typed_drafts": typed_drafts(package),
+        "project": package.get("project", {}), "blockers": package.get("blockers", []),
     }
     if args.module:
         require(IDENT.fullmatch(args.module), "invalid Lean module")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     write_json(out / "plan.json", result)
+    write_drafts(out, result["typed_drafts"])
     if args.module:
         signatures = []
         header = f"import {args.module}\nimport SorobanLean.ProofAudit\nopen Aeneas Aeneas.Std Result\n\n"
@@ -119,7 +122,7 @@ def plan(args):
         (out / "draft.txt").write_text(provider_complete(args.provider, args.model, prompt))
     return {"status": result["status"], "report": str(out / "plan.json"), "endpoints": len(rows),
             "unassigned": [e["name"] for e in result["endpoints"] if not e["requirements"]],
-            "drafts": len(drafts)}
+            "drafts": len(drafts), "typed_drafts": len(result["typed_drafts"])}
 
 
 TEMPLATES = {
@@ -151,6 +154,7 @@ def matrix(scan, documents, selected):
             state = ("excluded" if excluded else "unresolved" if not e["evidence"]
                      else "assigned" if name in requested else "needs_requirement")
             rows[name] = dict(state=state, translation=e["status"], questions=questions(e),
+                              blockers=e.get("blockers", []),
                               goals=[g["id"] for g in goals if name in g["endpoints"]])
         obligations, properties = [], []
         for i, g in enumerate(goals, 1):
@@ -168,6 +172,8 @@ def matrix(scan, documents, selected):
             obligations.append([g["id"], "witness", g["witness"]])
             properties.append(prop)
         result[package] = dict(inventory=record["status"], excluded=excluded, endpoints=rows,
+                               project=record.get("project", {}), blockers=record.get("blockers", []),
+                               typed_drafts=[] if excluded else typed_drafts(record),
                                missing_exports=sorted(requested - set(names)), goals=goals,
                                obligations=obligations, properties=properties)
     return result
@@ -189,7 +195,10 @@ def start(args):
     offline()
     out = new_run(args.out)
     scan = scan_workspace(Namespace(workspace=args.workspace, soroban_lean=args.soroban_lean,
-                                    out=out / "scan", timeout=300, adapter=[], package=[]))
+                                    out=out / "scan", timeout=300, adapter=[], package=[],
+                                    features=getattr(args, "features", None),
+                                    no_default_features=getattr(args, "no_default_features", False),
+                                    all_features=getattr(args, "all_features", False)))
     rows = matrix(scan, documents, set(args.package))
     for package, row in rows.items():
         if row["excluded"] or row["inventory"] != "discovered":
@@ -202,12 +211,16 @@ def start(args):
                        wasm=None, wasm_test="wasm_endpoint", package=package, soroban_lean=None))
         draft = json.loads(path.read_text())
         draft["properties"] = row["properties"]
-        draft["wasm"] = "target/wasm32v1-none/release/" + Path(
+        draft["contract"] = row["project"].get("contract", "Cargo.toml")
+        draft["wasm"] = row["project"].get("wasm") or "target/wasm32v1-none/release/" + Path(
             scan["packages"][package]["wasm"]["path"]).name
         write_json(path, draft)
+        write_drafts(folder, row["typed_drafts"])
         row["draft"] = str(path.relative_to(out))
     result = dict(format="srbl-start-v1", status="incomplete", packages=rows,
                   templates=TEMPLATES, scan="scan/report.json", run=str(out),
+                  scan_status=scan["status"], revision=scan.get("revision"), lockfile=scan.get("lockfile"),
+                  package_counts=scan.get("package_counts", {}), members=scan.get("members", {}),
                   next_action="Review the draft paths, bindings and missing obligations. Supply independent signatures.")
     if args.previous:
         import difflib

@@ -16,7 +16,7 @@ from .execution import (
 )
 from .extraction import call_graph, inventory, link_sources
 from .lean import compare_statements, read_statement_lock, suite_theorem_source
-from .manifest import project_path, string_list, suite_manifest
+from .manifest import IDENT, project_path, shape, string, string_list, suite_manifest
 
 
 def workspace_files(root, excluded):
@@ -45,7 +45,7 @@ def snapshot_workspace(root, destination, excluded):
     return fingerprint
 
 
-def compare_suite_extraction(extraction, manifest, root, lean, out, stage):
+def compare_suite_extraction(extraction, manifest, root, lean, out, stage, *, composition=None):
     versions = doctor(lean)
     for tool in ("charon", "aeneas"):
         require(versions[tool]["ok"], f"suite requires pinned {tool}; run srbl doctor")
@@ -82,7 +82,9 @@ def compare_suite_extraction(extraction, manifest, root, lean, out, stage):
                     )))
                     raise CheckError(f"generated Lean drift in {name}; see {diff}")
             if "inventories" in extraction:
-                evidence.update(suite_source_evidence(extraction, scratch, out))
+                evidence.update(suite_source_evidence(extraction, scratch, out, composition))
+            elif composition:
+                raise CheckError("composition requires an extraction inventory")
 
         stage("regenerate-lean", ["bash", driver], scratch, check=compare, env=env)
     return snapshot, {
@@ -92,12 +94,12 @@ def compare_suite_extraction(extraction, manifest, root, lean, out, stage):
     }
 
 
-def suite_source_evidence(extraction, scratch, out):
+def suite_source_evidence(extraction, scratch, out, composition=None):
     inventories = {}
     for name, spec in extraction["inventories"].items():
         llbc = project_path(scratch, spec["llbc"])
         require(llbc.is_file(), f"driver did not regenerate {spec['llbc']}")
-        inventories[name] = link_sources(llbc, project_path(scratch, spec["funs"]))
+        inventories[name] = link_sources(llbc, project_path(scratch, spec["funs"]), full_span=bool(composition))
         write_json(out / f"rust-inventory-{name}.json", inventories[name])
     evidence = {}
     for endpoint, spec in extraction["roots"].items():
@@ -117,7 +119,81 @@ def suite_source_evidence(extraction, scratch, out):
             "opaque_functions": len(graph["body_unavailable"]),
             "unresolved_calls": graph["unresolved_calls"],
         }
-    return {"endpoint_sources": evidence}
+    result = {"endpoint_sources": evidence}
+    if composition:
+        result["links"] = composition_links(composition, scratch, inventories)
+    return result
+
+
+def composition_links(manifest, scratch, generated):
+    """Match one static Rust boundary and two decision functions by full source span."""
+    spec = manifest["composition"]
+    shape(spec, ("caller", "callee", "initial", "boundary", "obligations"), "composition")
+    roles = ("caller", "callee")
+    roots = manifest["extraction"].get("roots", {})
+    require(all(string(spec[r]) and spec[r] in roots for r in roles)
+            and spec["caller"].split(".")[0] != spec["callee"].split(".")[0],
+            "composition requires two distinct contract roots")
+    obligations = spec["obligations"]
+    shape(obligations, ("initialization", "success", "failure", "rollback"), "composition obligations")
+    require(all(string(x) for x in obligations.values()) and len(set(obligations.values())) == 4
+            and any({spec[r] for r in roles} <= set(prop["endpoints"])
+                    and set(obligations.values()) <= {p["theorem"] for p in prop["proofs"]}
+                    for prop in manifest["properties"].values()),
+            "register four distinct obligations for the same pair of endpoints")
+    inventories = {roots[spec[r]]["inventory"] for r in roles}
+    require(len(inventories) == 1, "composition needs one shared extraction")
+    key = inventories.pop()
+    paths = manifest["extraction"]["inventories"][key]
+    funs = project_path(scratch, paths["funs"])
+    lean = project_path(scratch, manifest["lean"])
+    require(funs.is_relative_to(lean), "generated functions must be inside the Lean project")
+    module = ".".join(funs.relative_to(lean).with_suffix("").parts)
+    require(IDENT.fullmatch(module), "invalid generated module")
+    functions = generated[key]
+    symbols = {}
+    selected = {}
+    rust = {role: roots[spec[role]]["rust"] for role in roles}
+    rust.update(initial=spec["initial"], boundary=spec["boundary"])
+    for role, name in rust.items():
+        matches = [f for f in functions if f["path"] == name and f["local"] and f["body_available"]]
+        require(len(matches) == 1 and len(matches[0]["lean_candidates"]) == 1,
+                f"expected one translated {role} at a unique span")
+        selected[role] = matches[0]
+        symbols[role] = matches[0]["lean_candidates"][0]
+    require(len(set(symbols.values())) == 4 and all(IDENT.fullmatch(n) for n in symbols.values()),
+            "composition needs four distinct Lean definitions")
+    require(all(selected[r]["id"] in selected["boundary"]["calls"] for r in roles),
+            "shared boundary must call both Rust roots directly")
+    graph = call_graph(functions, [selected["initial"], selected["boundary"]])
+    opaque = [f["path"] for f in graph["reachable_static_functions"] if not f["body_available"]]
+    require(not graph["missing_function_ids"] and not graph["unresolved_calls"]
+            and set(opaque) <= {"core::num::checked_add"}, "unsupported call in shared boundary")
+    return dict(**spec, module=module, rust=rust, symbols=symbols, external_bindings=opaque)
+
+
+def composition_checks(links):
+    """Check direct references in imported, axiom-audited and type-pinned declarations."""
+    symbols = links["symbols"]
+    lines = ["run_cmd do", "  let env ← Lean.getEnv"]
+    for role, symbol in symbols.items():
+        var = "boundary" if role == "boundary" else "_"
+        lines += [f"  let some (.defnInfo {var}) := env.find? `{symbol} | throwError \"missing {role}\"",
+                  f"  let some idx := env.getModuleIdxFor? `{symbol} | throwError \"missing module\"",
+                  f"  unless env.header.moduleNames[idx.toNat]! == `{links['module']} do",
+                  f'    throwError "wrong module for {role}"']
+    for role in ("caller", "callee"):
+        lines += [f"  unless boundary.value.getUsedConstants.contains `{symbols[role]} do",
+                  f'    throwError "shared boundary omits {role}"']
+    required = {"initialization": ("initial",), "success": ("boundary", "caller", "callee"),
+                "failure": ("boundary", "callee"), "rollback": ("boundary", "caller", "callee")}
+    for branch, roles in required.items():
+        theorem = links["obligations"][branch]
+        lines.append(f'  let some (.thmInfo th) := env.find? `{theorem} | throwError "missing {branch}"')
+        for role in roles:
+            lines += [f"  unless th.type.getUsedConstants.contains `{symbols[role]} do",
+                      f'    throwError "{branch} omits {role}"']
+    return "\n".join(lines) + "\n"
 
 
 def check_workspace_snapshot(root, out, snapshot):
@@ -145,18 +221,26 @@ def run_suite(manifest, workspace, output):
         modules, names, proof_source = suite_theorem_source(m, "statement_lock" in m)
         expected = (read_statement_lock(project_path(manifest.resolve().parent, m["statement_lock"]), names)
                     if "statement_lock" in m else None)
+        linked = "composition" in m
+        require(not linked or ("extraction" in m and expected is not None),
+                "composition requires regenerated extraction and a statement lock")
         if "standins" in m:
             checker = project_path(root, m["standins"])
             stages.command("check-standins", [sys.executable, checker], root)
         if "extraction" in m:
             report["extraction_regeneration"] = "failed"
-            snapshot, report["extraction"] = compare_suite_extraction(m["extraction"], manifest, root, lean, out, stages.command)
+            snapshot, report["extraction"] = compare_suite_extraction(
+                m["extraction"], manifest, root, lean, out, stages.command, composition=m if linked else None)
+            if linked:
+                links = report["extraction"]["links"]
+                proof_source += composition_checks(links)
+                report["extraction"]["source_sha256"] = snapshot
             report["extraction_regeneration"] = "passed"
         env = os.environ.copy()
         fixture_dir = out / "wasm"
         fixture_dir.mkdir()
         endpoints = set()
-        locked = ["--locked"] if "compiled_replay" in m else []
+        locked = ["--locked"] if "compiled_replay" in m or linked else []
         for name, spec in m["contracts"].items():
             # A private output directory prevents a successful build from
             # accidentally reusing a stale file from another package.
@@ -198,6 +282,10 @@ def run_suite(manifest, workspace, output):
                     require(isinstance(event, dict) and event.get("caller") in endpoints
                             and event.get("callee") in endpoints, "unidentified caller or callee")
                 observations[name] = dict(calls=events, sha256=digest(trace), path=trace.name)
+        if linked:
+            require(any(event["caller"] == links["caller"] and event["callee"] == links["callee"]
+                        for obs in observations.values() for event in obs["calls"]),
+                    "missing observation of the declared caller and callee")
         stages.command("lake-build", ["lake", "build", *modules], lean)
         report["lean_inputs_sha256"] = lean_inputs(lean)
         with tempfile.TemporaryDirectory(prefix="srbl-suite-") as scratch:
@@ -240,6 +328,10 @@ def run_suite(manifest, workspace, output):
                   "statement_types": report.get("theorem_type_sha256"), "composed_source": "open",
                   "missing": [*(f"root correspondence/{name}" for name in report["contracts"]),
                               "shared host state", "atomic commit and rollback correspondence"]}
+        if linked:
+            system["source_links"] = dict(**report["extraction"]["links"], status="checked",
+                                          scope="extracted decision functions and shared Rust transition",
+                                          review="required")
         write_json(out / "composition.json", system)
         report["status"] = "checks_passed"
     except (OSError, ValueError, CheckError, subprocess.TimeoutExpired) as e:

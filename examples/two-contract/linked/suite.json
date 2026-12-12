@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "lean": "lean",
+  "contracts": {
+    "meter": {"package": "meter", "artifact": "meter.wasm"},
+    "mirror": {"package": "mirror", "artifact": "mirror.wasm"}
+  },
+  "regressions": {
+    "sync_calls": {"package": "mirror", "target": "reconcile", "case": "sync_commits_or_rolls_back_both_totals"}
+  },
+  "properties": {
+    "atomic_counters": {
+      "statement": "The shared Rust transition starts empty, commits the checked sum to both counters when allowed, and restores both counters on overflow or cap rejection.",
+      "endpoints": ["mirror.sync", "meter.add"],
+      "proofs": [
+        {"module": "Linked", "theorem": "Linked.initialization"},
+        {"module": "Linked", "theorem": "Linked.success"},
+        {"module": "Linked", "theorem": "Linked.failure"},
+        {"module": "Linked", "theorem": "Linked.rollback"}
+      ],
+      "regressions": ["sync_calls"]
+    }
+  },
+  "composition": {
+    "caller": "mirror.sync",
+    "callee": "meter.add",
+    "initial": "protocol::initial",
+    "boundary": "protocol::transaction",
+    "obligations": {
+      "initialization": "Linked.initialization",
+      "success": "Linked.success",
+      "failure": "Linked.failure",
+      "rollback": "Linked.rollback"
+    }
+  },
+  "extraction": {
+    "driver": "extract.sh",
+    "generated": ["lean/Protocol/Funs.lean", "lean/Protocol/Types.lean"],
+    "inventories": {"kernel": {"llbc": "kernel/protocol.llbc", "funs": "lean/Protocol/Funs.lean"}},
+    "roots": {
+      "mirror.sync": {"inventory": "kernel", "rust": "protocol::accept"},
+      "meter.add": {"inventory": "kernel", "rust": "protocol::add"}
+    }
+  },
+  "statement_lock": "candidate.json",
+  "assumptions": [
+    "The adapted Meter and Mirror wrappers use the extracted decision functions. SDK dispatch, storage and atomic host rollback remain correspondence obligations.",
+    "The transaction and initial state are an explicit Rust model of two instance counters. None merges the two failure outcomes. Other errors, expiry, authorization, reentry and budget are excluded.",
+    "The checked_add binding uses the pinned Aeneas unsigned 32-bit semantics. Candidate statement hashes require independent review."
+  ]
+}

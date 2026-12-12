@@ -1,0 +1,82 @@
+"""Draft and recognize total min/max rules for direct, pure u32 methods."""
+import json
+import re
+
+from .execution import require, write_json
+from .manifest import load
+
+OPERATIONS = ("min", "max")
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def template(module, root, endpoint, operation, source):
+    require(operation in OPERATIONS and source.strip(), "specify a min/max rule and its requirement source")
+    require(all(NAME.fullmatch(n) for n in [module, endpoint, *root.split(".")])
+            and root.endswith("." + endpoint), "expected a direct generated method")
+    statement = f"{endpoint} succeeds and returns the {operation} of both u32 inputs."
+    common = dict(id=f"u32-{operation}", kind="rule", endpoints=[endpoint], statement=statement)
+    goal = dict(**common, requires=["extracted_source"], source=source,
+                inputs="Every pair of u32 arguments in ABI order.", observations=["returned u32"],
+                assumptions=["The extracted method uses no host effects. Env is modeled by Unit."],
+                failure="Failure is forbidden.", witness="All inputs succeed, including (0, 0).")
+    name = "ScalarRule.exact"
+    prop = dict(**common, theorem=name)
+    header = f"""import {module}
+import SorobanLean.ProofAudit
+open Aeneas Aeneas.Std Result
+
+"""
+    claim = f"""∀ (env : soroban_sdk_aeneas_shim.Env) (x y : Std.U32),
+    {root} env x y ⦃ result => result.val = {operation} x.val y.val ⦄"""
+    # An empty Env would make a universal proposition vacuous.
+    signature = header + "example : soroban_sdk_aeneas_shim.Env = Unit := rfl\n\n"
+    signature += f"def {name} : Prop :=\n  {claim}\n"
+    proof = header + f"""theorem {name} : {claim} := by
+  intro env x y
+  unfold {root}
+  split <;> simp [WP.spec_ok, WP.uncurry'] <;> scalar_tac
+"""
+    return prop, goal, signature, proof
+
+
+def draft(args):
+    home, manifest = load(args.manifest)
+    require(manifest.get("package") and not manifest["properties"] and not manifest.get("statement_lock"),
+            "use an empty scaffold from srbl init --soroban-lean")
+    out = args.out.resolve()
+    require(out.is_relative_to(home), "place the new rule directory inside the project")
+    rows = json.loads(args.inventory.read_text())
+    matches = [r for r in rows if r["name"] == args.endpoint and r["local"] and r["public"]]
+    require(len(matches) == 1 and len(matches[0]["lean_candidates"]) == 1,
+            "select one unambiguous extracted method")
+    prop, goal, signature, proof = template(manifest["module"], matches[0]["lean_candidates"][0],
+                                            args.endpoint, args.operation, args.source)
+    out.mkdir(parents=True)
+    manifest.update(properties=[prop], proof=(out / "Proof.lean").relative_to(home).as_posix())
+    write_json(out / "candidate.json", manifest)
+    write_json(out / "goals.json", dict(format="srbl-goals-v1", package=manifest["package"], goals=[goal]))
+    (out / "Signatures.lean").write_text(signature)
+    (out / "TypesExternal.lean").write_text("import Aeneas\nabbrev soroban_sdk_aeneas_shim.Env := Unit\n")
+    (out / "Proof.lean").write_text(proof)
+    return dict(status="review_required", directory=str(out),
+                next_action="Review the generated files. Place candidate.json next to the original manifest before running statements.")
+
+
+def recognize(manifest, goals, signatures, provenance):
+    if (len(goals["goals"]) != 1 or len(manifest["properties"]) != 1
+            or not signatures.is_file() or not manifest.get("statement_lock")):
+        return None
+    goal = goals["goals"][0]
+    op = goal["id"].removeprefix("u32-")
+    ep = goal["endpoints"][0]
+    entry = provenance["endpoints"].get(ep)
+    if op not in OPERATIONS or not entry or entry["kind"] != "original" or not entry["abi"]:
+        return None
+    abi = entry["abi"]
+    if ([a["type"] for a in abi["inputs"]] != ["u32", "u32"] or abi["outputs"] != ["u32"]
+            or abi["name"] != ep):
+        return None
+    prop, expected, signature, _ = template(manifest["module"], entry["root"], ep, op, goal["source"])
+    if (manifest["properties"] == [prop] and goal == expected
+            and signatures.read_bytes() == signature.encode()):
+        return dict(shape=f"u32_{op}_v1", computation=entry["root"], name=prop["theorem"])

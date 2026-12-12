@@ -28,5 +28,7 @@ with ZipFile(wheel) as archive:
         name.endswith((".pyc", "/obsolete.py")) or "__pycache__/" in name for name in names
     ):
         sys.exit("Incomplete wheel or stale build output")
-print(sha256(wheel.read_bytes()).hexdigest(), wheel.name)
+record = f"{sha256(wheel.read_bytes()).hexdigest()}  {wheel.name}\n"
+wheel.with_name("SHA256SUMS").write_text(record)
+print(record, end="")
 PY

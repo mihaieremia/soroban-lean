@@ -7,6 +7,7 @@
 | Install the CLI and check a contract | [Quickstart](tutorials/quickstart.md) |
 | Write a Lean proof without the contract toolchain | [Storage model](../examples/storage-update/README.md) |
 | Verify my own Rust package | [Contract workflow](../cli/README.md#bring-your-own-contract) |
+| Check a quota rule and pin the wheel in CI | [Consumer guide](tutorials/consumer.md) |
 | Turn a written rule into a theorem | [Plan and check a requirement](../cli/README.md#plan-and-check-a-requirement) |
 | Use an agent without giving it approval authority | [Advisory sessions](agent/README.md) |
 | Interpret results and exit codes | [Evidence contract](verification/CONTRACT.md) |
@@ -22,12 +23,14 @@
 - **State.** Follow a [persistent limit](../examples/storage-contract/README.md)
   through writes and reads, then inspect [key isolation and rollback](../examples/storage-contract/additional/README.md).
 - **Composition.** Compare [two-contract observations](../examples/two-contract/README.md)
-  with the separate guarantees of the Lean model.
+  with the separate guarantees of the Lean model. Check the
+  [linked Rust decisions](../examples/two-contract/linked/README.md) for a shared transaction model.
 - **Library reuse.** Connect a [vault quote](../examples/oz-vault-audit/quote/README.md)
   to the [OpenZeppelin models](../SorobanLean/OpenZeppelin/).
 - **Compiled code.** Start with the [arithmetic fragment](COMPILED_EVIDENCE.md).
   The [fee](../experiments/wasm/README.md) and [Increment](../experiments/wasm/increment/README.md)
   checkers cover different artifacts, domains and host assumptions.
+  [Announcement](../experiments/wasm/announce/README.md) adds authorization and events.
 
 ## Scope and maintenance
 

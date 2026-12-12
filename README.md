@@ -44,6 +44,11 @@ translation gaps and open questions. Choose a requirement, review the Lean
 statement, and connect the theorem to the implementation before using it as
 a CI gate. [Follow the contract workflow](cli/README.md#bring-your-own-contract).
 
+For a complete example outside this checkout, [check a quota rule twice](docs/tutorials/consumer.md).
+The CLI drafts a minimum or maximum rule from your choice of requirement,
+checks the extracted Rust method against its Lean signature and keeps
+independent approval separate.
+
 ## Choose the evidence you need
 
 | Question | Example | What the result covers |
@@ -52,6 +57,7 @@ a CI gate. [Follow the contract workflow](cli/README.md#bring-your-own-contract)
 | Does a write affect the next read? | [Storage contract](examples/storage-contract/README.md) | Extracted code with modeled host calls |
 | Do two calls commit or roll back together? | [Two counters](examples/two-contract/README.md) | A model and separate tests on two Wasm binaries |
 | What happens for every supported input to these exact bytes? | [Fee split](experiments/wasm/README.md) · [Increment](experiments/wasm/increment/README.md) | Individual exports under restricted execution models |
+| What event follows authorization? | [Announcement](experiments/wasm/announce/README.md) | One optimized export with a modeled host and explicit capacity limits |
 
 A successful translation supplies proof material. A passing Wasm test covers
 the calls it executed. A failed proof can mean the proof is unfinished.

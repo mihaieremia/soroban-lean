@@ -15,6 +15,7 @@ from .lean import proof_declarations, signature_hashes
 from .manifest import load, proof_names
 from .provenance import claim_obligations
 from .review import assess_review, build_review
+from .scalar import recognize
 from .verify import verify
 
 
@@ -125,10 +126,13 @@ def check(args):
     changed = False
     fee, sampled = fee_inputs(root, m, signatures, goals)
     audits = {}
+    scalar = None
     if signatures.is_file():
         try:
             actual = signature_hashes(signatures, proof_declarations(m), root / m["lean"], out)
             changed = actual != report.get("theorem_type_sha256")
+            if not changed and actual:
+                scalar = recognize(m, goals, signatures, provenance)
             if changed:
                 diagnostics.append("statement_lock_mismatch")
             for line in (out / "signatures.log").read_text().splitlines():
@@ -173,7 +177,9 @@ def check(args):
         gaps = []
         for ep in prop["endpoints"]:
             gaps.extend(claim_obligations(provenance, [ep], links[ep]))
-        audit = audits.get(names[0], {})
+        audit = scalar or audits.get(names[0], {})
+        if scalar and not changed and not gaps and not draft["missing"]:
+            levels["extracted_source"] = "proved_under_assumptions"
         if fee and not changed and audit.get("shape") == "exact_fee_v1" and not gaps and (
                 audit["computation"] == provenance["endpoints"]["split"]["root"]):
             levels["extracted_source"] = "proved_under_assumptions"
@@ -186,8 +192,10 @@ def check(args):
                    for s in scopes if verdict(s, levels[s])]
         if "extracted_source" in scopes:
             missing.extend(gaps)
-            if not fee:
+            if not fee and not scalar:
                 missing.append("unsupported_requirement_or_signature")
+            if scalar:
+                missing.extend(draft["missing"])
         if not args.technical or args.review:
             missing.extend(review["missing"])
         subject = dict(theorems={n: report.get("theorem_type_sha256", {}).get(n) for n in names},

@@ -46,7 +46,7 @@ jobs:
         run: |
           cmp LICENSE cli/LICENSE
           python3 -m venv "$RUNNER_TEMP/srbl-venv"
-          "$RUNNER_TEMP/srbl-venv/bin/pip" wheel --no-deps ./cli --wheel-dir "$RUNNER_TEMP/srbl-wheel"
+          bash scripts/compat/wheel.sh "$RUNNER_TEMP/srbl-wheel"
           "$RUNNER_TEMP/srbl-venv/bin/pip" install --no-deps "$RUNNER_TEMP"/srbl-wheel/srbl-*.whl
       - name: Verify the examples and failure cases
         run: |
@@ -74,7 +74,7 @@ jobs:
           cp -R "$RUNNER_TEMP/srbl-reports" "$RUNNER_TEMP/srbl-download/reports"
           cp cli/compatibility.json "$RUNNER_TEMP/srbl-download/"
           cd "$RUNNER_TEMP/srbl-download/wheel"
-          sha256sum srbl-*.whl > SHA256SUMS
+          sha256sum --check SHA256SUMS
       - name: Upload the tested wheel and reports
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

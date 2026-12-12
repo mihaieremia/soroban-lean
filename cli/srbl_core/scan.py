@@ -9,7 +9,41 @@ import subprocess
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
 from .extraction import call_graph, extract_commands, inventory, linked_inventory, source_inventory
 from .manifest import load, project_path
-from .project import bridge_paths, cargo_metadata, contract_targets, shim_cargo_file
+from .project import (bridge_paths, cargo_metadata, contract_targets, feature_selection,
+                      project_paths, resolve_project, shim_cargo_file)
+
+
+def blocker(stage, detail, log=None):
+    """Keep the original diagnostic and give the operator a concrete next step."""
+    message = detail.lower()
+    if "cargo.lock" in message or "lock file" in message or "lockfile" in message:
+        kind, recovery = "lockfile", "Generate or update Cargo.lock separately, review it and repeat the scan."
+    elif "offline" in message or "failed to download" in message or "no matching package" in message:
+        kind, recovery = "dependency_cache", "Populate the Cargo cache with cargo fetch --locked before retrying offline."
+    elif "unknown features" in message:
+        kind, recovery = "features", "Choose package/feature from the package's available_features."
+    elif "overflow-checks" in message:
+        kind, recovery = "release_profile", "Enable overflow-checks in the workspace [profile.release] and review it."
+    elif "timed out" in message:
+        kind, recovery = "timeout", "Increase srbl scan --timeout and repeat in a new output directory."
+    elif "wasm" in message and ("no such file" in message or "couldn't read" in message):
+        kind, recovery = "generated_wasm", "Build imported contracts first and check contractimport! paths and CARGO_TARGET_DIR."
+    elif "can't find crate for `std`" in message:
+        kind, recovery = "standard_library", "Use #![no_std] and check dependency features for the wasm32v1-none build."
+    elif "target may not be installed" in message or "can't find crate for `core`" in message:
+        kind, recovery = "target", "Install wasm32v1-none for the selected Rust toolchain."
+    else:
+        kind = stage
+        recovery = {
+            "metadata": "Check workspace members, path dependencies and Cargo.toml with cargo metadata --no-deps.",
+            "dependencies": "Inspect cargo tree --locked for this package and its selected features.",
+            "build": "Reproduce stellar contract build --locked for this package and fix the first compiler error.",
+            "interface": "Check the cdylib file name and Soroban contract specification with stellar contract inspect.",
+            "charon": "Review the Charon log and retry with a scoped extraction or reviewed adapter.",
+            "aeneas": "Inspect the Aeneas log and model unsupported dependencies explicitly in an adapter.",
+            "root": "Check the SDK dispatcher and generated roots, then supply an explicit reviewed adapter.",
+        }[stage]
+    return {"kind": kind, "detail": detail, "recovery": recovery, **({"log": log} if log else {})}
 
 
 def scan_stage(stage, argv, cwd, out, timeout):
@@ -147,15 +181,24 @@ def scan_dispatched_roots(endpoint, functions):
 
 
 def scan_workspace(args):
-    root = args.workspace.resolve()
+    requested = args.workspace.resolve()
+    try:
+        metadata = cargo_metadata(requested, requested / "Cargo.toml")
+    except (OSError, CheckError, ValueError) as error:
+        raise CheckError(f"{error}\n{blocker('metadata', str(error))['recovery']}") from error
+    root = Path(metadata["workspace_root"])
     contract = root / "Cargo.toml"
-    metadata = cargo_metadata(root, contract)
-    lockfile = Path(metadata["workspace_root"]) / "Cargo.lock"
+    lockfile = root / "Cargo.lock"
     initial_lock = digest(lockfile) if lockfile.is_file() else None
     targets = contract_targets(metadata)
     names = {package["name"] for package, _ in targets}
     selected = set(args.package) or names
     require(selected and selected <= names, f"no cdylib target for: {', '.join(sorted(selected - names)) or root}")
+    flags = feature_selection(args, selected)
+    members = {pkg["name"]: {"contract": Path(pkg["manifest_path"]).relative_to(root).as_posix(),
+                             "status": "selected" if pkg["name"] in selected else
+                             "excluded" if pkg["name"] in names else "non_cdylib"}
+               for pkg in metadata["packages"] if pkg["id"] in metadata["workspace_members"]}
     targets = [(pkg, target) for pkg, target in targets if pkg["name"] in selected]
     versions = doctor(root, only={"stellar", "charon", "aeneas"})
     require(all(tool["ok"] for tool in versions.values()),
@@ -163,7 +206,7 @@ def scan_workspace(args):
     shim = bridge_paths(args.soroban_lean)[1] if args.soroban_lean else None
     adapters = []
     for manifest_path in args.adapter:
-        path = (root / manifest_path).resolve()
+        path = (requested / manifest_path).resolve()
         adapter_root, manifest = load(path)
         require(manifest.get("package") in selected, f"adapter must name a scanned package: {path}")
         adapters.append((path, adapter_root, manifest))
@@ -171,8 +214,34 @@ def scan_workspace(args):
     commit = commit_info(root)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    packages = {pkg["name"]: {"builds": [], "attempts": [], "endpoints": []} for pkg, _ in targets}
-    pending = targets
+    packages = {}
+    pending = []
+    for pkg, target in targets:
+        name = pkg["name"]
+        project = project_paths(metadata, pkg, target, flags[name])
+        report = {"builds": [], "attempts": [], "endpoints": [], "blockers": [], "project": project}
+        packages[name] = report
+        try:
+            require(initial_lock, f"missing Cargo.lock at {lockfile}")
+            resolve_project(root, name, project, args.timeout)
+        except (CheckError, OSError, subprocess.TimeoutExpired) as error:
+            report.update(status="build_failed", error=str(error))
+            report["blockers"].append(blocker("dependencies", str(error)))
+            continue
+        # Stellar CLI 30 reads <package>.wasm even when Cargo wrote <lib>.wasm.
+        # Never inspect a potentially stale package artifact in this case.
+        if target["name"] != name.replace("-", "_"):
+            report.update(status="build_failed", error=f"custom cdylib target {target['name']} for {name}")
+            report["blockers"].append(dict(kind="lib_name", detail=report["error"],
+                recovery="Align [lib].name with the normalized package name for stellar contract build."))
+            continue
+        if project["wasm"] is None:
+            report["blockers"].append(dict(kind="external_target",
+                recovery="Unset CARGO_TARGET_DIR or configure an in-workspace target path for the manifest."))
+        if flags[name]:
+            report["blockers"].append(dict(kind="verification_features",
+                recovery="Confirm selected features in the audit and production build before using a v1 manifest."))
+        pending.append((pkg, target))
     while pending:
         retry = []
         for pkg, target in pending:
@@ -182,7 +251,7 @@ def scan_workspace(args):
             directory.mkdir(exist_ok=True)
             build = scan_stage(f"wasm-{len(report['builds']) + 1}", [
                 "stellar", "contract", "build", "--manifest-path", contract, "--package", name,
-                "--locked", "--optimize=false", "--out-dir", directory,
+                "--locked", "--optimize=false", "--out-dir", directory, *flags[name],
             ], root, directory, args.timeout)
             report["builds"].append(build)
             if build["status"] != "passed":
@@ -194,13 +263,18 @@ def scan_workspace(args):
                 report["wasm"] = {"path": str(wasm), "sha256": digest(wasm)}
             except (OSError, CheckError, ValueError) as error:
                 report.update(status="interface_unavailable", error=str(error))
+                report["blockers"].append(blocker("interface", str(error)))
                 continue
             report["status"] = "discovered"
             report["endpoints"] = [{"name": item["name"], "abi": item, "status": "adapter_required",
                                     "evidence": [], "diagnostics": []} for item in endpoints]
         if len(retry) == len(pending):
             for pkg, _ in retry:
-                packages[pkg["name"]]["status"] = "build_failed"
+                report = packages[pkg["name"]]
+                report["status"] = "build_failed"
+                build = report["builds"][-1]
+                detail = "\n".join(build["diagnostics"]) or build["error"]
+                report["blockers"].append(blocker("build", detail, build["log"]))
             break
         pending = retry
 
@@ -237,7 +311,7 @@ def scan_workspace(args):
         if report["status"] != "discovered" or not report["endpoints"]:
             continue
         directory = out / name
-        cargo_args = ["--locked", "--package", name, "--lib"]
+        cargo_args = ["--locked", "--package", name, "--lib", *flags[name]]
         attempt, functions = scan_extract("native", root, directory / "native", args.timeout, cargo_args)
         apply(report, attempt, functions)
         if scan_ethnum_error(attempt):
@@ -256,8 +330,16 @@ def scan_workspace(args):
             else:
                 report["attempts"].append({"mode": "native", "status": "compatibility_unavailable",
                                            "error": compatibility["error"]})
-        unresolved = [row["name"] for row in report["endpoints"] if row["status"] == "adapter_required"]
-        roots_by_endpoint = {name: scan_dispatched_roots(name, functions) for name in unresolved}
+        # Keep SDK-generated dispatcher targets visible even when Aeneas failed.
+        # Candidates are not translation evidence without the linked Lean body.
+        roots_by_endpoint = {}
+        for row in report["endpoints"]:
+            roots = scan_dispatched_roots(row["name"], functions)
+            row["generated_roots"] = [
+                {key: fn[key] for key in ("path", "file", "line", "local", "body_available")}
+                for fn in roots]
+            if row["status"] == "adapter_required":
+                roots_by_endpoint[row["name"]] = roots
         external = {name: roots[0]["path"] for name, roots in roots_by_endpoint.items()
                     if len(roots) == 1 and not roots[0]["local"]}
         body_roots = {name: roots[0] for name, roots in roots_by_endpoint.items()
@@ -305,6 +387,8 @@ def scan_workspace(args):
             scratch = directory / "shim"
             unresolved = {row["name"] for row in report["endpoints"] if row["status"] == "adapter_required"}
             try:
+                require(not flags[name] and not report["project"]["features"],
+                        "automatic shim extraction does not reproduce active Cargo features")
                 manifest = shim_cargo_file(pkg, Path(target["src_path"]), shim, scratch)
             except CheckError as error:
                 apply(report, {"mode": "shim", "status": "unavailable", "error": str(error)}, [], endpoints=unresolved)
@@ -333,12 +417,22 @@ def scan_workspace(args):
     for report in packages.values():
         for row in report["endpoints"]:
             counts[row["status"]] += 1
+            row["blockers"] = []
+            if row["status"] == "adapter_required":
+                for diagnostic in row["diagnostics"]:
+                    row["blockers"].append(blocker(diagnostic.get("stage") or "root",
+                                                   diagnostic.get("reason") or "translation unavailable",
+                                                   diagnostic.get("log")))
     path = out / "report.json"
     final_lock = digest(lockfile) if lockfile.is_file() else None
     status = "completed" if all(pkg["status"] == "discovered" for pkg in packages.values()) else "incomplete_inventory"
     if final_lock != initial_lock:
         status = "lockfile_changed"
+    failed = sum(pkg["status"] != "discovered" for pkg in packages.values())
+    package_counts = dict(members=len(members), contracts=len(names), selected=len(packages),
+                          discovered=len(packages) - failed, failed=failed)
     result = {"status": status, "workspace": str(root), "revision": commit,
+              "members": members, "package_counts": package_counts,
               "lockfile": {"path": str(lockfile), "before_sha256": initial_lock, "after_sha256": final_lock},
               "counts": counts, "packages": packages, "report": str(path)}
     write_json(path, result)

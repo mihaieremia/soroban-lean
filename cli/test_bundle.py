@@ -86,6 +86,9 @@ class BundleTests(unittest.TestCase):
         bundle.bundle(self.args)
         with self.assertRaisesRegex(CheckError, "lake exe cache get"):
             bundle.recheck(self.replay)
+        failure = json.loads((self.replay.out / "result.json").read_bytes())
+        self.assertEqual((failure["stage"], failure["exit_code"], failure["claims"]), ("prepare", 2, []))
+        self.assertIn("lake exe cache get", failure["diagnostics"][0])
 
     def test_saved_success_never_replaces_fresh_failure(self):
         bundle.bundle(self.args)

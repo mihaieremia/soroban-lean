@@ -47,6 +47,7 @@ def load_goals(path, *, package=None, endpoints=None):
         require(endpoints is None or names <= set(endpoints), f"{key} names unknown endpoints")
         require(set(goal["requires"]) <= set(SCOPES), f"{key} unknown scope")
         if invariant:
+            require(endpoints is None or names == set(endpoints), f"{key} must cover every ABI transition")
             mapping = goal["preserve"]
             require(string(goal["initial"]) and isinstance(mapping, dict) and mapping.keys() == names
                     and all(map(string, mapping.values())), f"{key} requires initialization and exact preservation")

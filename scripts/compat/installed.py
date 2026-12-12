@@ -4,6 +4,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 import srbl
@@ -17,6 +18,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--portable", action="store_true", help="omit the example and Lean verdict suites")
     args = parser.parse_args()
+    if not args.portable and "SRBL_INTAKE_OUT" not in os.environ:
+        scratch = tempfile.TemporaryDirectory(prefix="srbl-intake-")
+        os.environ["SRBL_INTAKE_OUT"] = str(Path(scratch.name) / "revision")
     if not sys.flags.isolated or sys.prefix == sys.base_prefix:
         sys.exit("Run the installed virtual environment's python -I scripts/compat/installed.py")
     for module in (srbl, srbl_core):
@@ -35,6 +39,10 @@ def main():
         module = module_from_spec(spec)
         sys.modules[path.stem] = module
         spec.loader.exec_module(module)
+        if args.portable and path.stem == "test_intake":
+            print("Excluded from portable checks: installed Soroban workspace builds", flush=True)
+            suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(module.IntakeTests))
+            continue
         suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(module))
     if not suite.countTestCases():
         sys.exit("No CLI tests collected")

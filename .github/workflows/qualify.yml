@@ -6,6 +6,7 @@ on:
       - ".github/workflows/qualify.yml"
       - "cli/**"
       - "scripts/compat/**"
+      - "scripts/consumer.py"
       - "benchmarks/external/**"
       - "benchmarks/panel.lock.json"
       - "examples/**"
@@ -104,6 +105,14 @@ jobs:
             jq -e '.format == "srbl-demos-v1" and (.choices | keys == ["counters","fee","storage"])' "$RUNNER_TEMP/$pass.json"
           done
           cmp "$RUNNER_TEMP/first.json" "$RUNNER_TEMP/second.json"
+          # Exercise the install pin on both platforms. This local build
+          # digest is a regression fixture, never a project review decision.
+          wheel=("$RUNNER_TEMP"/wheels/srbl-*.whl)
+          export SRBL_WHEEL_SHA256="$(cut -d' ' -f1 "$RUNNER_TEMP/wheels/SHA256SUMS")"
+          python -I scripts/consumer.py "${wheel[0]}" --help
+          status=0
+          SRBL_WHEEL_SHA256="$(printf '%064d' 0)" python -I scripts/consumer.py "${wheel[0]}" --help || status=$?
+          test "$status" -eq 2
 
       - name: Run every installed CLI test offline except the authenticated provider
         if: env.FULL_CHECK == 'true'
@@ -146,7 +155,8 @@ jobs:
           import sys
           Path(sys.argv[1]).write_bytes(bytes.fromhex(Path("experiments/wasm/fee.wasm.hex").read_text()))
           PYTHON
-          "$SRBL_BIN" check --technical --offline --json --manifest examples/fee-split/exact-fee.json \
+          export SRBL_WHEEL_SHA256="$(cut -d' ' -f1 "$RUNNER_TEMP/wheels/SHA256SUMS")"
+          python -I scripts/consumer.py "$RUNNER_TEMP"/wheels/srbl-*.whl --technical --manifest examples/fee-split/exact-fee.json \
             --goals examples/verification/fee-restricted.goals.json --artifact "$RUNNER_TEMP/fee.wasm" \
             --certificate experiments/wasm/certificate.json --out "$RUNNER_TEMP/compiled" \
             > "$RUNNER_TEMP/certificate-result.json"
@@ -174,3 +184,9 @@ jobs:
               --soroban-lean "$GITHUB_WORKSPACE" --out "$replay" > "$RUNNER_TEMP/$kind-replay.json"
             python scripts/compat/compare_replay.py "$bundle" "$replay"
           done
+
+      - name: Prove a new quota project twice with a fresh consumer installation
+        if: env.FULL_CHECK == 'true'
+        run: |
+          export SRBL_WHEEL_SHA256="$(cut -d' ' -f1 "$RUNNER_TEMP/wheels/SHA256SUMS")"
+          bash scripts/compat/scalar.sh "$RUNNER_TEMP"/wheels/srbl-*.whl "$RUNNER_TEMP/quota"

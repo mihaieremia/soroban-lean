@@ -83,8 +83,11 @@ def load(path):
 def suite_manifest(path, root):
     m = json.loads(path.read_text())
     fields = ("version", "lean", "contracts", "regressions", "properties", "assumptions")
-    optional = tuple(key for key in ("standins", "extraction", "statement_lock", "compiled_replay") if isinstance(m, dict) and key in m)
+    optional = tuple(key for key in ("standins", "extraction", "statement_lock", "compiled_replay", "composition")
+                     if isinstance(m, dict) and key in m)
     shape(m, (*fields, *optional), "suite")
+    if "composition" in m:
+        require(isinstance(m["composition"], dict) and m["composition"], "expected composition obligations")
     require(type(m["version"]) is int and m["version"] == 1, "unsupported suite version")
     require(project_path(root, m["lean"]).is_dir(), "suite Lean workspace is missing")
     require(string_list(m["assumptions"]) and m["assumptions"], "declare the suite assumptions")

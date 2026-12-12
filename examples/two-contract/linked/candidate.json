@@ -1,0 +1,9 @@
+{
+  "format": "lean-expr-repr-v1",
+  "sha256": {
+    "Linked.failure": "2dd3867b54399b9b9188fae4e88bb5c27952afb16631bb65ddcb1d27fbe76478",
+    "Linked.initialization": "b6240742e766f00990706777358802da8f074b1c14fdc9f7250e728aae1e83c7",
+    "Linked.rollback": "be64d61728c05ebe8ed8b74071bc53bb896afa14a45d5994c3e898c94ebaf881",
+    "Linked.success": "2f98774b04499ec65cdae508c08f35f42a571c3aff8f89476ec8e01f8e7dfa7c"
+  }
+}

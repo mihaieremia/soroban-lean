@@ -145,7 +145,12 @@ def recheck(args):
     fresh = out / "verification"
     with tempfile.TemporaryDirectory(prefix="srbl-recheck-") as work:
         folder = Path(work)
-        root = _project(folder, home, example)
+        try:
+            root = _project(folder, home, example)
+        except CheckError as error:
+            save(out, result(2, [], [str(error)], stage="prepare", changed=[],
+                             bundle_sha256=_sha(args.bundle.read_bytes())))
+            raise
         artifact = folder / "original.wasm"
         artifact.write_bytes(files["implementation/contract.wasm"])
         review = None

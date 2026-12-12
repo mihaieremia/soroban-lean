@@ -28,6 +28,71 @@ def contract_targets(metadata):
             for target in package["targets"] if "cdylib" in target["crate_types"]]
 
 
+def feature_selection(args, names):
+    """Split package/feature before Stellar silently skips unknown features."""
+    requested = {name: set() for name in names}
+    for token in (getattr(args, "features", "") or "").replace(",", " ").split():
+        package, _, feature = token.rpartition("/")
+        if "/" in token:
+            require(package in names and feature, f"expected selected package/feature, got {token}")
+        for name in ([package] if package else names):
+            requested[name].add(feature)
+    all_features = getattr(args, "all_features", False)
+    no_default = getattr(args, "no_default_features", False)
+    require(not (all_features and (any(requested.values()) or no_default)),
+            "--all-features conflicts with --features and --no-default-features")
+    flags = ["--all-features"] if all_features else ["--no-default-features"] if no_default else []
+    return {name: flags + (["--features", ",".join(sorted(values))] if values else [])
+            for name, values in requested.items()}
+
+
+def project_paths(metadata, package, target, flags):
+    root = Path(metadata["workspace_root"])
+    target_dir = Path(metadata["target_directory"])
+    wasm = target_dir / "wasm32v1-none/release" / (target["name"].replace("-", "_") + ".wasm")
+    return {
+        "contract": Path(package["manifest_path"]).relative_to(root).as_posix(),
+        "source": os.path.relpath(target["src_path"], root),
+        "wasm": wasm.relative_to(root).as_posix() if wasm.is_relative_to(root) else None,
+        "target_directory": str(target_dir),
+        "feature_flags": flags, "available_features": sorted(package["features"]),
+        "build_scripts": [os.path.relpath(t["src_path"], root) for t in package["targets"]
+                          if "custom-build" in t["kind"]],
+        "features": None, "dependencies": None, "sdk": None,
+    }
+
+
+def resolve_project(root, name, project, timeout):
+    """Resolve the selected Wasm build, excluding tests and sibling packages.
+
+    Cargo metadata's workspace graph unifies features from unrelated packages.
+    Use tree with depth prefixes instead and keep the original version/source.
+    """
+    flags = project["feature_flags"]
+    if "--features" in flags:
+        missing = set(flags[-1].split(",")) - set(project["available_features"])
+        require(not missing, f"unknown features for {name}: {', '.join(sorted(missing))}")
+    tree = run(["cargo", "tree", "--locked", "--package", name, "--target", "wasm32v1-none",
+                "--edges", "normal,build", "--depth", "1", "--prefix", "depth", "--format", "{p}\t{f}",
+                "--color", "never", *flags], root, timeout=timeout)
+    deps = []
+    for line in tree.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"([01])(\S+) v(\S+)(.*?)\t(.*)", line)
+        require(match, f"unexpected cargo tree output for {name}: {line}")
+        depth, package, version, location, active = match.groups()
+        features = active.removesuffix(" (*)").split(",") if active else []
+        if depth == "0":
+            require(package == name, f"unexpected cargo tree root: {package}")
+            project["features"] = features
+        else:
+            deps.append(dict(name=package, version=version, location=location.strip(), features=features))
+    require(project["features"] is not None, f"missing cargo tree root for {name}")
+    project["dependencies"] = deps
+    project["sdk"] = sorted({d["version"] for d in deps if d["name"] == "soroban-sdk"})
+
+
 def shim_cargo_file(package, source, shim, directory):
     deps = [dep for dep in package["dependencies"] if dep["kind"] not in ("dev", "build")]
     require(len(deps) == 1 and deps[0]["name"] == "soroban-sdk" and deps[0]["target"] is None

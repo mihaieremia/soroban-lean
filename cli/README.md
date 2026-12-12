@@ -38,6 +38,7 @@ srbl demo --json
 | `start` | Workspace inventory, draft plan and open questions |
 | `scan`, `extract` | Translation attempts, generated Lean and external bindings |
 | `plan`, `assist`, `propose` | Candidate requirements or advisory text |
+| `scalar` | [Total u32 minimum and maximum rules](../docs/tutorials/consumer.md) for a direct extracted method |
 | `prove`, `statements` | Checked candidate proofs or proposed statement locks |
 | `verify`, `suite` | Contract or multi-contract reports and logs |
 | `check`, `explain`, `review` | Scoped evidence, missing obligations and unsigned review draft |
@@ -62,6 +63,21 @@ inventory all packages. A draft returns **exit 3**. Inspect `plan.json`,
 Supply `--previous PATH/plan.json` to compare revisions. A written goal
 document such as [the storage goals](../examples/verification/storage.goals.json)
 can be supplied with `--goals`.
+
+Use `--features my-contract/feature`, `--no-default-features` or
+`--all-features` with `start` and `scan` to select the Cargo configuration.
+Read `members`, `package_counts`, the lockfile hashes and package or endpoint
+`blockers` before interpreting translation coverage. A failed build leaves
+its ABI size unknown. Confirm the same feature selection separately in
+the production and audit builds before using a v1 manifest.
+
+For recognized ABI and effect patterns, `typed_drafts` includes the source,
+assumptions, binders and obligations. Review the generated
+`TypedDrafts.lean.in` next to the draft manifest. These propositions describe
+abstract functions. The current patterns cover documented capped fees,
+persistent write and read pairs, and a limited storage invariant. Check the
+shared key, initialization and all preservation cases against the actual
+contract. Ambiguous patterns require a written requirement.
 
 1. **Check coverage.** Read the endpoint inventory. A translated endpoint
    has generated code. An endpoint marked `adapter_required` needs additional
@@ -168,8 +184,9 @@ Use `srbl statements --manifest srbl.json --out .srbl/review` to check the Lean 
 
 The following steps cover `srbl verify` and its v1 review format. For
 `srbl check`, use the separate [v2 review procedure](../docs/verification/REVIEW.md).
-The v2 scoped checker currently recognizes the bundled fee goals. Use
-`verify` and `suite` for project-specific manifests.
+The v2 scoped checker recognizes the bundled fee goals and the
+[scalar rule templates](../docs/tutorials/consumer.md). Use `verify` and
+`suite` for other project-specific manifests.
 
 A successful single-contract verification writes `evidence.json` with the
 checked statements, helper references, candidate roots, assumptions, fingerprints
