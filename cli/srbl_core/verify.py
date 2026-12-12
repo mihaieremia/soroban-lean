@@ -14,7 +14,7 @@ from .lean import PROOF_FILE, compare_statements, proof_declarations, reviewed_s
 from .manifest import PATHS, load, project_path, shape
 
 
-def verify(manifest, output, require_coverage=False, *, audit_check=False, all_features_test=False, review=None):
+def verify(manifest, output, require_coverage=False, *, audit_check=False, all_features_test=False, review=None, provenance=False):
     root, m = load(manifest)
     source = commit_info(root)
     output.mkdir(parents=True, exist_ok=True)
@@ -116,8 +116,13 @@ def verify(manifest, output, require_coverage=False, *, audit_check=False, all_f
                     require((expected / template.name.replace("_Template", "")).is_file(),
                             f"missing external model for {template.name}")
 
-            stages.check("compare", compare)
-            report["generated_sha256"] = generated
+            try:
+                stages.check("compare", compare)
+            finally:
+                report["generated_sha256"] = generated
+                if provenance:
+                    from .provenance import write_provenance
+                    write_provenance(output, root, m, report, tmp)
             stages.command("lake-build", ["lake", "build", m["module"]], lean)
             report["lean_inputs_sha256"] = lean_inputs(lean)
             report["proof_sha256"] = digest(proof)

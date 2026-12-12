@@ -79,17 +79,19 @@
       ],
       "paths": "cli/srbl_core/project.py, templates.py, starters/",
       "decision": "extend",
-      "state": "active",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
       "evidence": [
+        "docs/verification/status/B1.json",
         "docs/verification/DEMO.md",
         "cli/test_demo.py"
       ],
-      "next": "B2. Check repeat from allowlisted wheel.",
-      "base": "c114cd53a250b4ef3292ca07487c254dca124852",
-      "tests": "srbl demo fee --json in empty directory with spaces passed; test_demo.py 2 passed",
+      "next": "B2. External participant trial pending.",
+      "base": "a0a74a723f39caf39700712f7764d275bef7f741",
+      "tests": "srbl demo fee --json twice with SRBL_HOME set and empty cwd containing spaces. test_demo.py 2 passed",
       "sha256": {
+        "docs/verification/status/B1.json": "45ac4a587c7b5c148f147337b1a23446cfabba64d4fb3ca170f20d06a5e735a1",
         "docs/verification/DEMO.md": "b5b8e04c057fdd96e01f955a2dd77ef0a33690aebf883b186ee02f14bac20e08",
         "cli/test_demo.py": "ee44431b616b093f11cf736f475773f250801ae1860b27023a9a23ce218bf192"
       }
@@ -160,11 +162,20 @@
       ],
       "paths": "cli/srbl_core/extraction.py, scan.py, aeneas-bridge/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Connect ABI names to package, dispatcher, root, source spans, LLBC, generated symbol, external calls and exact files. Preserve overrides, environment, flags, generated templates and audit crate identity. Distinguish original, adapted and modeled roots."
+      "evidence": [
+        "docs/verification/status/C2.json",
+        "cli/test_provenance.py"
+      ],
+      "next": "C3 and D1. No SDK fidelity inferred from spans.",
+      "base": "a0a74a723f39caf39700712f7764d275bef7f741",
+      "tests": "python -m unittest discover -s cli -p test_provenance.py (6 passed), two native dispatcher and audit runs per project",
+      "sha256": {
+        "docs/verification/status/C2.json": "77ff5b3b7a59ad88b3a06d383f84cbf5862b7d41f8c9aac2a9913dcd12fd7581",
+        "cli/test_provenance.py": "5ed62378d44830d022913162c1525737f20db12d39b9837d88f6c1c92e5d36e0"
+      }
     },
     "C3": {
       "owner": "Review",

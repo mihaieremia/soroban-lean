@@ -1,0 +1,108 @@
+[
+  {
+    "id": "fee-split-a",
+    "sha256": "812a5123b0125d4974d9513b6261f9d8db2c4b0ac9c81632ac94d1c16c91ee94",
+    "fingerprint": "3d68b1fac0f1efef4b97e8d8e086e4b50be39dfe345e1c02232f992ff9d2e527",
+    "endpoints": {
+      "split": {
+        "root": "fee_split_aeneas.FeeSplitContract.split",
+        "kind": "original",
+        "obligations": []
+      }
+    }
+  },
+  {
+    "id": "fee-split-b",
+    "sha256": "812a5123b0125d4974d9513b6261f9d8db2c4b0ac9c81632ac94d1c16c91ee94",
+    "fingerprint": "3d68b1fac0f1efef4b97e8d8e086e4b50be39dfe345e1c02232f992ff9d2e527",
+    "endpoints": {
+      "split": {
+        "root": "fee_split_aeneas.FeeSplitContract.split",
+        "kind": "original",
+        "obligations": []
+      }
+    }
+  },
+  {
+    "id": "storage-contract-a",
+    "sha256": "ed930d4fa5f23d4c1baf59121a972c36bc90cd1af7802d86d7753f6a9354e878",
+    "fingerprint": "7ff8ade5de645c4d4d178093a7f743fc9f2b3f2b9fe593c657bd082987c0b795",
+    "endpoints": {
+      "announce_limit": {
+        "root": "storage_contract_aeneas.LimitContract.announce_limit",
+        "kind": "adapted",
+        "obligations": [
+          "original: opaque dependency soroban_sdk::address::require_auth",
+          "original: opaque dependency soroban_sdk::env::events",
+          "original: opaque dependency soroban_sdk::events::publish",
+          "audit: opaque dependency soroban_sdk_aeneas_shim::publish_u32_event",
+          "audit: opaque dependency soroban_sdk_aeneas_shim::require_auth",
+          "adapted call graph"
+        ]
+      },
+      "get_limit": {
+        "root": "storage_contract_aeneas.LimitContract.get_limit",
+        "kind": "adapted",
+        "obligations": [
+          "original: opaque dependency soroban_sdk::env::storage",
+          "original: opaque dependency soroban_sdk::storage::get",
+          "original: opaque dependency soroban_sdk::storage::persistent",
+          "audit: opaque dependency soroban_sdk_aeneas_shim::storage_persistent_get",
+          "adapted call graph"
+        ]
+      },
+      "set_limit": {
+        "root": "storage_contract_aeneas.LimitContract.set_limit",
+        "kind": "adapted",
+        "obligations": [
+          "original: opaque dependency soroban_sdk::env::storage",
+          "original: opaque dependency soroban_sdk::storage::persistent",
+          "original: opaque dependency soroban_sdk::storage::set",
+          "audit: opaque dependency soroban_sdk_aeneas_shim::storage_persistent_set",
+          "adapted call graph"
+        ]
+      }
+    }
+  },
+  {
+    "id": "storage-contract-b",
+    "sha256": "ed930d4fa5f23d4c1baf59121a972c36bc90cd1af7802d86d7753f6a9354e878",
+    "fingerprint": "7ff8ade5de645c4d4d178093a7f743fc9f2b3f2b9fe593c657bd082987c0b795",
+    "endpoints": {
+      "announce_limit": {
+        "root": "storage_contract_aeneas.LimitContract.announce_limit",
+        "kind": "adapted",
+        "obligations": [
+          "original: opaque dependency soroban_sdk::address::require_auth",
+          "original: opaque dependency soroban_sdk::env::events",
+          "original: opaque dependency soroban_sdk::events::publish",
+          "audit: opaque dependency soroban_sdk_aeneas_shim::publish_u32_event",
+          "audit: opaque dependency soroban_sdk_aeneas_shim::require_auth",
+          "adapted call graph"
+        ]
+      },
+      "get_limit": {
+        "root": "storage_contract_aeneas.LimitContract.get_limit",
+        "kind": "adapted",
+        "obligations": [
+          "original: opaque dependency soroban_sdk::env::storage",
+          "original: opaque dependency soroban_sdk::storage::get",
+          "original: opaque dependency soroban_sdk::storage::persistent",
+          "audit: opaque dependency soroban_sdk_aeneas_shim::storage_persistent_get",
+          "adapted call graph"
+        ]
+      },
+      "set_limit": {
+        "root": "storage_contract_aeneas.LimitContract.set_limit",
+        "kind": "adapted",
+        "obligations": [
+          "original: opaque dependency soroban_sdk::env::storage",
+          "original: opaque dependency soroban_sdk::storage::persistent",
+          "original: opaque dependency soroban_sdk::storage::set",
+          "audit: opaque dependency soroban_sdk_aeneas_shim::storage_persistent_set",
+          "adapted call graph"
+        ]
+      }
+    }
+  }
+]

@@ -66,7 +66,7 @@ def scan_ethnum_compatibility(root, out, timeout):
 def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_from=None, includes=(), opaque=()):
     out.mkdir(parents=True, exist_ok=True)
     settings = settings or {"module": "EndpointScan", "lean_modules": False}
-    attempt = {"mode": mode, "stages": []}
+    attempt = {"mode": mode, "stages": [], "flags": {}}
     for stage, argv in extract_commands(settings, out):
         if stage == "charon":
             for selector in (start_from,) if isinstance(start_from, str) else start_from or ():
@@ -80,6 +80,7 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
         else:
             # A scan only uses successful extraction artifacts. Skip partial output on error.
             argv.insert(1, "-abort-on-error")
+        attempt["flags"][stage] = list(map(str, argv[1:]))
         result = scan_stage(stage, argv, cwd, out, timeout)
         attempt["stages"].append(result)
         if result["status"] == "failed":
@@ -91,12 +92,14 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
                     attempt["error"] = f"could not read Charon roots for per-endpoint retries: {error}"
             return attempt, []
     try:
-        functions = linked_inventory(out, settings["module"], scan_metadata=mode == "shim")
+        functions = linked_inventory(out, settings["module"], scan_metadata=True)
     except (OSError, ValueError, KeyError) as error:
         attempt.update(status="failed", error=f"could not link Lean to Charon source spans: {error}")
         return attempt, []
     inventory_path = out / "rust-inventory.json"
     write_json(inventory_path, functions)
+    attempt["artifacts"] = {str(f.relative_to(out)): digest(f) for f in
+                            [out / "contract.llbc", inventory_path, *sorted((out / settings["module"]).glob("*.lean"))]}
     attempt.update(status="generated", inventory=str(inventory_path),
                    lean=str(out / settings["module"] / "Funs.lean"))
     return attempt, functions
@@ -128,6 +131,8 @@ def scan_endpoint(endpoint, functions, mode, root=None):
         return None, "mapped Rust root has no linked Lean definition for a translated body"
     graph = call_graph(functions, [fn])
     return {"rust": fn["path"], "file": fn["file"], "line": fn["line"],
+            "span": fn.get("span"), "llbc_id": fn["id"],
+            "dispatchers": [f["path"] for f in scan_dispatchers(endpoint, functions)],
             "origin": "crate" if fn["local"] else "dependency",
             "lean": fn["lean_candidates"], "opaque_functions": len(graph["body_unavailable"]),
             "opaque_callees": sorted({item["path"] for item in graph["reachable_static_functions"]
@@ -318,6 +323,8 @@ def scan_workspace(args):
         attempt, functions = scan_extract("adapter", cargo.parent, directory, args.timeout,
                                           settings=manifest)
         attempt["manifest"] = str(path)
+        attempt["manifest_sha256"] = digest(path)
+        attempt["audit_sha256"] = digest(cargo) if cargo.is_file() else None
         attempt["assumptions"] = manifest["assumptions"]
         apply(report, attempt, functions, endpoints={endpoint for prop in manifest["properties"]
                                                     for endpoint in prop["endpoints"]})

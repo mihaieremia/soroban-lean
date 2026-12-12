@@ -48,6 +48,7 @@ def source_inventory(llbc, scan_metadata=False):
             "calls": [], "unresolved_calls": 0,
         }
         if scan_metadata:
+            functions[fun["def_id"]]["span"] = {key: span.get(key) for key in ("beg", "end")}
             functions[fun["def_id"]]["contract_method"] = (
                 any("Impl" in part for part in meta["name"])
                 and {"DocComment": "srbl:soroban-entrypoint"} in meta["attr_info"]["attributes"]
@@ -86,7 +87,7 @@ def scan_trait_impls(data):
             if impl["impl_trait"]["id"] in traits and len(impl["impl_trait"]["generics"]["types"]) == 1}
 
 
-def lean_source_map(funs):
+def lean_source_map(funs, *, full_span=False):
     """Read source spans from definitions emitted by the pinned Aeneas backend."""
     namespace = None
     span = None
@@ -99,6 +100,9 @@ def lean_source_map(funs):
         source = re.match(r"    Source: '([^']+)', lines (\d+):", line)
         if source:
             span = (source[1], int(source[2]))
+            if full_span:
+                bounds = re.match(r"(\d+)-(\d+):(\d+)", line[source.end():])
+                span = (*span, *map(int, bounds.groups())) if bounds else None
         if line == "def":
             continued_def = True
             continue
@@ -116,11 +120,16 @@ def linked_inventory(directory, module, scan_metadata=False):
     return link_sources(directory / "contract.llbc", directory / module / "Funs.lean", scan_metadata)
 
 
-def link_sources(llbc, lean_file, scan_metadata=False):
-    functions = source_inventory(llbc, scan_metadata)
-    spans = lean_source_map(lean_file)
+def link_sources(llbc, lean_file, scan_metadata=False, *, full_span=False):
+    functions = source_inventory(llbc, scan_metadata or full_span)
+    spans = lean_source_map(lean_file, full_span=full_span)
     for fun in functions:
-        fun["lean_candidates"] = spans.get((fun["file"], fun["line"]), [])
+        key = (fun["file"], fun["line"])
+        if full_span:
+            span = fun["span"]
+            begin, end = span["beg"] or {}, span["end"] or {}
+            key = (*key, begin.get("col"), end.get("line"), end.get("col"))
+        fun["lean_candidates"] = spans.get(key, [])
     return functions
 
 
