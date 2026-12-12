@@ -12,26 +12,18 @@ import subprocess
 import sys
 import tempfile
 
+from srbl_core.execution import (
+    CheckError, Stages, binaries, commit_info, digest, doctor, lean_inputs, require, run, write_json,
+)
+
 
 MANIFEST = "srbl.json"
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 PATHS = ("contract", "audit", "lean", "proof", "wasm")
-AENEAS = "nightly-2026.11.12-0d21a9e"
-CHARON = "454586e9b770231e66d2062993e632dfc06463e2"
-AENEAS_RELEASE = f"https://github.com/AeneasVerif/aeneas/releases/tag/{AENEAS}"
 STATEMENT_FORMAT = "lean-expr-repr-v1"
 # Lean qualifies private names with the module name. Keep a single scratch
 # module identity across verification, statement review, and proof repair.
 PROOF_FILE = "SrblProof.lean"
-
-
-class CheckError(Exception):
-    pass
-
-
-def require(condition, message):
-    if not condition:
-        raise CheckError(message)
 
 
 def shape(obj, fields, label):
@@ -101,46 +93,6 @@ def load(path):
     return path.parent, m
 
 
-def run(args, cwd, log=None, env=None, timeout=None):
-    args = list(map(str, args))
-    if log is None:
-        p = subprocess.run(args, cwd=cwd, text=True, capture_output=True, timeout=timeout)
-        if p.returncode:
-            raise CheckError(f"{args[0]} exited {p.returncode}: {p.stderr.strip()}")
-        return p.stdout
-    with log.open("w") as stream:
-        p = subprocess.run(args, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, env=env, timeout=timeout)
-    require(p.returncode == 0, f"{Path(args[0]).name} exited {p.returncode}. See {log}")
-
-
-def binaries():
-    directory = os.environ.get("AENEAS_HOME")
-    return tuple(str(Path(directory).expanduser().resolve() / b) if directory else b
-                 for b in ("charon", "aeneas"))
-
-
-def doctor(cwd=None, only=None):
-    charon, aeneas = binaries()
-    probes = {"cargo": ["cargo", "--version"], "stellar": ["stellar", "--version"],
-              "lake": ["lake", "--version"], "charon": [charon, "version"],
-              "aeneas": [aeneas, "-version"]}
-    result = {}
-    for tool, cmd in probes.items():
-        if only is not None and tool not in only:
-            continue
-        try:
-            version = run(cmd, cwd or Path.cwd()).strip()
-            expected = {"aeneas": AENEAS, "charon": CHARON}.get(tool)
-            result[tool] = {"ok": expected is None or expected in version, "version": version}
-            if expected:
-                result[tool]["expected"] = expected
-        except (OSError, CheckError) as e:
-            result[tool] = {"ok": False, "error": str(e)}
-        if tool in ("charon", "aeneas"):
-            result[tool]["release"] = AENEAS_RELEASE
-    return result
-
-
 def provider_availability():
     return {
         "claude": {"executable": shutil.which("claude")},
@@ -156,34 +108,9 @@ def inventory(wasm):
     return [e["function_v0"] for e in json.loads(raw) if "function_v0" in e]
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def lean_inputs(lean):
-    """Fingerprint project Lean sources and configuration apart from the Lake cache."""
-    retained = {}
-    configs = {"lean-toolchain", "lakefile.toml", "lakefile.lean", "lake-manifest.json"}
-    for folder, dirs, names in os.walk(lean):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in {"generated", "target"})
-        for name in sorted(names):
-            if name in configs or (name.endswith(".lean") and not name.endswith("_Template.lean")):
-                path = Path(folder) / name
-                retained[path.relative_to(lean).as_posix()] = digest(path)
-    return retained
-
-
 def normalized(text):
     # Charon emits absolute source paths for SDK dependency declarations.
     return re.sub(r"(Source: ')[^'\n]*/aeneas-bridge/", r"\1<aeneas-bridge>/", text)
-
-
-def commit_info(root):
-    try:
-        return {"commit": run(["git", "rev-parse", "HEAD"], root).strip(),
-                "dirty": bool(run(["git", "status", "--porcelain"], root).strip())}
-    except (OSError, CheckError):
-        return None
 
 
 def extract_commands(m, out):
@@ -337,7 +264,7 @@ def extract(manifest, output):
     for stage, argv in extract_commands(m, output):
         run(argv, audit.parent, output / f"{stage}.log")
     inventory_path = output / "rust-inventory.json"
-    inventory_path.write_text(json.dumps(linked_inventory(output, m["module"]), indent=2) + "\n")
+    write_json(inventory_path, linked_inventory(output, m["module"]))
     return {"status": "extracted", "directory": str(output / m["module"]), "rust_inventory": str(inventory_path)}
 
 
@@ -415,7 +342,7 @@ def write_statement_candidate(manifest, output, workspace=None):
         run(["lake", "setup-file", check], lean, output / "lean-imports.log", timeout=600)
         run(["lake", "env", "lean", "--root", scratch, check], lean, log, timeout=90)
     lock = output / "theorems.lock.json"
-    lock.write_text(json.dumps({"format": STATEMENT_FORMAT, "sha256": statement_hashes(log, names)}, indent=2) + "\n")
+    write_json(lock, {"format": STATEMENT_FORMAT, "sha256": statement_hashes(log, names)})
     return {"status": "review_required", "lock": str(lock), "log": str(log)}
 
 
@@ -429,25 +356,16 @@ def verify(manifest, output, require_coverage=False):
     contract, audit, lean, proof, wasm = (project_path(root, m[k]) for k in PATHS)
     package = ["--package", m["package"]] if "package" in m else []
     generated = {}
-
-    def stage(name, work):
-        print(f"srbl: {name}", file=sys.stderr, flush=True)
-        item = {"name": name, "status": "failed"}
-        report["stages"].append(item)
-        work()
-        item["status"] = "passed"
-
-    def command(name, argv, cwd, env=None):
-        stage(name, lambda: run(argv, cwd, output / f"{name}.log", env=env))
+    stages = Stages(report, output)
 
     try:
         require(m["properties"], "no properties registered; add a Lean theorem and its endpoint mapping")
         expected_statements = reviewed_statements(root, m)
         report["tools"] = doctor(lean)
         require(all(t["ok"] for t in report["tools"].values()), "toolchain check failed; run srbl doctor")
-        command("native", ["cargo", "test", "--manifest-path", contract, *package, "--lib"], root)
+        stages.command("native", ["cargo", "test", "--manifest-path", contract, *package, "--lib"], root)
         with tempfile.TemporaryDirectory(prefix="srbl-wasm-") as fresh:
-            command("wasm-build", ["stellar", "contract", "build", "--manifest-path", contract, *package,
+            stages.command("wasm-build", ["stellar", "contract", "build", "--manifest-path", contract, *package,
                                    "--optimize=false", "--out-dir", fresh], root)
             built = Path(fresh) / wasm.name
             require(built.is_file() and wasm.is_file() and digest(built) == digest(wasm),
@@ -471,12 +389,12 @@ def verify(manifest, output, require_coverage=False):
                           if inv["unclassified_endpoints"]}
             require(not require_coverage or not incomplete, f"unclassified invariant endpoints: {incomplete}")
 
-        stage("inventory", discover)
+        stages.check("inventory", discover)
         with tempfile.TemporaryDirectory(prefix="srbl-") as scratch:
             tmp = Path(scratch)
             trace = tmp / "wasm-trace.json"
             test_env = {**os.environ, "SRBL_WASM_TRACE": str(trace)} if m.get("wasm_trace") else None
-            command("wasm-test", ["cargo", "test", "--manifest-path", contract, *package, "--features",
+            stages.command("wasm-test", ["cargo", "test", "--manifest-path", contract, *package, "--features",
                                   "wasm-regression", "--test", m["wasm_test"]], root, env=test_env)
 
             def record_trace():
@@ -488,21 +406,21 @@ def verify(manifest, output, require_coverage=False):
                     require(call["endpoint"] in report["endpoints"] and isinstance(call["args"], list),
                             "Wasm test trace call needs an ABI endpoint and arguments array")
                 artifact = output / trace.name
-                artifact.write_text(json.dumps(calls, indent=2) + "\n")
+                write_json(artifact, calls)
                 report["wasm_trace"] = {"path": artifact.name, "sha256": digest(artifact),
                                         "calls": len(calls), "kind": "test_observations"}
 
             if m.get("wasm_trace"):
-                stage("wasm-trace", record_trace)
+                stages.check("wasm-trace", record_trace)
             for name, argv in extract_commands(m, tmp):
-                command(name, argv, audit.parent)
+                stages.command(name, argv, audit.parent)
 
             def link_inventory():
                 functions = linked_inventory(tmp, m["module"])
                 report["endpoint_source_candidates"] = endpoint_sources(report["endpoints"], functions)
-                (output / "rust-inventory.json").write_text(json.dumps(functions, indent=2) + "\n")
+                write_json(output / "rust-inventory.json", functions)
 
-            stage("source-inventory", link_inventory)
+            stages.check("source-inventory", link_inventory)
 
             def compare():
                 actual = tmp / m["module"]
@@ -522,9 +440,9 @@ def verify(manifest, output, require_coverage=False):
                     require((expected / template.name.replace("_Template", "")).is_file(),
                             f"missing external model for {template.name}")
 
-            stage("compare", compare)
+            stages.check("compare", compare)
             report["generated_sha256"] = generated
-            command("lake-build", ["lake", "build", m["module"]], lean)
+            stages.command("lake-build", ["lake", "build", m["module"]], lean)
             report["lean_inputs_sha256"] = lean_inputs(lean)
             report["proof_sha256"] = digest(proof)
             scratch_proof = tmp / PROOF_FILE
@@ -532,21 +450,21 @@ def verify(manifest, output, require_coverage=False):
             assertions = theorem_commands(declarations, expected_statements is not None)
             scratch_proof.write_text(proof.read_text() + "\n\n" + assertions + "\n")
             # Keep the scratch module name stable for private constants in locked theorem types.
-            command("lean-imports", ["lake", "setup-file", scratch_proof], lean)
-            command("lean-proof", ["lake", "env", "lean", "--root", tmp, scratch_proof], lean)
+            stages.command("lean-imports", ["lake", "setup-file", scratch_proof], lean)
+            stages.command("lean-proof", ["lake", "env", "lean", "--root", tmp, scratch_proof], lean)
             if expected_statements is not None:
                 def check_statements():
                     report["theorem_type_sha256"] = compare_statements(
                         output / "lean-proof.log", declarations, expected_statements)
 
-                stage("statement-lock", check_statements)
+                stages.check("statement-lock", check_statements)
         for p in report["properties"]:
             p["status"] = "lean_checked"
         report["status"] = "passed"
     except (OSError, ValueError, KeyError, TypeError, CheckError) as e:
         report["error"] = str(e)
     finally:
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        write_json(output / "report.json", report)
         lines = ["# srbl verification", "", f"Result: **{report['status']}**", ""]
         if report.get("error"):
             lines += [report["error"], ""]
@@ -777,7 +695,7 @@ def suite_source_evidence(extraction, scratch, out):
         llbc = project_path(scratch, spec["llbc"])
         require(llbc.is_file(), f"driver did not regenerate {spec['llbc']}")
         inventories[name] = link_sources(llbc, project_path(scratch, spec["funs"]))
-        (out / f"rust-inventory-{name}.json").write_text(json.dumps(inventories[name], indent=2) + "\n")
+        write_json(out / f"rust-inventory-{name}.json", inventories[name])
     evidence = {}
     for endpoint, spec in extraction["roots"].items():
         functions = inventories[spec["inventory"]]
@@ -787,7 +705,7 @@ def suite_source_evidence(extraction, scratch, out):
         fn = candidates[0]
         graph = call_graph(functions, [fn])
         artifact = f"static-calls-{endpoint}.json"
-        (out / artifact).write_text(json.dumps(graph, indent=2) + "\n")
+        write_json(out / artifact, graph)
         evidence[endpoint] = {
             "kind": "modeled_root",
             "rust": fn["path"],
@@ -819,26 +737,17 @@ def run_suite(manifest, workspace, output):
         "properties": {name: {**prop, "status": "unchecked"} for name, prop in m["properties"].items()},
     }
 
-    def stage(name, argv, cwd, check=None, env=None):
-        print(f"srbl suite: {name}", file=sys.stderr, flush=True)
-        status = {"name": name, "status": "failed"}
-        report["stages"].append(status)
-        log = out / f"{name}.log"
-        run(argv, cwd, log, env=env, timeout=600)
-        if check:
-            check(log)
-        status["status"] = "passed"
-
+    stages = Stages(report, out, "srbl suite", timeout=600)
     try:
         modules, names, proof_source = suite_theorem_source(m, "statement_lock" in m)
         expected = (read_statement_lock(project_path(manifest.resolve().parent, m["statement_lock"]), names)
                     if "statement_lock" in m else None)
         if "standins" in m:
             checker = project_path(root, m["standins"])
-            stage("check-standins", [sys.executable, checker], root)
+            stages.command("check-standins", [sys.executable, checker], root)
         if "extraction" in m:
             report["extraction_regeneration"] = "failed"
-            snapshot, report["extraction"] = compare_suite_extraction(m["extraction"], manifest, root, lean, out, stage)
+            snapshot, report["extraction"] = compare_suite_extraction(m["extraction"], manifest, root, lean, out, stages.command)
             report["extraction_regeneration"] = "passed"
         env = os.environ.copy()
         fixture_dir = out / "wasm"
@@ -860,7 +769,7 @@ def run_suite(manifest, workspace, output):
                 }
                 endpoints.update(f"{name}.{endpoint}" for endpoint in public)
 
-            stage(f"build-{name}", ["stellar", "contract", "build", "--package", spec["package"],
+            stages.command(f"build-{name}", ["stellar", "contract", "build", "--package", spec["package"],
                                     *locked, "--optimize=false", "--out-dir", dest], root, check=built)
             env[f"{name.upper()}_WASM_PATH"] = str(artifact)
 
@@ -874,9 +783,9 @@ def run_suite(manifest, workspace, output):
                         f"expected exact test did not pass: {case}")
                 report["regressions"][name] = {**test, "status": "passed"}
 
-            stage(f"test-{name}", ["cargo", "test", *locked, "--package", test["package"], "--test", test["target"],
+            stages.command(f"test-{name}", ["cargo", "test", *locked, "--package", test["package"], "--test", test["target"],
                                    "--", "--exact", case], root, check=ran, env=env)
-        stage("lake-build", ["lake", "build", *modules], lean)
+        stages.command("lake-build", ["lake", "build", *modules], lean)
         report["lean_inputs_sha256"] = lean_inputs(lean)
         with tempfile.TemporaryDirectory(prefix="srbl-suite-") as scratch:
             check = Path(scratch) / "SrblSuite.lean"
@@ -886,8 +795,8 @@ def run_suite(manifest, workspace, output):
                 if expected is not None:
                     report["theorem_type_sha256"] = compare_statements(log, names, expected)
 
-            stage("lean-imports", ["lake", "setup-file", check], lean)
-            stage("lean-theorems", ["lake", "env", "lean", "--root", scratch, check], lean,
+            stages.command("lean-imports", ["lake", "setup-file", check], lean)
+            stages.command("lean-theorems", ["lake", "env", "lean", "--root", scratch, check], lean,
                   check=check_statements)
         if "compiled_replay" in m:
             compiled = m["compiled_replay"]
@@ -906,20 +815,17 @@ def run_suite(manifest, workspace, output):
                     require(string_list(replay.get(key)) and replay[key], f"compiled replay is missing {key}")
                 report["compiled_replay"] = {**replay, "report": "compiled-replay/report.json"}
 
-            stage("compiled-replay", ["bash", driver, out / artifact["path"], replay_out],
+            stages.command("compiled-replay", ["bash", driver, out / artifact["path"], replay_out],
                   root, check=checked_replay)
         if "extraction" in m:
-            stage_status = {"name": "source-consistency", "status": "failed"}
-            report["stages"].append(stage_status)
-            check_workspace_snapshot(root, out, snapshot)
-            stage_status["status"] = "passed"
+            stages.check("source-consistency", lambda: check_workspace_snapshot(root, out, snapshot))
         for prop in report["properties"].values():
             prop["status"] = "checks_passed"
         report["status"] = "checks_passed"
     except (OSError, ValueError, CheckError, subprocess.TimeoutExpired) as e:
         report["error"] = str(e)
     finally:
-        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        write_json(out / "report.json", report)
         lines = ["# srbl cross-contract checks", "", f"Result: **{report['status']}**", "",
                  f"Extraction regeneration: **{report['extraction_regeneration']}**", ""]
         if report.get("error"):
@@ -1156,7 +1062,7 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
         attempt.update(status="failed", error=f"could not link Lean to Charon source spans: {error}")
         return attempt, []
     inventory_path = out / "rust-inventory.json"
-    inventory_path.write_text(json.dumps(functions, indent=2) + "\n")
+    write_json(inventory_path, functions)
     attempt.update(status="generated", inventory=str(inventory_path),
                    lean=str(out / settings["module"] / "Funs.lean"))
     return attempt, functions
@@ -1394,7 +1300,7 @@ def scan_workspace(args):
     result = {"status": status, "workspace": str(root), "revision": commit,
               "lockfile": {"path": str(lockfile), "before_sha256": initial_lock, "after_sha256": final_lock},
               "counts": counts, "packages": packages, "report": str(path)}
-    path.write_text(json.dumps(result, indent=2) + "\n")
+    write_json(path, result)
     return result
 
 
@@ -1730,7 +1636,7 @@ def prove(args):
         result["error"] = str(e)
     finally:
         result["report"] = str(report_path)
-        report_path.write_text(json.dumps(result, indent=2) + "\n")
+        write_json(report_path, result)
     return result
 
 

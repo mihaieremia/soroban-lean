@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import srbl
+from srbl_core import execution
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,7 +109,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             with patch.object(srbl, "doctor", return_value={"lake": {"ok": True}}), \
-                    patch.object(srbl, "run", side_effect=srbl.CheckError("build failed")):
+                    patch.object(execution, "run", side_effect=srbl.CheckError("build failed")):
                 report = srbl.verify(FEE, output)
             self.assertEqual(report["status"], "failed")
             self.assertEqual(report["stages"], [{"name": "native", "status": "failed"}])
@@ -156,7 +157,7 @@ class CliTests(unittest.TestCase):
                 else:
                     self.fail("failed regression must stop the suite before the Lean stage")
 
-            with patch.object(srbl, "run", side_effect=simulated_run), patch.object(
+            with patch.object(execution, "run", side_effect=simulated_run), patch.object(
                 srbl, "inventory", return_value=[
                     {"name": "repay_debt_with_collateral"}, {"name": "net_settle"}
                 ]
