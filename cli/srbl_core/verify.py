@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 import tempfile
 
+from .evidence import emit_evidence, reference_commands
 from .execution import CheckError, Stages, commit_info, digest, doctor, lean_inputs, require, write_json
 from .extraction import endpoint_sources, extract_commands, inventory, linked_inventory, normalized
 from .lean import PROOF_FILE, compare_statements, proof_declarations, reviewed_statements, theorem_commands
 from .manifest import PATHS, load, project_path, shape
 
 
-def verify(manifest, output, require_coverage=False, *, audit_check=False, all_features_test=False):
+def verify(manifest, output, require_coverage=False, *, audit_check=False, all_features_test=False, review=None):
     root, m = load(manifest)
     source = commit_info(root)
     output.mkdir(parents=True, exist_ok=True)
@@ -28,6 +29,9 @@ def verify(manifest, output, require_coverage=False, *, audit_check=False, all_f
     try:
         require(m["properties"], "no properties registered; add a Lean theorem and its endpoint mapping")
         expected_statements = reviewed_statements(root, m)
+        if review is not None:
+            require(expected_statements is not None, "strict review requires a statement_lock")
+            require_coverage = True
         report["tools"] = doctor(lean)
         require(all(t["ok"] for t in report["tools"].values()), "toolchain check failed; run srbl doctor")
         stages.command("native", ["cargo", "test", "--manifest-path", contract, *package, "--lib"], root)
@@ -120,6 +124,7 @@ def verify(manifest, output, require_coverage=False, *, audit_check=False, all_f
             scratch_proof = tmp / PROOF_FILE
             declarations = proof_declarations(m)
             assertions = theorem_commands(declarations, expected_statements is not None)
+            assertions += reference_commands(declarations, m["module"])
             scratch_proof.write_text(proof.read_text() + "\n\n" + assertions + "\n")
             # Keep the scratch module name stable for private constants in locked theorem types.
             stages.command("lean-imports", ["lake", "setup-file", scratch_proof], lean)
@@ -130,6 +135,7 @@ def verify(manifest, output, require_coverage=False, *, audit_check=False, all_f
                         output / "lean-proof.log", declarations, expected_statements)
 
                 stages.check("statement-lock", check_statements)
+        emit_evidence(output, root, m, report, declarations, review)
         for p in report["properties"]:
             p["status"] = "lean_checked"
         report["status"] = "passed"
@@ -138,6 +144,8 @@ def verify(manifest, output, require_coverage=False, *, audit_check=False, all_f
     finally:
         write_json(output / "report.json", report)
         lines = ["# srbl verification", "", f"Result: **{report['status']}**", ""]
+        if report["status"] == "passed":
+            lines += ["[Source proof evidence and review](evidence.json)", ""]
         if report.get("error"):
             lines += [report["error"], ""]
         lines += ["## Properties", ""]
