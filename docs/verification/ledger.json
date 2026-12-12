@@ -125,19 +125,19 @@
       ],
       "paths": "cli/srbl_core/agents.py, providers.py, docs/agent/",
       "decision": "extend",
-      "state": "review",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
       "evidence": [
         "cli/test_assist.py",
         "docs/agent/README.md"
       ],
-      "next": "D3 after C3 and D1. Provider cost bounded in calls only.",
-      "base": "d495d879c412d9c12a749a2a34dc0c76b78a04e0",
-      "tests": "python -m unittest discover -s cli (28 passed, 8 skipped) including two mocked providers, cancellation, retry, offline and budget",
+      "next": "Use local fixtures for zero cost. External billing limits unavailable.",
+      "base": "ac85f84d1f1cb8064d7613c6a335bc7d5bc569d2",
+      "tests": "5 test_assist.py pass, two mocked providers, cancellation, retry and call caps",
       "sha256": {
-        "cli/test_assist.py": "b4686a1a675b893694c2d94f24b6b6830ccd1e04e5b62e106ec0f460f6e13408",
-        "docs/agent/README.md": "b717831106c21816df31ac8e8d8c8cc9c917e1b91a4d0540e6d3ce7f8af2dd61"
+        "cli/test_assist.py": "ecbecd31c7c4bbdee5da6f5dcc42d2dcdafa8a2dbcf517221ece92e68e1d1457",
+        "docs/agent/README.md": "9697f6e7670ca5051eee7181d7540a577c7112d728c0c61e7760fbed36cd1810"
       }
     },
     "C1": {
@@ -258,11 +258,22 @@
       ],
       "paths": "cli/srbl_core/agents.py, cli/test_srbl.py",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Keep a fixed, reviewed statement and implementation. Let the assistant propose proof terms only in a scratch module. Rebuild independently, audit allowed axioms and compare the elaborated type and dependencies. Record all unresolved goals."
+      "evidence": [
+        "scripts/compat/repair.py",
+        "docs/verification/status/D3.json",
+        "cli/test_assist.py"
+      ],
+      "next": "D2 then E2. Candidate remains unapproved.",
+      "base": "ac85f84d1f1cb8064d7613c6a335bc7d5bc569d2",
+      "tests": "scripts/compat/repair.py --packet <draft> --out <new> from installed wheel, three rejections before omega. test_assist.py tests frozen template and timeout.",
+      "sha256": {
+        "scripts/compat/repair.py": "d4e7c8275b0d7d9c08ec118b274244001f0d7f135bf82403a77dc4c0fd264006",
+        "docs/verification/status/D3.json": "f7b4971a87f1250d032f4306e0aa468e5dd929890d7fe285abba07f4ac78f57e",
+        "cli/test_assist.py": "ecbecd31c7c4bbdee5da6f5dcc42d2dcdafa8a2dbcf517221ece92e68e1d1457"
+      }
     },
     "D4": {
       "owner": "Bridge",

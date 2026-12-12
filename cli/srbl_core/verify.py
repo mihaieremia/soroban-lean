@@ -14,7 +14,7 @@ from .lean import PROOF_FILE, compare_statements, proof_declarations, reviewed_s
 from .manifest import PATHS, load, project_path, shape
 
 
-def verify(manifest, output, require_coverage=False, *, audit_check=False, all_features_test=False, review=None, provenance=False):
+def verify(manifest, output, require_coverage=False, *, audit_check=False, all_features_test=False, review=None, provenance=False, candidate=None):
     root, m = load(manifest)
     source = commit_info(root)
     output.mkdir(parents=True, exist_ok=True)
@@ -22,6 +22,9 @@ def verify(manifest, output, require_coverage=False, *, audit_check=False, all_f
               "manifest_sha256": digest(manifest), "stages": [], "assumptions": m["assumptions"],
               "properties": [{**p, "status": "unchecked"} for p in m["properties"]]}
     contract, audit, lean, proof, wasm = (project_path(root, m[k]) for k in PATHS)
+    if candidate is not None:
+        proof = candidate
+        report["proof_origin"] = "scratch_candidate"
     package = ["--package", m["package"]] if "package" in m else []
     generated = {}
     stages = Stages(report, output)

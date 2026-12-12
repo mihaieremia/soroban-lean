@@ -146,6 +146,7 @@ def main():
         if name == "propose":
             sub.add_argument("--context", type=Path, help="Explicit Lean excerpt to send with the selected property")
         if name == "prove":
+            sub.add_argument("--frozen", type=Path, help="Re-extract and recheck against a fixed v2 review packet")
             sub.add_argument("--template", type=Path, required=True, help="Trusted Lean file with a single srbl_hole line")
             sub.add_argument("--out", type=Path, required=True, help="New directory for drafts and diagnostics")
             sub.add_argument("--attempts", type=int, choices=range(1, 6), default=2)

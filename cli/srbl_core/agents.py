@@ -61,6 +61,28 @@ def proof_tactics(draft):
     return tactics
 
 
+def recheck_candidate(manifest, candidate, packet, signatures, out):
+    """Rebuild independently. A matching packet freezes the target and grants no approval."""
+    from .review import build_review
+    from .verify import verify
+
+    fresh = out / "independent"
+    report = verify(manifest.resolve(), fresh, True, provenance=True, candidate=candidate)
+    require(report["status"] == "passed", report.get("error", "recheck failed"))
+    root, m = load(manifest)
+    signature_hashes(signatures, sorted(report["theorem_type_sha256"]), root / m["lean"], fresh)
+    subject = packet["subject"]
+    draft = build_review(fresh, subject["goals"], signatures, required=subject["additional_scopes"])
+    write_json(fresh / "review-draft.json", draft)
+    require(not draft["missing"] and draft["subject"] == subject, "missing or changed proof subject")
+    # Only the proof file can change. Independent approval still binds its exact digest.
+    def fixed(inputs):
+        return {k: v for k, v in inputs.items() if k != "proof"}
+    require(fixed(packet["inputs"]) == fixed(draft["inputs"]), "implementation or dependencies changed")
+    return {"proof_sha256": report["proof_sha256"], "review": "required",
+            "verification": "independent/report.json"}
+
+
 def prove(args):
     require(bool(args.provider) != bool(args.candidate), "select --provider or local --candidate files")
     require(len(args.candidate) <= args.attempts, "raise --attempts to check all candidate files")
@@ -77,6 +99,24 @@ def prove(args):
     expected_statements = reviewed_statements(root, manifest)
     names = sorted(set(proof_names(prop)))
     signatures = getattr(args, "signatures", None)
+    packet_path = getattr(args, "frozen", None)
+    if packet_path:
+        from .demo import offline
+        from .goals import unique_object
+        offline()
+        packet = json.loads(packet_path.read_text(), object_pairs_hook=unique_object)
+        require(signatures and expected_statements and isinstance(packet, dict)
+                and packet.get("format") == "srbl-review-v2" and not packet.get("missing")
+                and packet["inputs"]["manifest"] == digest(args.manifest)
+                and packet["inputs"]["signatures"] == digest(signatures)
+                and packet["inputs"]["proof"] == digest(root / manifest["proof"]),
+                "need a matching frozen packet, signatures and statement lock")
+        original = (root / manifest["proof"]).read_text()
+        prefix, suffix = template[:match.start()], template[match.end():]
+        require(original.startswith(prefix) and original.endswith(suffix)
+                and len(prefix) + len(suffix) < len(original)
+                and "\n" not in original[len(prefix):len(original)-len(suffix)],
+                "frozen template may replace only one proof line")
     audit = theorem_commands(names, expected_statements is not None or signatures is not None)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -153,17 +193,25 @@ def prove(args):
                     candidate = out / "candidate.lean"
                     require(before == inputs(), "proof inputs changed during repair")
                     candidate.write_text(content(tactics, include_audit=False))
+                    if packet_path:
+                        result["independent"] = recheck_candidate(args.manifest, candidate, packet, signatures, out)
                     entry["status"] = result["status"] = "candidate_checked"
                     result["candidate"] = str(candidate)
                     break
                 except (CheckError, ValueError, OSError, subprocess.TimeoutExpired) as e:
                     entry["error"] = str(e)
+                    if (out / "independent").exists():
+                        break
                     if not diagnostics or not (out / f"attempt-{attempt}.log").exists():
                         diagnostics = str(e)
-    except (CheckError, OSError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
+        result.update(status="open", error=str(e))
+    except (CheckError, OSError) as e:
         result["status"] = "error"
         result["error"] = str(e)
     finally:
+        if result["status"] == "open":
+            result["unresolved"] = [p.name for p in sorted(out.glob("*.log"))]
         result["report"] = str(report_path)
         write_json(report_path, result)
     return result
