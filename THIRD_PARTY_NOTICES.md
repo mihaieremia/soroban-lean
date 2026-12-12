@@ -2,6 +2,8 @@
 
 Original SorobanLean work is licensed under [Apache License 2.0](LICENSE). The upstream material identified below retains its upstream license and attribution.
 
+These notices preserve attribution for current and historical material. References to the native Wasmi checkers, operator inventory and ML-DSA fixture describe the tree at `03362c8`, before the library refactor. See [current model coverage](docs/MODEL_COVERAGE.md) for supported operations.
+
 ## Stellar Soroban host and environment
 
 The Protocol 30 inventory includes names, signatures, and dispatch metadata taken from the pinned `rs-soroban-env` source. Several extraction checkers also quote upstream Rust as source-matching anchors. For example, `scripts/test_native_vmcaller.py` quotes the host's `add_fuel_to_vm` implementation. The material is available under the upstream [Apache 2.0 license](licenses/rs-soroban-env/LICENSE). [Pinned Soroban environment](https://github.com/stellar/rs-soroban-env/tree/6e6c4a87f46c7fdab0c2e2be82901b1e32378223) · [Fuel source](https://github.com/stellar/rs-soroban-env/blob/6e6c4a87f46c7fdab0c2e2be82901b1e32378223/soroban-env-host/src/vm/fuel_refillable.rs)
@@ -20,7 +22,7 @@ The checkers use upstream Stellar XDR definitions and extract selected Rust enum
 
 ## NIST ACVP test vectors
 
-The ML-DSA fixture includes selected fields from three public NIST ACVP verification vectors. SorobanLean normalizes hex casing and omits unrelated fields. The pinned ACVP Server README contains the [upstream license statement](licenses/nist-acvp/LICENSE). [Fixture provenance](examples/mldsa-abi/README.md) · [Pinned ACVP license statement](https://github.com/usnistgov/ACVP-Server/blob/a7f283cdc87d2d6dd93c1bac59e5622c5f9f8324/README.md#license)
+The ML-DSA fixture includes selected fields from three public NIST ACVP verification vectors. SorobanLean normalizes hex casing and omits unrelated fields. The pinned ACVP Server README contains the [upstream license statement](licenses/nist-acvp/LICENSE). [Historical fixture provenance](https://github.com/mihaieremia/soroban-lean/blob/03362c85636d91a2226aa1dedee0e76a597cd5fb/examples/mldsa-abi/README.md) · [Pinned ACVP license statement](https://github.com/usnistgov/ACVP-Server/blob/a7f283cdc87d2d6dd93c1bac59e5622c5f9f8324/README.md#license)
 
 ## Rust standard library
 
