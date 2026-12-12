@@ -40,3 +40,37 @@ Use the [qualification checklist](QUALIFICATION.md), [review procedure](REVIEW.m
 - [Authorization and event semantics](../../experiments/wasm/announce/README.md) cover one optimized export.
 - [Protocol decisions](../../examples/two-contract/linked/README.md) link two decision functions and the transactional model. Host correspondence remains open.
 - [Pinned installation and CI](../tutorials/consumer.md#repeat-in-ci) reproduce the check from a wheel with an independently supplied digest.
+
+## Candidate results
+
+The [local record](status/Next.json) distinguishes the integrated wheel at
+`2bc6146` from earlier trial wheels. Rebuilding at `9191e0b` with
+`SOURCE_DATE_EPOCH=$(git log -1 --format=%ct 2bc6146)` reproduced the
+integrated wheel byte for byte. These measurements used Linux x86_64.
+Reproduction on that machine cannot establish independent acceptance.
+
+| Check | Result | Remaining scope |
+|---|---|---|
+| Wheel | 70 portable tests twice, four compatibility checks twice, 81 of 82 integrated tests passed | Authenticated provider skipped |
+| Workspace intake | The revised local workspace had one discovered contract and one failed build. The public lending workspace had 24 members and 17 contracts. The selected NFT package translated 8 of 19 exports. | 11 exports need adapters. Feature selection requires separate confirmation in v1 verification. |
+| Drafts | Three templates elaborated. Independent Lean projections rejected a changed binder, ignored result, impossible premise and omitted transition. | Project intent and host effects require review. |
+| Scalar rules | The quota minimum ran twice with identical review inputs. Unsigned release mode returned 3. A maximum implementation passed the maximum rule. Its minimum proof attempt failed. | Total u32 min and max on the supported direct shape. A failed tactic does not prove a refutation. |
+| Arithmetic | All 12 seeded cases passed sample tests and had separate Lean refutations. Both controls behaved as expected. | Synthetic examples only |
+| External requirements | Three checked, zero independently approved. Seven theorem types matched. All six altered scorecards were rejected. | Keep these three properties separate from the historical 193-endpoint series. |
+| Lending | All ten one-step stages passed. Trial and integrated report digests matched. | The pinned commit lacks both the Lean module and regression for the frozen two-step case. Owner acceptance remains open. |
+| Linked decisions | Four checked Lean obligations and four sampled calls. Swapped initialization and success assignments failed. | Dispatch, wrappers and production rollback correspondence remain open. |
+| Export checks | Fee and Increment replayed. A changed fee input returned 4. The standalone announcement checker verified nine statement hashes. | Restricted semantics, modeled authorization, resources and host fidelity require review. |
+| Offline replay | Source and compiled receipts matched 1,810 and 1,811 inputs respectively. Missing Cargo and Lake caches returned 2. | The candidate needs an independent machine and review. |
+
+To reproduce the non-fee checks, use the commands in the implementation
+links above. Run the [external panel](../../benchmarks/recheck/README.md)
+and [lending case](../../benchmarks/recheck/lending/README.md) from their
+locked inputs. The panel's adapter line counts include the test harnesses,
+proofs, scripts and pins in each adapter directory, excluding Markdown.
+No upstream source edits were required during replay.
+
+For the maximum control, use a fresh copy of the quota project, reverse
+the branch comparison from `>` to `<` and update its requirement and test
+expectations to the larger argument. Regenerate the extraction and select
+`--operation max`. Generate the minimum draft in a separate directory
+against those same extracted files to reproduce the unsuccessful attempt.

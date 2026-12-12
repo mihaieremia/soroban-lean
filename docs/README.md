@@ -42,4 +42,4 @@ to compare proof and artifact identities across runs.
 
 [CLI commands](../cli/README.md) · [Model coverage](MODEL_COVERAGE.md) ·
 [Demo timings](verification/DEMO.md) · [Migration notes](RELEASE.md) ·
-[Implementation ledger](verification/README.md) · [Original engineering plan](VERIFICATION_PLAN.md)
+[Candidate results](verification/NEXT.md#candidate-results) · [Implementation ledger](verification/README.md) · [Original engineering plan](VERIFICATION_PLAN.md)

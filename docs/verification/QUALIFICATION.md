@@ -2,7 +2,22 @@
 
 **Release remains pending.** These local checks used Linux x86_64, separate build directories and virtual environments, and shared dependency caches. Use the exact wheel SHA-256 to distinguish development builds. A technical pass carries no reviewer approval. Neither these results nor the upstream examples establish deployment identity.
 
-## Local wheel evidence
+## Latest measurements
+
+The [manual matrix](https://github.com/mihaieremia/soroban-lean/actions/runs/49025622417)
+passed at `b8d10ec` on the default branch. Ubuntu 24.04 and macOS 15 each
+ran 55 portable tests and four compatibility checks twice. Both produced
+the same wheel digest as the local build. Ubuntu ran 66 installed tests
+with the authenticated provider skipped, refuted all 12 seeded arithmetic
+cases, checked the restricted fee export and replayed both locally built
+bundles. Its archived inputs differed from the developer's packet.
+Matching the two original archives across machines remains pending.
+
+The [next candidate](NEXT.md#candidate-results) has a separate local
+[measurement record](status/Next.json). Its wheel has additional commands
+and tests. The hosted results above apply to the merged revision only.
+
+## Earlier wheel evidence
 
 ### Hosted compatibility checks
 
@@ -85,7 +100,8 @@ Both checkers trust their pinned tools and staging code. The relation between th
 - [x] Preserve failures and negative controls, rerun from fresh directories, and keep the original statement locks.
 - [ ] Repeat the source and compiled bundle checks on an independently provisioned computer. Compare inputs, goals, byte digests, assumptions and observed outputs.
 - [ ] Have independent reviewers assess the external properties and the compiled semantics. Obtain a dated maintainer decision for the selected business property, including the actual build, domain and exclusions.
-- [ ] Run the [manual workflow](../../.github/workflows/qualify.yml) from the trusted default branch. The macOS job covers installation and CLI compatibility. Full macOS verification still needs a qualified extractor and platform replay.
+- [x] Run the [manual workflow](../../.github/workflows/qualify.yml) from the trusted default branch at `b8d10ec`.
+- [ ] Repeat qualification on the selected release revision. The macOS job covers installation and CLI compatibility. Full macOS verification still needs a qualified extractor and platform replay.
 - [ ] Qualify the source release before the artifact release. Keep release approval distinct from permission to publish.
 
 Run `python3 scripts/compat/ledger.py` to verify the evidence paths and SHA-256 values against the [ledger](ledger.json). This consistency check never reruns a proof.

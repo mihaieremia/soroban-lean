@@ -407,7 +407,9 @@
         "docs/verification/status/Governor-v2.json",
         "docs/verification/status/Capped.json",
         "docs/verification/status/Panel.json",
-        "docs/verification/status/Rebuild.json"
+        "docs/verification/status/Rebuild.json",
+        "docs/verification/status/Next.json",
+        "docs/verification/NEXT.md"
       ],
       "next": "All three ran locally. Independent approval of requirements and adapters remains pending.",
       "base": "d102f663f241e9331e5c6cce4b91640e7f236187",
@@ -417,7 +419,9 @@
         "docs/verification/status/Governor-v2.json": "bca2589057e58d5734e41dbf89ae590b901c76d9379caac69c0cc391190ca6f7",
         "docs/verification/status/Capped.json": "47a2be87fc67bfa4f7dba01fcf1a2159f4c231b6f44275967a2e679962586965",
         "docs/verification/status/Panel.json": "68c39a89375c61a2603681ff8c54d0e394345ce1ef43c3bd3ab5d1fb55584e31",
-        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
+        "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
+        "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"
       }
     },
     "E3": {
@@ -457,7 +461,9 @@
         "benchmarks/recheck/lending/run.py",
         "benchmarks/recheck/controls.py",
         "docs/verification/status/F4.json",
-        "docs/verification/status/Rebuild.json"
+        "docs/verification/status/Rebuild.json",
+        "docs/verification/status/Next.json",
+        "docs/verification/NEXT.md"
       ],
       "next": "Obtain independent review and a separate maintainer replay of a frozen project property.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
@@ -484,7 +490,9 @@
         "benchmarks/recheck/lending/run.py": "da00f7d04b456dd983fa8aa5a4480a4c150a4414fe438640bd57b9c714be43db",
         "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3",
         "docs/verification/status/F4.json": "caf8b4ae0cfbf24a85b261439c83646e71a1b4e733105590c6a434a92b7e67a5",
-        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
+        "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
+        "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"
       }
     },
     "F1": {
@@ -603,7 +611,9 @@
         "benchmarks/recheck/README.md",
         "benchmarks/recheck/compare.py",
         "benchmarks/recheck/controls.py",
-        "docs/verification/status/Rebuild.json"
+        "docs/verification/status/Rebuild.json",
+        "docs/verification/status/Next.json",
+        "docs/verification/NEXT.md"
       ],
       "next": "Await E2 approval and independent host semantics review. Resource sufficiency and runtime fidelity are assumptions.",
       "base": "bc22d6c94464398f4ce88de89629b7c79aaf54a3",
@@ -618,7 +628,9 @@
         "benchmarks/recheck/README.md": "a0dd65be328cca5a5c32a3f9a1a655055e6ecaed58d267c7b25d20b7b825815c",
         "benchmarks/recheck/compare.py": "3ea318e55b71bc382c08289bc6e4729fc0b73618190c7137a46e8e3691700d41",
         "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3",
-        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
+        "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
+        "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"
       }
     },
     "G1": {
@@ -643,9 +655,11 @@
         "scripts/compat/compare_replay.py",
         "docs/verification/status/Isolated.json",
         "docs/verification/status/G2.json",
-        "docs/verification/status/Rebuild.json"
+        "docs/verification/status/Rebuild.json",
+        "docs/verification/status/Next.json",
+        "docs/verification/NEXT.md"
       ],
-      "next": "Repeat the source and restricted bundles from a second computer.",
+      "next": "Use compare_replay.py --match on an independent machine with the same two local archives. The hosted runner replayed its own newly generated bundles.",
       "base": "c01b9cb6d3406b128887c3782001b769b37d28b6",
       "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.. Fresh installed restricted bundle replay, no changed inputs. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Unpacked the reviewer kit at 6141e3b and rechecked both bundles locally. Both retained bundles replayed with the clean wheel.",
       "sha256": {
@@ -657,7 +671,9 @@
         "scripts/compat/compare_replay.py": "080ea905103220b48652ef1c9c626b4e2b1823dc96fade25f37d4fa89f58f376",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
-        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
+        "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
+        "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"
       }
     },
     "G2": {
@@ -672,7 +688,7 @@
       "reviewer": null,
       "blockers": [
         "G1 and E3 review",
-        "Hosted Linux and macOS matrix",
+        "Hosted matrix on the new candidate revision",
         "Full macOS extraction toolchain"
       ],
       "evidence": [
@@ -696,17 +712,19 @@
         "README.md",
         "docs/README.md",
         "docs/tutorials/quickstart.md",
-        "cli/README.md"
+        "cli/README.md",
+        "docs/verification/status/Next.json",
+        "docs/verification/NEXT.md"
       ],
-      "next": "Run the hosted matrix and obtain E3 review. Full macOS verification requires a compatible extractor.",
+      "next": "The hosted main matrix passed at b8d10ec. Repeat the matrix on the chosen release revision, finish E3 and G1 and qualify the macOS extractor.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
-      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations. Hosted macOS job 150784080768 had five failures and three errors. Reproduced through a symlinked TMPDIR. After canonicalizing paths, all 55 installed portable tests passed with both Linux paths. Hosted run 49021790897 passed both portable jobs at 6eb88e8. Checked the quickstart, agent preview, frozen repair, draft exit 3, 155 local documentation links and 26 shell blocks.",
+      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations. Hosted macOS job 150784080768 had five failures and three errors. Reproduced through a symlinked TMPDIR. After canonicalizing paths, all 55 installed portable tests passed with both Linux paths. Hosted run 49021790897 passed both portable jobs at 6eb88e8. Checked the quickstart, agent preview, frozen repair, draft exit 3, 155 local documentation links and 26 shell blocks. Main manual run 49025622417 passed. See status/Next.json for the separate 2bc6146 local wheel.",
       "sha256": {
         ".github/workflows/qualify.yml": "adc7c259cb6de48e752f5a1dcaf6ad151eebe1da812b1b88bfc5b7e26e389a6b",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
-        "docs/verification/QUALIFICATION.md": "3e97667d9174218bec89a3ec2f7544ca91f9b5b3d59482f4c4318a2a5bb5250a",
+        "docs/verification/QUALIFICATION.md": "96996043cad5c31acd1abfb0737972d1aed0beeb6176fef7620ee2631bf67b2c",
         "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "080ea905103220b48652ef1c9c626b4e2b1823dc96fade25f37d4fa89f58f376",
@@ -721,8 +739,10 @@
         "cli/srbl_core/suite.py": "3f7fa6a3db1e40a3e2ddc0c6497575e34b84a3ecec2952265114bed190c77fb6",
         "README.md": "2197379b605d00d927bb00a62c45af9dff9df5c9792559cb9fa518bd412ac55e",
         "cli/README.md": "bcc2cb35d2e38a62dbbe158d209337aac8f2abbe8c8ee98930c101daeb69152b",
-        "docs/README.md": "48f5ddf49e51c6849223f45ff81734998301f54a811c72baaf32f44370a35cb4",
-        "docs/tutorials/quickstart.md": "215ab38cf836dc23ba91a958c58c75a1d7629968adbe3accb1641ad4721dc417"
+        "docs/README.md": "b3fc30306a4cf4e0e01222b52b0f3370f11bbfed03d4810fb9588cfbaa909f56",
+        "docs/tutorials/quickstart.md": "215ab38cf836dc23ba91a958c58c75a1d7629968adbe3accb1641ad4721dc417",
+        "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
+        "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"
       }
     },
     "G3": {
@@ -748,7 +768,9 @@
         "scripts/compat/compare_replay.py",
         "docs/verification/status/Isolated.json",
         "docs/verification/status/G2.json",
-        "docs/verification/status/Rebuild.json"
+        "docs/verification/status/Rebuild.json",
+        "docs/verification/status/Next.json",
+        "docs/verification/NEXT.md"
       ],
       "next": "G2 and fresh-machine replay are outstanding. Maintain separate goal for production resources.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
@@ -762,7 +784,9 @@
         "scripts/compat/compare_replay.py": "080ea905103220b48652ef1c9c626b4e2b1823dc96fade25f37d4fa89f58f376",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
-        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
+        "docs/verification/status/Next.json": "343ea0e4679a3c095cbdeb6031f818e4f5926687af18904c5607c97076c71a67",
+        "docs/verification/NEXT.md": "7573c3d1dde210e50c8cba3bd2ecca541159d044e55385ebea57c30d91e342e7"
       }
     }
   }

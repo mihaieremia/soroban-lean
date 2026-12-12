@@ -1,0 +1,375 @@
+{
+  "base": "b8d10ec72f419f8bd8a1fbb35fb586ad39182991",
+  "candidate": "2bc6146dfd9347518baa9b9cc5062788baa5acbc",
+  "platform": "Linux x86_64",
+  "wheel": "srbl-0.2.0rc1-py3-none-any.whl",
+  "wheel_sha256": "9bd4f8a56a89fc7d3bfa5fae5b88ced1ad1eac1692fb55143dc33e5558c97641",
+  "independent_approvals": 0,
+  "release": "pending",
+  "live_provider": "excluded",
+  "workspace": {
+    "sha256": "7f49c49d2e1d9db8454e63142ef4bc4d655c4a494f2a6cb7d7ea47eca053c61c",
+    "nft": {
+      "revision": {
+        "commit": "2ac534afd2d852579aaf209ed58c79ec1683f6c6",
+        "dirty": false
+      },
+      "status": "completed",
+      "package_counts": {
+        "members": 24,
+        "contracts": 17,
+        "selected": 1,
+        "discovered": 1,
+        "failed": 0
+      },
+      "abi_known": 19,
+      "counts": {
+        "translated": 8,
+        "translated_with_shim": 0,
+        "translated_with_adapter": 0,
+        "adapter_required": 11
+      },
+      "sdk": {
+        "position-nft": [
+          "28.0.0"
+        ]
+      },
+      "candidate_roots": 19,
+      "unchanged_source_and_lock": true,
+      "report_sha256": "32a64240a781e4fb1920147ecc7941806df5b8dee147f5f33afd5e34b2bf49fe",
+      "seconds": 53.92,
+      "additional_cold_seconds": 157.733,
+      "manual_edits": 0,
+      "source": "Pinned rs-lending-xlm. Selected position-nft only."
+    },
+    "owner_approvals": 0,
+    "manual_controls": "New receipt-ledger, SDK 28.0.0, disable hold, enable posted. Move into workspace, rename endpoint, add deliberately failing debit-ledger.",
+    "control_seconds_including_unit_tests": 74.892
+  },
+  "partner": {
+    "revision": "2ac534afd2d852579aaf209ed58c79ec1683f6c6",
+    "sdk": "28.0.0",
+    "wheel_sha256": "b722362d49e4c0582b1b9bdda0e3cdc4dadde918652da5dc61ee166da31f9d7c",
+    "manual_source_edits": 0,
+    "frozen": {
+      "status": "blocked",
+      "missing": [
+        "verification/aeneas/lean/SorobanBridge/NetSettlement.lean",
+        "tests/test-harness/tests/wasm_net_settlement.rs"
+      ],
+      "exit": 2,
+      "seconds": 0.07
+    },
+    "one_step": {
+      "seconds": 234.06,
+      "abi_exports": 118,
+      "composed_source": "open",
+      "report_sha256": "50cdc708580bbf9b45028fcc0e25d7087c4266f4338e790cf9a2d2ec81ff5655",
+      "theorem_type_sha256": {
+        "PoolAeneas.Proofs.net_settle_apply_spec": "ea98fa26c725db483b35e088f0a9542dfa3ffb2c7d06f87f6d27e004c1b7575b"
+      },
+      "status": "checks_passed"
+    }
+  },
+  "drafts": {
+    "fee": [
+      "capped-fee"
+    ],
+    "storage": [
+      "read-after-write",
+      "typed-slot"
+    ],
+    "controls": [
+      "Rejected binder",
+      "Rejected ignored result",
+      "Rejected impossible premise",
+      "Rejected omitted transition"
+    ]
+  },
+  "standalone_announcement": {
+    "artifact": "8327adef6b27c3c461d761aa9b97e8ebea1671a2ee97c5934d1f23d47082c183",
+    "statement": "e4de4d90265bc8cff565550a912d29cd4f9e43111f243361885a6c7f86b7cde5",
+    "scope": "Fresh announce_limit, protocol 28, one live AddressObject in relative slot zero, canonical u32, evaluated authorization, ordered successful events and storage.",
+    "resources": {
+      "memory_pages": 16,
+      "prefix_fuel": 16,
+      "body_fuel": 48,
+      "free_vector_slots": 1,
+      "free_event_slots": 1
+    },
+    "status": "proved_under_assumptions",
+    "review": "required"
+  },
+  "protocol": {
+    "composition_sha256": "ec002637029913e389a684a4a51dd3b14554fef67b480852ca2691446ae4a204",
+    "seconds": 87.74,
+    "wrapper_correspondence": "open",
+    "roles": {
+      "caller": "protocol.accept",
+      "callee": "protocol.add",
+      "initial": "protocol.initial",
+      "boundary": "protocol.transaction"
+    },
+    "statement_types": {
+      "Linked.failure": "2dd3867b54399b9b9188fae4e88bb5c27952afb16631bb65ddcb1d27fbe76478",
+      "Linked.initialization": "b6240742e766f00990706777358802da8f074b1c14fdc9f7250e728aae1e83c7",
+      "Linked.rollback": "be64d61728c05ebe8ed8b74071bc53bb896afa14a45d5994c3e898c94ebaf881",
+      "Linked.success": "2f98774b04499ec65cdae508c08f35f42a571c3aff8f89476ec8e01f8e7dfa7c"
+    },
+    "observations": 4
+  },
+  "scalar": {
+    "min": {
+      "exit": 0,
+      "root": {
+        "allowed": "quota_policy_srbl_audit.Quota.allowed"
+      },
+      "statement": {
+        "ScalarRule.exact": "caa5cda05a6e44179477668e08d3c53a3d93065348f70e170ef9580f82fc4298"
+      },
+      "wasm": "6b144d7bda6eb330e4517545ba35e902bb15ca4d32fdb873ce2d5bb26194dd4e"
+    },
+    "min_repeat": {
+      "exit": 0,
+      "root": {
+        "allowed": "quota_policy_srbl_audit.Quota.allowed"
+      },
+      "statement": {
+        "ScalarRule.exact": "caa5cda05a6e44179477668e08d3c53a3d93065348f70e170ef9580f82fc4298"
+      },
+      "wasm": "6b144d7bda6eb330e4517545ba35e902bb15ca4d32fdb873ce2d5bb26194dd4e"
+    },
+    "unsigned": {
+      "exit": 3,
+      "root": {
+        "allowed": "quota_policy_srbl_audit.Quota.allowed"
+      },
+      "statement": {
+        "ScalarRule.exact": "caa5cda05a6e44179477668e08d3c53a3d93065348f70e170ef9580f82fc4298"
+      },
+      "wasm": "6b144d7bda6eb330e4517545ba35e902bb15ca4d32fdb873ce2d5bb26194dd4e"
+    },
+    "max": {
+      "exit": 0,
+      "root": {
+        "allowed": "quota_policy_srbl_audit.Quota.allowed"
+      },
+      "statement": {
+        "ScalarRule.exact": "47bc0e79416f5f481d95332395240ff8d46470f8ffc27bc8e41b902c69d83ad6"
+      },
+      "wasm": "7519c75f80a387c227119f4ad05ffe5c127edcee4c171178e8e6b997aa054765"
+    },
+    "identical_review_draft": "82c13f4b938192e826123f430ebbb4b6e46e00ba543ce64bfb134a8c916f98a2",
+    "min_on_max": "proof tactic failed, no statement lock issued"
+  },
+  "portable": {
+    "collected": 70,
+    "skipped": 0,
+    "log_sha256": "287a9ea3121c6635031232c0620b9dd33f98917f004869784ac03b9ab24777ed"
+  },
+  "integrated": {
+    "collected": 82,
+    "skipped": 1,
+    "log_sha256": "9e18d093ac2522672e530b41bf2c37ef1168eef384c25dc0bb4576019b06358d"
+  },
+  "replays": {
+    "source": {
+      "bundle_sha256": "0117ea8aadfe5627bdccff30fa013e774004361638b2b974f995e2209f1c8952",
+      "review_inputs": 1810,
+      "review_sha256": "243e659687c50e160b5e17a39ec5a83774b240b7d120258fe7320fdf3be5489f",
+      "requested": [
+        "extracted_source",
+        "wasm_test"
+      ],
+      "review": "required"
+    },
+    "compiled": {
+      "bundle_sha256": "0fae12c6aa69ce3819ab782af4f08485495bc400962133060a3dc593ca7efb08",
+      "review_inputs": 1811,
+      "review_sha256": "a3052d6838a0264ff7faf8e8d2ffd72f92defab7090eae124a4638955d9d6d98",
+      "requested": [
+        "wasm_export"
+      ],
+      "review": "required"
+    }
+  },
+  "panel": {
+    "stellar-increment": {
+      "revision": "53536cff84f45f2a436f00afd3a9e7eb208cc783",
+      "endpoint": "increment",
+      "exports": 1,
+      "seconds": 131.333,
+      "status": "checked",
+      "review": "required",
+      "summary_sha256": "011f06b050754716ec2125f97b65e4efb85579f1782ec2e6b00c659e5d4c76fb",
+      "wasm_sha256": "4612d5cbaa351e391f8a7a0ceb192e2c82fb0da3173e552a38ebd98530fa5047",
+      "sdk": "30.0.0",
+      "manual_source_edits_during_replay": 0,
+      "adapter_bundle_lines_excluding_docs": 346
+    },
+    "oz-capped": {
+      "revision": "a6e004220a5fa5319ab400aa509d24229fa3ba4a",
+      "endpoint": "mint",
+      "exports": 12,
+      "seconds": 133.992,
+      "status": "checked",
+      "review": "required",
+      "summary_sha256": "54ce1451084fecf967148c6c8cec7f5cdc49ae6c0dd7ba8fbcd0369c4b2c4a8e",
+      "wasm_sha256": "a737336f34586f006ff97144ab47a337f7313aba28ecbd83690669fb92ca03b8",
+      "sdk": "28.0.0",
+      "manual_source_edits_during_replay": 0,
+      "adapter_bundle_lines_excluding_docs": 417
+    },
+    "script3-governor": {
+      "revision": "a2ac6de81055be5bd13e31f922c9546309bfdb8a",
+      "endpoint": "settings",
+      "exports": 12,
+      "seconds": 81.963,
+      "status": "checked",
+      "review": "required",
+      "summary_sha256": "e648c0096f6054e0210f9169fe4a5b2498ae44740165d6c549ea5bb57af568d2",
+      "wasm_sha256": "6175cf77df8202f166903d651315b0e8bc265472424e741401946537444b65b0",
+      "sdk": "20.5.0",
+      "manual_source_edits_during_replay": 0,
+      "adapter_bundle_lines_excluding_docs": 301
+    }
+  },
+  "panel_comparison": {
+    "scorecards": [
+      "54a80ae49b4be574a36748ceeafb8a6b42ba3a3d0f6b92cdfb8279b25c03a832",
+      "8c94e13e161b0ca762857cf6dc4daba4e1a395a5a7a62ed928053b12cefbbcd2"
+    ],
+    "prior_wheel_sha256": "b722362d49e4c0582b1b9bdda0e3cdc4dadde918652da5dc61ee166da31f9d7c",
+    "total_statements": 7,
+    "increment": {
+      "artifact": "4612d5cbaa351e391f8a7a0ceb192e2c82fb0da3173e552a38ebd98530fa5047",
+      "statement": "4caa409ba2f0981510569dcb3db31a625d2384158a946bab5df614f9c8af9d06"
+    }
+  },
+  "arithmetic": {
+    "seeded": 12,
+    "rejected": 12,
+    "refuted": 12,
+    "unexpected": [],
+    "total": 14
+  },
+  "candidate_nft": {
+    "seconds": 44.633,
+    "report_sha256": "276fc571bd26161ac2c7cd91bc7b0892b0b7e8be1d5d40aeafa06e743c2240bf",
+    "package_counts": {
+      "members": 24,
+      "contracts": 17,
+      "selected": 1,
+      "discovered": 1,
+      "failed": 0
+    },
+    "counts": {
+      "translated": 8,
+      "translated_with_shim": 0,
+      "translated_with_adapter": 0,
+      "adapter_required": 11
+    },
+    "revision": {
+      "commit": "2ac534afd2d852579aaf209ed58c79ec1683f6c6",
+      "dirty": false
+    }
+  },
+  "candidate_lending": {
+    "seconds": 201.441,
+    "report_sha256": "50cdc708580bbf9b45028fcc0e25d7087c4266f4338e790cf9a2d2ec81ff5655",
+    "status": "checks_passed",
+    "frozen": "blocked",
+    "review": "required",
+    "stages": 10,
+    "statement": {
+      "PoolAeneas.Proofs.net_settle_apply_spec": "ea98fa26c725db483b35e088f0a9542dfa3ffb2c7d06f87f6d27e004c1b7575b"
+    }
+  },
+  "export_policy": {
+    "replaced_during_build": 4,
+    "pinned": 0
+  },
+  "cache_controls": {
+    "trial_wheel": "b722362d49e4c0582b1b9bdda0e3cdc4dadde918652da5dc61ee166da31f9d7c",
+    "missing_cargo": 2,
+    "missing_lake": 2,
+    "restored": 0,
+    "candidate_missing_lake": 2
+  },
+  "hosted_main": {
+    "revision": "b8d10ec72f419f8bd8a1fbb35fb586ad39182991",
+    "jobs": [
+      {
+        "name": "Manual qualification (ubuntu-24.04)",
+        "url": "https://github.com/mihaieremia/soroban-lean/actions/runs/49025622417/job/150797351072",
+        "conclusion": "success",
+        "startedAt": "2026-12-12T21:00:12Z",
+        "completedAt": "2026-12-12T21:39:21Z"
+      },
+      {
+        "name": "Manual qualification (macos-15)",
+        "url": "https://github.com/mihaieremia/soroban-lean/actions/runs/49025622417/job/150797351426",
+        "conclusion": "success",
+        "startedAt": "2026-12-12T21:05:14Z",
+        "completedAt": "2026-12-12T21:05:51Z"
+      },
+      {
+        "name": "Build SorobanLean, examples, and aeneas-bridge",
+        "url": "https://github.com/mihaieremia/soroban-lean/actions/runs/49025612215/job/150797309999",
+        "conclusion": "success",
+        "startedAt": "2026-12-12T21:00:06Z",
+        "completedAt": "2026-12-12T21:07:18Z"
+      },
+      {
+        "name": "examples",
+        "url": "https://github.com/mihaieremia/soroban-lean/actions/runs/49025612139/job/150797309978",
+        "conclusion": "success",
+        "startedAt": "2026-12-12T21:00:05Z",
+        "completedAt": "2026-12-12T21:19:44Z"
+      }
+    ],
+    "qualification_wheel_sha256": "f4b385bf055900235bf67eb066497a77b088a8e01cde221fe1e267144c2579b5",
+    "local_main_wheel_match": true,
+    "portable_per_platform": [
+      55,
+      55
+    ],
+    "compatibility_per_platform": [
+      4,
+      4
+    ],
+    "linux_installed": {
+      "collected": 66,
+      "skipped": [
+        "authenticated provider"
+      ]
+    },
+    "linux_arithmetic_refuted": 12,
+    "linux_local_to_runner": [
+      {
+        "bundle_sha256": "6725177e46d90635b1a6a458ee2e26b4e0e34e15c33d23576515800bbb5ef3e1",
+        "review_inputs": 1810,
+        "requested": [
+          "extracted_source",
+          "wasm_test"
+        ],
+        "review": "required"
+      },
+      {
+        "bundle_sha256": "758c0c3abe268407862f6f3d09bd7cb3a2afd19382b091a450d47385548f0f72",
+        "review_inputs": 1811,
+        "requested": [
+          "wasm_export"
+        ],
+        "review": "required"
+      }
+    ],
+    "same_archive_as_local_packet": false
+  },
+  "rebuild": {
+    "revision": "9191e0b6448772ee920b26a8d7a4c76920a0f635",
+    "source_date_epoch": 1797110740,
+    "sha256": "9bd4f8a56a89fc7d3bfa5fae5b88ced1ad1eac1692fb55143dc33e5558c97641"
+  },
+  "review_packet_sha256": "20cada8fad1d16d8741c42f4a8911f0534369442475f475e1d4da2d7762234c8"
+}
