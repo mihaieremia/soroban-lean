@@ -11,9 +11,14 @@
       "reviewer": null,
       "blockers": [],
       "evidence": [
-        "status/A1.json"
+        "docs/verification/status/A1.json"
       ],
-      "next": "A2, A3"
+      "next": "A2, A3",
+      "base": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
+      "tests": "See commands in A1.json",
+      "sha256": {
+        "docs/verification/status/A1.json": "94fdc21f8e1515dc73bd32bd529e8a90d04fe92f9a6f5f47c47478216076e1b5"
+      }
     },
     "A2": {
       "owner": "QA",
@@ -56,19 +61,21 @@
         "examples/verification/fee-export.goals.json",
         "examples/verification/fee.goals.json",
         "examples/verification/storage.goals.json",
-        "docs/verification/CONTRACT.md"
+        "docs/verification/CONTRACT.md",
+        "examples/verification/fee-restricted.goals.json"
       ],
       "next": "B3 C1 C2 F1 and B1 E1 after A2",
       "base": "b1b81380e03f846bac125c2176f9346492381ec6",
-      "tests": "python -m unittest discover -s cli (25 pass, 8 skipped), Draft202012Validator on both schemas and 3 inputs, A1 wheel flag compatibility",
+      "tests": "python -m unittest discover -s cli (25 pass, 8 skipped), Draft202012Validator on both schemas and 3 inputs, A1 wheel flag compatibility. Revalidated with the separate restricted goal and installed result.",
       "sha256": {
         "schemas/goals.schema.json": "7cdefa4e3d0356b595e0d4170426c90055d122bc1918147d028b2ea2a00408e3",
         "schemas/result.schema.json": "345b35cf764be74e8ac0ec0c26f916c45aa3a3a489455f217727e1f8efd7f5d9",
-        "cli/test_goals.py": "a77589e4988ed5668e103abbad52284ad552ba9a765dd6fb9624b498e14c1aa3",
+        "cli/test_goals.py": "824a8e9d2ae54c0071467335b135f95c0b98bfd704ef6b2e9cb21a24a95ad4d6",
         "examples/verification/fee-export.goals.json": "9b9a6c7ce6634a89bd0706921390622b3a8259ff6609baa871571419f85286c2",
         "examples/verification/fee.goals.json": "b7f6bbc5a8ba17a28fb1465d6920258fdef57b15a3202a8bec2d9a99870d192c",
         "examples/verification/storage.goals.json": "f764307ad00c91f3199d40a48223ef2e2de84d5d25e8f14d6630a8d47d9422b3",
-        "docs/verification/CONTRACT.md": "6fde8e6243380aa2c6596f8d5261a9ae2fb2924aabe54a06f9de052e5620d2d9"
+        "docs/verification/CONTRACT.md": "6fde8e6243380aa2c6596f8d5261a9ae2fb2924aabe54a06f9de052e5620d2d9",
+        "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c"
       }
     },
     "B1": {
@@ -85,15 +92,17 @@
       "evidence": [
         "docs/verification/status/B1.json",
         "docs/verification/DEMO.md",
-        "cli/test_demo.py"
+        "cli/test_demo.py",
+        "docs/verification/status/Demos.json"
       ],
       "next": "B2. External participant trial pending.",
       "base": "a0a74a723f39caf39700712f7764d275bef7f741",
-      "tests": "srbl demo fee --json twice with SRBL_HOME set and empty cwd containing spaces. test_demo.py 2 passed",
+      "tests": "srbl demo fee --json twice with SRBL_HOME set and empty cwd containing spaces. test_demo.py 2 passed. Rechecked all three demos from /tmp with spaces in output paths and a third unit test for counter report assumptions.",
       "sha256": {
         "docs/verification/status/B1.json": "45ac4a587c7b5c148f147337b1a23446cfabba64d4fb3ca170f20d06a5e735a1",
         "docs/verification/DEMO.md": "b5b8e04c057fdd96e01f955a2dd77ef0a33690aebf883b186ee02f14bac20e08",
-        "cli/test_demo.py": "ee44431b616b093f11cf736f475773f250801ae1860b27023a9a23ce218bf192"
+        "cli/test_demo.py": "797b6c29b55fb88ad7fefa01f047132c810862671efa28628f7aac62b34d2d3a",
+        "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa"
       }
     },
     "B2": {
@@ -372,11 +381,14 @@
       "decision": "extend",
       "state": "review",
       "reviewer": null,
-      "blockers": [],
+      "blockers": [
+        "Independent review of three scoped requirements and SDK interpretations"
+      ],
       "evidence": [
         "docs/verification/status/Increment.json",
         "docs/verification/status/Governor-v2.json",
-        "docs/verification/status/Capped.json"
+        "docs/verification/status/Capped.json",
+        "docs/verification/status/Panel.json"
       ],
       "next": "All three ran locally. Independent approval of requirements and adapters remains pending.",
       "base": "d102f663f241e9331e5c6cce4b91640e7f236187",
@@ -384,7 +396,8 @@
       "sha256": {
         "docs/verification/status/Increment.json": "e50b04a8dcd6a1e6dc9de41bd26f8b3ea6492ef46951e8eccda1d4de82a311bd",
         "docs/verification/status/Governor-v2.json": "bca2589057e58d5734e41dbf89ae590b901c76d9379caac69c0cc391190ca6f7",
-        "docs/verification/status/Capped.json": "47a2be87fc67bfa4f7dba01fcf1a2159f4c231b6f44275967a2e679962586965"
+        "docs/verification/status/Capped.json": "47a2be87fc67bfa4f7dba01fcf1a2159f4c231b6f44275967a2e679962586965",
+        "docs/verification/status/Panel.json": "68c39a89375c61a2603681ff8c54d0e394345ce1ef43c3bd3ab5d1fb55584e31"
       }
     },
     "E3": {
@@ -461,9 +474,9 @@
         "experiments/wasm/FeeMemory.lean": "7f06fae8484fa67db5bc88e7e1596925e937c564482c71a88de70f4f0125a76b",
         "experiments/wasm/FeeModule.lean": "c94ec471b8291989735744ab569b76c449fce10e8e51f4aed3f931999b50a102",
         "experiments/wasm/FeeSteps.lean": "898e28a262a1e80d386f4d02c86e9ccd4b502462c6f7a955227ec54d15dc3d72",
-        "experiments/wasm/check-export.sh": "4635c182d4c6c3fc6c398f03d4f179211f9c1a2fd28630c502dc924e82d3ae1f",
+        "experiments/wasm/check-export.sh": "7ce886351113ebdbe6d360e9cd0b70bb577631f867f1ffcd2f45a47df0614d58",
         "experiments/wasm/fee.wasm.hex": "8ca2c69cce22bd3096501a5218eb8ec587c34b3e802dc892991b5ae321ab07ac",
-        "experiments/wasm/README.md": "276df6f8c079bfcc8130637ad94f5843e372cd727ec54338c368da5ff7c607b5"
+        "experiments/wasm/README.md": "ba3e842be1c77c8d16b2903e7c3ca86782491af65fc532881b93fae899d1706c"
       }
     },
     "F3": {
@@ -504,7 +517,10 @@
       "decision": "extend",
       "state": "review",
       "reviewer": null,
-      "blockers": [],
+      "blockers": [
+        "E2 review",
+        "Independent assessment of restricted host semantics"
+      ],
       "evidence": [
         "docs/verification/status/F4.json",
         "experiments/wasm/increment/certificate.json",
@@ -547,7 +563,7 @@
       "sha256": {
         "docs/verification/status/G1.json": "0a59bca0dfc76fc99d701bc4fb8004caf19fb32c9e474215e262af26c0895e24",
         "cli/test_bundle.py": "05b7fb8717d84162fccbeb11dd7e2919f03b81fedf1f7bce25bd5ec2e072a7b9",
-        "docs/tutorials/offline-bundle.md": "09328447802acf8de4d6f31f747e864247c1610c03d6fd940fadd05b125d8d68"
+        "docs/tutorials/offline-bundle.md": "0fe02a621dbe81afa0ff780e3cae6e9f91f560d83ed3ce90db6ea421ca089222"
       }
     },
     "G2": {
