@@ -694,11 +694,11 @@
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
       "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations.",
       "sha256": {
-        ".github/workflows/qualify.yml": "c61da42b6b2bb5fec6b0f8bffdbf45b501041771de4fa78d2c9735a28abe3da3",
+        ".github/workflows/qualify.yml": "b540c3f5ec54a548450bba1f758ad477fd7ac74db74e495f3db29011f819f00a",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
-        "docs/verification/QUALIFICATION.md": "56fa7f6cf2b4432475dd74ad7cb07bf95367d8fa85ba3f7b76b7280a92230c9a",
+        "docs/verification/QUALIFICATION.md": "9511e52ea9f7c3f27bb8065913566ff81b4fc4add1c81517e9a174a6f30c1c93",
         "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",

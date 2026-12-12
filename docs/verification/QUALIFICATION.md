@@ -22,7 +22,7 @@ containing deliberate stale output and a different starter file mode.
 SOURCE_DATE_EPOCH=1797105261 bash scripts/compat/wheel.sh "$(mktemp -d)/wheels"
 ```
 
-The manual workflow uses the commit time by default. A different timestamp,
+On same-repository pull requests, the [wheel workflow](../../.github/workflows/qualify.yml) repeats portable checks on Linux and macOS with read-only permissions. Full Linux proof and certificate checks require manual dispatch from the default branch. The workflow uses the commit time by default. A different timestamp,
 backend or platform can produce a different archive hash. The fixed timestamp
 above identifies this comparison run.
 
