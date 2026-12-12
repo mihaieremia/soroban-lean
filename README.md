@@ -6,7 +6,7 @@ Soroban Lean supplies reusable models for storage, authorization, tokens, and tr
 
 ## Try it
 
-Follow the [srbl quickstart](cli/README.md) to run a proof and see its report.
+Follow the [srbl quickstart](cli/README.md) to run a proof and see its report. The [development workflow](docs/verification/README.md) covers offline demos, agent drafts, scoped checks, repeatable project trials and restricted Wasm proofs.
 
 - [Split a fee](examples/fee-split/README.md) starts with one Rust function and proves conservation for every input.
 - [Write a limit](examples/storage-contract/README.md) shows what happens across two calls to persistent storage.

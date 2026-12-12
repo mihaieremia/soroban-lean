@@ -13,7 +13,7 @@
       "evidence": [
         "docs/verification/status/A1.json"
       ],
-      "next": "A2, A3",
+      "next": "Preserve the immutable registry and the recorded baseline.",
       "base": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
       "tests": "See commands in A1.json",
       "sha256": {
@@ -35,7 +35,7 @@
         "tests/fixtures/baseline/errors.json",
         "tests/fixtures/baseline/README.md"
       ],
-      "next": "B1 E1",
+      "next": "Repeat against any release wheel.",
       "base": "c8ad0fd9cb2583417c7e900863bb82f2bd011347",
       "tests": "scripts/compat/baseline.py --jobs 3 with installed wheel in isolated clones, 11/11 expected outcomes",
       "sha256": {
@@ -64,7 +64,7 @@
         "docs/verification/CONTRACT.md",
         "examples/verification/fee-restricted.goals.json"
       ],
-      "next": "B3 C1 C2 F1 and B1 E1 after A2",
+      "next": "Version schema changes and revalidate user examples.",
       "base": "b1b81380e03f846bac125c2176f9346492381ec6",
       "tests": "python -m unittest discover -s cli (25 pass, 8 skipped), Draft202012Validator on both schemas and 3 inputs, A1 wheel flag compatibility. Revalidated with the separate restricted goal and installed result.",
       "sha256": {
@@ -95,7 +95,7 @@
         "cli/test_demo.py",
         "docs/verification/status/Demos.json"
       ],
-      "next": "B2. External participant trial pending.",
+      "next": "Repeat all demos on a separate machine.",
       "base": "a0a74a723f39caf39700712f7764d275bef7f741",
       "tests": "srbl demo fee --json twice with SRBL_HOME set and empty cwd containing spaces. test_demo.py 2 passed. Rechecked all three demos from /tmp with spaces in output paths and a third unit test for counter report assumptions.",
       "sha256": {
@@ -119,7 +119,7 @@
         "docs/verification/status/B2.json",
         "cli/test_planning.py"
       ],
-      "next": "D1 D2. Template questions require project-specific signatures beyond fee and read-back.",
+      "next": "Review draft paths and supply project-specific signatures.",
       "base": "e87e59c2a18324902f284242c925cae6de1f5e30",
       "tests": "test_planning.py (5 pass); installed srbl start --workspace examples/storage-contract/contract --goals examples/verification/storage.goals.json and --workspace examples/two-contract then --package mirror --previous prior/plan.json. Exit 3 on drafts.",
       "sha256": {
@@ -164,7 +164,7 @@
         "examples/fee-split/additional/Signatures.lean",
         "examples/fee-split/additional/theorems.lock.json"
       ],
-      "next": "D2 after B2, C3 after C2. Unsupported shapes stay open.",
+      "next": "Require a new statement review for additional shapes.",
       "base": "c437277b470aa5f750cc576198093fdc1d61ca3c",
       "tests": "Installed Python scripts/compat/signatures.py -v (3 passed with five shape mutations, axiom rejection and lock match)",
       "sha256": {
@@ -187,7 +187,7 @@
         "docs/verification/status/C2.json",
         "cli/test_provenance.py"
       ],
-      "next": "C3 and D1. No SDK fidelity inferred from spans.",
+      "next": "Review each new SDK adapter separately.",
       "base": "a0a74a723f39caf39700712f7764d275bef7f741",
       "tests": "python -m unittest discover -s cli -p test_provenance.py (6 passed), two native dispatcher and audit runs per project",
       "sha256": {
@@ -211,7 +211,7 @@
         "docs/verification/REVIEW.md",
         "docs/verification/status/C3.json"
       ],
-      "next": "D3 D5. Actual external review remains pending.",
+      "next": "Obtain independent protected decisions before release.",
       "base": "f6aa844ec7ae7398849fdd00c8651c1eb3f53f07",
       "tests": "7 test_review.py cases; installed check and review then check --review draft.json exit 3, unsigned, 1810 inputs",
       "sha256": {
@@ -236,7 +236,7 @@
         "scripts/compat/scope.py",
         "docs/verification/status/D1.json"
       ],
-      "next": "D3 and D5 after C3. Recheck clean release wheel separately.",
+      "next": "Keep the missing-certificate regression in the wheel matrix.",
       "base": "59c980cfd766c8476bfba6e907fe8c430e1193fe",
       "tests": "SRBL_BIN=<installed-srbl> python scripts/compat/scope.py --out <new-directory>. Exit 0 technical source, exit 3 same subject with export requested. Both reports validated with result.schema.json.",
       "sha256": {
@@ -261,7 +261,7 @@
         "examples/storage-contract/additional/Effects.lean",
         "scripts/compat/storage.py"
       ],
-      "next": "D4 E2. Local Wasm differs from frozen A2 due to dependency inputs. Review pending.",
+      "next": "Review public-root correspondence separately from core proofs.",
       "base": "c44a680e99d0206dbcd38ddff5ac0c35bf918bf1",
       "tests": "SRBL_BIN=<installed D1> python scripts/compat/storage.py --out .srbl/d2/final. Original 12 signatures, effects and two omissions checked.",
       "sha256": {
@@ -288,7 +288,7 @@
         "docs/verification/status/D3.json",
         "cli/test_assist.py"
       ],
-      "next": "D2 then E2. Candidate remains unapproved.",
+      "next": "Require independent approval of any candidate selected for reuse.",
       "base": "ac85f84d1f1cb8064d7613c6a335bc7d5bc569d2",
       "tests": "scripts/compat/repair.py --packet <draft> --out <new> from installed wheel, three rejections before omega. test_assist.py tests frozen template and timeout.",
       "sha256": {
@@ -312,7 +312,7 @@
         "docs/verification/status/D4.json",
         "examples/two-contract/mirror/tests/reconcile.rs"
       ],
-      "next": "E3 after external proofs. No composition theorem for linked implementations.",
+      "next": "Require linked implementations before claiming source composition.",
       "base": "d774925c9dc1fad1a2900c67fd7b06e7c77227d7",
       "tests": "Installed srbl suite --workspace examples/two-contract --manifest examples/two-contract/suite.json --out <new>. Two commits and two rollbacks, five locked model theorems.",
       "sha256": {
@@ -336,7 +336,7 @@
         "docs/verification/status/D5.json",
         "tests/fixtures/verdicts/README.md"
       ],
-      "next": "G1. No externally imported proof verdicts.",
+      "next": "Repeat all controls when changing the evidence policy.",
       "base": "29acafd8d1bf6e1f0b4bf67dafb9fceb03e6be0c",
       "tests": "SRBL_BIN=<c3 wheel command> SRBL_VERDICTS_OUT=.srbl/d5.dgBw python -m unittest discover -s cli -p test_verdicts.py. 12 neutral fixture outcomes and 5 installed checks.",
       "sha256": {
@@ -361,7 +361,7 @@
         "docs/verification/status/E1.json",
         "benchmarks/registry/README.md"
       ],
-      "next": "E2 awaits D2 and D3. Panel B 3/3 builds, 0/3 independently accepted.",
+      "next": "Keep the original three cases fixed. Score additional projects separately.",
       "base": "1a689a401009d459a74e2cb819696d4f144625b9",
       "tests": "CARGO_BUILD_JOBS=6 python3 benchmarks/registry/replay.py --cache .srbl/panel --out .srbl/panel/frozen --build",
       "sha256": {
@@ -409,11 +409,27 @@
       ],
       "paths": "benchmarks/recheck/, consumer review files",
       "decision": "extend",
-      "state": "planned",
+      "state": "review",
       "reviewer": null,
-      "blockers": [],
-      "evidence": [],
-      "next": "A different reviewer checks the specification and runs each proof from its pinned source in a fresh environment. Compare theorem types, roots, assumptions and observed outputs. Add one partner-maintained acceptance trial for the production milestone."
+      "blockers": [
+        "E2 review",
+        "Independent maintainer decision and clean replay"
+      ],
+      "evidence": [
+        "docs/verification/status/E3.json",
+        "benchmarks/recheck/README.md",
+        "benchmarks/recheck/compare.py",
+        "benchmarks/recheck/blend.sh"
+      ],
+      "next": "Obtain independent review and a separate maintainer replay of a frozen project property.",
+      "base": "82dcc53f6b79b66707ed69538203203f65a76efa",
+      "tests": "srbl bench --panel benchmarks/panel.lock.json --offline --json. Compare three fresh adapter runs to the earlier worker replay. See benchmarks/recheck/README.md.",
+      "sha256": {
+        "docs/verification/status/E3.json": "c136c0c538d371b11bb4fb1519a0b4e094b42d85cc91864830b62c7141fa0ae0",
+        "benchmarks/recheck/README.md": "8e1c2313e05ebbec1cf521815143a4cdaa31c7dd74722fe7dd591e14e0000bd4",
+        "benchmarks/recheck/compare.py": "104b7da6b41e508789c085a1fc582f3a99603b2c0721bc640d055f1bdb15c239",
+        "benchmarks/recheck/blend.sh": "100591ee5eab85846e1b8ddecb61acbdf0a52e6c2bf3f068c9a86016cf97cb2d"
+      }
     },
     "F1": {
       "owner": "Wasm",
@@ -432,11 +448,11 @@
         "experiments/wasm/fee.lock",
         "docs/verification/status/F1.log"
       ],
-      "next": "F2 decode pinned module and execute all reachable instructions",
+      "next": "Use the restricted model only on supported layouts.",
       "base": "e1b377f52ecdada9bb2589b7e33807f22fbbf503",
       "tests": "bash experiments/wasm/check.sh",
       "sha256": {
-        "docs/compiled-backend-decision.md": "be038b2d9bc97347f8b9503c40e05441fb89fe104e30c87bc560f126241708d0",
+        "docs/compiled-backend-decision.md": "0e8665f42556cc0c32f77a03cbb991262646c1ed5d87880e156ae380b5a91594",
         "experiments/wasm/Fragment.lean": "db28c085661abf7947e5310c6cbb5d302a2bdf6ce30aac52b5d21a725137e49f",
         "experiments/wasm/check.sh": "d5b671fa50542006218c31582cd784b2787257a0d376ca2833b7876105e0e513",
         "experiments/wasm/fee.lock": "10a8a960551ea95eb71cf284d52dc99e3f58e8bea0679cb6f6bb1de5f445b2bd",
@@ -464,7 +480,7 @@
         "experiments/wasm/fee.wasm.hex",
         "experiments/wasm/README.md"
       ],
-      "next": "F3 independent offline replay. Fidelity of local semantics and production metering remain unproved.",
+      "next": "Review fidelity of local semantics and production metering independently.",
       "base": "371bbe04a833a473f6f93fbe1b38aa2d51a20fea",
       "tests": "bash experiments/wasm/check-export.sh examples/fee-split/contract/target/wasm32v1-none/release/fee_split_contract.wasm. Mismatched file refused, identity and instruction tests audited.",
       "sha256": {
@@ -496,7 +512,7 @@
         "experiments/wasm/recheck.py",
         "docs/verification/status/F3.json"
       ],
-      "next": "F4 awaits E2. G3 awaits source release and independent sign-off.",
+      "next": "Require G2 and independent platform replay for G3.",
       "base": "fa21308f7c80d160b69ceb78e5697aeb4f1451b2",
       "tests": "python3 experiments/wasm/recheck.py <original.wasm> --out <new>. Separate agent reproduced signature and log on same host. Mutated byte rejected with code 3.",
       "sha256": {
@@ -549,21 +565,25 @@
       ],
       "paths": "cli/srbl_core/bundle.py, docs/tutorials/",
       "decision": "extend",
-      "state": "accepted",
+      "state": "review",
       "reviewer": null,
-      "blockers": [],
+      "blockers": [
+        "Clean second machine replay pending. Local runs used shared dependency caches."
+      ],
       "evidence": [
         "docs/verification/status/G1.json",
         "cli/test_bundle.py",
-        "docs/tutorials/offline-bundle.md"
+        "docs/tutorials/offline-bundle.md",
+        "cli/srbl_core/bundle.py"
       ],
-      "next": "G2 awaits E3 and cross-platform qualification. Canonical fee only.",
+      "next": "Repeat the source and restricted bundles from a second computer.",
       "base": "c01b9cb6d3406b128887c3782001b769b37d28b6",
-      "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.",
+      "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.. Fresh installed restricted bundle replay, no changed inputs.",
       "sha256": {
         "docs/verification/status/G1.json": "0a59bca0dfc76fc99d701bc4fb8004caf19fb32c9e474215e262af26c0895e24",
         "cli/test_bundle.py": "05b7fb8717d84162fccbeb11dd7e2919f03b81fedf1f7bce25bd5ec2e072a7b9",
-        "docs/tutorials/offline-bundle.md": "0fe02a621dbe81afa0ff780e3cae6e9f91f560d83ed3ce90db6ea421ca089222"
+        "docs/tutorials/offline-bundle.md": "0fe02a621dbe81afa0ff780e3cae6e9f91f560d83ed3ce90db6ea421ca089222",
+        "cli/srbl_core/bundle.py": "7711b631b98ebc7e20947d5394e588c21784f72f59d031e0484a3a02ca400119"
       }
     },
     "G2": {
@@ -574,11 +594,26 @@
       ],
       "paths": "CI workflows, release checklist, user and agent docs",
       "decision": "extend",
-      "state": "planned",
+      "state": "blocked",
       "reviewer": null,
-      "blockers": [],
-      "evidence": [],
-      "next": "Exercise the wheel in clean Linux and macOS jobs, including installation, existing projects, multi-package selection, migration, JSON consumers and a repeat run. Publish no external artifacts without authorization."
+      "blockers": [
+        "G1 and E3 review",
+        "Hosted Linux and macOS matrix",
+        "Full macOS extraction toolchain"
+      ],
+      "evidence": [
+        ".github/workflows/qualify.yml",
+        "cli/test_panel.py",
+        "docs/verification/status/Demos.json"
+      ],
+      "next": "Run the hosted matrix and obtain E3 review. Full macOS verification requires a compatible extractor.",
+      "base": "82dcc53f6b79b66707ed69538203203f65a76efa",
+      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow.",
+      "sha256": {
+        ".github/workflows/qualify.yml": "435fd1c4742241561391345e7a5ddb347bacfc81047ffe68106a49b007519a6b",
+        "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
+        "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa"
+      }
     },
     "G3": {
       "owner": "Lead",
@@ -588,11 +623,25 @@
       ],
       "paths": "CLI evidence policy, CI compiled lane",
       "decision": "extend",
-      "state": "planned",
+      "state": "blocked",
       "reviewer": null,
-      "blockers": [],
-      "evidence": [],
-      "next": "Require a verified certificate for every requested export. Run the independent rechecker on a fresh machine, record explicit TCB and supported subset, and version the result schema."
+      "blockers": [
+        "G2",
+        "Independent recheck on a fresh machine"
+      ],
+      "evidence": [
+        "scripts/compat/export_policy.py",
+        "cli/srbl_core/check.py",
+        "examples/verification/fee-restricted.goals.json"
+      ],
+      "next": "G2 and fresh-machine replay are outstanding. Maintain separate goal for production resources.",
+      "base": "82dcc53f6b79b66707ed69538203203f65a76efa",
+      "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending.",
+      "sha256": {
+        "scripts/compat/export_policy.py": "5ad4ac2b5a4f9ca04d5ef4f176be5f88b03c547896b15b9326b5bf39d6b35270",
+        "cli/srbl_core/check.py": "53d6201ab5ff3bdafb639d2b9c0b2d358151b5f0f9dd8b100c8e44704558d6e1",
+        "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c"
+      }
     }
   }
 }
