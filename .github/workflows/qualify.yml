@@ -1,0 +1,124 @@
+name: Manual wheel and fee certificate qualification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUST_VERSION: "1.100.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Select GNU patch for the bundled Cargo locks
+        if: runner.os == 'macOS'
+        run: |
+          brew install gpatch
+          echo "$(brew --prefix gpatch)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Build the wheel and prepare an empty consumer environment
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          python -m pip wheel --no-deps ./cli --wheel-dir "$RUNNER_TEMP/wheels"
+          python -m venv "$RUNNER_TEMP/consumer"
+          echo "SRBL_BIN=$RUNNER_TEMP/consumer/bin/srbl" >> "$GITHUB_ENV"
+          echo "CONSUMER=$RUNNER_TEMP/consumer/bin/python" >> "$GITHUB_ENV"
+
+      # Only Linux x86_64 has a pinned extractor bundle in cli/compatibility.json.
+      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+        if: runner.os == 'Linux'
+        with:
+          auto-config: "false"
+          build: "false"
+          test: "false"
+          lint: "false"
+          use-github-cache: "false"
+          use-mathlib-cache: "false"
+      - name: Prefetch pinned Linux tools and proof dependencies
+        if: runner.os == 'Linux'
+        run: |
+          python cli/install_ci_tools.py "$RUNNER_TEMP/tools" > "$RUNNER_TEMP/tools.json"
+          jq -er '.stellar_bin' "$RUNNER_TEMP/tools.json" >> "$GITHUB_PATH"
+          jq -er '"AENEAS_HOME=" + .aeneas_home' "$RUNNER_TEMP/tools.json" >> "$GITHUB_ENV"
+          rustup target add wasm32v1-none
+          rustup toolchain install nightly-2026-09-17 --profile minimal --component rustc-dev,rust-src,llvm-tools-preview
+          cargo install wasm-tools --version '=1.263.0' --locked
+          cp experiments/wasm/fee.lock examples/fee-split/contract/Cargo.lock
+          cp tests/fixtures/baseline/fee-audit.lock examples/fee-split/aeneas/Cargo.lock
+          patch -s -o examples/storage-contract/contract/Cargo.lock tests/fixtures/baseline/{fee.lock,storage.patch}
+          patch -s -o examples/two-contract/Cargo.lock tests/fixtures/baseline/{fee.lock,counters.patch}
+          for crate in fee-split/contract storage-contract/contract two-contract; do
+            cargo fetch --locked --manifest-path "examples/$crate/Cargo.toml"
+          done
+          (cd examples/fee-split/lean && lake exe cache get)
+
+      - name: Switch package managers to offline mode
+        run: |
+          echo 'CARGO_NET_OFFLINE=true' >> "$GITHUB_ENV"
+          echo 'GIT_ALLOW_PROTOCOL=file' >> "$GITHUB_ENV"
+          echo 'MATHLIB_NO_CACHE_ON_UPDATE=1' >> "$GITHUB_ENV"
+          echo 'PIP_NO_INDEX=1' >> "$GITHUB_ENV"
+      - name: Install and repeat wheel smoke, migration and JSON consumer checks
+        run: |
+          "$CONSUMER" -m pip install --no-index --no-deps "$RUNNER_TEMP"/wheels/srbl-*.whl
+          test "$("$SRBL_BIN" --version)" = "srbl $(jq -er '.cli' cli/compatibility.json)"
+          python scripts/compat/consumers.py
+          for pass in first second; do
+            python scripts/compat/cli.py
+            "$CONSUMER" -I cli/test_srbl.py
+            "$SRBL_BIN" demo --json > "$RUNNER_TEMP/$pass.json"
+            jq -e '.format == "srbl-demos-v1" and (.choices | keys == ["counters","fee","storage"])' "$RUNNER_TEMP/$pass.json"
+          done
+          cmp "$RUNNER_TEMP/first.json" "$RUNNER_TEMP/second.json"
+
+      - name: Verify the original fee manifest and repeat scoped source checks
+        if: runner.os == 'Linux'
+        run: |
+          "$SRBL_BIN" doctor --json
+          "$SRBL_BIN" verify --manifest examples/fee-split/srbl.json --require-coverage \
+            --out "$RUNNER_TEMP/v1" --json | jq -e '.status == "passed"'
+          python scripts/compat/scope.py --out "$RUNNER_TEMP/repeat"
+          for demo in storage counters; do
+            "$SRBL_BIN" demo "$demo" --soroban-lean "$GITHUB_WORKSPACE" \
+              --out "$RUNNER_TEMP/$demo" --json | jq -e '.review == "required" and (.status == "passed" or .status == "checks_passed")'
+          done
+
+      - name: Recheck the restricted split certificate on the archived bytes
+        if: runner.os == 'Linux'
+        run: |
+          python - "$RUNNER_TEMP/fee.wasm" <<'PYTHON'
+          from pathlib import Path
+          import sys
+          Path(sys.argv[1]).write_bytes(bytes.fromhex(Path("experiments/wasm/fee.wasm.hex").read_text()))
+          PYTHON
+          "$SRBL_BIN" check --technical --offline --json --manifest examples/fee-split/exact-fee.json \
+            --goals examples/verification/fee-restricted.goals.json --artifact "$RUNNER_TEMP/fee.wasm" \
+            --certificate experiments/wasm/certificate.json --out "$RUNNER_TEMP/compiled" \
+            > "$RUNNER_TEMP/certificate-result.json"
+          jq -e --slurpfile pins experiments/wasm/certificate.json '
+            .format == "srbl-result-v2" and .exit_code == 0 and (.claims | length == 1) and
+            (.claims[0] | .review == "required" and .requested == ["wasm_export"] and
+              .evidence.wasm_export == "proved_under_assumptions" and
+              (.subject.export | .format == "srbl-fee-certificate-v1" and .export == "split" and
+                .artifact == $pins[0].artifact and .statement == $pins[0].statement and
+                .assumptions == $pins[0].assumptions))' "$RUNNER_TEMP/certificate-result.json"
+          jq '.claims[0].subject.export | {scope, assumptions, review}' "$RUNNER_TEMP/certificate-result.json"
