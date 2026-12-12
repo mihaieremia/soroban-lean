@@ -448,15 +448,17 @@
         "benchmarks/recheck/factory/observe.toml",
         "benchmarks/recheck/lending/README.md",
         "benchmarks/recheck/lending/one-step.lock.json",
-        "benchmarks/recheck/lending/run.py"
+        "benchmarks/recheck/lending/run.py",
+        "benchmarks/recheck/controls.py",
+        "docs/verification/status/F4.json"
       ],
       "next": "Obtain independent review and a separate maintainer replay of a frozen project property.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
-      "tests": "srbl bench --panel benchmarks/panel.lock.json --offline --json. Compare three fresh adapter runs to the earlier worker replay. See benchmarks/recheck/README.md.",
+      "tests": "srbl bench --panel benchmarks/panel.lock.json --offline --json. Compare three fresh adapter runs to the earlier worker replay. See benchmarks/recheck/README.md. Replayed both observed Increment artifacts with benchmarks/recheck/compare.py --increment-out and rejected six altered scorecards with controls.py.",
       "sha256": {
         "docs/verification/status/E3.json": "c136c0c538d371b11bb4fb1519a0b4e094b42d85cc91864830b62c7141fa0ae0",
-        "benchmarks/recheck/README.md": "7b976a26d286b7793ca2e1de13ba6d4726b62bb77bb4f3eaac796913a32f7e8b",
-        "benchmarks/recheck/compare.py": "104b7da6b41e508789c085a1fc582f3a99603b2c0721bc640d055f1bdb15c239",
+        "benchmarks/recheck/README.md": "a0dd65be328cca5a5c32a3f9a1a655055e6ecaed58d267c7b25d20b7b825815c",
+        "benchmarks/recheck/compare.py": "082373009d18faae1147c9358f0ee7ba33caff781577fa571742854dae9402e2",
         "benchmarks/recheck/blend.sh": "100591ee5eab85846e1b8ddecb61acbdf0a52e6c2bf3f068c9a86016cf97cb2d",
         "docs/verification/status/Comparison.json": "bf31944865628bffd335d25b35deec26b4f148e0135f2fc7859811bec1f688cc",
         "docs/verification/status/Projects.json": "65d6004a527f6e31fd3aba72b586e835a31d742173ddf72b1cf8849b4b15ac27",
@@ -472,7 +474,9 @@
         "benchmarks/recheck/factory/observe.toml": "b7f27844b469d36f9af07e84a5610a15596531aa79b8d5f867018fce5acb3460",
         "benchmarks/recheck/lending/README.md": "bc9000e1cfe51502eb40c3427e11b39afd2f946fdcadd754a261896c8a254dc4",
         "benchmarks/recheck/lending/one-step.lock.json": "844f4b9254c85d9f00bcd0a4c9ca571b5fc4c4c45225e6f574de4e2ad9041c05",
-        "benchmarks/recheck/lending/run.py": "da00f7d04b456dd983fa8aa5a4480a4c150a4414fe438640bd57b9c714be43db"
+        "benchmarks/recheck/lending/run.py": "da00f7d04b456dd983fa8aa5a4480a4c150a4414fe438640bd57b9c714be43db",
+        "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3",
+        "docs/verification/status/F4.json": "caf8b4ae0cfbf24a85b261439c83646e71a1b4e733105590c6a434a92b7e67a5"
       }
     },
     "F1": {
@@ -587,18 +591,24 @@
         "experiments/wasm/increment/Machine.lean",
         "experiments/wasm/increment/Goal.lean",
         "experiments/wasm/increment/recheck.py",
-        "experiments/wasm/increment/README.md"
+        "experiments/wasm/increment/README.md",
+        "benchmarks/recheck/README.md",
+        "benchmarks/recheck/compare.py",
+        "benchmarks/recheck/controls.py"
       ],
       "next": "Await E2 approval and independent host semantics review. Resource sufficiency and runtime fidelity are assumptions.",
       "base": "bc22d6c94464398f4ce88de89629b7c79aaf54a3",
-      "tests": "python3 experiments/wasm/increment/recheck.py <optimized Increment.wasm> --out <new>. Separate replay on the rebuilt panel output. Artifact, statement and host modifications rejected.",
+      "tests": "python3 experiments/wasm/increment/recheck.py <optimized Increment.wasm> --out <new>. Separate replay on the rebuilt panel output. Artifact, statement and host modifications rejected. Replayed both observed Increment artifacts with benchmarks/recheck/compare.py --increment-out and rejected six altered scorecards with controls.py.",
       "sha256": {
-        "docs/verification/status/F4.json": "9b82f5ff577e62225e0ee021fcda6541dd958831f878eec6d27844f8fe4982d1",
+        "docs/verification/status/F4.json": "caf8b4ae0cfbf24a85b261439c83646e71a1b4e733105590c6a434a92b7e67a5",
         "experiments/wasm/increment/certificate.json": "24061d462d1086af52dbfe34f7b42362cbab8bf81c41a6c89befb303eaa67d30",
         "experiments/wasm/increment/Machine.lean": "1070963fccf6e69961b5c6a6c061712e32c908f9afe7af2ee2f1b43c407aa10e",
         "experiments/wasm/increment/Goal.lean": "cc7c39d602bb42d81e6b8742f640ee22c172caf7991bccc53278a619cf401ae5",
         "experiments/wasm/increment/recheck.py": "d43462e430a133fbf8ca6708ae2798f2b1a836d4c13bb204a8491b9dfa39d7cf",
-        "experiments/wasm/increment/README.md": "cd5a8601c9d720f98412c812c20a45d973bef9da8d2e1e99d5b0c74dc2a7d595"
+        "experiments/wasm/increment/README.md": "cd5a8601c9d720f98412c812c20a45d973bef9da8d2e1e99d5b0c74dc2a7d595",
+        "benchmarks/recheck/README.md": "a0dd65be328cca5a5c32a3f9a1a655055e6ecaed58d267c7b25d20b7b825815c",
+        "benchmarks/recheck/compare.py": "082373009d18faae1147c9358f0ee7ba33caff781577fa571742854dae9402e2",
+        "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3"
       }
     },
     "G1": {

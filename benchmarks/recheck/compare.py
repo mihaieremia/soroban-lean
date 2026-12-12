@@ -3,6 +3,8 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 PANEL = Path(__file__).resolve().parents[1] / "panel.lock.json"
 
@@ -24,6 +26,19 @@ def subject(folder, case, row):
     require(digest(path) == row["summary_sha256"], f"{key} summary changed")
     data = json.loads(path.read_bytes())
     governor = key == "script3-governor"
+    require(data["status"] == "checked" and data["review"] == row["review"] == "required"
+            and data["wasm_export"] == "open" and row["exit"] == 0
+            and row["summary"] == f"{key}/summary.json", f"{key} inconsistent evidence tier")
+    if governor:
+        require(data["id"] == key and data["revision"] == case["revision"]
+                and data["proof_sha256"] == digest(root / "Governor.lean"), "Governor proof changed")
+    else:
+        require(data["case"] == case and data["panel_sha256"] == digest(PANEL), f"{key} inputs changed")
+    scan = json.loads((root / "scan.json").read_bytes())
+    inventory = scan["packages"][case["package"]] if "packages" in scan else scan
+    names = [entry["name"] for entry in inventory["endpoints"]]
+    require(len(names) == len(set(names)) == row["exports"] and case["endpoint"] in names
+            and sorted(set(names) - {case["endpoint"]}) == row["excluded"], f"{key} inventory differs")
     proof = root / ("lean.log" if governor else "proof.log")
     observation = root / ("observe.log" if governor else "wasm.log")
     require("test result: ok. 1 passed" in observation.read_text(), f"{key} observation missing")
@@ -55,24 +70,58 @@ def subject(folder, case, row):
                 files={name: digest(root / name) for name in files})
 
 
+def check_scorecard(folder, report, cases):
+    require(report["panel_sha256"] == digest(PANEL), "panel changed")
+    require(report["format"] == "srbl-panel-result-v1" and report["exit_code"] == 3
+            and report["attempted"] == report["checked"] == len(cases)
+            and report["blocked"] == report["reviewed"] == report["independently_accepted"] == 0
+            and report["production"] == "pending", "expected a complete unsigned technical panel")
+    rows = report["rows"]
+    return [subject(folder, case, row) for case, row in zip(cases, rows, strict=True)]
+
+
 def compare(first, second):
-    require(first != second, "supply two different runs")
+    require(not first.samefile(second), "supply two different runs")
     cases = json.loads(PANEL.read_bytes())["cases"]
     runs = []
     for folder in (first, second):
         report = json.loads((folder / "scorecard.json").read_bytes())
-        require(report["panel_sha256"] == digest(PANEL), "panel changed")
+        subjects = check_scorecard(folder, report, cases)
         rows = report["rows"]
-        subjects = [subject(folder, case, row) for case, row in zip(cases, rows, strict=True)]
         runs.append((subjects, [row["seconds"] for row in rows], digest(folder / "scorecard.json")))
     require(runs[0][0] == runs[1][0], "properties, extraction, assumptions or artifacts differ")
     return dict(format="srbl-panel-comparison-v1", panel_sha256=digest(PANEL), review="required",
                 scores=[r[2] for r in runs], seconds=[r[1] for r in runs], cases=runs[0][0])
 
 
+def recheck_increment(first, second, out):
+    """Run the pinned checker twice on the actual binaries from the observers."""
+    checker = PANEL.parents[1] / "experiments/wasm/increment/recheck.py"
+    out.mkdir(parents=True)
+    reports = []
+    for label, folder in (("first", first), ("second", second)):
+        wasm = folder / "stellar-increment/observe/increment.wasm"
+        dest = out / label
+        subprocess.run([sys.executable, "-I", checker, wasm, "--out", dest],
+                       check=True, stdout=subprocess.DEVNULL)
+        report = json.loads((dest / "report.json").read_bytes())
+        require(report["artifact"] == digest(wasm) and report["status"] == "proved_under_assumptions"
+                and report["review"] == "required" and report["export"] == "increment"
+                and report["lean_log_sha256"] == digest(dest / "lean.log"), "incomplete Increment replay")
+        reports.append(report)
+    timings = [report.pop("seconds") for report in reports]
+    logs = [report.pop("lean_log_sha256") for report in reports]
+    require(reports[0] == reports[1], "Increment certificate subjects differ")
+    return dict(certificate=reports[0], seconds=timings, lean_logs=logs)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
+    parser.add_argument("--increment-out", type=Path, help="recheck both observed Increment artifacts")
     args = parser.parse_args()
-    print(json.dumps(compare(args.first.resolve(), args.second.resolve()), indent=2))
+    result = compare(args.first.resolve(), args.second.resolve())
+    if args.increment_out:
+        result["increment_export"] = recheck_increment(args.first, args.second, args.increment_out)
+    print(json.dumps(result, indent=2))
