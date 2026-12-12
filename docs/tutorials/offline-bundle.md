@@ -65,3 +65,17 @@ srbl recheck compiled.srbl --offline --technical --json --out replay
 ```
 
 The check hashes the supplied artifact before rebuilding and compares the fresh build to that input. The review draft pins the certificate and the restricted goal. Replay selects the matching local verifier and reruns the Lean proof. Each execution retains its own log digest since paths and timings vary. The proof covers all canonical u32 inputs, a fresh instance, the modeled vector operation, preserved application state and restored stack. Production metering and fidelity of the restricted protocol 28 model are assumptions. The stronger resource requirement in `fee-export.goals.json` stays open. Supplying the restricted certificate for that goal is rejected.
+
+## Isolated Linux replay
+
+The optional [container runner](../../scripts/compat/isolated.sh) checks a single trusted technical bundle with a clean home, a Git archive of HEAD and networking disabled. It installs the supplied wheel offline, copies only cached crate archives, registry indexes and Lean packages, and mounts the specified tools read-only. The runner compares the entire parsed review draft and, for the export, verifies the fresh Lean log digest. It does not import the producer's target directory or credentials.
+
+Use a local Ubuntu 24.04 x86_64 image with Bash, GNU core utilities, Git, a C toolchain, Python 3 and venv. Select its immutable local image ID. The host needs Docker, Python 3 and the tools under their default Rustup, Cargo and Elan directories. Set AENEAS_HOME and put rustup, stellar and wasm-tools on PATH. The stable Rustup installation must match the original build and nightly-2026-09-17 must be installed. Allow at least 15 GiB of disposable container space per run.
+
+```sh
+export SRBL_IMAGE="$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")"
+bash scripts/compat/isolated.sh "$WHEEL" fee.srbl .srbl/offline-source
+bash scripts/compat/isolated.sh "$WHEEL" compiled.srbl .srbl/offline-compiled
+```
+
+The measured producer used Rust 1.100.1 as the default. Explicitly setting RUSTUP_TOOLCHAIN to stable changed the recorded build environment even though Cargo and Rust versions matched. Both rechecks returned 4 in that configuration. Retain the producer's original configuration and examine `provenance.json` if a build changes. Report paths, tool checks and outputs are in the new directory. A container on the producer's host still shares its kernel and tool installations. Independent machine qualification remains separate.

@@ -604,16 +604,22 @@
         "docs/verification/status/G1.json",
         "cli/test_bundle.py",
         "docs/tutorials/offline-bundle.md",
-        "cli/srbl_core/bundle.py"
+        "cli/srbl_core/bundle.py",
+        "scripts/compat/isolated.sh",
+        "scripts/compat/compare_replay.py",
+        "docs/verification/status/Isolated.json"
       ],
       "next": "Repeat the source and restricted bundles from a second computer.",
       "base": "c01b9cb6d3406b128887c3782001b769b37d28b6",
-      "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.. Fresh installed restricted bundle replay, no changed inputs.",
+      "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.. Fresh installed restricted bundle replay, no changed inputs. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine.",
       "sha256": {
         "docs/verification/status/G1.json": "0a59bca0dfc76fc99d701bc4fb8004caf19fb32c9e474215e262af26c0895e24",
         "cli/test_bundle.py": "05b7fb8717d84162fccbeb11dd7e2919f03b81fedf1f7bce25bd5ec2e072a7b9",
-        "docs/tutorials/offline-bundle.md": "0fe02a621dbe81afa0ff780e3cae6e9f91f560d83ed3ce90db6ea421ca089222",
-        "cli/srbl_core/bundle.py": "7711b631b98ebc7e20947d5394e588c21784f72f59d031e0484a3a02ca400119"
+        "docs/tutorials/offline-bundle.md": "0dfdf2a1d7474d38b8c7a3fe70d0514823e518e073678646c8c2f0a1d7ff81e0",
+        "cli/srbl_core/bundle.py": "7711b631b98ebc7e20947d5394e588c21784f72f59d031e0484a3a02ca400119",
+        "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
+        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2"
       }
     },
     "G2": {
@@ -637,18 +643,24 @@
         "docs/verification/status/Demos.json",
         "docs/verification/status/G2.json",
         "docs/verification/QUALIFICATION.md",
-        "scripts/compat/ledger.py"
+        "scripts/compat/ledger.py",
+        "scripts/compat/isolated.sh",
+        "scripts/compat/compare_replay.py",
+        "docs/verification/status/Isolated.json"
       ],
       "next": "Run the hosted matrix and obtain E3 review. Full macOS verification requires a compatible extractor.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
-      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow.",
+      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine.",
       "sha256": {
-        ".github/workflows/qualify.yml": "435fd1c4742241561391345e7a5ddb347bacfc81047ffe68106a49b007519a6b",
+        ".github/workflows/qualify.yml": "c1c551d96d1f1491c445e634e201c79c1587964c4df76136d4154c7656714bc4",
         "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
         "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
         "docs/verification/status/G2.json": "fc599a646402c9ffda9eec820a6c479a53396b5e7b71ae9d02a4988c28e32017",
-        "docs/verification/QUALIFICATION.md": "25d7efafe1c5e831bdb6b31d45ea7463205dc6fdcf96f911fede1a9e35e99394",
-        "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0"
+        "docs/verification/QUALIFICATION.md": "7b18009993fbbe683ea165d6b10220b56cf736de2ce8b74f2c5b08c91da8f4d7",
+        "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0",
+        "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
+        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2"
       }
     },
     "G3": {
@@ -669,16 +681,22 @@
         "scripts/compat/export_policy.py",
         "cli/srbl_core/check.py",
         "examples/verification/fee-restricted.goals.json",
-        "docs/verification/status/G3.json"
+        "docs/verification/status/G3.json",
+        "scripts/compat/isolated.sh",
+        "scripts/compat/compare_replay.py",
+        "docs/verification/status/Isolated.json"
       ],
       "next": "G2 and fresh-machine replay are outstanding. Maintain separate goal for production resources.",
       "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
-      "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending.",
+      "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine.",
       "sha256": {
         "scripts/compat/export_policy.py": "5ad4ac2b5a4f9ca04d5ef4f176be5f88b03c547896b15b9326b5bf39d6b35270",
         "cli/srbl_core/check.py": "53d6201ab5ff3bdafb639d2b9c0b2d358151b5f0f9dd8b100c8e44704558d6e1",
         "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c",
-        "docs/verification/status/G3.json": "27ab3b5bdb228d3f2085f07cf3efdd9e60d95b9482283ecd779f64bf5c00c38f"
+        "docs/verification/status/G3.json": "27ab3b5bdb228d3f2085f07cf3efdd9e60d95b9482283ecd779f64bf5c00c38f",
+        "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
+        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2"
       }
     }
   }

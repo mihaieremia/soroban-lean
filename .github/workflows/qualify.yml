@@ -66,7 +66,7 @@ jobs:
           cp tests/fixtures/baseline/fee-audit.lock examples/fee-split/aeneas/Cargo.lock
           patch -s -o examples/storage-contract/contract/Cargo.lock tests/fixtures/baseline/{fee.lock,storage.patch}
           patch -s -o examples/two-contract/Cargo.lock tests/fixtures/baseline/{fee.lock,counters.patch}
-          for crate in fee-split/contract storage-contract/contract two-contract; do
+          for crate in fee-split/contract fee-split/aeneas storage-contract/contract two-contract; do
             cargo fetch --locked --manifest-path "examples/$crate/Cargo.toml"
           done
           (cd examples/fee-split/lean && lake exe cache get)
@@ -122,3 +122,19 @@ jobs:
                 .artifact == $pins[0].artifact and .statement == $pins[0].statement and
                 .assumptions == $pins[0].assumptions))' "$RUNNER_TEMP/certificate-result.json"
           jq '.claims[0].subject.export | {scope, assumptions, review}' "$RUNNER_TEMP/certificate-result.json"
+
+      - name: Rebuild both fee bundles offline and compare the entire review draft
+        if: runner.os == 'Linux'
+        run: |
+          for kind in source compiled; do
+            original="$RUNNER_TEMP/compiled"
+            if [[ "$kind" == source ]]; then
+              original="$RUNNER_TEMP/repeat/extracted_source"
+            fi
+            bundle="$RUNNER_TEMP/$kind.srbl"
+            replay="$RUNNER_TEMP/replayed-$kind"
+            "$SRBL_BIN" bundle --run "$original" --out "$bundle"
+            "$SRBL_BIN" recheck "$bundle" --technical --offline --json \
+              --soroban-lean "$GITHUB_WORKSPACE" --out "$replay" > "$RUNNER_TEMP/$kind-replay.json"
+            python scripts/compat/compare_replay.py "$bundle" "$replay"
+          done
