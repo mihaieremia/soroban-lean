@@ -29,6 +29,24 @@ Open the scan’s `report.json` for each endpoint’s Lean definition, opaque ca
 3. Add a Wasm regression and register your Lean properties in `srbl.json`. A rule names a theorem. An invariant names an initialization theorem and a preservation theorem for each listed endpoint.
 4. Run `srbl verify --require-coverage`. That flag checks the mappings against the compiled contract’s public interface. Review the Lean statements to see what the proofs actually cover.
 
+## Start from a Lean model
+
+For an independent model with no Rust extraction, generate a standalone Lean workspace.
+Choose `minimal`, `oz-token` or `oz-vault`. The wheel pins the library to the baseline
+revision by default. Override with `--soroban-lean-rev` for another available revision.
+
+```bash
+srbl init --template oz-vault --contract-name my-vault --target-dir verification/aeneas
+verification/aeneas/run.sh
+```
+
+This checks the supplied model. Connecting an actual Rust implementation requires
+the contract workflow above. Both initializers preserve existing files.
+
+The example runners delegate to `srbl verify --audit-check`, which also checks
+the audit Cargo crate. Add `--all-features-test` to test the contract library with
+all features enabled, as in the storage example.
+
 ## Review a proof with an agent
 
 Use `srbl propose` to draft a theorem. It can print an offline prompt or call Claude, Codex, Antigravity (`agy`), or Grok. Run `srbl doctor --providers` to see which are available. Choose `--provider grok-cli` to use your Grok Build login, or `--provider grok` for the API with `XAI_API_KEY` and `--model`. [Grok Build sign-in](https://docs.grok.com/build/overview)

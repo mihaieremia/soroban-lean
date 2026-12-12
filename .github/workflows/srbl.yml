@@ -2,9 +2,9 @@ name: srbl installed CLI
 
 on:
   push:
-    paths: ["cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
+    paths: ["baseline/**", "scripts/**", "scaffold/**", "lean-toolchain", "lake*.toml", "SorobanLean.lean", "cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
   pull_request:
-    paths: ["cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
+    paths: ["baseline/**", "scripts/**", "scaffold/**", "lean-toolchain", "lake*.toml", "SorobanLean.lean", "cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
   workflow_dispatch:
 
 permissions:
@@ -50,7 +50,10 @@ jobs:
         run: |
           export SRBL_E2E=1 SRBL_BIN="$RUNNER_TEMP/srbl-venv/bin/srbl"
           export SRBL_E2E_ARTIFACTS="$RUNNER_TEMP/srbl-reports"
-          python3 -m unittest discover -s cli -v
+          python3 scripts/compat/cli.py
+          python3 scripts/compat/feature_matrix.py
+          "$RUNNER_TEMP/srbl-venv/bin/python" -I cli/test_srbl.py
+          python3 -m unittest discover -s cli -p test_examples.py -v
       - name: Prepare the tested download
         run: |
           mkdir "$RUNNER_TEMP/srbl-download"
