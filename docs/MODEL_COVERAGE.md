@@ -1,0 +1,50 @@
+# Soroban model coverage
+
+Matrix version 1 · Lean 4.36.0-rc2 · protocol 30 model target
+
+The rows below identify checked statements a consumer can reuse. A Lean theorem establishes behavior of the named definition under its hypotheses. A reference comparison observes specific inputs. A Wasm test exercises a compiled example in a test host. None of these by itself establishes correspondence across protocol versions, deployed hosts or arbitrary compiled artifacts.
+
+## Versions and reproducibility
+
+| Layer | Version or evidence |
+|---|---|
+| Host model | The [historical audit](../AUDIT_REPORT.md) targeted soroban-env-host and soroban-env-common 30.0.0. This matrix carries forward that scope without claiming a fresh line-by-line upstream comparison. |
+| XDR comparison | Stellar CLI 30.0.1 with stellar-xdr 30.0.0. The checker verifies both versions before encoding. |
+| Bundled fee and storage Wasm tests | Both Cargo manifests pin soroban-sdk 28.0.0. This run resolved soroban-env-host 28.0.2 and stellar-xdr 28.0.0. Local Cargo lockfiles can change. |
+| Extraction | See the [toolchain pins](../cli/compatibility.json) and [Rust bridge inventory](../baseline/rust.json). Opaque SDK calls require explicit interpretation. |
+| OpenZeppelin | The library models Stellar Contracts 0.8.0. Proofs about modeled operations require additional correspondence work for consumers of a particular crate revision. |
+
+Run these commands from the repository root with the pinned tools. The first pair needs Lean, Python and Stellar CLI. The contract checks also require the installed srbl wheel, Cargo and extraction tools.
+
+```bash
+lake build
+python3 scripts/compat/reference.py
+srbl verify --manifest examples/fee-split/srbl.json --require-coverage
+srbl verify --manifest examples/storage-contract/srbl.json --require-coverage
+```
+
+The [reference fixture](../scripts/compat/reference.lean) checks three scoped theorems under the project's standard axiom policy. For all 32-bit words, `u32_layout` gives the tag and big-endian payload and `u32_payload` recovers the word at offset four with an arbitrary suffix. For a successful SDK model write with a codec that encodes the supplied value as a u32, `stored_u32_xdr` identifies the bytes of the value at the selected slot. These claims concern the ScVal, excluding the surrounding ledger entry and its metadata.
+
+The executable part compares 19 distinct values against `stellar xdr encode --type ScVal` and compares the SHA-256 digest of each encoding against Python's hashlib. Inputs include signed and unsigned boundaries, time values, opaque and UTF-8 data, a symbol, a vector and a map. The checker fails on mismatched bytes, digests, versions or case count.
+
+## Operation matrix
+
+Module names below are relative to [SorobanLean](../SorobanLean/). The last column specifies the additional evidence available here or the remaining scope.
+
+| Operation | Checked Lean anchor | Evidence and limits |
+|---|---|---|
+| Write, read, remove | [SDK.Storage](../SorobanLean/SDK/Storage.lean) · get_after_set, get_after_remove | Codec round-trip and access hypotheses. The storage contract compares selected reads around two writes. The reference fixture covers the modeled raw u32 value. |
+| Entry lifetime | [Host.Storage](../SorobanLean/Host/Storage.lean) · extend_contract_data_ttl_v2_preserves_value | Modeled ledger time and footprint. No live archival or restoration comparison. |
+| Contract lifetime | [Host.ContractTtl](../SorobanLean/Host/ContractTtl.lean) · extend_code_wasm_preserves_instance | Modeled instance and code entries. The reference fixture does not run ledger maintenance. |
+| Authorization | [Host.LedgerState](../SorobanLean/Host/LedgerState.lean) · authorizeAddress_signed_consumes_nonce, authorizeAddress_preserves_non_nonce_slots | The storage Wasm example exercises denial and mocked success. Real signature validation and account callbacks remain outside that sample. |
+| Accounts and assets | [Host.StellarAsset](../SorobanLean/Host/StellarAsset.lean) · transfer_effect, allowance_effect, transfer_self_preserves_balance | State and authorization assumptions are explicit. The [transfer example](../examples/cross-contract-transfer/Proof.lean) checks a model. |
+| Events | [Host.Events](../SorobanLean/Host/Events.lean) · record_order, Buffer.contractEvents_rollback_append | The [Wasm regression](../examples/storage-contract/contract/tests/wasm_endpoint.rs) checks one topic, value and contract ID. Event visibility depends on the modeled buffer projection. |
+| Atomic commit and rollback | [Host.LedgerState](../SorobanLean/Host/LedgerState.lean) · runAtomic_ok, runAtomic_error | The storage proof wraps a stateful extracted core. Public Wasm calls sample behavior. Resource exhaustion and traps require separate semantics. |
+| Map and vector | [SDK.Map](../SorobanLean/SDK/Map.lean) · try_get_after_set and [SDK.Vector](../SorobanLean/SDK/Vector.lean) · try_get_spec | A supplied comparator and decoder govern the model. One map and one vector have XDR byte comparisons. |
+| ScVal and XDR | [Host.ScValEncode](../SorobanLean/Host/ScValEncode.lean) · encode_discriminant, encode_word_aligned | 19 byte comparisons. Validated inputs and ordered map entries are assumed. No full guest admission, size-limit or depth-limit proof. |
+| Integer operations | [SDK.Math](../SorobanLean/SDK/Math.lean) · U256.checked_add_spec, I256.checked_div_spec | Range and arithmetic error behavior are checked in Lean. The extracted fee example separately covers a u32 operation. Wide integer XDR samples check representation only. |
+| Cryptography | [SDK.Crypto](../SorobanLean/SDK/Crypto.lean) · sha256_bytes, ed25519_verify_spec, secp256r1_verify_spec | SHA-256 has 19 independent digest comparisons. Other wrappers and field operations are model-level claims. No general cryptographic correctness claim. |
+| Deployment | [Host.ContractCreation](../SorobanLean/Host/ContractCreation.lean) · stage_effect, stage_load_instance | Modeled creation and instance lookup. Deployment transactions, code validation and deployed code identity need separate evidence. |
+| Metering and protocol changes | No full budget or execution-cost model in this scope | Record the actual runtime, limits and protocol for each test. Recheck reference inputs and model assumptions on upgrades. |
+
+The storage and fee examples exercise selected behaviors on SDK 28. Their results should stay separate from the protocol 30 model target. A consumer upgrading dependencies should review the operation-specific assumptions, regenerated definitions, external bindings, new model fingerprints and theorem types.

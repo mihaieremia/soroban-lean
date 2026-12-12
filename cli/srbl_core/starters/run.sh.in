@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Verification gate for @NAME@: stand-in drift check, forbidden-token hygiene,
+# full Lake build, and uncached `#assert_module_standard_axioms` elaboration.
+set -euo pipefail
+
+cd "$(dirname "$0")"
+ROOT="$(pwd)"
+
+if [ -f "./check_standins.py" ]; then
+  echo "== checking Rust extraction stand-ins"
+  python3 ./check_standins.py
+fi
+
+echo "== checking Lean proof hygiene"
+for f in lean/*.lean; do
+  base="$(basename "$f")"
+  if [ "$base" = "Audit.lean" ]; then
+    continue
+  fi
+  if grep -nE '^[[:space:]]*([a]xiom |[u]nsafe )|\b([s]orry|[a]dmit|[n]ative_decide)\b' "$f"; then
+    echo "error: forbidden proof escape hatch detected in $f" >&2
+    exit 1
+  fi
+done
+
+if ! grep -Eq '^[[:space:]]*#assert_(module_)?standard_axioms([[:space:]]|$)' "lean/@NAME@Proofs.lean"; then
+  echo "error: missing #assert_module_standard_axioms in lean/@NAME@Proofs.lean" >&2
+  exit 1
+fi
+
+cd "$ROOT/lean"
+lake exe cache get || true
+echo "== building @NAME@Proofs"
+lake build "@NAME@Proofs"
+echo "== auditing standard axioms on @NAME@Proofs.lean"
+lake env lean "@NAME@Proofs.lean"

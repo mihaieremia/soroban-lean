@@ -1,0 +1,12 @@
+[
+  {
+    "id": "next-read",
+    "theorem": "StorageContractProof.next_call_reads_committed",
+    "statement": "After the mutable core succeeds, the next public read in that resulting state returns the written value.",
+    "source": "README.md, Write a persistent limit",
+    "endpoint": "get_limit",
+    "template": "read-back",
+    "writer": "set_limit",
+    "write_core": "storage_contract_aeneas.set_limit_core"
+  }
+]

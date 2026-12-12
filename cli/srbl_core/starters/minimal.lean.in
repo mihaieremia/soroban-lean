@@ -1,0 +1,89 @@
+import Audit
+import SorobanLean
+import SorobanLeanAeneas
+
+/-!
+# @NAME@ Formal Verification Suite (`minimal` template)
+
+Starter specification and machine-checked security theorems over `SorobanLean` and
+`SorobanLeanAeneas`, including atomic rollback, sequence invariant preservation,
+and a concrete non-vacuity execution witness.
+-/
+
+namespace @NAME@Proofs
+
+open SorobanLean.Host
+open SorobanLean.SDK
+
+def counterCodec : Storage.Codec Unit RuntimeVal Int RuntimeVal HostError where
+  encodeKey _ := .symbol "Counter".toUTF8
+  encodeValue n := .int128 .signed (BitVec.ofInt 128 n)
+  decodeValue
+    | .int128 .signed raw => .ok raw.toInt
+    | _ => .error HostError.unexpectedType
+
+structure IncrementReq where
+  caller : BitVec 256
+  delta : Int
+  ctx : LedgerState.Context
+
+def increment (state : LedgerState.State) (req : IncrementReq) :
+    Except HostError (Int × LedgerState.State) := do
+  if req.delta ≤ 0 then throw (.hostError 0 1)
+  let authed ← Address.require_auth state req.caller (some req.ctx)
+  let prev ← match ← (Storage.get req.ctx.storage authed.store .instance counterCodec ()).mapError
+      (fun | .host e => HostError.ofStorageError e | .conversion e => e) with
+    | none => pure 0
+    | some v => pure v
+  let nextVal := prev + req.delta
+  let store ← (Storage.set req.ctx.storage authed.store .instance counterCodec () nextVal).mapError
+    HostError.ofStorageError
+  return (nextVal, { authed with store })
+
+/-- 1. Non-positive increments fail and roll back all ledger state atomically. -/
+theorem increment_nonpositive_rollback (state : LedgerState.State) (req : IncrementReq)
+    (hNonpos : req.delta ≤ 0) :
+    LedgerState.runAtomic increment state req = (.error (.hostError 0 1), state) := by
+  apply LedgerState.runAtomic_error
+  simp [increment, hNonpos, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+
+/-- 2. Unauthorized callers fail `require_auth` and roll back atomically. -/
+theorem increment_unauthorized_rollback (state : LedgerState.State) (req : IncrementReq)
+    (hPos : 0 < req.delta) (hNoSigned : state.signedAuthorization = none)
+    (hFrames : state.auth.frames ≠ []) (hWrong : req.caller ≠ state.auth.source) :
+    LedgerState.runAtomic increment state req = (.error (.hostError 9 6), state) := by
+  apply LedgerState.runAtomic_error
+  have hNotLe : ¬ req.delta ≤ 0 := Int.not_le.mpr hPos
+  simp [increment, hNotLe, Address.require_auth_wrong_source (some req.ctx) hNoSigned hFrames hWrong,
+    Bind.bind, Except.bind]
+
+/-- 3. Arbitrary adversarial request sequences preserve any single-step state invariant. -/
+theorem increment_sequence_preserves (inv : LedgerState.State → Prop)
+    (hStep : ∀ s req v next, inv s → increment s req = .ok (v, next) → inv next)
+    (s : LedgerState.State) (h0 : inv s) (reqs : List IncrementReq) :
+    inv (LedgerState.runSequence increment s reqs).2 :=
+  LedgerState.runSequence_preserves increment inv hStep s h0 reqs
+
+/-- 4. Concrete non-vacuity witness: a valid authorized call executes end-to-end. -/
+theorem increment_nonvacuous_witness :
+    ∃ (state next : LedgerState.State) (req : IncrementReq),
+      increment state req = .ok (5, next) := by
+  let cid : Auth.ContractId := 1#256
+  let caller : BitVec 256 := 7#256
+  let inv : Auth.Invocation RuntimeVal := ⟨cid, "increment", []⟩
+  let ctx : LedgerState.Context := {
+    storage := ⟨cid, fun _ => some .readWrite, 100, 100⟩
+    source := caller
+  }
+  let state : LedgerState.State := {
+    store := fun _ => none
+    auth := SourceAccountAuth.State.start caller inv [.node inv []]
+    contractTtl := fun _ => none
+    events := #[]
+    signedAuthorization := none
+  }
+  exact ⟨state, _, ⟨caller, 5, ctx⟩, rfl⟩
+
+#assert_module_standard_axioms
+
+end @NAME@Proofs

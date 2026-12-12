@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "kind": "cross_contract_checks",
+  "status": "checks_passed",
+  "source": {
+    "commit": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
+    "dirty": false
+  },
+  "manifest_sha256": "7771fa6f155c7aecef81f1beeefb777ccdb04bf1d5a638ca7bd3538acdab5526",
+  "stages": [
+    {
+      "name": "build-meter",
+      "status": "passed"
+    },
+    {
+      "name": "build-mirror",
+      "status": "passed"
+    },
+    {
+      "name": "test-sync_calls",
+      "status": "passed"
+    },
+    {
+      "name": "lake-build",
+      "status": "passed"
+    },
+    {
+      "name": "lean-imports",
+      "status": "passed"
+    },
+    {
+      "name": "lean-theorems",
+      "status": "passed"
+    }
+  ],
+  "extraction_regeneration": "not_run",
+  "assumptions": [
+    "The Lean transition system is handwritten. The regression exercises fresh Wasm artifacts on a concrete trace. Extraction, compiler and host equivalence are outside the proofs.",
+    "Each sync targets the same Meter. No direct writes, expiry or upgrades intervene. Reads observe the modeled instance counters with missing entries interpreted as zero.",
+    "Rust u32 values map to natural numbers. The model represents only the two counters, checked addition, cap rejection and atomic rollback. Other host failures, resource accounting and error encodings are excluded."
+  ],
+  "contracts": {
+    "meter": {
+      "path": "wasm/meter/meter.wasm",
+      "sha256": "5cbc9b798b7cc699a93e74a727e11ca8ee9f6ae3767530067f95fade8c712e66",
+      "endpoints": [
+        "add",
+        "total"
+      ]
+    },
+    "mirror": {
+      "path": "wasm/mirror/mirror.wasm",
+      "sha256": "9a5a8c85d1a515752409328fa8479a75eae32c7c3abe15f4168c1ca7fa34ef2c",
+      "endpoints": [
+        "sync",
+        "total"
+      ]
+    }
+  },
+  "regressions": {
+    "sync_calls": {
+      "package": "mirror",
+      "target": "reconcile",
+      "case": "sync_commits_or_rolls_back_both_totals",
+      "status": "passed"
+    }
+  },
+  "properties": {
+    "reconciliation": {
+      "statement": "A successful sync commits the same checked sum in both modeled counters. The counters stay equal across any sync sequence starting from equal values.",
+      "endpoints": [
+        "mirror.sync",
+        "meter.add",
+        "meter.total",
+        "mirror.total"
+      ],
+      "proofs": [
+        {
+          "module": "Reconcile",
+          "theorem": "Reconcile.commits"
+        },
+        {
+          "module": "Reconcile",
+          "theorem": "Reconcile.reconciled_after_calls"
+        },
+        {
+          "module": "Reconcile",
+          "theorem": "Reconcile.witness"
+        }
+      ],
+      "regressions": [
+        "sync_calls"
+      ],
+      "status": "checks_passed"
+    },
+    "rollback": {
+      "statement": "A cap rejection after a successful nested write or an overflowing nested addition leaves both modeled counters unchanged.",
+      "endpoints": [
+        "mirror.sync",
+        "meter.add"
+      ],
+      "proofs": [
+        {
+          "module": "Reconcile",
+          "theorem": "Reconcile.cap_rolls_back_nested_write"
+        },
+        {
+          "module": "Reconcile",
+          "theorem": "Reconcile.overflow_rolls_back"
+        }
+      ],
+      "regressions": [
+        "sync_calls"
+      ],
+      "status": "checks_passed"
+    }
+  },
+  "lean_inputs_sha256": {
+    "Reconcile.lean": "fbbaf4327a65b0f25b234c2c2d78f34082c3cc29cc8ace1bc786f4d7be066315",
+    "lake-manifest.json": "76efe9af234c085be6f211a62bea11321a34b7b2472434208f45d38c232dcfa0",
+    "lakefile.toml": "44555bed44bb68d472b539dff4cf4da916d078b1611c4c8446805a6215bcb692",
+    "lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3"
+  },
+  "theorem_type_sha256": {
+    "Reconcile.cap_rolls_back_nested_write": "273d224b9620c715a80ec24922791a75a4b77f0347e0354e689ee3ebdf9d02ec",
+    "Reconcile.commits": "c83f18e85ebb914aad913b4669cb2ea1a63daec615c35f03e150fedd99ced467",
+    "Reconcile.overflow_rolls_back": "dde58e173ae6213360357ea9e6aac9228398f628b1746ae4667ce420d48c8859",
+    "Reconcile.reconciled_after_calls": "d5523a8ff0d94b26c8ea05d6fa3a4affb7f51e189e51e233dcbdeda2f4aec4c0",
+    "Reconcile.witness": "5ff1f00305b01984ccfd125a0e071a87a4ec8e8f459f9c6c78f0d3806020df5e"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "format": "srbl-goals-v1",
+  "package": "storage-contract",
+  "goals": [
+    {
+      "requires": [
+        "extracted_source",
+        "wasm_test"
+      ],
+      "id": "limit-slot-type",
+      "kind": "invariant",
+      "source": "examples/storage-contract/srbl.json#limit-slot-type",
+      "statement": "The persistent limit slot is absent or contains an encoded u32.",
+      "endpoints": [
+        "get_limit",
+        "set_limit",
+        "announce_limit"
+      ],
+      "inputs": "All modeled calls with a well-formed environment and ABI values.",
+      "assumptions": [
+        "No other code changes this slot between the modeled transitions."
+      ],
+      "observations": [
+        "persistent LIMIT presence and value type",
+        "committed state after failure"
+      ],
+      "failure": "On a modeled failure, preserve the pre-call application state.",
+      "witness": "Check that a write can succeed under a writable footprint.",
+      "initial": "The empty deployment has no LIMIT slot.",
+      "preserve": {
+        "get_limit": "A read preserves the slot type.",
+        "set_limit": "A committed write leaves a u32 value.",
+        "announce_limit": "An announcement preserves the slot type."
+      }
+    }
+  ]
+}

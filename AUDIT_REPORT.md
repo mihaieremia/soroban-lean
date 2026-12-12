@@ -1,3 +1,5 @@
+> **Historical snapshot at `ac10bd3`.** Counts and local paths below describe the December 7 refactor. See [compatibility checks](baseline/README.md) for reproducible measurements and [the verification plan](docs/VERIFICATION_PLAN.md) for current scope.
+
 # SorobanLean Semantic Fidelity Audit & Refactoring Report (Classes 1–7 Complete)
 
 **Repository:** `/home/truststaking/GitHub/soroban-lean` (branch `refactor/clean-soroban-lean`)  

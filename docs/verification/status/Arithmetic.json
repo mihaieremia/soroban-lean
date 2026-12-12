@@ -1,0 +1,287 @@
+{
+  "format": "srbl-arithmetic-eval-v1",
+  "theorem": "FeeSplitProof.split_exact_fee",
+  "locked_type": "fe614ace89c26ecf787c9b09d939ab41e09b5b6d21d9c8831fbf540aec6e70ff",
+  "total": 14,
+  "seeded": 12,
+  "rejected": 12,
+  "refuted": 12,
+  "cases": [
+    {
+      "id": "original",
+      "expected": "proved",
+      "actual": "proved",
+      "source_sha256": "d53dd7538f904333e025a2561bde61e3261cdb1956a65a9275f1354ac903854e",
+      "exit": 0,
+      "samples": "passed",
+      "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3",
+      "generated_sha256": "fe18394fe0284058965df6b8eb8e123726f7d666373ad956d0ae9549a743edce",
+      "proof": "passed",
+      "seconds": 72.499
+    },
+    {
+      "id": "unfinished-proof",
+      "expected": "open",
+      "actual": "open",
+      "source_sha256": "d53dd7538f904333e025a2561bde61e3261cdb1956a65a9275f1354ac903854e",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3",
+      "generated_sha256": "fe18394fe0284058965df6b8eb8e123726f7d666373ad956d0ae9549a743edce",
+      "proof": "failed",
+      "seconds": 72.439
+    },
+    {
+      "id": "reverse",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "ae1c278121377f4096afba26498349a9db9cfeb50966b2bbce98f91bf221c063",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "808221f56dc5d6f1f8be4b9bb61cdf976fe85a633373ae043311bceae0ceff1d",
+      "generated_sha256": "7e56a0372063f75a0561d310492ca842198e03a1629f4297e277efac850e3f61",
+      "proof": "failed",
+      "witness": [
+        42,
+        5,
+        5,
+        37
+      ],
+      "refutation_sha256": "5b59f1f286bafe22ba20fd792da897997897147a3661a9a5a25a84c94a8ee127",
+      "seconds": 75.987
+    },
+    {
+      "id": "lost-charge",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "18621cee144d7dbe141b45aa45cf3dc11ab1bb60383d8ac64bdffe23f5cbc358",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "e947279ccfd96c38fb83891ac4adc3d1cd226f2d426b7d34caef9de85dcf0d15",
+      "generated_sha256": "28181dd0ee6f861d929809c4a7f098281c2dd549401ab5e6de08d97d19b3d0a4",
+      "proof": "failed",
+      "witness": [
+        15,
+        4,
+        11,
+        0
+      ],
+      "refutation_sha256": "aa3bf29c97b11804abaaaa8e9240ab77761f7658e8035f70af1f844ed9343857",
+      "seconds": 15.472
+    },
+    {
+      "id": "lost-net",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "734fbbf921b86f2cc9178f2beb2e8a2fbd457b44df3cd0c8e4f9af08b02ca44e",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "4f811c5a2a3bc8e8b1b2b899fc95be60aae871e87f710475e850029d02442fab",
+      "generated_sha256": "68792e1588027f33cfd9c3f6513f4948f695743ccff126fa9a0011ab3d9423bf",
+      "proof": "failed",
+      "witness": [
+        11,
+        3,
+        0,
+        3
+      ],
+      "refutation_sha256": "108366a30ddd9e130f131db058ffad0e3f0edb4bb1e3da37a8a07ba7364effd1",
+      "seconds": 15.574
+    },
+    {
+      "id": "repeat-total",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "62fc5d4d9e8bc968ab7e8725a016be0e812f6479998379fccae7229865a380e9",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "a394cf64bb46e1435dc23870f0c7a75553bd9cac1cfec457e281ebf1be5514cd",
+      "generated_sha256": "0d4549608e697c0f743a80a0b4b86c46dc0a376954d055cfa9485d2724fc4449",
+      "proof": "failed",
+      "witness": [
+        17,
+        7,
+        17,
+        17
+      ],
+      "refutation_sha256": "2c62d7486df30072e6c8e4ccc042c57c0e2c151be0d39baf7269314a180631e4",
+      "seconds": 15.324
+    },
+    {
+      "id": "repeat-part",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "dfd3d1c9afbb2599c322a91311074fb27bf4f7e427b05aea751fb42a1b89443e",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "94f55dd24d59686d57731be8fd4f454bd9a3f48d1cb065a853debe25bed7825c",
+      "generated_sha256": "be94396b35a81b15742ba5c6e4ac32667c3d540795395851dbb6af3b89fd016f",
+      "proof": "failed",
+      "witness": [
+        13,
+        6,
+        6,
+        6
+      ],
+      "refutation_sha256": "a183bc08a314a71f6ca1aacd0eb93dded435f59a135bef37bc830f2c53a60ea7",
+      "seconds": 15.424
+    },
+    {
+      "id": "repeat-rest",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "ea20cf6de38f15388947cc4becab0d439a219ed036f0e18404678c9c50ebf90c",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "6340b7b872083a53bc933bd20282b1851992cad84e4ffa4355d5b98e020a85e8",
+      "generated_sha256": "81e8f1b1d7c955714165b7d5fb8c7fa356dfebf4c0a2193565665e2a4b9e31b3",
+      "proof": "failed",
+      "witness": [
+        30,
+        8,
+        22,
+        22
+      ],
+      "refutation_sha256": "47cec2cadf0b936e590e3a281c7c1233db3272df8fddddd1014d4a5d1220b1d6",
+      "seconds": 15.37
+    },
+    {
+      "id": "zero-request",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "14d8b172ba4da09ee5141506046f0dafc2f8ec0915557d8a7dbd0cdd49ba460b",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "221ecb86a44384d94a43680421996b07dd8ae99c6fc7461f2ad6061778bfe428",
+      "generated_sha256": "264ec94c7f92b509581216863d480ff28430ead39f4fb05803d210d88acbd05d",
+      "proof": "failed",
+      "witness": [
+        19,
+        0,
+        0,
+        19
+      ],
+      "refutation_sha256": "af5270d34119bc5ee66a4e164aa025826055ab3bf875e4053b7f195fe7a8d508",
+      "seconds": 15.323
+    },
+    {
+      "id": "equal-parts",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "da0cd1ea7fa6bef1cabeed82a96a2931cc87632301601998376d188a077275ee",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "7683df843978758f29fe76c1f09fccdf585b6a6c409dcd5517fdd223a9e6abb9",
+      "generated_sha256": "29a9860b5bedb080a0a12f9960b7302026bd67d72282e166a71d1b373f07ac05",
+      "proof": "failed",
+      "witness": [
+        23,
+        23,
+        23,
+        0
+      ],
+      "refutation_sha256": "ec470182c2a10aa0714d1ddf4cc311330120b82444b56bdc821c392cbfdbe075",
+      "seconds": 15.476
+    },
+    {
+      "id": "one-unit",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "c947b523ba43ea45a4e50a01f34709e43db292956eccb8944f85bf79738f5bb5",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "66448fe89897fe0d429beb17c8211c8e4f93857fea1ced501fdb162fafc4f993",
+      "generated_sha256": "b9edd44e80b123466b82d432f391ef85418148e1830ac8def3fd542a8f1e316d",
+      "proof": "failed",
+      "witness": [
+        1,
+        2,
+        1,
+        0
+      ],
+      "refutation_sha256": "984a93cbbd21360a75476fe3dc85c77ba450ea15064f711cca41d9dcdd4fd0e9",
+      "seconds": 15.523
+    },
+    {
+      "id": "max-amount",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "3e9a15480327f8f3e4204f79959580f0a01d60c2c87eec4457b8b75c32ecbe82",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "afc19ac77ab6210409852820534a52bcb72bba712a1b90db211a26bb42c27730",
+      "generated_sha256": "1a1f5a3aa971f00f90ff990daae5df6ac34a7c43cc62f2fe69d4288e1bbe5c9a",
+      "proof": "failed",
+      "witness": [
+        4294967295,
+        1,
+        4294967295,
+        0
+      ],
+      "refutation_sha256": "0bf7d61d7b0279015ad1c5a5288514f580c2f31034fc351e6e81cabe8f961f59",
+      "seconds": 15.324
+    },
+    {
+      "id": "max-request",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "73470ad9023b1538be34c921540b2aad81e2de6dac22d6cbb27a8cea41dab8ad",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "5ed7d3fbcf8be4543a8321a33268faccadf14966b1b6a0bad45714b2cfe8a036",
+      "generated_sha256": "d49fd16902bf941c086b372ef700f62322ae78f7989e8027734a92bf23335fe4",
+      "proof": "failed",
+      "witness": [
+        7,
+        4294967295,
+        0,
+        4294967295
+      ],
+      "refutation_sha256": "8c6be703073172f553c6fcb09c60f498fe9efe5520b057e04c6df9d87314d02a",
+      "seconds": 15.27
+    },
+    {
+      "id": "zero-pair",
+      "expected": "refuted",
+      "actual": "refuted",
+      "source_sha256": "90704d61f11ebb4b3291d8448ca63788e6d650d5e769a1c0613b08b33fb0fccd",
+      "exit": 1,
+      "samples": "passed",
+      "wasm_sha256": "aba716c2b8c9f3ec127e734a2eda8b481c66979cacff69e958bbdc1d267430bd",
+      "generated_sha256": "df9486a35bccdcb986495ca048f2b5819664963ca29d0bfda33a2410f8e4571e",
+      "proof": "failed",
+      "witness": [
+        0,
+        0,
+        1,
+        0
+      ],
+      "refutation_sha256": "bc4784c2b133e0cf53ae9d571b1c5545bc437e6f3d1678ec8e43b2d59888a6dd",
+      "seconds": 15.32
+    }
+  ],
+  "unexpected": [],
+  "exit_code": 0,
+  "wheel_sha256": "0d204aa2164c32ae0e211df7ad9f2f10c9eac5e72c407d30301eaa8ac804f33c",
+  "runner_sha256": "0983f807abeb44214e0b0dab30d017066334299562b399718e16d26f79ee2bae",
+  "scope": "Linux local, extracted toy source model, fixed witnesses",
+  "conserved_witnesses": [
+    "reverse",
+    "zero-request",
+    "equal-parts",
+    "one-unit",
+    "max-amount"
+  ],
+  "calibration": {
+    "case": "reverse",
+    "generated_sha256": "7e56a0372063f75a0561d310492ca842198e03a1629f4297e277efac850e3f61",
+    "sum_only": {
+      "expression_sha256": "eaf20ef124de17cc89890df3255e73705b99a205ad94d02950b60d7afb5dfc03",
+      "audit": "SumOnly: 5 declarations audited; axioms used: [propext, Quot.sound, Classical.choice]"
+    },
+    "eval_refutation": {
+      "expression_sha256": "1b1618821ec3def4c68b6d4e02018145b23c734d2d400a029d5aead4bf2b94f8",
+      "audit": "Refute: 4 declarations audited; axioms used: [propext, Quot.sound, Classical.choice]"
+    }
+  }
+}

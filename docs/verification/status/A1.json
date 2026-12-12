@@ -1,0 +1,178 @@
+{
+  "run": "roadmap.kiXD",
+  "commands": [
+    "pip wheel --no-deps ./cli -w \"$d\"",
+    "pip install --no-deps \"$d\"/*.whl",
+    "srbl doctor --manifest examples/fee-split/exact-fee.json --json",
+    "srbl verify --manifest examples/fee-split/exact-fee.json --require-coverage --out \"$d/fee\" --json",
+    "export SRBL_BIN=$(command -v srbl)",
+    "python scripts/compat/cli.py",
+    "python scripts/compat/consumers.py",
+    "python scripts/compat/templates.py",
+    "python scripts/compat/reference.py",
+    "python scripts/compat/lean.py",
+    "python scripts/compat/rust.py"
+  ],
+  "compat_exit": {
+    "cli": 0,
+    "consumers": 0,
+    "templates": 0,
+    "reference": 0,
+    "lean": 0,
+    "rust": 0
+  },
+  "sha256": {
+    "srbl-0.2.0rc1-py3-none-any.whl": "767caf986affe683c4361eb799d39fb1f2a74d4f507b24296cc86baca3ea5e39",
+    "consumers.log": "94672f10cbe614d9d62b5120581f532bcac91bf7a8ce8a27fe98ddad32f6e522",
+    "templates.log": "96038d68f0e04a1f4686053642cde4d538dbec48a8dd2cc0b7bbfcff7f2724af",
+    "lean.log": "413d9fe24c71ba1d7e2b449d388e81e32574d896424d67dc2bd08cb76c38500c",
+    "red.log": "eee8f4e3148030b6b3064788698f6737c1addf1c3310392038c6b3f05d9fbc8f",
+    "cli.log": "3b64febb7782262d6bfdd9d2a39089c1f78de6369f18ef2497f4bc8c108db130",
+    "reference.log": "e333c483382c6836aa67d2ed44c206c07aac2c00850e972cb1f7432150aa550a",
+    "rust.log": "f218e6d0f4cf842fe7f386095486c362fbdebc99003a51e59471882543a35f98",
+    "schema-install.log": "f3d0f2089909b0465b903f829bab87663a805a0665a4a10cece36c6e7a762e8f",
+    "install.log": "f2ed8fb32f08a7baff0bb8cdb9b6ee4c2a94bfb23ad4cc3b13db54c907a90275",
+    "handoff.log": "171369c482385862002cd715680eef61470fb446518bb5bf3d0e6016804461be",
+    "fee/report.json": "ab1554d3fd08e42befa7b9a1ac29bc4784bab429285203bd8417a5b3cc24b6ef",
+    "fee/rust-inventory.json": "5131a0cf6c464bf0b7b9a0035552cf0820d906eb8822f8d78be98e1b9ab718ee",
+    "fee/evidence.json": "2a18ffd6e4ef159e7c420d1058b230f889d4606e7a38a510500f96c60e7bcfae",
+    "doctor.json": "ace483ba80dc4faebe7009e9e8bd0c6b1c06c63fc0c8e3d358a6a3d3d4ac06a6"
+  },
+  "fee": {
+    "version": 1,
+    "status": "passed",
+    "source": {
+      "commit": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
+      "dirty": false
+    },
+    "manifest_sha256": "7a778810ad6f6e4223a35caa6cf087d655c3e72d6fdad7515ec2862081bf1201",
+    "stages": [
+      {
+        "name": "native",
+        "status": "passed"
+      },
+      {
+        "name": "wasm-build",
+        "status": "passed"
+      },
+      {
+        "name": "inventory",
+        "status": "passed"
+      },
+      {
+        "name": "wasm-test",
+        "status": "passed"
+      },
+      {
+        "name": "charon",
+        "status": "passed"
+      },
+      {
+        "name": "aeneas",
+        "status": "passed"
+      },
+      {
+        "name": "source-inventory",
+        "status": "passed"
+      },
+      {
+        "name": "compare",
+        "status": "passed"
+      },
+      {
+        "name": "lake-build",
+        "status": "passed"
+      },
+      {
+        "name": "lean-imports",
+        "status": "passed"
+      },
+      {
+        "name": "lean-proof",
+        "status": "passed"
+      },
+      {
+        "name": "statement-lock",
+        "status": "passed"
+      }
+    ],
+    "assumptions": [
+      "Charon and Aeneas preserve the Rust behavior within the extraction scope.",
+      "The Wasm regression samples the compiled entrypoint; compiler and host correspondence are outside the Lean theorem.",
+      "The extracted method does not use Env; the audit binding treats it as Unit."
+    ],
+    "properties": [
+      {
+        "id": "exact-fee",
+        "kind": "rule",
+        "endpoints": [
+          "split"
+        ],
+        "theorem": "FeeSplitProof.split_exact_fee",
+        "statement": "For all u32 inputs, split succeeds, conserves the amount and charges exactly the smaller of the amount and requested fee.",
+        "status": "lean_checked"
+      }
+    ],
+    "tools": {
+      "cargo": {
+        "ok": true,
+        "version": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
+      },
+      "stellar": {
+        "ok": true,
+        "version": "stellar 30.0.1 (f2a7b74175c34585f3b30a1abf42a2d41cbcc390)\nstellar-xdr 30.0.0 (3c2aa43d2ab54d429ae44aa5143d805bf5dba7e2)\nxdr (4f524bbac80c781c06e4fb5fc93a2d0d331d6705)"
+      },
+      "lake": {
+        "ok": true,
+        "version": "Lake version 5.0.0-src+b35cb10 (Lean version 4.36.0-rc2)"
+      },
+      "charon": {
+        "ok": true,
+        "version": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+        "expected": "454586e9b770231e66d2062993e632dfc06463e2",
+        "release": "https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e"
+      },
+      "aeneas": {
+        "ok": true,
+        "version": "aeneas nightly-2026.11.12-0d21a9e",
+        "expected": "nightly-2026.11.12-0d21a9e",
+        "release": "https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.11.12-0d21a9e"
+      }
+    },
+    "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3",
+    "endpoints": [
+      "split"
+    ],
+    "unmapped_endpoints": [],
+    "invariants": {},
+    "endpoint_source_candidates": {
+      "split": [
+        {
+          "id": 20,
+          "lean": [
+            "fee_split_aeneas.FeeSplitContract.split"
+          ]
+        }
+      ]
+    },
+    "generated_sha256": {
+      "Funs.lean": "fe18394fe0284058965df6b8eb8e123726f7d666373ad956d0ae9549a743edce",
+      "Types.lean": "fe5d09f749b7da3a83d9d6b7f1dabb64e250dbd9514d0c0d6425cef8c33dad80"
+    },
+    "lean_inputs_sha256": {
+      "FeeSplitAeneas.lean": "b5352b0fb44e651533b0c18056afa0eb86ca6a8c413d61258971c8d2f35f4179",
+      "FeeSplitProof.lean": "9623cd340d8b1d03a16ab6950b650ba20fe931f938e2ae78e3200953c7c0b6ad",
+      "lake-manifest.json": "5cdf0389bafe9199c9faa3ab3ec01fb2068753d9c7171b76473aa4b37250f39b",
+      "lakefile.toml": "56783c81d60e4c4e84298f5fc2e8bf8406a8d24d43209c3831b7c438285f4f93",
+      "lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3",
+      "FeeSplitAeneas/Funs.lean": "fe18394fe0284058965df6b8eb8e123726f7d666373ad956d0ae9549a743edce",
+      "FeeSplitAeneas/Types.lean": "fe5d09f749b7da3a83d9d6b7f1dabb64e250dbd9514d0c0d6425cef8c33dad80",
+      "FeeSplitAeneas/TypesExternal.lean": "0c7fd2955b4f41a6af8f93525c1a6e4b08d86a7026bb7ee862170f4aa9837bd8"
+    },
+    "proof_sha256": "6e778b8ed61f9ee893006f0a145946a66db6c7c9114ecc07907b86b750847dc7",
+    "theorem_type_sha256": {
+      "FeeSplitProof.split_exact_fee": "fe614ace89c26ecf787c9b09d939ab41e09b5b6d21d9c8831fbf540aec6e70ff"
+    }
+  },
+  "evidence": "review_required"
+}

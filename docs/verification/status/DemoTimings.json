@@ -1,0 +1,110 @@
+{
+  "wheel_sha256": "0d204aa2164c32ae0e211df7ad9f2f10c9eac5e72c407d30301eaa8ac804f33c",
+  "install_seconds": 2.65,
+  "pairs": [
+    {
+      "fresh": {
+        "seconds": 60.498,
+        "proof_seconds": 2.87,
+        "max_rss_kib": 2760896,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "warm": {
+        "seconds": 7.627,
+        "proof_seconds": 2.939,
+        "max_rss_kib": 2760740,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3"
+    },
+    {
+      "fresh": {
+        "seconds": 62.498,
+        "proof_seconds": 3.07,
+        "max_rss_kib": 2762556,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "warm": {
+        "seconds": 7.921,
+        "proof_seconds": 3.282,
+        "max_rss_kib": 2755000,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3"
+    },
+    {
+      "fresh": {
+        "seconds": 64.017,
+        "proof_seconds": 3.123,
+        "max_rss_kib": 2761424,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "warm": {
+        "seconds": 8.178,
+        "proof_seconds": 2.954,
+        "max_rss_kib": 2758356,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3"
+    },
+    {
+      "fresh": {
+        "seconds": 63.727,
+        "proof_seconds": 3.354,
+        "max_rss_kib": 2754176,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "warm": {
+        "seconds": 8.132,
+        "proof_seconds": 2.991,
+        "max_rss_kib": 2758488,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3"
+    },
+    {
+      "fresh": {
+        "seconds": 62.473,
+        "proof_seconds": 2.81,
+        "max_rss_kib": 2763060,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "warm": {
+        "seconds": 7.49,
+        "proof_seconds": 2.999,
+        "max_rss_kib": 2760372,
+        "report_sha256": "d848f69cbffefb19a5e750a6c1807b146d9c509ba3e461330f602afa6201ea28"
+      },
+      "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3"
+    }
+  ],
+  "scope": "Linux, primed dependencies, fresh project then cached project",
+  "fresh": {
+    "seconds": {
+      "median": 62.498,
+      "p95": 64.017
+    },
+    "proof_seconds": {
+      "median": 3.07,
+      "p95": 3.354
+    },
+    "max_rss_kib": {
+      "median": 2761424,
+      "p95": 2763060
+    }
+  },
+  "warm": {
+    "seconds": {
+      "median": 7.921,
+      "p95": 8.178
+    },
+    "proof_seconds": {
+      "median": 2.991,
+      "p95": 3.282
+    },
+    "max_rss_kib": {
+      "median": 2758488,
+      "p95": 2760740
+    }
+  }
+}

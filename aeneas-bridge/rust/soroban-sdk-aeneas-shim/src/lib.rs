@@ -1145,6 +1145,55 @@ impl Env {
 pub mod token {
     use super::{Address, ConversionError, Env, Error, InvokeError, MuxedAddress, String};
 
+    macro_rules! client_methods {
+        () => {
+            pub fn balance(&self, _id: &Address) -> i128 {
+                unimplemented!("host function")
+            }
+            pub fn allowance(&self, _from: &Address, _spender: &Address) -> i128 {
+                unimplemented!("host function")
+            }
+            pub fn transfer(&self, _from: &Address, _to: impl Into<MuxedAddress>, _amount: &i128) {
+                unimplemented!("host function")
+            }
+            pub fn try_transfer(
+                &self,
+                _from: &Address,
+                _to: impl Into<MuxedAddress>,
+                _amount: &i128,
+            ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+                unimplemented!("host function")
+            }
+            pub fn transfer_from(
+                &self,
+                _spender: &Address,
+                _from: &Address,
+                _to: &Address,
+                _amount: &i128,
+            ) {
+                unimplemented!("host function")
+            }
+            pub fn approve(&self, _from: &Address, _spender: &Address, _amount: &i128, _live_until: &u32) {
+                unimplemented!("host function")
+            }
+            pub fn burn(&self, _from: &Address, _amount: &i128) {
+                unimplemented!("host function")
+            }
+            pub fn burn_from(&self, _spender: &Address, _from: &Address, _amount: &i128) {
+                unimplemented!("host function")
+            }
+            pub fn decimals(&self) -> u32 {
+                unimplemented!("host function")
+            }
+            pub fn name(&self) -> String {
+                unimplemented!("host function")
+            }
+            pub fn symbol(&self) -> String {
+                unimplemented!("host function")
+            }
+        };
+    }
+
     pub struct Client<'a> {
         _env: &'a Env,
         _addr: Address,
@@ -1154,50 +1203,7 @@ pub mod token {
         pub fn new(env: &'a Env, address: &Address) -> Self {
             Client { _env: env, _addr: address.clone() }
         }
-        pub fn balance(&self, _id: &Address) -> i128 {
-            unimplemented!("host function")
-        }
-        pub fn allowance(&self, _from: &Address, _spender: &Address) -> i128 {
-            unimplemented!("host function")
-        }
-        pub fn transfer(&self, _from: &Address, _to: impl Into<MuxedAddress>, _amount: &i128) {
-            unimplemented!("host function")
-        }
-        pub fn try_transfer(
-            &self,
-            _from: &Address,
-            _to: impl Into<MuxedAddress>,
-            _amount: &i128,
-        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
-            unimplemented!("host function")
-        }
-        pub fn transfer_from(
-            &self,
-            _spender: &Address,
-            _from: &Address,
-            _to: &Address,
-            _amount: &i128,
-        ) {
-            unimplemented!("host function")
-        }
-        pub fn approve(&self, _from: &Address, _spender: &Address, _amount: &i128, _live_until: &u32) {
-            unimplemented!("host function")
-        }
-        pub fn burn(&self, _from: &Address, _amount: &i128) {
-            unimplemented!("host function")
-        }
-        pub fn burn_from(&self, _spender: &Address, _from: &Address, _amount: &i128) {
-            unimplemented!("host function")
-        }
-        pub fn decimals(&self) -> u32 {
-            unimplemented!("host function")
-        }
-        pub fn name(&self) -> String {
-            unimplemented!("host function")
-        }
-        pub fn symbol(&self) -> String {
-            unimplemented!("host function")
-        }
+        client_methods!();
     }
 
     pub struct StellarAssetClient<'a> {
@@ -1209,50 +1215,7 @@ pub mod token {
         pub fn new(env: &'a Env, address: &Address) -> Self {
             StellarAssetClient { _env: env, _addr: address.clone() }
         }
-        pub fn balance(&self, _id: &Address) -> i128 {
-            unimplemented!("host function")
-        }
-        pub fn allowance(&self, _from: &Address, _spender: &Address) -> i128 {
-            unimplemented!("host function")
-        }
-        pub fn transfer(&self, _from: &Address, _to: impl Into<MuxedAddress>, _amount: &i128) {
-            unimplemented!("host function")
-        }
-        pub fn try_transfer(
-            &self,
-            _from: &Address,
-            _to: impl Into<MuxedAddress>,
-            _amount: &i128,
-        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
-            unimplemented!("host function")
-        }
-        pub fn transfer_from(
-            &self,
-            _spender: &Address,
-            _from: &Address,
-            _to: &Address,
-            _amount: &i128,
-        ) {
-            unimplemented!("host function")
-        }
-        pub fn approve(&self, _from: &Address, _spender: &Address, _amount: &i128, _live_until: &u32) {
-            unimplemented!("host function")
-        }
-        pub fn burn(&self, _from: &Address, _amount: &i128) {
-            unimplemented!("host function")
-        }
-        pub fn burn_from(&self, _spender: &Address, _from: &Address, _amount: &i128) {
-            unimplemented!("host function")
-        }
-        pub fn decimals(&self) -> u32 {
-            unimplemented!("host function")
-        }
-        pub fn name(&self) -> String {
-            unimplemented!("host function")
-        }
-        pub fn symbol(&self) -> String {
-            unimplemented!("host function")
-        }
+        client_methods!();
         pub fn set_admin(&self, _new_admin: &Address) {
             unimplemented!("host function")
         }
@@ -1283,6 +1246,71 @@ pub mod token {
         }
     }
 
+    macro_rules! stateful_client_methods {
+        () => {
+            pub fn balance(&mut self, _env: &mut Env, _id: &Address) -> i128 {
+                unimplemented!("host function")
+            }
+            pub fn allowance(&mut self, _env: &mut Env, _from: &Address, _spender: &Address) -> i128 {
+                unimplemented!("host function")
+            }
+            pub fn transfer(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
+                unimplemented!("host function")
+            }
+            pub fn transfer_mut(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
+                unimplemented!("host function")
+            }
+            pub fn try_transfer(
+                &mut self,
+                _env: &mut Env,
+                _from: &Address,
+                _to: impl Into<MuxedAddress>,
+                _amount: i128,
+            ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+                unimplemented!("host function")
+            }
+            pub fn try_transfer_mut(
+                &mut self,
+                _env: &mut Env,
+                _from: &Address,
+                _to: impl Into<MuxedAddress>,
+                _amount: i128,
+            ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+                unimplemented!("host function")
+            }
+            pub fn transfer_from(
+                &mut self,
+                _env: &mut Env,
+                _spender: &Address,
+                _from: &Address,
+                _to: &Address,
+                _amount: i128,
+            ) {
+                unimplemented!("host function")
+            }
+            pub fn approve(
+                &mut self,
+                _env: &mut Env,
+                _from: &Address,
+                _spender: &Address,
+                _amount: i128,
+                _live_until: &u32,
+            ) {
+                unimplemented!("host function")
+            }
+            pub fn approve_mut(
+                &mut self,
+                _env: &mut Env,
+                _from: &Address,
+                _spender: &Address,
+                _amount: i128,
+                _live_until: &u32,
+            ) {
+                unimplemented!("host function")
+            }
+        };
+    }
+
     /// Stateful `&mut Env` SEP-41 / SAC client for Aeneas entrypoint extraction.
     pub struct ClientMut {
         _token: Address,
@@ -1292,66 +1320,7 @@ pub mod token {
         pub fn new(_env: &Env, address: &Address) -> Self {
             ClientMut { _token: address.clone() }
         }
-        pub fn balance(&mut self, _env: &mut Env, _id: &Address) -> i128 {
-            unimplemented!("host function")
-        }
-        pub fn allowance(&mut self, _env: &mut Env, _from: &Address, _spender: &Address) -> i128 {
-            unimplemented!("host function")
-        }
-        pub fn transfer(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
-            unimplemented!("host function")
-        }
-        pub fn transfer_mut(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
-            unimplemented!("host function")
-        }
-        pub fn try_transfer(
-            &mut self,
-            _env: &mut Env,
-            _from: &Address,
-            _to: impl Into<MuxedAddress>,
-            _amount: i128,
-        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
-            unimplemented!("host function")
-        }
-        pub fn try_transfer_mut(
-            &mut self,
-            _env: &mut Env,
-            _from: &Address,
-            _to: impl Into<MuxedAddress>,
-            _amount: i128,
-        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
-            unimplemented!("host function")
-        }
-        pub fn transfer_from(
-            &mut self,
-            _env: &mut Env,
-            _spender: &Address,
-            _from: &Address,
-            _to: &Address,
-            _amount: i128,
-        ) {
-            unimplemented!("host function")
-        }
-        pub fn approve(
-            &mut self,
-            _env: &mut Env,
-            _from: &Address,
-            _spender: &Address,
-            _amount: i128,
-            _live_until: &u32,
-        ) {
-            unimplemented!("host function")
-        }
-        pub fn approve_mut(
-            &mut self,
-            _env: &mut Env,
-            _from: &Address,
-            _spender: &Address,
-            _amount: i128,
-            _live_until: &u32,
-        ) {
-            unimplemented!("host function")
-        }
+        stateful_client_methods!();
         pub fn mint(&mut self, _env: &mut Env, _to: &Address, _amount: i128) {
             unimplemented!("host function")
         }
@@ -1387,66 +1356,7 @@ pub mod token {
         pub fn new(_env: &Env, address: &Address) -> Self {
             StellarAssetClientMut { _token: address.clone() }
         }
-        pub fn balance(&mut self, _env: &mut Env, _id: &Address) -> i128 {
-            unimplemented!("host function")
-        }
-        pub fn allowance(&mut self, _env: &mut Env, _from: &Address, _spender: &Address) -> i128 {
-            unimplemented!("host function")
-        }
-        pub fn transfer(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
-            unimplemented!("host function")
-        }
-        pub fn transfer_mut(&mut self, _env: &mut Env, _from: &Address, _to: impl Into<MuxedAddress>, _amount: i128) {
-            unimplemented!("host function")
-        }
-        pub fn try_transfer(
-            &mut self,
-            _env: &mut Env,
-            _from: &Address,
-            _to: impl Into<MuxedAddress>,
-            _amount: i128,
-        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
-            unimplemented!("host function")
-        }
-        pub fn try_transfer_mut(
-            &mut self,
-            _env: &mut Env,
-            _from: &Address,
-            _to: impl Into<MuxedAddress>,
-            _amount: i128,
-        ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
-            unimplemented!("host function")
-        }
-        pub fn transfer_from(
-            &mut self,
-            _env: &mut Env,
-            _spender: &Address,
-            _from: &Address,
-            _to: &Address,
-            _amount: i128,
-        ) {
-            unimplemented!("host function")
-        }
-        pub fn approve(
-            &mut self,
-            _env: &mut Env,
-            _from: &Address,
-            _spender: &Address,
-            _amount: i128,
-            _live_until: &u32,
-        ) {
-            unimplemented!("host function")
-        }
-        pub fn approve_mut(
-            &mut self,
-            _env: &mut Env,
-            _from: &Address,
-            _spender: &Address,
-            _amount: i128,
-            _live_until: &u32,
-        ) {
-            unimplemented!("host function")
-        }
+        stateful_client_methods!();
         pub fn burn(&mut self, _env: &mut Env, _from: &Address, _amount: i128) {
             unimplemented!("host function")
         }

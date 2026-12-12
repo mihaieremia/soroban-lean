@@ -1,0 +1,54 @@
+[
+  {
+    "storage-contract": {
+      "inventory": "discovered",
+      "excluded": false,
+      "missing_exports": [],
+      "endpoints": {
+        "get_limit": "assigned",
+        "set_limit": "assigned",
+        "announce_limit": "assigned"
+      }
+    }
+  },
+  {
+    "meter": {
+      "inventory": "discovered",
+      "excluded": false,
+      "missing_exports": [],
+      "endpoints": {
+        "add": "needs_requirement",
+        "total": "needs_requirement"
+      }
+    },
+    "mirror": {
+      "inventory": "discovered",
+      "excluded": false,
+      "missing_exports": [],
+      "endpoints": {
+        "sync": "needs_requirement",
+        "total": "needs_requirement"
+      }
+    }
+  },
+  {
+    "meter": {
+      "inventory": "discovered",
+      "excluded": true,
+      "missing_exports": [],
+      "endpoints": {
+        "add": "excluded",
+        "total": "excluded"
+      }
+    },
+    "mirror": {
+      "inventory": "discovered",
+      "excluded": false,
+      "missing_exports": [],
+      "endpoints": {
+        "sync": "needs_requirement",
+        "total": "needs_requirement"
+      }
+    }
+  }
+]

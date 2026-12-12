@@ -1,0 +1,295 @@
+"""Property drafting and bounded Lean proof attempts."""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from .execution import CheckError, digest, lean_inputs, require, run, write_json
+from .lean import PROOF_FILE, compare_statements, reviewed_statements, signature_hashes, theorem_commands
+from .manifest import IDENT, load, project_path, proof_names, string_list
+from .providers import provider_complete
+
+
+def propose(args):
+    _, manifest = load(args.manifest)
+    prop = next((p for p in manifest["properties"] if p["id"] == args.property), None)
+    require(prop is not None, f"unknown property: {args.property}")
+    prompt = (
+        "Draft a Lean 4 theorem and proof for the following Soroban property. "
+        "Use the supplied context only. List missing hypotheses, possible vacuity, "
+        "and boundaries of the proof. Do not edit files or invoke tools.\n\n"
+        + json.dumps(prop, indent=2)
+    )
+    if args.context:
+        prompt += "\n\nUser-selected Lean context:\n" + args.context.read_text()
+    if args.provider == "prompt":
+        return {"status": "draft", "provider": "prompt", "prompt": prompt}
+    return {"status": "draft", "provider": args.provider,
+            "draft": provider_complete(args.provider, args.model, prompt)}
+
+
+ATOMIC_TACTICS = frozenset({"rfl", "omega", "assumption", "contradiction"})
+TERM_KEYWORDS = frozenset({"by", "run_tac", "do", "let", "match", "fun", "if", "then", "else", "have", "show"})
+
+
+def allowed_tactic(line):
+    head, *args = line.split(" ")
+    if head in ATOMIC_TACTICS:
+        return not args
+    return head in {"intro", "exact"} and bool(args) and all(
+        IDENT.fullmatch(arg) and arg not in TERM_KEYWORDS for arg in args
+    )
+
+
+def render_tactic(line):
+    # Quote identifiers so the Lean parser cannot read them as tactic or term syntax.
+    head, *args = line.split(" ")
+    return " ".join([head, *(".".join(f"«{part}»" for part in arg.split(".")) for arg in args)])
+
+
+def proof_tactics(draft):
+    try:
+        tactics = json.loads(draft)
+    except ValueError as e:
+        raise CheckError("draft must be a JSON array of allowed tactic strings") from e
+    require(string_list(tactics) and 1 <= len(tactics) <= 16,
+            "draft must have between 1 and 16 tactic strings")
+    require(all(len(t) <= 200 and allowed_tactic(t) for t in tactics), "draft contains an unsupported tactic")
+    return tactics
+
+
+def recheck_candidate(manifest, candidate, packet, signatures, out):
+    """Rebuild independently. A matching packet freezes the target and grants no approval."""
+    from .review import build_review
+    from .verify import verify
+
+    fresh = out / "independent"
+    report = verify(manifest.resolve(), fresh, True, provenance=True, candidate=candidate)
+    require(report["status"] == "passed", report.get("error", "recheck failed"))
+    root, m = load(manifest)
+    signature_hashes(signatures, sorted(report["theorem_type_sha256"]), root / m["lean"], fresh)
+    subject = packet["subject"]
+    draft = build_review(fresh, subject["goals"], signatures, required=subject["additional_scopes"])
+    write_json(fresh / "review-draft.json", draft)
+    require(not draft["missing"] and draft["subject"] == subject, "missing or changed proof subject")
+    # Only the proof file can change. Independent approval still binds its exact digest.
+    def fixed(inputs):
+        return {k: v for k, v in inputs.items() if k != "proof"}
+    require(fixed(packet["inputs"]) == fixed(draft["inputs"]), "implementation or dependencies changed")
+    return {"proof_sha256": report["proof_sha256"], "review": "required",
+            "verification": "independent/report.json"}
+
+
+def prove(args):
+    require(bool(args.provider) != bool(args.candidate), "select --provider or local --candidate files")
+    require(len(args.candidate) <= args.attempts, "raise --attempts to check all candidate files")
+    root, manifest = load(args.manifest)
+    prop = next((p for p in manifest["properties"] if p["id"] == args.property), None)
+    require(prop is not None, f"unknown property: {args.property}")
+    lean = project_path(root, manifest["lean"])
+    template = args.template.read_text()
+    require(len(template.encode()) <= 48_000, "proof template must be at most 48 KB")
+    marker = re.compile(r"^( +)srbl_hole[ \t]*$", re.MULTILINE)
+    matches = list(marker.finditer(template))
+    require(len(matches) == 1, "template must have one indented srbl_hole line")
+    match = matches[0]
+    expected_statements = reviewed_statements(root, manifest)
+    names = sorted(set(proof_names(prop)))
+    signatures = getattr(args, "signatures", None)
+    packet_path = getattr(args, "frozen", None)
+    if packet_path:
+        from .demo import offline
+        from .goals import unique_object
+        offline()
+        packet = json.loads(packet_path.read_text(), object_pairs_hook=unique_object)
+        require(signatures and expected_statements and isinstance(packet, dict)
+                and packet.get("format") == "srbl-review-v2" and not packet.get("missing")
+                and packet["inputs"]["manifest"] == digest(args.manifest)
+                and packet["inputs"]["signatures"] == digest(signatures)
+                and packet["inputs"]["proof"] == digest(root / manifest["proof"]),
+                "need a matching frozen packet, signatures and statement lock")
+        original = (root / manifest["proof"]).read_text()
+        prefix, suffix = template[:match.start()], template[match.end():]
+        require(original.startswith(prefix) and original.endswith(suffix)
+                and len(prefix) + len(suffix) < len(original)
+                and "\n" not in original[len(prefix):len(original)-len(suffix)],
+                "frozen template may replace only one proof line")
+    audit = theorem_commands(names, expected_statements is not None or signatures is not None)
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    result = {"status": "open", "property": prop["id"], "provider": args.provider or "local",
+              "template_sha256": hashlib.sha256(template.encode()).hexdigest(), "attempts": []}
+    report_path = out / "attempts.json"
+
+    def content(tactics, include_audit=True):
+        body = "\n".join(match[1] + t for t in tactics)
+        filled = template[:match.start()] + body + template[match.end():]
+        return filled + "\n\n" + audit + "\n" if include_audit else filled
+
+    try:
+        run(["lake", "build", manifest["module"]], lean, out / "lake-build.log", timeout=600)
+        if signatures:
+            approved = signature_hashes(signatures, names, lean, out)
+            if expected_statements is not None:
+                require(all(expected_statements[n] == approved[n] for n in names),
+                        "signature differs from the statement lock")
+            expected_statements = approved
+            result["signature_types"] = approved
+
+        def inputs():
+            return (digest(args.manifest), lean_inputs(lean), digest(args.template),
+                    digest(signatures) if signatures else None, reviewed_statements(root, manifest))
+
+        before = inputs()
+        with tempfile.TemporaryDirectory(prefix="srbl-proof-") as scratch:
+            check = Path(scratch) / PROOF_FILE
+            command = ["lake", "env", "lean", "--root", scratch, check]
+            check.write_text(content(['fail "srbl proof hole"'], include_audit=False))
+            run(["lake", "setup-file", check], lean, out / "lean-imports.log", timeout=600)
+            baseline = out / "goal.log"
+            try:
+                run(command, lean, baseline, timeout=90)
+            except CheckError:
+                pass
+            baseline_text = baseline.read_text()
+            require("error: srbl proof hole" in baseline_text,
+                    f"Lean did not reach the proof hole. See {baseline}")
+            diagnostics = baseline_text[-6000:]
+            previous = ""
+            count = args.attempts if args.provider else len(args.candidate)
+            for attempt in range(1, count + 1):
+                entry = {"number": attempt, "status": "rejected"}
+                result["attempts"].append(entry)
+                try:
+                    if args.provider:
+                        prompt = (
+                            "Fill srbl_hole in this trusted Lean 4 proof template. "
+                            "Return only a JSON array of tactic strings. Allowed tactics: rfl, omega, "
+                            "assumption, contradiction, intro with names, exact with a name and optional "
+                            "name arguments. Do not edit files or invoke tools.\n\n"
+                            f"Property: {prop['statement']}\n\nTemplate:\n{template}\n\n"
+                            f"Previous candidate:\n{previous}\n\nLean diagnostics:\n{diagnostics}"
+                        )
+                        draft = provider_complete(args.provider, args.model, prompt)
+                    else:
+                        draft = args.candidate[attempt - 1].read_text()
+                    require(len(draft.encode()) <= 8192, "draft is too large")
+                    previous = draft
+                    (out / f"attempt-{attempt}.json.txt").write_text(draft)
+                    tactics = [render_tactic(t) for t in proof_tactics(draft)]
+                    check.write_text(content(tactics))
+                    log = out / f"attempt-{attempt}.log"
+                    try:
+                        run(command, lean, log, timeout=90)
+                        if expected_statements is not None:
+                            compare_statements(log, names, expected_statements)
+                    except CheckError:
+                        diagnostics = "\n".join(line for line in log.read_text().splitlines()
+                                                if "SRBL_THEOREM_TYPE " not in line)[-6000:]
+                        raise
+                    candidate = out / "candidate.lean"
+                    require(before == inputs(), "proof inputs changed during repair")
+                    candidate.write_text(content(tactics, include_audit=False))
+                    if packet_path:
+                        result["independent"] = recheck_candidate(args.manifest, candidate, packet, signatures, out)
+                    entry["status"] = result["status"] = "candidate_checked"
+                    result["candidate"] = str(candidate)
+                    break
+                except (CheckError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+                    entry["error"] = str(e)
+                    if (out / "independent").exists():
+                        break
+                    if not diagnostics or not (out / f"attempt-{attempt}.log").exists():
+                        diagnostics = str(e)
+    except subprocess.TimeoutExpired as e:
+        result.update(status="open", error=str(e))
+    except (CheckError, OSError) as e:
+        result["status"] = "error"
+        result["error"] = str(e)
+    finally:
+        if result["status"] == "open":
+            result["unresolved"] = [p.name for p in sorted(out.glob("*.log"))]
+        result["report"] = str(report_path)
+        write_json(report_path, result)
+    return result
+
+
+STEPS = {
+    "draft": "List missing requirements and assumptions.",
+    "translation": "Identify required source bindings and unresolved host effects.",
+    "formalization": "Suggest a proposition and identify the observed result.",
+    "proof": "Suggest proof tactics only for the fixed proposition.",
+    "review": "List outstanding review questions. You cannot approve anything.",
+}
+
+
+def assist(args):
+    """Prepare a bounded advisory pass. No output is executed or taken as a review."""
+    _, m = load(args.manifest)
+    prop = next((p for p in m["properties"] if p["id"] == args.property), None)
+    require(prop, "unknown property")
+    remote = args.provider != "prompt"
+    require(not (args.fixture and remote), "choose fixture or provider")
+    require(1 <= args.timeout <= 180 and 0 <= args.max_calls <= 10, "invalid time or call budget")
+    require(not remote or args.max_calls, "explicit --max-calls required with provider")
+    out = args.out.resolve()
+    state = out / "session.json"
+    identity = dict(manifest=digest(args.manifest), property=args.property,
+                    provider="fixture" if args.fixture else args.provider, model=args.model,
+                    max_calls=args.max_calls, timeout=args.timeout)
+    fixture = json.loads(args.fixture.read_text()) if args.fixture else {}
+    require(isinstance(fixture, dict), "expected fixture object")
+    if args.resume:
+        data = json.loads(state.read_text())
+        require(data["identity"] == identity, "session inputs changed")
+        require(data["completed"] == list(STEPS)[:len(data["completed"])], "invalid stage sequence")
+    else:
+        out.mkdir(parents=True)
+        data = dict(format="srbl-assist-v1", identity=identity, completed=[], calls=0, attempts=[])
+    def save(status):
+        data.update(status=status, review="required", report="session.json")
+        temp = state.with_suffix(".tmp")
+        write_json(temp, data)
+        temp.replace(state)
+        return data
+
+    for stage, instruction in STEPS.items():
+        if stage in data["completed"]:
+            continue
+        prompt = instruction + " Respond with text only. Do not invoke tools.\n" + json.dumps(prop, indent=2)
+        require(len(prompt.encode()) <= 48000, "property too large")
+        preview = out / (stage + ".prompt.txt")
+        if preview.exists():
+            require(preview.read_text() == prompt, "prompt changed")
+        else:
+            preview.write_text(prompt)
+        if remote and data["calls"] >= args.max_calls:
+            return save("budget_exhausted")
+        entry = {"stage": stage, "prompt_sha256": digest(preview)}
+        data["attempts"].append(entry)
+        data["calls"] += int(remote)
+        save("running")
+        try:
+            if remote:
+                draft = provider_complete(args.provider, args.model, prompt, timeout=args.timeout)
+            elif args.fixture:
+                draft = fixture.get(stage)
+            else:
+                draft = None
+            if remote or args.fixture:
+                require(isinstance(draft, str) and 0 < len(draft.encode()) <= 48000, "missing or invalid draft")
+                path = out / (stage + ".draft.txt")
+                with path.open("x") as f:
+                    f.write(draft)
+                entry["draft_sha256"] = digest(path)
+            data["completed"].append(stage)
+            save("running")
+        except KeyboardInterrupt:
+            return save("cancelled")
+        except (OSError, ValueError, CheckError, subprocess.TimeoutExpired) as e:
+            entry["error"] = str(e)
+            return save("open")
+    return save("draft")

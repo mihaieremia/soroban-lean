@@ -1,0 +1,20 @@
+{
+  "format": "srbl-increment-subject-v1",
+  "review_id": "stellar-increment-v1",
+  "function": "soroban_increment_contract.IncrementContract.increment",
+  "scope": "Native extracted root and state-threaded interpretation on a live instance",
+  "domain": "The COUNTER slot is absent or contains a u32 below u32::MAX.",
+  "observation": "Return and committed COUNTER both equal the prior value (zero when absent) plus one. Record the TTL request separately.",
+  "assumptions": [
+    "Charon and Aeneas preserve the selected Rust body and its checked u32 addition.",
+    "The public ABI dispatches to the linked root. The Wasm and native configurations agree on counter behavior.",
+    "The SDK resolves the COUNTER symbol, u32 conversions and instance handle as modeled. Logging succeeds without changing storage.",
+    "The instance is live and accessible. The host accepts the write and TTL request and commits the modeled counter on success without intervening changes.",
+    "Recording a TTL request does not establish a ledger expiration time. Authorization, fees, traps and resource exhaustion are outside this scope."
+  ],
+  "theorem_type_sha256": {
+    "IncrementProof.increment": "8431b55ec9b99b145035a9b21d2212610651dc1ed5677dfe1d8d8967f12ae087",
+    "IncrementProof.committed": "55cfc77a4eec3c79a29874911bc8fe076d85c7bd74d48a654da29cb9bbd95f60",
+    "IncrementProof.absent_witness": "569cda3213618ae1ef7f6d3a6df9b8a30eb02c42a8015e08ac8275d38c3c0d19"
+  }
+}

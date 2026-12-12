@@ -1,0 +1,109 @@
+import Aeneas
+import SorobanLean.ProofAudit
+open Aeneas Aeneas.Std Result ControlFlow Error
+
+noncomputable section
+namespace soroban_governor
+
+-- EXTRACTED_TYPE
+
+/-- A live, initialized instance has a map of typed fields under Settings.
+    Names and field interpretation are specified independently of the generated struct. -/
+structure Fields where
+  threshold : Std.I128
+  delay : Std.U32
+  period : Std.U32
+  lockTime : Std.U32
+  grace : Std.U32
+  participation : Std.U32
+  counting : Std.U32
+  approval : Std.U32
+
+def decode (f : Fields) : types.GovernorSettings :=
+  { proposal_threshold := f.threshold, vote_delay := f.delay, vote_period := f.period,
+    timelock := f.lockTime, grace_period := f.grace, quorum := f.participation,
+    counting_type := f.counting, vote_threshold := f.approval }
+
+abbrev soroban_sdk.env.Env := Str → Option Fields
+abbrev soroban_sdk.env.Env.storage (e : soroban_sdk.env.Env) := ok e
+abbrev soroban_sdk.storage.Storage.instance (e : soroban_sdk.env.Env) := ok e
+abbrev soroban_sdk.symbol.Symbol.new (_ : soroban_sdk.env.Env) (key : Str) := ok key
+
+-- Erase trait dictionaries except the field decoder. This is a monomorphic SDK model.
+abbrev soroban_env_common.val.ConversionError.Insts.CoreFmtDebug := ()
+abbrev soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever := ()
+abbrev soroban_sdk.env.IntoVal.Blanket (_ _ : Unit) := ()
+abbrev soroban_sdk.env.FromVal.Blanket (_ _ : Unit) := ()
+abbrev soroban_env_common.val.Val.Insts.Soroban_env_commonConvertTryFromValEnvSymbolConversionErrorNever := ()
+abbrev types.GovernorSettings.Insts.Soroban_env_commonConvertTryFromValEnvValConversionErrorNever := decode
+
+def soroban_sdk.storage.Instance.get (_ _ : Unit) (read : Fields → types.GovernorSettings)
+    (slots : soroban_sdk.env.Env) (key : Str) := ok ((slots key).map read)
+
+def core.option.Option.Insts.Soroban_sdkUnwrapUnwrapOptimized.unwrap_optimized
+    (value : Option types.GovernorSettings) : Result types.GovernorSettings :=
+  match value with
+  | none => fail .assertionFailure
+  | some v => ok v
+
+-- EXTRACTED_QUERY
+
+def observe (e : soroban_sdk.env.Env) :=
+  (contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings e, e (toStr "Settings"))
+
+theorem settings_read (e : soroban_sdk.env.Env) (f : Fields)
+    (live : e (toStr "Settings") = some f) :
+    ∃ r : types.GovernorSettings,
+      observe e = (ok r, some f) ∧ r.proposal_threshold = f.threshold ∧ r.vote_delay = f.delay ∧
+      r.vote_period = f.period ∧ r.timelock = f.lockTime ∧ r.grace_period = f.grace ∧
+      r.quorum = f.participation ∧ r.counting_type = f.counting ∧ r.vote_threshold = f.approval := by
+  refine ⟨decode f, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  unfold observe contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings
+    storage.get_settings storage.SETTINGS_KEY
+  simp only [soroban_sdk.env.Env.storage, soroban_sdk.storage.Storage.instance,
+    soroban_sdk.symbol.Symbol.new, soroban_sdk.storage.Instance.get, bind_ok, live]
+  rfl
+
+theorem feasible (f : Fields) : ∃ e : soroban_sdk.env.Env, e (toStr "Settings") = some f :=
+  ⟨fun _ => some f, rfl⟩
+
+namespace Stateful
+abbrev Result := StateT soroban_sdk.env.Env Aeneas.Std.Result
+def soroban_sdk.storage.Instance.get (_ _ : Unit) (read : Fields → types.GovernorSettings)
+    (_ : soroban_sdk.env.Env) (key : Str) : Result (Option types.GovernorSettings) :=
+  fun slots => ok (((slots key).map read), slots)
+
+-- EXTRACTED_QUERY
+
+end Stateful
+
+private theorem runBind (c : Stateful.Result α) (f : α → Stateful.Result β) (s : soroban_sdk.env.Env) :
+    (c >>= f) s = (c s >>= fun x => f x.1 x.2) := by rfl
+
+private theorem runLift (x : Result α) (s : soroban_sdk.env.Env) :
+    (liftM x : Stateful.Result α) s = (x >>= fun y => ok (y, s)) := by rfl
+
+theorem committed (slots : soroban_sdk.env.Env) (f : Fields)
+    (live : slots (toStr "Settings") = some f) :
+    contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings slots = ok (decode f) ∧
+    Stateful.contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings slots slots =
+      ok (decode f, slots) := by
+  constructor
+  · unfold contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings
+      storage.get_settings storage.SETTINGS_KEY
+    simp only [soroban_sdk.env.Env.storage, soroban_sdk.storage.Storage.instance,
+      soroban_sdk.symbol.Symbol.new, soroban_sdk.storage.Instance.get, bind_ok, live]
+    rfl
+  · unfold Stateful.contract.GovernorContract.Insts.Soroban_governorGovernorGovernor.settings
+      Stateful.storage.get_settings Stateful.storage.SETTINGS_KEY
+    simp [runBind, runLift, soroban_sdk.env.Env.storage,
+      soroban_sdk.storage.Storage.instance, soroban_sdk.symbol.Symbol.new,
+      Stateful.soroban_sdk.storage.Instance.get, live,
+      core.option.Option.Insts.Soroban_sdkUnwrapUnwrapOptimized.unwrap_optimized]
+
+end soroban_governor
+#audit_local_soroban_theorem soroban_governor.committed
+#emit_soroban_theorem_type soroban_governor.committed
+#audit_local_soroban_theorem soroban_governor.settings_read
+#emit_soroban_theorem_type soroban_governor.settings_read
+#assert_module_standard_axioms

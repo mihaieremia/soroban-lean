@@ -1,0 +1,32 @@
+{
+  "format": "srbl-increment-inputs-v1",
+  "artifact": "4612d5cbaa351e391f8a7a0ceb192e2c82fb0da3173e552a38ebd98530fa5047",
+  "scope": "Fresh increment(), canonical absent or representable u32 successor with live instance and code, restricted protocol 30 host. Explicit trap and failed-import rollback cases.",
+  "lean": "Lean (version 4.36.0-rc2, x86_64-unknown-linux-gnu, commit b35cb10cf2ced51a2fd1880cfdbf75c71ab7a35a, Release)",
+  "wasm-tools": "wasm-tools 1.263.0 (7a2fa422c 2026-10-30)",
+  "sources": {
+    "lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3",
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "benchmarks/panel.lock.json": "cf102d539a2595828f978dde696c7bdc5afc04c447e058461ed46eb2fc7d145e",
+    "experiments/wasm/FeeModule.lean": "c94ec471b8291989735744ab569b76c449fce10e8e51f4aed3f931999b50a102",
+    "experiments/wasm/increment/Machine.lean": "1070963fccf6e69961b5c6a6c061712e32c908f9afe7af2ee2f1b43c407aa10e",
+    "experiments/wasm/increment/Goal.lean": "cc7c39d602bb42d81e6b8742f640ee22c172caf7991bccc53278a619cf401ae5",
+    "experiments/wasm/increment/recheck.py": "d43462e430a133fbf8ca6708ae2798f2b1a836d4c13bb204a8491b9dfa39d7cf"
+  },
+  "statements": {
+    "IncrementExport.increment_export_observation": "4caa409ba2f0981510569dcb3db31a625d2384158a946bab5df614f9c8af9d06",
+    "IncrementExport.concrete_witness": "52cfbf62b8149d32fcb02494e1bbc480a45bcb402ecfee2875d159bee9fb4fdb",
+    "IncrementExport.overflow": "199f710c1a312d87b81ab2b99a7b2d3ea97818a89a13770244f8e8dedd9d7d15",
+    "IncrementExport.malformed": "beecf941ec48312609655f0e74b52c21c9113a653a61e44cffd3db376aa122ff",
+    "IncrementExport.denied_has": "8ac3281af0cc41eff297ee0cdef5f9b45cdeae02b5cebc1953d7a814ed93cc05",
+    "IncrementExport.denied_get": "8c24c2c6cb91efe8fe99284d05f009a364351b6971dabd6d0592f441999e4c74",
+    "IncrementExport.denied_write_or_ttl": "a19f4ed61936c76441cc6b5547a31643c3f02cc48a491cafd47090bbd5db5488"
+  },
+  "assumptions": [
+    "Trusted Lean toolchain, certificate inputs, byte staging, SHA-256, wasm-tools validation and restricted execution semantics.",
+    "Fresh validated module, canonical ABI, live instance with direct Wasm code, readable and writable COUNTER and sufficient resources for success.",
+    "Storage and TTL imports implement the specified protocol 30 model. A TTL of 100 additional ledgers is permitted without clamping or overflow.",
+    "Only the counter, remaining instance and code lifetimes and other application state are observed. Fees, diagnostics and resource charges are excluded.",
+    "No production runtime equivalence, deployment identity or source refinement is asserted."
+  ]
+}

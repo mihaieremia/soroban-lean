@@ -1,0 +1,18 @@
+{
+  "id": "script3-governor",
+  "revision": "a2ac6de81055be5bd13e31f922c9546309bfdb8a",
+  "wasm_sha256": "6175cf77df8202f166903d651315b0e8bc265472424e741401946537444b65b0",
+  "theorem": "soroban_governor.settings_read",
+  "type_sha256": "2e0a01c4cb7198bf558db8b20735522c7cb10695802ea58b5058a5a161adaac5",
+  "slice_sha256": "18006db9865e08ba10e1b98738fa4476cb139036b03c1f474461d8d125b61733",
+  "proof_sha256": "4a2aa6f0742202de5a016d1edc243718a68ab9c4b33a46da1d879c1ec4b3355d",
+  "wasm_test": "passed",
+  "review": "required",
+  "extracted_source": "proved_under_assumptions",
+  "assumptions": [
+    "model of live read-only instance",
+    "typed field decoder replaces the opaque SDK codec",
+    "extraction-only dependency override"
+  ],
+  "seconds": 71.718
+}

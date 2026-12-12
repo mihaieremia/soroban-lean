@@ -1,0 +1,26 @@
+--- fee.lock
++++ counters.lock
+@@ -712,7 +711,0 @@
+-name = "fee-split-contract"
+-version = "0.1.0"
+-dependencies = [
+- "soroban-sdk",
+-]
+-
+-[[package]]
+@@ -1146,0 +1140,15 @@
++
++[[package]]
++name = "meter"
++version = "0.1.0"
++dependencies = [
++ "soroban-sdk",
++]
++
++[[package]]
++name = "mirror"
++version = "0.1.0"
++dependencies = [
++ "meter",
++ "soroban-sdk",
++]

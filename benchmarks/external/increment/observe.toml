@@ -1,0 +1,11 @@
+[package]
+name = "soroban-increment-contract"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "observe.rs"
+
+[dev-dependencies]
+soroban-sdk = { version = "=30.0.0", features = ["testutils"] }

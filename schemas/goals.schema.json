@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "srbl goal inputs v1. Not an executable manifest",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "srbl-goals-v1"
+    },
+    "package": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z_0-9-]*$"
+    },
+    "goals": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z_0-9-]*$"
+          },
+          "kind": {
+            "enum": [
+              "rule",
+              "invariant"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "statement": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "endpoints": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z_0-9-]*$"
+            }
+          },
+          "requires": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "model",
+                "extracted_source",
+                "wasm_test",
+                "bounded_replay",
+                "wasm_fragment",
+                "wasm_export"
+              ]
+            }
+          },
+          "inputs": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "assumptions": {
+            "type": "array",
+            "minItems": 0,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "observations": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "failure": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "witness": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "initial": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "preserve": {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z_0-9-]*$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "source",
+          "statement",
+          "endpoints",
+          "requires",
+          "inputs",
+          "assumptions",
+          "observations",
+          "failure",
+          "witness"
+        ],
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "invariant"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "initial",
+            "preserve"
+          ]
+        },
+        "else": {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "initial"
+                ]
+              },
+              {
+                "required": [
+                  "preserve"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "format",
+    "package",
+    "goals"
+  ],
+  "additionalProperties": false
+}

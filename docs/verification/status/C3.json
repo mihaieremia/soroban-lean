@@ -1,0 +1,41 @@
+{
+  "status": "incomplete",
+  "review": {
+    "status": "required",
+    "changed": [],
+    "diff": {},
+    "missing": [
+      "protected review pin required",
+      "explicit approval with rationale required",
+      "independent author and reviewer required"
+    ]
+  },
+  "exit_code": 3,
+  "artifacts": {
+    "aeneas.log": "f3aeb2af653b6bc0e83a0dd04c3563f2f6a602d03e0856a47db91f4ed0c13aad",
+    "charon.log": "fce80174b1a3237a50ec2bf30e56ec5658aa0b809721147f2529b4d7868a6068",
+    "evidence.json": "d6bb00c646a076ab28d066e0b1ea53c8cc08c1868ac18bcef424ab33e8ca9a03",
+    "goals.json": "b7f6bbc5a8ba17a28fb1465d6920258fdef57b15a3202a8bec2d9a99870d192c",
+    "implementation/FeeSplitAeneas/Funs.lean": "fe18394fe0284058965df6b8eb8e123726f7d666373ad956d0ae9549a743edce",
+    "implementation/FeeSplitAeneas/Types.lean": "fe5d09f749b7da3a83d9d6b7f1dabb64e250dbd9514d0c0d6425cef8c33dad80",
+    "implementation/FeeSplitAeneas/TypesExternal.lean": "0c7fd2955b4f41a6af8f93525c1a6e4b08d86a7026bb7ee862170f4aa9837bd8",
+    "implementation/FeeSplitAeneas/TypesExternal_Template.lean": "a2739c21393828b8474005d4bd16b8b414525ad54c6d75384652e46506822cba",
+    "implementation/contract.llbc": "7ab1873de7255c993c7cb8b748f7d13b39757644a5d43fd8e2a246f3d4c1558e",
+    "implementation/contract.wasm": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3",
+    "implementation/native.llbc": "5f693c220c355775cb263cc4a1e684cbbeca22deaf5847df6038d2e4bb4ecf67",
+    "lake-build.log": "53991739f5bcdc9a82264eaa216d0ec11f6dc1c8e474ab176b9d5de5f7000f96",
+    "lean-imports.log": "a708a084aeb60af4e3749833b0cb414db53ff6b091024e1e247780a5306c936b",
+    "lean-proof.log": "cee473344f6fa526aa86ab559a4bbef3b4d6615f1055639747022152663bdf8a",
+    "native-charon.log": "9ee6a3e0eb40813a637b1bc904fb21d066707bde4956ebd864ddafb9e4ff75f3",
+    "native.log": "511262f908df066a4a4bea363b2b44bcb68afcae1d0fb74470ee0d097e8b5037",
+    "provenance.json": "59f3b7e64dcf516917ff2df0625598145de6198da8acc790edb3000571c375cf",
+    "report.json": "c7170b39436cb550982f94004059cb389a006206bcaa43a47f51c276c2d40b77",
+    "report.md": "0aa14abc2380ab92eff283295db29f5396a8cb7d7ab39fc87e12e60160c7aff7",
+    "review-draft.json": "0fd6ce7c9dbdd86ca79618e502a3ec785d414e0a203c65f0182e1ce5517fd3e9",
+    "rust-inventory.json": "5131a0cf6c464bf0b7b9a0035552cf0820d906eb8822f8d78be98e1b9ab718ee",
+    "signature-imports.log": "a708a084aeb60af4e3749833b0cb414db53ff6b091024e1e247780a5306c936b",
+    "signatures.log": "cccf4621314ae23497fc84c308d33c591f43a564af6b042121e0759ffc0cfe34",
+    "wasm-build.log": "e0b1ba6ac2beb1f9a3e21fa55e39dcb706200dceda833b072af13c40ab869c3d",
+    "wasm-test.log": "2dfec15f28b2cd15aa5825f3f22f49e12a8829841dcaec59f83ea5b18a41df19"
+  }
+}

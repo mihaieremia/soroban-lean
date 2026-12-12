@@ -1,0 +1,10 @@
+contract/Cargo.lock: OK
+contract/target/wasm32v1-none/release/fee_split_contract.wasm: OK
+ExactFee: 13 declarations audited; axioms used: [propext, Quot.sound, Classical.choice]
+FeeWords: 32 declarations audited; axioms used: [propext, Quot.sound, Classical.choice]
+Fragment: 64 declarations audited; axioms used: [propext, Quot.sound, Classical.choice]
+333792 /tmp/tmp.fvpFRIzLJW/Fragment.olean
+
+real	0m14.740s
+user	0m8.070s
+sys	0m5.075s

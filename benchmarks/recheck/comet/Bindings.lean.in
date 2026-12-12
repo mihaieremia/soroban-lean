@@ -1,0 +1,61 @@
+import Aeneas
+import SorobanLean.ProofAudit
+open Aeneas Aeneas.Std Result
+
+noncomputable section
+namespace contracts
+
+-- KEYS
+
+abbrev soroban_sdk.env.Env := c_pool.storage_types.DataKey → Option Std.I128
+def soroban_sdk.env.Env.storage (e : soroban_sdk.env.Env) := ok e
+def soroban_sdk.storage.Storage.instance (s : soroban_sdk.env.Env) := ok s
+
+-- These numbers and storage keys use the successful SDK conversion interpretation.
+def soroban_env_common.error.Error.Insts.CoreFmtDebug := ()
+def soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever := ()
+def soroban_env_common.val.Val.Insts.Soroban_env_commonConvertTryFromValEnvDataKeyConversionErrorNever := ()
+def I128.Insts.Soroban_env_commonConvertTryFromValEValErrorClause0_Clause0_Error (_ : Unit) := ()
+def soroban_sdk.env.FromVal.Blanket (_ _ : Unit) := ()
+def soroban_sdk.env.IntoVal.Blanket (_ _ : Unit) := ()
+def soroban_sdk.storage.Instance.get (_ _ _ : Unit) (e : soroban_sdk.env.Env)
+    (key : c_pool.storage_types.DataKey) := ok (e key)
+
+-- EXTRACTED
+
+namespace Stateful
+abbrev Result := StateT soroban_sdk.env.Env Aeneas.Std.Result
+def ok {α : Type} (x : α) : Result α := pure x
+def soroban_sdk.storage.Instance.get (_ _ _ : Unit) (_ : soroban_sdk.env.Env)
+    (key : c_pool.storage_types.DataKey) : Result (Option Std.I128) :=
+  fun state => Aeneas.Std.Result.ok (state key, state)
+
+-- EXTRACTED
+
+end Stateful
+
+private theorem runBind (c : Stateful.Result α) (f : α → Stateful.Result β) (s : soroban_sdk.env.Env) :
+    (c >>= f) s = (c s >>= fun x => f x.1 x.2) := by rfl
+
+private theorem runLift (x : Result α) (s : soroban_sdk.env.Env) :
+    (liftM x : Stateful.Result α) s = (x >>= fun y => ok (y, s)) := by rfl
+
+private theorem runOk (x : α) (s : soroban_sdk.env.Env) :
+    (Stateful.ok x) s = ok (x, s) := by rfl
+
+theorem fee_read (e : soroban_sdk.env.Env) (f : Std.I128)
+    (live : e .SwapFee = some f) :
+    c_pool.comet.CometPoolContract.get_swap_fee e = ok f ∧
+    Stateful.c_pool.comet.CometPoolContract.get_swap_fee e e = ok (f, e) := by
+  simp [c_pool.comet.CometPoolContract.get_swap_fee, c_pool.metadata.read_swap_fee,
+    Stateful.c_pool.comet.CometPoolContract.get_swap_fee, Stateful.c_pool.metadata.read_swap_fee,
+    soroban_sdk.env.Env.storage, soroban_sdk.storage.Storage.instance,
+    soroban_sdk.storage.Instance.get, Stateful.soroban_sdk.storage.Instance.get,
+    runBind, runLift, runOk, live, core.option.Option.unwrap_or]
+
+theorem feasible (f : Std.I128) : ∃ e : soroban_sdk.env.Env, e .SwapFee = some f :=
+  ⟨fun | .SwapFee => some f | _ => none, rfl⟩
+
+end contracts
+#assert_module_standard_axioms
+#emit_soroban_theorem_type contracts.fee_read

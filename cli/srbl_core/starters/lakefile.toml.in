@@ -1,0 +1,21 @@
+name = "@PACKAGE@_verification"
+version = "0.1.0"
+defaultTargets = ["@NAME@Proofs"]
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas.git"
+rev = "0d21a9ec7bbbb110110cacc14464a47fd71c8705"
+subDir = "backends/lean"
+
+[[require]]
+name = "soroban_lean_aeneas"
+git = "@URL@"
+rev = "@REV@"
+subDir = "aeneas-bridge"
+
+[[lean_lib]]
+name = "Audit"
+
+[[lean_lib]]
+name = "@NAME@Proofs"

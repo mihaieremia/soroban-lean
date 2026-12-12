@@ -1,12 +1,8 @@
-import SorobanLean.Host.LedgerState
-import SorobanLean.Host.StellarAsset
-import SorobanLean.SDK.Address
-import SorobanLean.SDK.Storage
-import SorobanLean.ProofAudit
+import SorobanLean.OpenZeppelin.FungibleVault
 
 /-! Concise OpenZeppelin-style `Ownable` + `Pausable` + virtual-offset `FungibleVault` audit. -/
 namespace OzVaultAudit
-open SorobanLean SorobanLean.Host
+open SorobanLean SorobanLean.Host SorobanLean.OpenZeppelin
 
 def ownerCodec : SDK.Storage.Codec Unit RuntimeVal (BitVec 256) RuntimeVal HostError :=
   ⟨fun _ => .symbol "Owner".toUTF8, .address, fun | .address a => .ok a | _ => .error .unexpectedType⟩
@@ -23,6 +19,20 @@ def previewDeposit (assets totalAssets totalSupply offset : Nat) : Nat :=
   (assets * (totalSupply + 10 ^ offset)) / (totalAssets + 1)
 def previewRedeem (shares totalAssets totalSupply offset : Nat) : Nat :=
   (shares * (totalAssets + 1)) / (totalSupply + 10 ^ offset)
+
+/-- The example uses natural-number amounts. These equalities concern the pure
+    conversion formulas, independent of the example's simplified storage layout. -/
+theorem previewDeposit_eq_vault (a A S offset : Nat) :
+    (previewDeposit a A S offset : Int) = FungibleVault.previewDeposit A S offset a := by
+  by_cases h : a = 0 <;>
+    simp [previewDeposit, FungibleVault.previewDeposit, h, FungibleVault.mulDivFloorNonneg,
+      FungibleVault.effectiveSupply, FungibleVault.effectiveAssets, FungibleVault.virtualShares]
+
+theorem previewRedeem_eq_vault (s A S offset : Nat) :
+    (previewRedeem s A S offset : Int) = FungibleVault.previewRedeem A S offset s := by
+  by_cases h : s = 0 <;>
+    simp [previewRedeem, FungibleVault.previewRedeem, h, FungibleVault.mulDivFloorNonneg,
+      FungibleVault.effectiveSupply, FungibleVault.effectiveAssets, FungibleVault.virtualShares]
 
 def pause (st : LedgerState.State) (ctx : LedgerState.Context) : Except HostError (Unit × LedgerState.State) := do
   let some owner ← getOpt ctx.storage st.store .instance ownerCodec () | throw (.hostError 0 2100)
@@ -68,14 +78,13 @@ theorem deposit_zero_shares_rollback (st authed : LedgerState.State) (req : Depo
 theorem deposit_redeem_no_free_money (depositedAssets totalAssets totalSupply offset : Nat) :
     let shares := previewDeposit depositedAssets totalAssets totalSupply offset
     previewRedeem shares (totalAssets + depositedAssets) (totalSupply + shares) offset ≤ depositedAssets := by
-  intro shares; apply Nat.div_le_of_le_mul
-  have h1 : shares * (totalAssets + 1) ≤ (totalSupply + 10 ^ offset) * depositedAssets :=
-    Nat.mul_comm (totalSupply + 10 ^ offset) depositedAssets ▸ Nat.div_mul_le_self _ _
-  calc shares * (totalAssets + depositedAssets + 1) = shares * (totalAssets + 1) + shares * depositedAssets := by
-        rw [show totalAssets + depositedAssets + 1 = (totalAssets + 1) + depositedAssets by omega, Nat.mul_add]
-    _ ≤ (totalSupply + 10 ^ offset) * depositedAssets + shares * depositedAssets := Nat.add_le_add_right h1 _
-    _ = (totalSupply + shares + 10 ^ offset) * depositedAssets := by
-        rw [← Nat.add_mul, show totalSupply + 10 ^ offset + shares = totalSupply + shares + 10 ^ offset by omega]
+  intro shares
+  apply Int.ofNat_le.mp
+  rw [previewRedeem_eq_vault, Int.natCast_add, Int.natCast_add]
+  unfold shares
+  rw [previewDeposit_eq_vault]
+  exact FungibleVault.deposit_then_redeem_no_free_money (Int.natCast_nonneg _)
+    (Int.natCast_nonneg _) offset (Int.natCast_nonneg _)
 
 theorem sac_balance_conservation {ctx : LedgerState.Context} {st next : LedgerState.State}
     {user vault : Auth.ContractId} {amt : Int} {u0 v0 : Option SacContractBalance.BalanceValue} (hNe : user ≠ vault)

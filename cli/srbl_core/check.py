@@ -1,0 +1,225 @@
+"""Fresh scoped checks. A stored report is never a checker input."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from zipfile import ZipFile
+
+from . import __version__
+from .demo import new_run, offline
+from .execution import CheckError, digest, require, write_json
+from .goals import SCOPES, STATUS, load_goals, policy, verdict
+from .lean import proof_declarations, signature_hashes
+from .manifest import load, proof_names
+from .provenance import claim_obligations
+from .review import assess_review, build_review
+from .verify import verify
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def result(code, claims, diagnostics, **fields):
+    action = {0: "Inspect the checked scope and assumptions before reuse.",
+              1: "Inspect the conclusive failure and its subject.",
+              2: "Correct the input or tool error and retry in a fresh directory.",
+              3: "Resolve missing obligations and obtain independent review.",
+              4: "Review changed inputs and rerun without replacing the prior approval."}
+    return dict(format="srbl-result-v2", version=__version__, status=STATUS[code], exit_code=code,
+                claims=claims, diagnostics=diagnostics, next_action=action[code], **fields)
+
+
+def save(out, data):
+    data.update(run=str(out), report="result.json")
+    data["artifacts"] = {p.relative_to(out).as_posix(): digest(p)
+                         for p in sorted(out.rglob("*")) if p.is_file()}
+    write_json(out / "result.json", data)
+    lines = ["# Scoped verification", "", f"**{data['status']}**", *data["diagnostics"]]
+    for c in data["claims"]:
+        lines += ["", f"## {c['package']} / {c['id']}", c["goal"]["statement"],
+                  f"Review {c['review']}", "Requested " + ", ".join(c["requested"]),
+                  *(f"- {s} — {v}" for s, v in c["evidence"].items()),
+                  "### Missing", *(f"- {x}" for x in c["missing"]),
+                  "### Assumptions", *(f"- {x}" for x in c["assumptions"])]
+    lines += ["", data["next_action"], "", "[Evidence and digests](result.json)"]
+    (out / "result.md").write_text("\n".join(lines) + "\n")
+    return data
+
+
+def fee_inputs(root, manifest, signatures, goals):
+    """Recognize only the bundled, independently specified fee fixture."""
+    if not signatures or not signatures.is_file():
+        return False, False
+    packed = Path(__file__).with_name("examples.zip")
+    if not packed.exists():
+        return False, False
+    with ZipFile(packed) as z:
+        supported = (goals in [json.loads(z.read(k)) for k in ("fee/goals.json", "export/goals.json")]
+                     and json.loads(z.read("fee/exact-fee.json")) == manifest
+                     and signatures.read_bytes() == z.read("fee/additional/Signatures.lean")
+                     and (root / manifest["statement_lock"]).read_bytes() == z.read("fee/additional/theorems.lock.json"))
+        if not supported:
+            return False, False
+        for path in ("contract/src/lib.rs", "contract/Cargo.toml", "lean/FeeSplitAeneas.lean",
+                     "lean/FeeSplitAeneas/Types.lean", "lean/FeeSplitAeneas/Funs.lean",
+                     "lean/FeeSplitAeneas/TypesExternal.lean"):
+            if (root / path).read_bytes() != z.read("fee/" + path):
+                return False, False
+        test = "contract/tests/wasm_endpoint.rs"
+        return True, (root / test).read_bytes() == z.read("fee/" + test)
+
+
+def recheck_export(cert, goals, artifact, out):
+    """Only invoke the fixed verifier shipped with this wheel. Never import a saved verdict."""
+    verifier = cert.resolve().with_name("recheck.py")
+    with ZipFile(Path(__file__).with_name("examples.zip")) as z:
+        require(goals == json.loads(z.read("export/goals.json")),
+                "use the independent fee-restricted.goals.json to request the restricted export")
+        require(cert.name == "certificate.json" and cert.read_bytes() == z.read("export/certificate.json")
+                and verifier.read_bytes() == z.read("export/recheck.py"), "unexpected certificate or checker")
+    pins = read(cert)
+    if pins["artifact"] != digest(artifact):
+        return None
+    with (out / "certificate.log").open("w") as log:
+        proc = subprocess.run([sys.executable, "-I", verifier, artifact, "--out", out / "export"],
+                              stdout=log, stderr=subprocess.STDOUT, timeout=960)
+    if proc.returncode:
+        return None
+    report = read(out / "export/report.json")
+    require(report["format"] == "srbl-fee-certificate-v1" and report["status"] == "proved_under_assumptions"
+            and report["export"] == "split" and report["artifact"] == pins["artifact"]
+            and report["statement"] == pins["statement"] and report["inputs_sha256"] == digest(cert)
+            and report["lean_log_sha256"] == digest(out / "export/lean.log"), "certificate mismatch")
+    return report
+
+
+def check(args):
+    offline()
+    root, m = load(args.manifest)
+    out = new_run(args.out)
+    goals_path = args.goals or root / "goals.json"
+    signatures = args.signatures or (root / m["proof"]).with_name("Signatures.lean")
+    if not goals_path.is_file() and not args.goals and (root / "exact-fee.json").is_file():
+        # A checkout stores the sample authoring document outside the project.
+        goals_path = root.parent / "verification/fee.goals.json"
+    if not goals_path.is_file():
+        return save(out, result(3, [], ["missing_goals", "Supply --goals FILE for the intended scope."]))
+    goals = load_goals(goals_path)
+    write_json(out / "goals.json", goals)
+    # Cargo can replace the supplied path during verification. Bind the input first.
+    supplied_sha256 = digest(args.artifact) if args.artifact else None
+    report = verify(args.manifest.resolve(), out, True, provenance=True)
+    if report["status"] != "passed":
+        failure = next((s["name"] for s in report["stages"] if s["status"] != "passed"), "")
+        code = {"statement-lock": 4, "compare": 4, "lean-proof": 3, "inventory": 3}.get(failure, 2)
+        return save(out, result(code, [], [report["error"]], stage=failure, verification="report.json"))
+    provenance = read(out / "provenance.json")
+    evidence = read(out / "evidence.json")
+    require(goals["package"] == provenance["package"], "goals package differs from implementation")
+    props = {p["id"]: p for p in m["properties"]}
+    require({g["id"] for g in goals["goals"]} == props.keys(), "goals must cover exactly the manifest claims")
+    diagnostics = []
+    changed = False
+    fee, sampled = fee_inputs(root, m, signatures, goals)
+    audits = {}
+    if signatures.is_file():
+        try:
+            actual = signature_hashes(signatures, proof_declarations(m), root / m["lean"], out)
+            changed = actual != report.get("theorem_type_sha256")
+            if changed:
+                diagnostics.append("statement_lock_mismatch")
+            for line in (out / "signatures.log").read_text().splitlines():
+                if line.startswith("SRBL_SIGNATURE_AUDIT "):
+                    row = json.loads(line.split(" ", 1)[1])
+                    audits[row["name"]] = row
+        except CheckError as error:
+            diagnostics.append(str(error))
+            fee = False
+    else:
+        diagnostics.append("missing_independent_signature")
+    if args.artifact and supplied_sha256 != report["wasm_sha256"]:
+        changed = True
+        diagnostics.append("artifact_digest_mismatch")
+    draft = build_review(out, goals, signatures, required=args.require)
+    certificate = getattr(args, "certificate", None)
+    export = None
+    if certificate:
+        require(args.artifact and fee, "certificate checks require --artifact and the supported fee subject")
+        draft["inputs"]["certificate"] = digest(certificate)
+        if not changed:
+            export = recheck_export(certificate, goals, out / "implementation/contract.wasm", out)
+        if export:
+            # The complete execution log is authenticated per run. Timings and paths vary.
+            draft["subject"]["export"] = {k: v for k, v in export.items() if k != "lean_log_sha256"}
+        else:
+            diagnostics.append("certificate incomplete, inspect certificate.log and export/report.json")
+    write_json(out / "review-draft.json", draft)
+    review = assess_review(draft, args.review, expected_digest=os.getenv("SRBL_REVIEW_SHA256"))
+    if args.review:
+        (out / "decision.json").write_bytes(args.review.read_bytes())
+    changed |= bool(review["changed"])
+    claims = []
+    for goal in goals["goals"]:
+        prop = props[goal["id"]]
+        names = proof_names(prop)
+        require(goal["kind"] == prop["kind"] and goal["endpoints"] == prop["endpoints"],
+                "goal kind or endpoints differ from manifest")
+        scopes = list(dict.fromkeys([*goal["requires"], *args.require]))
+        levels = dict.fromkeys(SCOPES, "open")
+        links = evidence["properties"][prop["id"]]["links"]
+        gaps = []
+        for ep in prop["endpoints"]:
+            gaps.extend(claim_obligations(provenance, [ep], links[ep]))
+        audit = audits.get(names[0], {})
+        if fee and not changed and audit.get("shape") == "exact_fee_v1" and not gaps and (
+                audit["computation"] == provenance["endpoints"]["split"]["root"]):
+            levels["extracted_source"] = "proved_under_assumptions"
+        if sampled and re.search(r"^test wasm_endpoint_returns_conserved_split \.\.\. ok$",
+                                 (out / "wasm-test.log").read_text(), re.M):
+            levels["wasm_test"] = "passed"
+        if export and levels["extracted_source"] == "proved_under_assumptions":
+            levels["wasm_export"] = "proved_under_assumptions"
+        missing = [("whole_export_correspondence" if s == "wasm_export" else s)
+                   for s in scopes if verdict(s, levels[s])]
+        if "extracted_source" in scopes:
+            missing.extend(gaps)
+            if not fee:
+                missing.append("unsupported_requirement_or_signature")
+        if not args.technical or args.review:
+            missing.extend(review["missing"])
+        subject = dict(theorems={n: report.get("theorem_type_sha256", {}).get(n) for n in names},
+                       generated=report["generated_sha256"], implementation=provenance["fingerprint"],
+                       roots={ep: provenance["endpoints"][ep]["root"] for ep in prop["endpoints"]},
+                       wasm_sha256=report["wasm_sha256"])
+        assumptions = list(report["assumptions"])
+        if export:
+            subject["export"] = export
+            assumptions.extend(export["assumptions"])
+        claims.append(dict(id=goal["id"], goal=goal, package=goals["package"], endpoints=goal["endpoints"],
+                           subject=subject, audit=audit, requested=scopes, evidence=levels,
+                           assumptions=assumptions, review=review["status"], missing=sorted(set(missing))))
+    code = policy(claims, changed=changed)
+    return save(out, result(code, claims, diagnostics, review=review, technical=args.technical,
+                            source=report["source"], tools=report["tools"], packages=1,
+                            supplied_sha256=supplied_sha256, exports=len(report["endpoints"]), verification="report.json",
+                            provenance="provenance.json", goals_sha256=digest(out / "goals.json")))
+
+
+def inspect_run(args):
+    record = read(args.run / "result.json")
+    require(record["format"] == "srbl-result-v2", "expected a scoped check")
+    if args.command == "explain":
+        claim = next((c for c in record["claims"] if c["id"] == args.property), None)
+        require(claim, "unknown property")
+        return {"format": "srbl-explain-v1", "claim": claim, "next_action": record["next_action"]}
+    draft_path = args.run / "review-draft.json"
+    require(record["artifacts"].get(draft_path.name) == digest(draft_path), "draft changed")
+    draft = read(draft_path)
+    draft.update(author="", reviewer="", decision="pending", rationale="")
+    with args.out.open("x") as f:
+        json.dump(draft, f, indent=2)
+        f.write("\n")
+    return {"format": "srbl-review-export-v1", "decision": "pending", "path": str(args.out)}

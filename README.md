@@ -1,17 +1,67 @@
 # Soroban Lean
 
-Prove what a Stellar smart contract does with money and state. For example, check that a fee split accounts for every unit, or that a successful write is visible to the next call.
+Prove specific properties of Stellar smart contracts in Lean. The `srbl` CLI
+builds Soroban contracts, translates supported Rust with Charon and Aeneas,
+checks proofs, and runs tests against compiled Wasm.
 
-Soroban Lean supplies reusable models for storage, authorization, tokens, and transactions. Aeneas brings supported Rust code into Lean. The `srbl` CLI runs the extraction, proofs, and contract tests together.
+[Quickstart](docs/tutorials/quickstart.md) · [CLI reference](cli/README.md) · [Documentation](docs/README.md) · [Verification status](docs/verification/QUALIFICATION.md)
 
-## Try it
+**Free to run locally.** No account or AI provider is required. This is a
+development build. Each result applies to a named property, implementation
+and set of assumptions.
 
-Follow the [srbl quickstart](cli/README.md) to run a proof and see its report.
+## Try a proof
 
-- [Split a fee](examples/fee-split/README.md) starts with one Rust function and proves conservation for every input.
-- [Write a limit](examples/storage-contract/README.md) shows what happens across two calls to persistent storage.
-- [Model a storage write](examples/storage-update/README.md) starts in Lean and can run without building a contract.
+With the [toolchain and caches prepared](docs/tutorials/quickstart.md), run
+from the repository root.
 
-Each proof covers the code and assumptions stated in its report. The Wasm tests show what happened for the calls they exercised.
+```bash
+export SRBL_HOME="$PWD"
+srbl demo fee --json
+```
 
-[Host models](SorobanLean/) · [OpenZeppelin models](SorobanLean/OpenZeppelin/) · [Aeneas bridge](aeneas-bridge/) · [Apache 2.0](LICENSE)
+The example splits an amount into a net payment and a fee. For an amount
+of 42 and a requested fee of 5, the result must be `(37, 5)`. Reversing the
+pair still conserves the total. The [exact fee theorem](examples/fee-split/additional/ExactFee.lean)
+also constrains the fee, so it rules out that mistake for every pair of
+unsigned 32-bit inputs under the extraction assumptions.
+
+Open the reported run directory for the proof result, assumptions and Wasm
+test logs. The [arithmetic evaluations](benchmarks/evals/README.md) show how
+12 incorrect implementations passed the sample tests and failed the proof.
+Separate Lean proofs establish the counterexamples.
+
+## Use it on your contract
+
+Start in a trusted Cargo workspace with its lockfile committed.
+
+```bash
+srbl start --workspace . --non-interactive --json
+```
+
+An initial draft returns exit code **3**. Read `plan.json` for the endpoints,
+translation gaps and open questions. Choose a requirement, review the Lean
+statement, and connect the theorem to the implementation before using it as
+a CI gate. [Follow the contract workflow](cli/README.md#bring-your-own-contract).
+
+## Choose the evidence you need
+
+| Question | Example | What the result covers |
+| --- | --- | --- |
+| What does a state update guarantee? | [Storage model](examples/storage-update/README.md) | A Lean definition, usable without a Rust build |
+| Does a write affect the next read? | [Storage contract](examples/storage-contract/README.md) | Extracted code with modeled host calls |
+| Do two calls commit or roll back together? | [Two counters](examples/two-contract/README.md) | A model and separate tests on two Wasm binaries |
+| What happens for every supported input to these exact bytes? | [Fee split](experiments/wasm/README.md) · [Increment](experiments/wasm/increment/README.md) | Individual exports under restricted execution models |
+
+A successful translation supplies proof material. A passing Wasm test covers
+the calls it executed. A failed proof can mean the proof is unfinished.
+Read the [evidence guide](docs/verification/CONTRACT.md) before interpreting
+any of these as a guarantee about a contract.
+
+## Explore the repository
+
+- [Host and SDK models](SorobanLean/) · [OpenZeppelin models](SorobanLean/OpenZeppelin/) · [Rust bridge](aeneas-bridge/)
+- [Agent-assisted proofs](docs/agent/README.md) · [Independent review](docs/verification/REVIEW.md) · [Offline replay](docs/tutorials/offline-bundle.md)
+- [External property panel](benchmarks/registry/README.md) · [Compatibility tests](baseline/README.md) · [Release history](docs/RELEASE.md)
+
+[Apache 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

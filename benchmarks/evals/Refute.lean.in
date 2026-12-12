@@ -1,0 +1,16 @@
+
+theorem eval_refutation : ¬ FeeSplitProof.split_exact_fee := by
+  intro valid
+  have observed : fee_split_aeneas.FeeSplitContract.split () $amount#u32 $request#u32 =
+      ok ($net#u32, $charge#u32) := by
+    $calculation
+  have claim := valid () $amount#u32 $request#u32
+  rw [observed] at claim
+  simp only [WP.spec_ok, WP.uncurry'] at claim
+  exact (by decide : ¬ (($net#u32).val + ($charge#u32).val = ($amount#u32).val ∧
+     ($charge#u32).val = min ($amount#u32).val ($request#u32).val ∧
+     ($charge#u32).val ≤ ($request#u32).val)) claim
+
+#audit_local_soroban_theorem eval_refutation
+#emit_soroban_theorem_type eval_refutation
+#assert_module_standard_axioms

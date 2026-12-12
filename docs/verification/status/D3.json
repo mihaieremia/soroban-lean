@@ -1,0 +1,32 @@
+{
+  "status": "candidate_checked",
+  "property": "exact-fee",
+  "provider": "local",
+  "template_sha256": "71b3cdd12e83167bc91b0e7b8720f425b472b634a23d4853dab27aff2b64133e",
+  "attempts": [
+    {
+      "number": 1,
+      "status": "rejected"
+    },
+    {
+      "number": 2,
+      "status": "rejected"
+    },
+    {
+      "number": 3,
+      "status": "rejected"
+    },
+    {
+      "number": 4,
+      "status": "candidate_checked"
+    }
+  ],
+  "signature_types": {
+    "FeeSplitProof.split_exact_fee": "fe614ace89c26ecf787c9b09d939ab41e09b5b6d21d9c8831fbf540aec6e70ff"
+  },
+  "independent": {
+    "proof_sha256": "6e778b8ed61f9ee893006f0a145946a66db6c7c9114ecc07907b86b750847dc7",
+    "review": "required",
+    "verification": "independent/report.json"
+  }
+}

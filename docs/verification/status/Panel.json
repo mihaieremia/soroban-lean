@@ -1,0 +1,120 @@
+{
+  "format": "srbl-panel-result-v1",
+  "panel_sha256": "cf102d539a2595828f978dde696c7bdc5afc04c447e058461ed46eb2fc7d145e",
+  "attempted": 3,
+  "checked": 3,
+  "blocked": 0,
+  "reviewed": 0,
+  "independently_accepted": 0,
+  "production": "pending",
+  "rows": [
+    {
+      "id": "stellar-increment",
+      "endpoint": "increment",
+      "revision": "53536cff84f45f2a436f00afd3a9e7eb208cc783",
+      "status": "checked",
+      "review": "required",
+      "exports": 1,
+      "log": "stellar-increment.log",
+      "exit": 0,
+      "excluded": [],
+      "summary": "stellar-increment/summary.json",
+      "summary_sha256": "c750f5719d559c0bdd69d513d27820bed7878c1f197a8d13699b5eadf18781ce",
+      "assumptions": [
+        "Charon and Aeneas preserve the selected Rust body and its checked u32 addition.",
+        "The public ABI dispatches to the linked root. The Wasm and native configurations agree on counter behavior.",
+        "The SDK resolves the COUNTER symbol, u32 conversions and instance handle as modeled. Logging succeeds without changing storage.",
+        "The instance is live and accessible. The host accepts the write and TTL request and commits the modeled counter on success without intervening changes.",
+        "Recording a TTL request does not establish a ledger expiration time. Authorization, fees, traps and resource exhaustion are outside this scope."
+      ],
+      "theorems": {
+        "IncrementProof.increment": "8431b55ec9b99b145035a9b21d2212610651dc1ed5677dfe1d8d8967f12ae087",
+        "IncrementProof.committed": "55cfc77a4eec3c79a29874911bc8fe076d85c7bd74d48a654da29cb9bbd95f60",
+        "IncrementProof.absent_witness": "569cda3213618ae1ef7f6d3a6df9b8a30eb02c42a8015e08ac8275d38c3c0d19"
+      },
+      "extracted_source": "proved_under_assumptions",
+      "wasm_sha256": "4612d5cbaa351e391f8a7a0ceb192e2c82fb0da3173e552a38ebd98530fa5047",
+      "wasm_test": "passed",
+      "seconds": 137.729
+    },
+    {
+      "id": "oz-capped",
+      "endpoint": "mint",
+      "revision": "a6e004220a5fa5319ab400aa509d24229fa3ba4a",
+      "status": "checked",
+      "review": "required",
+      "exports": 12,
+      "log": "oz-capped.log",
+      "exit": 0,
+      "excluded": [
+        "__constructor",
+        "allowance",
+        "approve",
+        "balance",
+        "cap",
+        "decimals",
+        "name",
+        "symbol",
+        "total_supply",
+        "transfer",
+        "transfer_from"
+      ],
+      "summary": "oz-capped/summary.json",
+      "summary_sha256": "15c8e128825c506bd9b16156beb6148d0fe2e80671c285bbf03c7afda78444bb",
+      "assumptions": [
+        "Initialized nonnegative instance cap returned by query_cap and live or absent persistent supply.",
+        "Successful get, set, conversion and TTL operations on the designated key. TTL and diagnostics are unobserved.",
+        "Successful Base.mint continuation leaves both keys unchanged. Balance and event details are out of scope.",
+        "Rust extraction and the four nonreturning SDK panic conversions preserve the selected computation.",
+        "Wasm observations are finite and do not establish compiler or host correspondence."
+      ],
+      "theorems": {
+        "CappedProof.mint": "ac6e3b23ffbd92dffa0a8710b6ccb9089db1ca07e8346851929df169811b7801",
+        "CappedProof.feasible": "a6a9e67ea7b3192a68f39992f49970b734399aed8ea3456f76e21c28a9d508a0"
+      },
+      "extracted_source": "proved_under_assumptions",
+      "wasm_sha256": "a737336f34586f006ff97144ab47a337f7313aba28ecbd83690669fb92ca03b8",
+      "wasm_test": "passed",
+      "seconds": 225.621
+    },
+    {
+      "id": "script3-governor",
+      "endpoint": "settings",
+      "revision": "a2ac6de81055be5bd13e31f922c9546309bfdb8a",
+      "status": "checked",
+      "review": "required",
+      "exports": 12,
+      "log": "script3-governor.log",
+      "exit": 0,
+      "excluded": [
+        "cancel",
+        "close",
+        "council",
+        "execute",
+        "get_proposal",
+        "get_proposal_votes",
+        "get_vote",
+        "initialize",
+        "propose",
+        "vote",
+        "vote_token"
+      ],
+      "summary": "script3-governor/summary.json",
+      "summary_sha256": "5ed0bba7976caea0837557518a6442cff91e9aa36a9684a62e557887d46660a7",
+      "assumptions": [
+        "model of live read-only instance",
+        "typed field decoder replaces the opaque SDK codec",
+        "extraction-only dependency override"
+      ],
+      "theorems": {
+        "soroban_governor.committed": "186b5e67fa36a864fd5950e18c78f0bc660f404f3c7f147cd659f1dc93373a91",
+        "soroban_governor.settings_read": "2e0a01c4cb7198bf558db8b20735522c7cb10695802ea58b5058a5a161adaac5"
+      },
+      "extracted_source": "proved_under_assumptions",
+      "wasm_sha256": "6175cf77df8202f166903d651315b0e8bc265472424e741401946537444b65b0",
+      "wasm_test": "passed",
+      "seconds": 275.169
+    }
+  ],
+  "exit_code": 3
+}

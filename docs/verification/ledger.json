@@ -1,0 +1,769 @@
+{
+  "base": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
+  "initial_dirty_paths": [],
+  "tasks": {
+    "A1": {
+      "owner": "Lead",
+      "depends": [],
+      "paths": "docs/verification/status, baseline/",
+      "decision": "keep",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "docs/verification/status/A1.json"
+      ],
+      "next": "Preserve the immutable registry and the recorded baseline.",
+      "base": "c986c6be6bb3c4027ff7955de0eec63774e903a3",
+      "tests": "See commands in A1.json",
+      "sha256": {
+        "docs/verification/status/A1.json": "94fdc21f8e1515dc73bd32bd529e8a90d04fe92f9a6f5f47c47478216076e1b5"
+      }
+    },
+    "A2": {
+      "owner": "QA",
+      "depends": [
+        "A1"
+      ],
+      "paths": "cli/test_examples.py, tests/fixtures/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "tests/fixtures/baseline/summary.json",
+        "tests/fixtures/baseline/errors.json",
+        "tests/fixtures/baseline/README.md"
+      ],
+      "next": "Repeat against any release wheel.",
+      "base": "c8ad0fd9cb2583417c7e900863bb82f2bd011347",
+      "tests": "scripts/compat/baseline.py --jobs 3 with installed wheel in isolated clones, 11/11 expected outcomes",
+      "sha256": {
+        "tests/fixtures/baseline/summary.json": "c3a1062179e60eadd64cf2fd4dfc2fcfe04e227ce51228f85858e09c71e25b01",
+        "tests/fixtures/baseline/errors.json": "d4392243162a9b49c8fb14163562a4b033b3b38480c53c6a21a7033f55267bb9",
+        "tests/fixtures/baseline/README.md": "c7999ce05bb5ac26e173e41cac37e1697397ce85327f4b8421b1dd6b14ac4725"
+      }
+    },
+    "A3": {
+      "owner": "Lead",
+      "depends": [
+        "A1"
+      ],
+      "paths": "cli/srbl_core/manifest.py, schemas/, cli/srbl.py",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "schemas/goals.schema.json",
+        "schemas/result.schema.json",
+        "cli/test_goals.py",
+        "examples/verification/fee-export.goals.json",
+        "examples/verification/fee.goals.json",
+        "examples/verification/storage.goals.json",
+        "docs/verification/CONTRACT.md",
+        "examples/verification/fee-restricted.goals.json"
+      ],
+      "next": "Version schema changes and revalidate user examples.",
+      "base": "b1b81380e03f846bac125c2176f9346492381ec6",
+      "tests": "python -m unittest discover -s cli (25 pass, 8 skipped), Draft202012Validator on both schemas and 3 inputs, A1 wheel flag compatibility. Revalidated with the separate restricted goal and installed result.",
+      "sha256": {
+        "schemas/goals.schema.json": "7cdefa4e3d0356b595e0d4170426c90055d122bc1918147d028b2ea2a00408e3",
+        "schemas/result.schema.json": "345b35cf764be74e8ac0ec0c26f916c45aa3a3a489455f217727e1f8efd7f5d9",
+        "cli/test_goals.py": "824a8e9d2ae54c0071467335b135f95c0b98bfd704ef6b2e9cb21a24a95ad4d6",
+        "examples/verification/fee-export.goals.json": "9b9a6c7ce6634a89bd0706921390622b3a8259ff6609baa871571419f85286c2",
+        "examples/verification/fee.goals.json": "b7f6bbc5a8ba17a28fb1465d6920258fdef57b15a3202a8bec2d9a99870d192c",
+        "examples/verification/storage.goals.json": "f764307ad00c91f3199d40a48223ef2e2de84d5d25e8f14d6630a8d47d9422b3",
+        "docs/verification/CONTRACT.md": "6fde8e6243380aa2c6596f8d5261a9ae2fb2924aabe54a06f9de052e5620d2d9",
+        "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c"
+      }
+    },
+    "B1": {
+      "owner": "UX",
+      "depends": [
+        "A2",
+        "A3"
+      ],
+      "paths": "cli/srbl_core/project.py, templates.py, starters/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "docs/verification/status/B1.json",
+        "docs/verification/DEMO.md",
+        "cli/test_demo.py",
+        "docs/verification/status/Demos.json",
+        "scripts/compat/demo_timings.py",
+        "docs/verification/status/DemoTimings.json"
+      ],
+      "next": "Repeat all demos on a separate machine.",
+      "base": "a0a74a723f39caf39700712f7764d275bef7f741",
+      "tests": "srbl demo fee --json twice with SRBL_HOME set and empty cwd containing spaces. test_demo.py 2 passed. Rechecked all three demos from /tmp with spaces in output paths and a third unit test for counter report assumptions. Five fresh demo and warm verification pairs on the verified Linux wheel gave identical report hashes. See DEMO.md for timing methodology.",
+      "sha256": {
+        "docs/verification/status/B1.json": "45ac4a587c7b5c148f147337b1a23446cfabba64d4fb3ca170f20d06a5e735a1",
+        "docs/verification/DEMO.md": "5a0afac7b9ffbec5722c76cc726d71fe77992754c647eca0e911f3b9b0647704",
+        "cli/test_demo.py": "883a42e6f668e9ecbd8f0918dc365d5b2b027855871b6be6b5761f0c0cc652b0",
+        "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
+        "scripts/compat/demo_timings.py": "ed0d7be00e5ec20299fe8fb76ea04837351632eddd9ae315e384e010bd7d7bf0",
+        "docs/verification/status/DemoTimings.json": "d7c2fdee1ae1b390c135ab46c9afa0b4a7dc2fc3148695926180a674e51e7e3a"
+      }
+    },
+    "B2": {
+      "owner": "UX",
+      "depends": [
+        "B1"
+      ],
+      "paths": "cli/srbl_core/planning.py, cli/test_planning.py",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "docs/verification/status/B2.json",
+        "cli/test_planning.py"
+      ],
+      "next": "Review draft paths and supply project-specific signatures.",
+      "base": "e87e59c2a18324902f284242c925cae6de1f5e30",
+      "tests": "test_planning.py (5 pass); installed srbl start --workspace examples/storage-contract/contract --goals examples/verification/storage.goals.json and --workspace examples/two-contract then --package mirror --previous prior/plan.json. Exit 3 on drafts.",
+      "sha256": {
+        "docs/verification/status/B2.json": "c18051197a691a5a077e88ee39d78d44b62c56c334544c40df9b1886558609b6",
+        "cli/test_planning.py": "3e8a09ad81f92796cdd04f3319bf56e01f0b09963d01f6233dc7982f84544657"
+      }
+    },
+    "B3": {
+      "owner": "Agents",
+      "depends": [
+        "A3"
+      ],
+      "paths": "cli/srbl_core/agents.py, providers.py, docs/agent/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "cli/test_assist.py",
+        "docs/agent/README.md"
+      ],
+      "next": "Use local fixtures for zero cost. External billing limits unavailable.",
+      "base": "ac85f84d1f1cb8064d7613c6a335bc7d5bc569d2",
+      "tests": "5 test_assist.py pass, two mocked providers, cancellation, retry and call caps",
+      "sha256": {
+        "cli/test_assist.py": "ecbecd31c7c4bbdee5da6f5dcc42d2dcdafa8a2dbcf517221ece92e68e1d1457",
+        "docs/agent/README.md": "1ce578d51ede030b2cf347c09684a67375ec3c3102a1f12f26239b64e19e14ae"
+      }
+    },
+    "C1": {
+      "owner": "Lean",
+      "depends": [
+        "A3"
+      ],
+      "paths": "SorobanLean/ProofAudit.lean, new SorobanLean/Spec/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "scripts/compat/signatures.py",
+        "examples/fee-split/additional/Signatures.lean",
+        "examples/fee-split/additional/theorems.lock.json"
+      ],
+      "next": "Require a new statement review for additional shapes.",
+      "base": "c437277b470aa5f750cc576198093fdc1d61ca3c",
+      "tests": "Installed Python scripts/compat/signatures.py -v (3 passed with five shape mutations, axiom rejection and lock match)",
+      "sha256": {
+        "scripts/compat/signatures.py": "e89861fb8ccf0e381ebef58262c5341720bac632b190c15ad20f651a9f7567f5",
+        "examples/fee-split/additional/Signatures.lean": "1a5b0e036b44e56d2d866ca7fcfca470e7db93db874b502ffe8f5c5edae74c56",
+        "examples/fee-split/additional/theorems.lock.json": "07e94e71180daf03d2b16b8c5c5eb8ea8ae348a7cf31672a3d082174dcdd0c58"
+      }
+    },
+    "C2": {
+      "owner": "Bridge",
+      "depends": [
+        "A3"
+      ],
+      "paths": "cli/srbl_core/extraction.py, scan.py, aeneas-bridge/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "docs/verification/status/C2.json",
+        "cli/test_provenance.py"
+      ],
+      "next": "Review each new SDK adapter separately.",
+      "base": "a0a74a723f39caf39700712f7764d275bef7f741",
+      "tests": "python -m unittest discover -s cli -p test_provenance.py (6 passed), two native dispatcher and audit runs per project",
+      "sha256": {
+        "docs/verification/status/C2.json": "77ff5b3b7a59ad88b3a06d383f84cbf5862b7d41f8c9aac2a9913dcd12fd7581",
+        "cli/test_provenance.py": "5ed62378d44830d022913162c1525737f20db12d39b9837d88f6c1c92e5d36e0"
+      }
+    },
+    "C3": {
+      "owner": "Review",
+      "depends": [
+        "C1",
+        "C2"
+      ],
+      "paths": "cli/srbl_core/evidence.py, cli/test_evidence.py",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "cli/test_review.py",
+        "docs/verification/REVIEW.md",
+        "docs/verification/status/C3.json"
+      ],
+      "next": "Obtain independent protected decisions before release.",
+      "base": "f6aa844ec7ae7398849fdd00c8651c1eb3f53f07",
+      "tests": "7 test_review.py cases; installed check and review then check --review draft.json exit 3, unsigned, 1810 inputs",
+      "sha256": {
+        "cli/test_review.py": "4208bc41b9450078afdd27313483dbb83629214452b5bbda62ed5694dcb25bcd",
+        "docs/verification/REVIEW.md": "02ef5ae4b2fc22ed8e72142a7639bd80b3b1fa087fff641c72dd9d918e41bf08",
+        "docs/verification/status/C3.json": "9f61a7bd2276f7393fbab5895329900a10286bbdb40f997a3690e013bb5db4e0"
+      }
+    },
+    "D1": {
+      "owner": "Lead",
+      "depends": [
+        "B2",
+        "C1",
+        "C2"
+      ],
+      "paths": "cli/srbl_core/verify.py, lean.py, CLI registration",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "scripts/compat/scope.py",
+        "docs/verification/status/D1.json"
+      ],
+      "next": "Keep the missing-certificate regression in the wheel matrix.",
+      "base": "59c980cfd766c8476bfba6e907fe8c430e1193fe",
+      "tests": "SRBL_BIN=<installed-srbl> python scripts/compat/scope.py --out <new-directory>. Exit 0 technical source, exit 3 same subject with export requested. Both reports validated with result.schema.json.",
+      "sha256": {
+        "scripts/compat/scope.py": "52f047cc6512e40cf5c8f7d1dc7b336c16edeebf03347eca954250aa4be40dc1",
+        "docs/verification/status/D1.json": "bd535eb875bc9d78f609f30017ea214854234559ac19de3bd30addfe0f7cab1b"
+      }
+    },
+    "D2": {
+      "owner": "Lean",
+      "depends": [
+        "C1",
+        "B2"
+      ],
+      "paths": "SorobanLean/Spec/, examples/storage-contract/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "docs/verification/status/D2.json",
+        "examples/storage-contract/additional/Signatures.lean",
+        "examples/storage-contract/additional/Effects.lean",
+        "scripts/compat/storage.py"
+      ],
+      "next": "Review public-root correspondence separately from core proofs.",
+      "base": "c44a680e99d0206dbcd38ddff5ac0c35bf918bf1",
+      "tests": "SRBL_BIN=<installed D1> python scripts/compat/storage.py --out .srbl/d2/final. Original 12 signatures, effects and two omissions checked.",
+      "sha256": {
+        "docs/verification/status/D2.json": "25929a89185b71566e330c501672e2fa4206851d6bb6bd57534ef52340698561",
+        "examples/storage-contract/additional/Signatures.lean": "5807de5e48cc2afdc115fe85de7251488e1a23948d8955e8840debaad6472180",
+        "examples/storage-contract/additional/Effects.lean": "c8b24662eaa7bd2ea16152df98d188b25129dc8310aee6f3ef969dd2df5c1251",
+        "scripts/compat/storage.py": "a352b73434dc8fe49f5fb0054d6725e89e70a8d10d658212613a3c5d9fc2c958"
+      }
+    },
+    "D3": {
+      "owner": "Agents",
+      "depends": [
+        "B3",
+        "C3",
+        "D1"
+      ],
+      "paths": "cli/srbl_core/agents.py, cli/test_srbl.py",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "scripts/compat/repair.py",
+        "docs/verification/status/D3.json",
+        "cli/test_assist.py"
+      ],
+      "next": "Require independent approval of any candidate selected for reuse.",
+      "base": "ac85f84d1f1cb8064d7613c6a335bc7d5bc569d2",
+      "tests": "scripts/compat/repair.py --packet <draft> --out <new> from installed wheel, three rejections before omega. test_assist.py tests frozen template and timeout.",
+      "sha256": {
+        "scripts/compat/repair.py": "d4e7c8275b0d7d9c08ec118b274244001f0d7f135bf82403a77dc4c0fd264006",
+        "docs/verification/status/D3.json": "f7b4971a87f1250d032f4306e0aa468e5dd929890d7fe285abba07f4ac78f57e",
+        "cli/test_assist.py": "ecbecd31c7c4bbdee5da6f5dcc42d2dcdafa8a2dbcf517221ece92e68e1d1457"
+      }
+    },
+    "D4": {
+      "owner": "Bridge",
+      "depends": [
+        "D1",
+        "D2"
+      ],
+      "paths": "cli/srbl_core/suite.py, examples/two-contract/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "docs/verification/status/D4.json",
+        "examples/two-contract/mirror/tests/reconcile.rs"
+      ],
+      "next": "Require linked implementations before claiming source composition.",
+      "base": "d774925c9dc1fad1a2900c67fd7b06e7c77227d7",
+      "tests": "Installed srbl suite --workspace examples/two-contract --manifest examples/two-contract/suite.json --out <new>. Two commits and two rollbacks, five locked model theorems.",
+      "sha256": {
+        "docs/verification/status/D4.json": "9a9fc0f8b3348b7935fe7426b0faa218d344ef027229af9c4ba4f8cded856514",
+        "examples/two-contract/mirror/tests/reconcile.rs": "a80f2f9d1ab25291fa9daa959a7a374e48ad4d62a237918642b39aedf9aaf5a1"
+      }
+    },
+    "D5": {
+      "owner": "QA",
+      "depends": [
+        "D1",
+        "C3"
+      ],
+      "paths": "cli/test_verdicts.py, tests/fixtures/verdicts/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "cli/test_verdicts.py",
+        "docs/verification/status/D5.json",
+        "tests/fixtures/verdicts/README.md",
+        "benchmarks/evals/run.py",
+        "benchmarks/evals/Refute.lean.in",
+        "benchmarks/evals/README.md",
+        "benchmarks/evals/test_run.py",
+        "benchmarks/evals/SumOnly.lean",
+        "benchmarks/evals/calibrate.sh",
+        "docs/verification/status/Arithmetic.json"
+      ],
+      "next": "Repeat all controls when changing the evidence policy.",
+      "base": "29acafd8d1bf6e1f0b4bf67dafb9fceb03e6be0c",
+      "tests": "SRBL_BIN=<c3 wheel command> SRBL_VERDICTS_OUT=.srbl/d5.dgBw python -m unittest discover -s cli -p test_verdicts.py. 12 neutral fixture outcomes and 5 installed checks. Installed CLI toy arithmetic panel, independently audited negations and two controls. See benchmarks/evals/README.md.",
+      "sha256": {
+        "cli/test_verdicts.py": "e8e267a894c5c3d4fea01594f1c05a13627649c72756d2404b57e7e0d18cdf1b",
+        "docs/verification/status/D5.json": "9d330dc5fbeb58e046923b49e13dc48dadff9f23bb5cedbbdf79d0a988b6c67a",
+        "tests/fixtures/verdicts/README.md": "167122d86b6796c49100e0d82b3d1784bdefeb9407e4c14a3b7bd8ba79725129",
+        "benchmarks/evals/run.py": "0983f807abeb44214e0b0dab30d017066334299562b399718e16d26f79ee2bae",
+        "benchmarks/evals/Refute.lean.in": "1d1c2485a930ba9797ea52f9ddecee5555a9bac78f346c21fbdba906d027b89b",
+        "benchmarks/evals/README.md": "9712a47fbcf43dc4c0dae341866768b873c80ddf82aadea5c222c1488b098a05",
+        "benchmarks/evals/test_run.py": "d13db83fcdad3794df18586e7a8d7072afb7b74c16b762c3c9c054c9dcb15024",
+        "benchmarks/evals/SumOnly.lean": "704262051df3fbf9d725fdd0a257da1a213eee035f954bef7043e601e3159f5a",
+        "benchmarks/evals/calibrate.sh": "96899cdc0e85a4d5f9278156d32aae936ca2a2da4870154098542f05672d3d6b",
+        "docs/verification/status/Arithmetic.json": "b12bb1ae7be61a68a146d8cd0a96e508d2080292e549c57515895e50c785c027"
+      }
+    },
+    "E1": {
+      "owner": "QA",
+      "depends": [
+        "A2",
+        "A3"
+      ],
+      "paths": "benchmarks/registry, benchmark lock generation",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "benchmarks/panel.lock.json",
+        "docs/verification/status/E1.json",
+        "benchmarks/registry/README.md"
+      ],
+      "next": "Keep the original three cases fixed. Score additional projects separately.",
+      "base": "1a689a401009d459a74e2cb819696d4f144625b9",
+      "tests": "CARGO_BUILD_JOBS=6 python3 benchmarks/registry/replay.py --cache .srbl/panel --out .srbl/panel/frozen --build",
+      "sha256": {
+        "benchmarks/panel.lock.json": "cf102d539a2595828f978dde696c7bdc5afc04c447e058461ed46eb2fc7d145e",
+        "docs/verification/status/E1.json": "f2b97480fbcc79d0298c136308f8f1463c67fe63b3bbe68539bf1a8f12bc43be",
+        "benchmarks/registry/README.md": "548920f71a6830950b6fef48a2ad40d0a7be6b8d38bdc166d687efbfe5220bc4"
+      }
+    },
+    "E2": {
+      "owner": "Bridge",
+      "depends": [
+        "E1",
+        "D2",
+        "D3"
+      ],
+      "paths": "benchmarks/external/, per-project bridge modules",
+      "decision": "extend",
+      "state": "review",
+      "reviewer": null,
+      "blockers": [
+        "Independent review of three scoped requirements and SDK interpretations"
+      ],
+      "evidence": [
+        "docs/verification/status/Increment.json",
+        "docs/verification/status/Governor-v2.json",
+        "docs/verification/status/Capped.json",
+        "docs/verification/status/Panel.json",
+        "docs/verification/status/Rebuild.json"
+      ],
+      "next": "All three ran locally. Independent approval of requirements and adapters remains pending.",
+      "base": "d102f663f241e9331e5c6cce4b91640e7f236187",
+      "tests": "SRBL_BIN=<wheel>/bin/srbl python benchmarks/external/{increment,governor,capped}/run.py --panel .srbl/panel/frozen --out <new> Three external checks repeated with the clean wheel.",
+      "sha256": {
+        "docs/verification/status/Increment.json": "e50b04a8dcd6a1e6dc9de41bd26f8b3ea6492ef46951e8eccda1d4de82a311bd",
+        "docs/verification/status/Governor-v2.json": "bca2589057e58d5734e41dbf89ae590b901c76d9379caac69c0cc391190ca6f7",
+        "docs/verification/status/Capped.json": "47a2be87fc67bfa4f7dba01fcf1a2159f4c231b6f44275967a2e679962586965",
+        "docs/verification/status/Panel.json": "68c39a89375c61a2603681ff8c54d0e394345ce1ef43c3bd3ab5d1fb55584e31",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+      }
+    },
+    "E3": {
+      "owner": "Review",
+      "depends": [
+        "E2",
+        "D4",
+        "D5"
+      ],
+      "paths": "benchmarks/recheck/, consumer review files",
+      "decision": "extend",
+      "state": "review",
+      "reviewer": null,
+      "blockers": [
+        "E2 review",
+        "Independent maintainer decision and clean replay"
+      ],
+      "evidence": [
+        "docs/verification/status/E3.json",
+        "benchmarks/recheck/README.md",
+        "benchmarks/recheck/compare.py",
+        "benchmarks/recheck/blend.sh",
+        "docs/verification/status/Comparison.json",
+        "docs/verification/status/Projects.json",
+        "benchmarks/recheck/comet/Bindings.lean.in",
+        "benchmarks/recheck/comet/README.md",
+        "benchmarks/recheck/comet/check.py",
+        "benchmarks/recheck/comet/run.sh",
+        "benchmarks/recheck/comet/subject.json",
+        "benchmarks/recheck/comet/test_check.py",
+        "benchmarks/recheck/factory/README.md",
+        "benchmarks/recheck/factory/check.sh",
+        "benchmarks/recheck/factory/observe.rs",
+        "benchmarks/recheck/factory/observe.toml",
+        "benchmarks/recheck/lending/README.md",
+        "benchmarks/recheck/lending/one-step.lock.json",
+        "benchmarks/recheck/lending/run.py",
+        "benchmarks/recheck/controls.py",
+        "docs/verification/status/F4.json",
+        "docs/verification/status/Rebuild.json"
+      ],
+      "next": "Obtain independent review and a separate maintainer replay of a frozen project property.",
+      "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
+      "tests": "srbl bench --panel benchmarks/panel.lock.json --offline --json. Compare three fresh adapter runs to the earlier worker replay. See benchmarks/recheck/README.md. Replayed both observed Increment artifacts with benchmarks/recheck/compare.py --increment-out and rejected six altered scorecards with controls.py. Recompared the retained external panels. Changed Increment and Capped subjects and a changed Governor votes input were rejected. Compared all three clean-wheel panel results to the earlier wheel. Independent review remains open.",
+      "sha256": {
+        "docs/verification/status/E3.json": "c136c0c538d371b11bb4fb1519a0b4e094b42d85cc91864830b62c7141fa0ae0",
+        "benchmarks/recheck/README.md": "a0dd65be328cca5a5c32a3f9a1a655055e6ecaed58d267c7b25d20b7b825815c",
+        "benchmarks/recheck/compare.py": "3ea318e55b71bc382c08289bc6e4729fc0b73618190c7137a46e8e3691700d41",
+        "benchmarks/recheck/blend.sh": "100591ee5eab85846e1b8ddecb61acbdf0a52e6c2bf3f068c9a86016cf97cb2d",
+        "docs/verification/status/Comparison.json": "bf31944865628bffd335d25b35deec26b4f148e0135f2fc7859811bec1f688cc",
+        "docs/verification/status/Projects.json": "65d6004a527f6e31fd3aba72b586e835a31d742173ddf72b1cf8849b4b15ac27",
+        "benchmarks/recheck/comet/Bindings.lean.in": "04d34c8b9719febaf3403ce5163345993f1621f16686aa7248270ed798e7f8b3",
+        "benchmarks/recheck/comet/README.md": "61f6ae183de963f088bca594f737a190b1a16be67624e12f37f9966825d705b0",
+        "benchmarks/recheck/comet/check.py": "f13cf166002ed95e8cf7261e8ec44712bebb7671440773995f20307794d09c28",
+        "benchmarks/recheck/comet/run.sh": "a2591f188eaf0d12d0ed33f19064498b830e6912b069e6a2f267411cd0f4e19d",
+        "benchmarks/recheck/comet/subject.json": "a5c6894248197e7f81bd353fc1ff3ab2d7e844c3eb498fc7bc5fb4bd96980f1c",
+        "benchmarks/recheck/comet/test_check.py": "f477a5a6f28a1c7cbf848e61b0ef074c01a6fb30bc370efe2d9779966cb8e7c7",
+        "benchmarks/recheck/factory/README.md": "e2ca139c17f8e318b7ea1339f545cb15c4a45629ddaebaee1517496a97de9f63",
+        "benchmarks/recheck/factory/check.sh": "90644a0c9c97906745ce9541326207bc17b7cd9284d4dc7bd1bdf0431a899d6a",
+        "benchmarks/recheck/factory/observe.rs": "9c9d1e93beee0c507e4528133ea606fbaf769a625d8c1fdd7a4b90b813762f3f",
+        "benchmarks/recheck/factory/observe.toml": "b7f27844b469d36f9af07e84a5610a15596531aa79b8d5f867018fce5acb3460",
+        "benchmarks/recheck/lending/README.md": "bc9000e1cfe51502eb40c3427e11b39afd2f946fdcadd754a261896c8a254dc4",
+        "benchmarks/recheck/lending/one-step.lock.json": "844f4b9254c85d9f00bcd0a4c9ca571b5fc4c4c45225e6f574de4e2ad9041c05",
+        "benchmarks/recheck/lending/run.py": "da00f7d04b456dd983fa8aa5a4480a4c150a4414fe438640bd57b9c714be43db",
+        "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3",
+        "docs/verification/status/F4.json": "caf8b4ae0cfbf24a85b261439c83646e71a1b4e733105590c6a434a92b7e67a5",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+      }
+    },
+    "F1": {
+      "owner": "Wasm",
+      "depends": [
+        "A3"
+      ],
+      "paths": "docs/compiled-backend-decision.md, experiments/wasm/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "docs/compiled-backend-decision.md",
+        "experiments/wasm/Fragment.lean",
+        "experiments/wasm/check.sh",
+        "experiments/wasm/fee.lock",
+        "docs/verification/status/F1.log"
+      ],
+      "next": "Use the restricted model only on supported layouts.",
+      "base": "e1b377f52ecdada9bb2589b7e33807f22fbbf503",
+      "tests": "bash experiments/wasm/check.sh",
+      "sha256": {
+        "docs/compiled-backend-decision.md": "0e8665f42556cc0c32f77a03cbb991262646c1ed5d87880e156ae380b5a91594",
+        "experiments/wasm/Fragment.lean": "db28c085661abf7947e5310c6cbb5d302a2bdf6ce30aac52b5d21a725137e49f",
+        "experiments/wasm/check.sh": "d5b671fa50542006218c31582cd784b2787257a0d376ca2833b7876105e0e513",
+        "experiments/wasm/fee.lock": "10a8a960551ea95eb71cf284d52dc99e3f58e8bea0679cb6f6bb1de5f445b2bd",
+        "docs/verification/status/F1.log": "51373e7eda839c59e83f416f13c618e009be5eb90098f6d409faad9e8a2cb05f"
+      }
+    },
+    "F2": {
+      "owner": "Wasm",
+      "depends": [
+        "F1"
+      ],
+      "paths": "optional Wasm library, examples/fee-split/compiled/",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "docs/verification/status/F2.log",
+        "experiments/wasm/FeeCases.lean",
+        "experiments/wasm/FeeExport.lean",
+        "experiments/wasm/FeeMemory.lean",
+        "experiments/wasm/FeeModule.lean",
+        "experiments/wasm/FeeSteps.lean",
+        "experiments/wasm/check-export.sh",
+        "experiments/wasm/fee.wasm.hex",
+        "experiments/wasm/README.md"
+      ],
+      "next": "Review fidelity of local semantics and production metering independently.",
+      "base": "371bbe04a833a473f6f93fbe1b38aa2d51a20fea",
+      "tests": "bash experiments/wasm/check-export.sh examples/fee-split/contract/target/wasm32v1-none/release/fee_split_contract.wasm. Mismatched file refused, identity and instruction tests audited.",
+      "sha256": {
+        "docs/verification/status/F2.log": "cf314fef763b6fc8a67310290c40c5475be4397810376a1ad4110d417c75fc19",
+        "experiments/wasm/FeeCases.lean": "e663621761f6db7cab07cc5114e6d603a5b36fc5121182dfa7559ee88e8b9f70",
+        "experiments/wasm/FeeExport.lean": "4ad024e403d86bfe83baf0d1651684f730f131e29c7bfc1b0ee7b7a907b831e4",
+        "experiments/wasm/FeeMemory.lean": "7f06fae8484fa67db5bc88e7e1596925e937c564482c71a88de70f4f0125a76b",
+        "experiments/wasm/FeeModule.lean": "c94ec471b8291989735744ab569b76c449fce10e8e51f4aed3f931999b50a102",
+        "experiments/wasm/FeeSteps.lean": "898e28a262a1e80d386f4d02c86e9ccd4b502462c6f7a955227ec54d15dc3d72",
+        "experiments/wasm/check-export.sh": "7ce886351113ebdbe6d360e9cd0b70bb577631f867f1ffcd2f45a47df0614d58",
+        "experiments/wasm/fee.wasm.hex": "8ca2c69cce22bd3096501a5218eb8ec587c34b3e802dc892991b5ae321ab07ac",
+        "experiments/wasm/README.md": "ba3e842be1c77c8d16b2903e7c3ca86782491af65fc532881b93fae899d1706c"
+      }
+    },
+    "F3": {
+      "owner": "Lean",
+      "depends": [
+        "F2",
+        "D1"
+      ],
+      "paths": "optional Wasm refinement modules and certificate checker",
+      "decision": "extend",
+      "state": "accepted",
+      "reviewer": null,
+      "blockers": [],
+      "evidence": [
+        "experiments/wasm/certificate.json",
+        "experiments/wasm/FeeGoal.lean",
+        "experiments/wasm/recheck.py",
+        "docs/verification/status/F3.json"
+      ],
+      "next": "Require G2 and independent platform replay for G3.",
+      "base": "fa21308f7c80d160b69ceb78e5697aeb4f1451b2",
+      "tests": "python3 experiments/wasm/recheck.py <original.wasm> --out <new>. Separate agent reproduced signature and log on same host. Mutated byte rejected with code 3.",
+      "sha256": {
+        "experiments/wasm/certificate.json": "ce77411890a9de558a772ccf281a8329ec1f2e191e373239dd7c3e608df6ac02",
+        "experiments/wasm/FeeGoal.lean": "0d6cba2b15a6e172af58673154c45ad2e8f65286584ec45e67bd4396052dd4e8",
+        "experiments/wasm/recheck.py": "edae016734a81f1d5f6bf600a5daa7344caaf121ca82760bf1b4e3b57aecbe97",
+        "docs/verification/status/F3.json": "c92d3444b06fa15eb9b6c3a87618e70747f8a065e9240bd868fb1e6d074f0e0a"
+      }
+    },
+    "F4": {
+      "owner": "Wasm",
+      "depends": [
+        "F3",
+        "E2",
+        "D4"
+      ],
+      "paths": "optional Wasm stateful examples/",
+      "decision": "extend",
+      "state": "review",
+      "reviewer": null,
+      "blockers": [
+        "E2 review",
+        "Independent assessment of restricted host semantics"
+      ],
+      "evidence": [
+        "docs/verification/status/F4.json",
+        "experiments/wasm/increment/certificate.json",
+        "experiments/wasm/increment/Machine.lean",
+        "experiments/wasm/increment/Goal.lean",
+        "experiments/wasm/increment/recheck.py",
+        "experiments/wasm/increment/README.md",
+        "benchmarks/recheck/README.md",
+        "benchmarks/recheck/compare.py",
+        "benchmarks/recheck/controls.py",
+        "docs/verification/status/Rebuild.json"
+      ],
+      "next": "Await E2 approval and independent host semantics review. Resource sufficiency and runtime fidelity are assumptions.",
+      "base": "bc22d6c94464398f4ce88de89629b7c79aaf54a3",
+      "tests": "python3 experiments/wasm/increment/recheck.py <optimized Increment.wasm> --out <new>. Separate replay on the rebuilt panel output. Artifact, statement and host modifications rejected. Replayed both observed Increment artifacts with benchmarks/recheck/compare.py --increment-out and rejected six altered scorecards with controls.py. Repeated both Increment certificate checks during the clean-wheel comparison.",
+      "sha256": {
+        "docs/verification/status/F4.json": "caf8b4ae0cfbf24a85b261439c83646e71a1b4e733105590c6a434a92b7e67a5",
+        "experiments/wasm/increment/certificate.json": "24061d462d1086af52dbfe34f7b42362cbab8bf81c41a6c89befb303eaa67d30",
+        "experiments/wasm/increment/Machine.lean": "1070963fccf6e69961b5c6a6c061712e32c908f9afe7af2ee2f1b43c407aa10e",
+        "experiments/wasm/increment/Goal.lean": "cc7c39d602bb42d81e6b8742f640ee22c172caf7991bccc53278a619cf401ae5",
+        "experiments/wasm/increment/recheck.py": "d43462e430a133fbf8ca6708ae2798f2b1a836d4c13bb204a8491b9dfa39d7cf",
+        "experiments/wasm/increment/README.md": "cd5a8601c9d720f98412c812c20a45d973bef9da8d2e1e99d5b0c74dc2a7d595",
+        "benchmarks/recheck/README.md": "a0dd65be328cca5a5c32a3f9a1a655055e6ecaed58d267c7b25d20b7b825815c",
+        "benchmarks/recheck/compare.py": "3ea318e55b71bc382c08289bc6e4729fc0b73618190c7137a46e8e3691700d41",
+        "benchmarks/recheck/controls.py": "a37e43ade4e4b6e797c86d6e86f38d82547f170e62c7aa6115ebd90dcbc67fb3",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+      }
+    },
+    "G1": {
+      "owner": "UX",
+      "depends": [
+        "D3",
+        "D5"
+      ],
+      "paths": "cli/srbl_core/bundle.py, docs/tutorials/",
+      "decision": "extend",
+      "state": "review",
+      "reviewer": null,
+      "blockers": [
+        "Clean second machine replay pending. Local runs used shared dependency caches."
+      ],
+      "evidence": [
+        "docs/verification/status/G1.json",
+        "cli/test_bundle.py",
+        "docs/tutorials/offline-bundle.md",
+        "cli/srbl_core/bundle.py",
+        "scripts/compat/isolated.sh",
+        "scripts/compat/compare_replay.py",
+        "docs/verification/status/Isolated.json",
+        "docs/verification/status/G2.json",
+        "docs/verification/status/Rebuild.json"
+      ],
+      "next": "Repeat the source and restricted bundles from a second computer.",
+      "base": "c01b9cb6d3406b128887c3782001b769b37d28b6",
+      "tests": "srbl bundle --run <fresh fee> --out fee.srbl then srbl recheck fee.srbl --technical --offline. Duplicate archive identical, 1810 review inputs unchanged, 12 tests passed.. Fresh installed restricted bundle replay, no changed inputs. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Unpacked the reviewer kit at 6141e3b and rechecked both bundles locally. Both retained bundles replayed with the clean wheel.",
+      "sha256": {
+        "docs/verification/status/G1.json": "0a59bca0dfc76fc99d701bc4fb8004caf19fb32c9e474215e262af26c0895e24",
+        "cli/test_bundle.py": "164650573282db02ef4b79798cfa86706fbb6fd6719a9b894274ccc453917748",
+        "docs/tutorials/offline-bundle.md": "40604f85982b4be986de0958e427b96f4ed1390f7e71e746256c6b749aceb4c3",
+        "cli/srbl_core/bundle.py": "7711b631b98ebc7e20947d5394e588c21784f72f59d031e0484a3a02ca400119",
+        "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
+        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
+        "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+      }
+    },
+    "G2": {
+      "owner": "Lead",
+      "depends": [
+        "G1",
+        "E3"
+      ],
+      "paths": "CI workflows, release checklist, user and agent docs",
+      "decision": "extend",
+      "state": "blocked",
+      "reviewer": null,
+      "blockers": [
+        "G1 and E3 review",
+        "Hosted Linux and macOS matrix",
+        "Full macOS extraction toolchain"
+      ],
+      "evidence": [
+        ".github/workflows/qualify.yml",
+        "cli/test_panel.py",
+        "docs/verification/status/Demos.json",
+        "docs/verification/status/G2.json",
+        "docs/verification/QUALIFICATION.md",
+        "scripts/compat/ledger.py",
+        "scripts/compat/isolated.sh",
+        "scripts/compat/compare_replay.py",
+        "docs/verification/status/Isolated.json",
+        "scripts/compat/installed.py",
+        "docs/verification/status/Rebuild.json",
+        "cli/setup.py",
+        "scripts/compat/wheel.sh",
+        "cli/test_srbl.py",
+        "cli/srbl_core/manifest.py",
+        "cli/srbl_core/provenance.py",
+        "cli/srbl_core/suite.py",
+        "README.md",
+        "docs/README.md",
+        "docs/tutorials/quickstart.md",
+        "cli/README.md"
+      ],
+      "next": "Run the hosted matrix and obtain E3 review. Full macOS verification requires a compatible extractor.",
+      "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
+      "tests": "Local Linux wheel, compatibility checks, installed end-to-end suite and local validation of manual CI workflow. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. Two 55-test portable passes, 66-test Linux wheel and network-disabled Linux run. See offline_qualification in G2.json. Rebuilt with scripts/compat/wheel.sh at SOURCE_DATE_EPOCH=1797105261. Compared the clean build and reran installed tests and arithmetic evaluations. Hosted macOS job 150784080768 had five failures and three errors. Reproduced through a symlinked TMPDIR. After canonicalizing paths, all 55 installed portable tests passed with both Linux paths. Hosted run 49021790897 passed both portable jobs at 6eb88e8. Checked the quickstart, agent preview, frozen repair, draft exit 3, 155 local documentation links and 26 shell blocks.",
+      "sha256": {
+        ".github/workflows/qualify.yml": "b540c3f5ec54a548450bba1f758ad477fd7ac74db74e495f3db29011f819f00a",
+        "cli/test_panel.py": "4dd9e0cb92b6540fd45ea589eb35b7af74494dd850a3581f11fed01a44dafe6c",
+        "docs/verification/status/Demos.json": "1343c871d619a89b6d34ddf25eaa022e62d130c222c11896ab4be365087ca8fa",
+        "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
+        "docs/verification/QUALIFICATION.md": "3e97667d9174218bec89a3ec2f7544ca91f9b5b3d59482f4c4318a2a5bb5250a",
+        "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0",
+        "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
+        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
+        "scripts/compat/installed.py": "d301616b4aa9bd9826f0a28872d2231488f10ee453611a189440498e6f07efa4",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
+        "cli/setup.py": "d9bd9b9d0d878a54ed88eb7b62edc0453260f99e90e4acbf14c8ca3d80ecc1de",
+        "scripts/compat/wheel.sh": "48c7914b659214d7b474ef817a151f76eaaf3e750003c3e39b6cc5c8cb1fc8a6",
+        "cli/test_srbl.py": "ff38c082a917e88b6463f0634f93ce7f20a168694b74a2969b88a6642f1b8a89",
+        "cli/srbl_core/manifest.py": "c8d08e0666699ffe5dde17d3809520b5715900d02988b8271b6598ff1d01346e",
+        "cli/srbl_core/provenance.py": "3bcc663c9ce22d3352104c532b3c0ed0f56d07c4544b9adeebc50daddc92cc38",
+        "cli/srbl_core/suite.py": "7e17002dfebc0bc369327ae392bc74d9cb850ce186267bb451b29a77dffa6e87",
+        "README.md": "4be822288057faad1b36d3e6b6e28789cfb4986d587e8ebf7907b4d4f451be17",
+        "cli/README.md": "2c0e53fdfeed9894f3d66e624633cdb43a6c883f5a2d9c4f03d324a8d81eeea5",
+        "docs/README.md": "6842812c99784c699a5cd9e6a022341f53d587517aa3076c6f6dc3a6a5118210",
+        "docs/tutorials/quickstart.md": "215ab38cf836dc23ba91a958c58c75a1d7629968adbe3accb1641ad4721dc417"
+      }
+    },
+    "G3": {
+      "owner": "Lead",
+      "depends": [
+        "F3",
+        "G2"
+      ],
+      "paths": "CLI evidence policy, CI compiled lane",
+      "decision": "extend",
+      "state": "blocked",
+      "reviewer": null,
+      "blockers": [
+        "G2",
+        "Independent recheck on a fresh machine"
+      ],
+      "evidence": [
+        "scripts/compat/export_policy.py",
+        "cli/srbl_core/check.py",
+        "examples/verification/fee-restricted.goals.json",
+        "docs/verification/status/G3.json",
+        "scripts/compat/isolated.sh",
+        "scripts/compat/compare_replay.py",
+        "docs/verification/status/Isolated.json",
+        "docs/verification/status/G2.json",
+        "docs/verification/status/Rebuild.json"
+      ],
+      "next": "G2 and fresh-machine replay are outstanding. Maintain separate goal for production resources.",
+      "base": "d4d45f95bf2ae8f3e61579927706aa1a0cb81bb9",
+      "tests": "scripts/compat/export_policy.py. Replacement during build returned 4, pinned restricted certificate returned 0 under technical policy. Independent machine pending. Two network-disabled container replays matched full review drafts. Two explicit toolchain overrides returned changed. Same physical machine. The isolated Linux run rebuilt and rechecked the restricted export. See offline_qualification in G2.json. Clean wheel replayed the restricted fee certificate under technical policy.",
+      "sha256": {
+        "scripts/compat/export_policy.py": "5ad4ac2b5a4f9ca04d5ef4f176be5f88b03c547896b15b9326b5bf39d6b35270",
+        "cli/srbl_core/check.py": "53d6201ab5ff3bdafb639d2b9c0b2d358151b5f0f9dd8b100c8e44704558d6e1",
+        "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c",
+        "docs/verification/status/G3.json": "27ab3b5bdb228d3f2085f07cf3efdd9e60d95b9482283ecd779f64bf5c00c38f",
+        "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
+        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
+        "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
+        "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
+      }
+    }
+  }
+}

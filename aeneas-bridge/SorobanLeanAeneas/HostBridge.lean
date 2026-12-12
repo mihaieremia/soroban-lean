@@ -1,5 +1,6 @@
 import Aeneas
-import SorobanLean
+import SorobanLean.SDK.Events
+import SorobanLean.SDK.Storage
 import SorobanLeanAeneas.Types
 
 /-! # SorobanLean ↔ Aeneas Host Soundness & Stateful Bridge

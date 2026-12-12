@@ -1,0 +1,28 @@
+{
+  "format": "srbl-result-v2",
+  "status": "satisfied",
+  "exit_code": 0,
+  "changed": [],
+  "bundle_sha256": "0867a466dfc62cbbb0c3bea1471507779ca582354755ed81f7b5a82ac8d9b941",
+  "technical": true,
+  "claims": [
+    {
+      "id": "exact-fee",
+      "subject": {
+        "theorems": {
+          "FeeSplitProof.split_exact_fee": "fe614ace89c26ecf787c9b09d939ab41e09b5b6d21d9c8831fbf540aec6e70ff"
+        },
+        "generated": {
+          "Funs.lean": "fe18394fe0284058965df6b8eb8e123726f7d666373ad956d0ae9549a743edce",
+          "Types.lean": "fe5d09f749b7da3a83d9d6b7f1dabb64e250dbd9514d0c0d6425cef8c33dad80"
+        },
+        "implementation": "afaed5c0f6443fc3865bf872d3d74a2ba219926596ac4391f94c3456e85be2a7",
+        "roots": {
+          "split": "fee_split_aeneas.FeeSplitContract.split"
+        },
+        "wasm_sha256": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3"
+      },
+      "review": "required"
+    }
+  ]
+}
