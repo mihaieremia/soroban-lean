@@ -1,5 +1,8 @@
 import Aeneas
-import SorobanLean
+import SorobanLean.Host.StellarAsset
+import SorobanLean.Host.ValueOrder
+import SorobanLean.SDK.Int256
+import SorobanLean.SDK.Map
 
 /-! # Canonical External Types for Aeneas-Extracted Soroban Contracts
 

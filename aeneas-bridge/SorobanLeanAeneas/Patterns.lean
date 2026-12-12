@@ -1,5 +1,4 @@
 import Aeneas
-import SorobanLean
 import SorobanLeanAeneas.Types
 import SorobanLeanAeneas.ResultLemmas
 import SorobanLeanAeneas.HostBridge

@@ -40,6 +40,9 @@ def main():
     args = parser.parse_args()
     for cwd in (ROOT, BRIDGE):
         subprocess.run(["lake", "build"], cwd=cwd, check=True, stdout=sys.stderr)
+    storage = FIXTURE.with_name("lean_storage.lean")
+    subprocess.run(["lake", "env", "lean", "--root", storage.parent, storage],
+                   cwd=BRIDGE, check=True, stdout=sys.stderr)
     run = subprocess.run(["lake", "env", "lean", "--root", FIXTURE.parent, FIXTURE],
                          cwd=BRIDGE, text=True, stdout=subprocess.PIPE)
     if run.returncode:
