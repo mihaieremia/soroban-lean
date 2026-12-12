@@ -1,0 +1,153 @@
+"""Property drafting and bounded Lean proof attempts."""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from .execution import CheckError, require, run, write_json
+from .lean import PROOF_FILE, compare_statements, reviewed_statements, theorem_commands
+from .manifest import IDENT, load, project_path, proof_names, string_list
+from .providers import provider_complete
+
+
+def propose(args):
+    _, manifest = load(args.manifest)
+    prop = next((p for p in manifest["properties"] if p["id"] == args.property), None)
+    require(prop is not None, f"unknown property: {args.property}")
+    prompt = (
+        "Draft a Lean 4 theorem and proof for the following Soroban property. "
+        "Use the supplied context only. List missing hypotheses, possible vacuity, "
+        "and boundaries of the proof. Do not edit files or invoke tools.\n\n"
+        + json.dumps(prop, indent=2)
+    )
+    if args.context:
+        prompt += "\n\nUser-selected Lean context:\n" + args.context.read_text()
+    if args.provider == "prompt":
+        return {"status": "draft", "provider": "prompt", "prompt": prompt}
+    return {"status": "draft", "provider": args.provider,
+            "draft": provider_complete(args.provider, args.model, prompt)}
+
+
+ATOMIC_TACTICS = frozenset({"rfl", "omega", "assumption", "contradiction"})
+TERM_KEYWORDS = frozenset({"by", "run_tac", "do", "let", "match", "fun", "if", "then", "else", "have", "show"})
+
+
+def allowed_tactic(line):
+    head, *args = line.split(" ")
+    if head in ATOMIC_TACTICS:
+        return not args
+    return head in {"intro", "exact"} and bool(args) and all(
+        IDENT.fullmatch(arg) and arg not in TERM_KEYWORDS for arg in args
+    )
+
+
+def render_tactic(line):
+    # Quote identifiers so the Lean parser cannot read them as tactic or term syntax.
+    head, *args = line.split(" ")
+    return " ".join([head, *(".".join(f"«{part}»" for part in arg.split(".")) for arg in args)])
+
+
+def proof_tactics(draft):
+    try:
+        tactics = json.loads(draft)
+    except ValueError as e:
+        raise CheckError("draft must be a JSON array of allowed tactic strings") from e
+    require(string_list(tactics) and 1 <= len(tactics) <= 16,
+            "draft must have between 1 and 16 tactic strings")
+    require(all(len(t) <= 200 and allowed_tactic(t) for t in tactics), "draft contains an unsupported tactic")
+    return tactics
+
+
+def prove(args):
+    require(bool(args.provider) != bool(args.candidate), "select --provider or local --candidate files")
+    require(len(args.candidate) <= args.attempts, "raise --attempts to check all candidate files")
+    root, manifest = load(args.manifest)
+    prop = next((p for p in manifest["properties"] if p["id"] == args.property), None)
+    require(prop is not None, f"unknown property: {args.property}")
+    lean = project_path(root, manifest["lean"])
+    template = args.template.read_text()
+    require(len(template.encode()) <= 48_000, "proof template must be at most 48 KB")
+    marker = re.compile(r"^( +)srbl_hole[ \t]*$", re.MULTILINE)
+    matches = list(marker.finditer(template))
+    require(len(matches) == 1, "template must have one indented srbl_hole line")
+    match = matches[0]
+    expected_statements = reviewed_statements(root, manifest)
+    names = sorted(set(proof_names(prop)))
+    audit = theorem_commands(names, expected_statements is not None)
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    result = {"status": "open", "property": prop["id"], "provider": args.provider or "local",
+              "template_sha256": hashlib.sha256(template.encode()).hexdigest(), "attempts": []}
+    report_path = out / "attempts.json"
+
+    def content(tactics, include_audit=True):
+        body = "\n".join(match[1] + t for t in tactics)
+        filled = template[:match.start()] + body + template[match.end():]
+        return filled + "\n\n" + audit + "\n" if include_audit else filled
+
+    try:
+        run(["lake", "build", manifest["module"]], lean, out / "lake-build.log", timeout=600)
+        with tempfile.TemporaryDirectory(prefix="srbl-proof-") as scratch:
+            check = Path(scratch) / PROOF_FILE
+            command = ["lake", "env", "lean", "--root", scratch, check]
+            check.write_text(content(['fail "srbl proof hole"'], include_audit=False))
+            run(["lake", "setup-file", check], lean, out / "lean-imports.log", timeout=600)
+            baseline = out / "goal.log"
+            try:
+                run(command, lean, baseline, timeout=90)
+            except CheckError:
+                pass
+            baseline_text = baseline.read_text()
+            require("error: srbl proof hole" in baseline_text,
+                    f"Lean did not reach the proof hole. See {baseline}")
+            diagnostics = baseline_text[-6000:]
+            previous = ""
+            count = args.attempts if args.provider else len(args.candidate)
+            for attempt in range(1, count + 1):
+                entry = {"number": attempt, "status": "rejected"}
+                result["attempts"].append(entry)
+                try:
+                    if args.provider:
+                        prompt = (
+                            "Fill srbl_hole in this trusted Lean 4 proof template. "
+                            "Return only a JSON array of tactic strings. Allowed tactics: rfl, omega, "
+                            "assumption, contradiction, intro with names, exact with a name and optional "
+                            "name arguments. Do not edit files or invoke tools.\n\n"
+                            f"Property: {prop['statement']}\n\nTemplate:\n{template}\n\n"
+                            f"Previous candidate:\n{previous}\n\nLean diagnostics:\n{diagnostics}"
+                        )
+                        draft = provider_complete(args.provider, args.model, prompt)
+                    else:
+                        draft = args.candidate[attempt - 1].read_text()
+                    require(len(draft.encode()) <= 8192, "draft is too large")
+                    previous = draft
+                    (out / f"attempt-{attempt}.json.txt").write_text(draft)
+                    check.write_text(content([render_tactic(t) for t in proof_tactics(draft)]))
+                    log = out / f"attempt-{attempt}.log"
+                    try:
+                        run(command, lean, log, timeout=90)
+                        if expected_statements is not None:
+                            compare_statements(log, names, expected_statements)
+                    except CheckError:
+                        diagnostics = "\n".join(line for line in log.read_text().splitlines()
+                                                if "SRBL_THEOREM_TYPE " not in line)[-6000:]
+                        raise
+                    candidate = out / "candidate.lean"
+                    candidate.write_text(check.read_text())
+                    entry["status"] = result["status"] = "candidate_checked"
+                    result["candidate"] = str(candidate)
+                    break
+                except (CheckError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+                    entry["error"] = str(e)
+                    if not diagnostics or not (out / f"attempt-{attempt}.log").exists():
+                        diagnostics = str(e)
+    except (CheckError, OSError, subprocess.TimeoutExpired) as e:
+        result["status"] = "error"
+        result["error"] = str(e)
+    finally:
+        result["report"] = str(report_path)
+        write_json(report_path, result)
+    return result

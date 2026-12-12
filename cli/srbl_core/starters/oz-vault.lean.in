@@ -1,0 +1,173 @@
+import Audit
+import SorobanLean
+import SorobanLeanAeneas
+
+/-!
+# @NAME@ Formal Verification Suite (`oz-vault` template)
+
+OpenZeppelin Stellar `Ownable` + `Pausable` + ERC-4626 virtual-offset `FungibleVault`
+starter proofs (`SorobanLean.OpenZeppelin.*` / `SorobanLeanAeneas.*`):
+1. Owner-only pause rollback
+2. `when_not_paused` deposit rollback
+3. `VaultZeroShares` positive-deposit zero-share rejection
+4. Virtual-offset (`10 ^ offset`, `+ 1` virtual asset) deposit-redeem round-trip bound
+5. Underlying SAC token balance conservation
+6. Concrete end-to-end non-vacuity witness
+-/
+
+namespace @NAME@Proofs
+
+open SorobanLean.Host
+open SorobanLean.SDK
+open SorobanLeanAeneas.SacConservation
+
+def ownerCodec : Storage.Codec Unit RuntimeVal (BitVec 256) RuntimeVal HostError where
+  encodeKey _ := .symbol "Owner".toUTF8
+  encodeValue who := .address who
+  decodeValue
+    | .address who => .ok who
+    | _ => .error HostError.unexpectedType
+
+def pausedCodec : Storage.Codec Unit RuntimeVal Bool RuntimeVal HostError where
+  encodeKey _ := .symbol "Paused".toUTF8
+  encodeValue flag := .bool flag
+  decodeValue
+    | .bool flag => .ok flag
+    | _ => .error HostError.unexpectedType
+
+def readOwner (sctx : LedgerState.StorageContext) (store : LedgerState.Store) :
+    Except HostError (BitVec 256) := do
+  match ← (Storage.get sctx store .instance ownerCodec ()).mapError
+      (fun | .host e => HostError.ofStorageError e | .conversion e => e) with
+  | some owner => return owner
+  | none => throw (.hostError 0 2100)
+
+def isPaused (sctx : LedgerState.StorageContext) (store : LedgerState.Store) :
+    Except HostError Bool := do
+  match ← (Storage.get sctx store .instance pausedCodec ()).mapError
+      (fun | .host e => HostError.ofStorageError e | .conversion e => e) with
+  | some flag => return flag
+  | none => return false
+
+/-- OpenZeppelin `Vault::preview_deposit`: `floor(assets * (supply + 10^offset) / (totalAssets + 1))`. -/
+def previewDeposit (assets totalAssets totalSupply : Nat) (offset : Nat) : Nat :=
+  (assets * (totalSupply + 10 ^ offset)) / (totalAssets + 1)
+
+/-- OpenZeppelin `Vault::preview_redeem`: `floor(shares * (totalAssets + 1) / (supply + 10^offset))`. -/
+def previewRedeem (shares totalAssets totalSupply : Nat) (offset : Nat) : Nat :=
+  (shares * (totalAssets + 1)) / (totalSupply + 10 ^ offset)
+
+def pauseVault (state : LedgerState.State) (ctx : LedgerState.Context) :
+    Except HostError (Unit × LedgerState.State) := do
+  let owner ← readOwner ctx.storage state.store
+  let authed ← Address.require_auth state owner (some ctx)
+  if ← isPaused ctx.storage authed.store then throw (.hostError 0 1000)
+  let store ← (Storage.set ctx.storage authed.store .instance pausedCodec () true).mapError
+    HostError.ofStorageError
+  return ((), { authed with store })
+
+structure DepositReq where
+  operator : BitVec 256
+  assets : Nat
+  totalAssets : Nat
+  totalSupply : Nat
+  offset : Nat
+  ctx : LedgerState.Context
+
+def checkVaultDeposit (state : LedgerState.State) (req : DepositReq) :
+    Except HostError (Nat × LedgerState.State) := do
+  if ← isPaused req.ctx.storage state.store then throw (.hostError 0 1000)
+  let authed ← Address.require_auth state req.operator (some req.ctx)
+  let shares := previewDeposit req.assets req.totalAssets req.totalSupply req.offset
+  if shares == 0 && decide (0 < req.assets) then throw (.hostError 0 411)
+  return (shares, authed)
+
+/-- 1. Non-owner `pause` fails `enforce_owner_auth` and rolls back atomically. -/
+theorem pause_unauthorized_rollback (state : LedgerState.State) (ctx : LedgerState.Context)
+    (owner : BitVec 256) (hOwner : readOwner ctx.storage state.store = .ok owner)
+    (hNoSigned : state.signedAuthorization = none)
+    (hFrames : state.auth.frames ≠ []) (hWrong : owner ≠ state.auth.source) :
+    LedgerState.runAtomic pauseVault state ctx = (.error (.hostError 9 6), state) := by
+  apply LedgerState.runAtomic_error
+  simp [pauseVault, hOwner, Address.require_auth_wrong_source (some ctx) hNoSigned hFrames hWrong,
+    Bind.bind, Except.bind]
+
+/-- 2. Paused vault rejects `deposit` (`EnforcedPause = 1000`) and rolls back atomically. -/
+theorem deposit_when_paused_rollback (state : LedgerState.State) (req : DepositReq)
+    (hPaused : isPaused req.ctx.storage state.store = .ok true) :
+    LedgerState.runAtomic checkVaultDeposit state req = (.error (.hostError 0 1000), state) := by
+  apply LedgerState.runAtomic_error
+  simp [checkVaultDeposit, hPaused, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+
+/-- 3. Positive-asset deposit minting zero shares fails with `VaultZeroShares = 411`. -/
+theorem deposit_zero_shares_rejected (state authed : LedgerState.State) (req : DepositReq)
+    (hUnpaused : isPaused req.ctx.storage state.store = .ok false)
+    (hAuth : Address.require_auth state req.operator (some req.ctx) = .ok authed)
+    (hPos : 0 < req.assets)
+    (hZero : previewDeposit req.assets req.totalAssets req.totalSupply req.offset = 0) :
+    LedgerState.runAtomic checkVaultDeposit state req = (.error (.hostError 0 411), state) := by
+  apply LedgerState.runAtomic_error
+  simp [checkVaultDeposit, hUnpaused, hAuth, hZero, hPos, Bind.bind, Except.bind,
+    throw, throwThe, MonadExceptOf.throw]
+
+/-- 4. Virtual-offset deposit followed by immediate redeem never extracts free assets. -/
+theorem deposit_redeem_no_free_money (assets totalAssets totalSupply offset : Nat) :
+    let shares := previewDeposit assets totalAssets totalSupply offset
+    previewRedeem shares (totalAssets + assets) (totalSupply + shares) offset ≤ assets := by
+  intro shares
+  apply Nat.div_le_of_le_mul
+  have h1 : shares * (totalAssets + 1) ≤ (totalSupply + 10 ^ offset) * assets :=
+    Nat.mul_comm (totalSupply + 10 ^ offset) assets ▸ Nat.div_mul_le_self _ _
+  calc shares * (totalAssets + assets + 1)
+      = shares * (totalAssets + 1) + shares * assets := by
+        rw [show totalAssets + assets + 1 = (totalAssets + 1) + assets by omega, Nat.mul_add]
+    _ ≤ (totalSupply + 10 ^ offset) * assets + shares * assets := Nat.add_le_add_right h1 _
+    _ = (totalSupply + shares + 10 ^ offset) * assets := by
+        rw [← Nat.add_mul, show totalSupply + 10 ^ offset + shares = totalSupply + shares + 10 ^ offset by omega]
+
+/-- 5. Underlying SAC contract-to-contract asset movement conserves total token balances. -/
+theorem vault_sac_transfer_conserves_balances {ctx : LedgerState.Context}
+    {st next : LedgerState.State} {user vault : Auth.ContractId} {amt : Int}
+    (hNe : user ≠ vault)
+    (hTr : StellarAsset.transfer ctx st (.contract user) (.contract vault) none amt = .ok next) :
+    sacBalOf ctx.contractId next.store user + sacBalOf ctx.contractId next.store vault =
+      sacBalOf ctx.contractId st.store user + sacBalOf ctx.contractId st.store vault := by
+  have hSum := stellarTransfer_conserves_sum (parties := [user, vault])
+    (by simp [hNe]) (by simp) (by simp) hTr
+  simpa [sumBalances] using hSum
+
+/-- 6. Concrete non-vacuity witness: an authorized unpaused deposit succeeds and mints shares. -/
+theorem oz_vault_nonvacuous_witness :
+    ∃ (state next : LedgerState.State) (req : DepositReq) (shares : Nat),
+      checkVaultDeposit state req = .ok (shares, next) ∧ 0 < shares ∧
+      previewRedeem shares (req.totalAssets + req.assets) (req.totalSupply + shares) req.offset ≤
+        req.assets := by
+  let cid : Auth.ContractId := 11#256
+  let user : BitVec 256 := 22#256
+  let inv : Auth.Invocation RuntimeVal := ⟨cid, "deposit", []⟩
+  let ctx : LedgerState.Context := {
+    storage := ⟨cid, fun _ => some .readWrite, 100, 100⟩
+    source := user
+  }
+  let state : LedgerState.State := {
+    store := fun _ => none
+    auth := SourceAccountAuth.State.start user inv [.node inv []]
+    contractTtl := fun _ => none
+    events := #[]
+    signedAuthorization := none
+  }
+  let authed : LedgerState.State := {
+    state with auth := { state.auth with trackers := [⟨.node inv [], [[]], [⟨inv, some []⟩]⟩] }
+  }
+  let req : DepositReq := ⟨user, 10, 0, 0, 1, ctx⟩
+  have hOk : checkVaultDeposit state req = .ok (100, authed) := by
+    have h1 : isPaused req.ctx.storage state.store = .ok false := rfl
+    have h2 : Address.require_auth state req.operator (some req.ctx) = .ok authed := rfl
+    have h3 : previewDeposit req.assets req.totalAssets req.totalSupply req.offset = 100 := by
+      simp [previewDeposit, req]
+    simp [checkVaultDeposit, h1, h2, h3, req, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  exact ⟨state, authed, req, 100, hOk, by decide, deposit_redeem_no_free_money 10 0 0 1⟩
+
+#assert_module_standard_axioms
+
+end @NAME@Proofs

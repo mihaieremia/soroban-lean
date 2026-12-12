@@ -1,0 +1,189 @@
+import Audit
+import SorobanLean
+import SorobanLeanAeneas
+
+/-!
+# @NAME@ Formal Verification Suite (`oz-token` template)
+
+OpenZeppelin Stellar `Ownable` + `Pausable` + `Capped` `FungibleToken` starter proofs
+(`SorobanLean.OpenZeppelin.*` / `SorobanLeanAeneas.*`):
+1. Unauthorized `mint` rollback
+2. Paused `transfer` rollback (`when_not_paused`)
+3. Supply cap enforcement (`totalSupply + amount ≤ cap`)
+4. Two-party balance conservation across transfers
+5. Concrete end-to-end non-vacuity witness
+-/
+
+namespace @NAME@Proofs
+
+open SorobanLean.Host
+open SorobanLean.SDK
+
+def ownerCodec : Storage.Codec Unit RuntimeVal (BitVec 256) RuntimeVal HostError where
+  encodeKey _ := .symbol "Owner".toUTF8
+  encodeValue who := .address who
+  decodeValue
+    | .address who => .ok who
+    | _ => .error HostError.unexpectedType
+
+def pausedCodec : Storage.Codec Unit RuntimeVal Bool RuntimeVal HostError where
+  encodeKey _ := .symbol "Paused".toUTF8
+  encodeValue flag := .bool flag
+  decodeValue
+    | .bool flag => .ok flag
+    | _ => .error HostError.unexpectedType
+
+def supplyCodec : Storage.Codec Unit RuntimeVal Int RuntimeVal HostError where
+  encodeKey _ := .symbol "TotalSupply".toUTF8
+  encodeValue v := .int128 .signed (BitVec.ofInt 128 v)
+  decodeValue
+    | .int128 .signed raw => .ok raw.toInt
+    | _ => .error HostError.unexpectedType
+
+def balanceCodec : Storage.Codec (BitVec 256) RuntimeVal Int RuntimeVal HostError where
+  encodeKey who := .vector [.symbol "Balance".toUTF8, .address who]
+  encodeValue v := .int128 .signed (BitVec.ofInt 128 v)
+  decodeValue
+    | .int128 .signed raw => .ok raw.toInt
+    | _ => .error HostError.unexpectedType
+
+def readPaused (sctx : LedgerState.StorageContext) (store : LedgerState.Store) :
+    Except HostError Bool := do
+  match ← (Storage.get sctx store .instance pausedCodec ()).mapError
+      (fun | .host e => HostError.ofStorageError e | .conversion e => e) with
+  | some flag => return flag
+  | none => return false
+
+def readSupply (sctx : LedgerState.StorageContext) (store : LedgerState.Store) :
+    Except HostError Int := do
+  match ← (Storage.get sctx store .persistent supplyCodec ()).mapError
+      (fun | .host e => HostError.ofStorageError e | .conversion e => e) with
+  | some s => return s
+  | none => return 0
+
+def readBalance (sctx : LedgerState.StorageContext) (store : LedgerState.Store)
+    (who : BitVec 256) : Except HostError Int := do
+  match ← (Storage.get sctx store .persistent balanceCodec who).mapError
+      (fun | .host e => HostError.ofStorageError e | .conversion e => e) with
+  | some b => return b
+  | none => return 0
+
+structure MintReq where
+  owner : BitVec 256
+  recipient : BitVec 256
+  amount : Int
+  cap : Int
+  ctx : LedgerState.Context
+
+def cappedMint (state : LedgerState.State) (req : MintReq) :
+    Except HostError (Int × LedgerState.State) := do
+  if req.amount < 0 then throw (.hostError 0 103)
+  let authed ← Address.require_auth state req.owner (some req.ctx)
+  let supply ← readSupply req.ctx.storage authed.store
+  let newSupply := supply + req.amount
+  if req.cap < newSupply then throw (.hostError 0 106)
+  let store1 ← (Storage.set req.ctx.storage authed.store .persistent supplyCodec () newSupply).mapError
+    HostError.ofStorageError
+  let bal ← readBalance req.ctx.storage store1 req.recipient
+  let store2 ← (Storage.set req.ctx.storage store1 .persistent balanceCodec req.recipient (bal + req.amount)).mapError
+    HostError.ofStorageError
+  return (newSupply, { authed with store := store2 })
+
+structure TransferReq where
+  fromAddr : BitVec 256
+  toAddr : BitVec 256
+  amount : Int
+  ctx : LedgerState.Context
+
+def guardedTransfer (state : LedgerState.State) (req : TransferReq) :
+    Except HostError (Unit × LedgerState.State) := do
+  if ← readPaused req.ctx.storage state.store then throw (.hostError 0 1000)
+  if req.amount < 0 then throw (.hostError 0 103)
+  let authed ← Address.require_auth state req.fromAddr (some req.ctx)
+  let fromBal ← readBalance req.ctx.storage authed.store req.fromAddr
+  if fromBal < req.amount then throw (.hostError 0 100)
+  let store1 ← (Storage.set req.ctx.storage authed.store .persistent balanceCodec
+    req.fromAddr (fromBal - req.amount)).mapError HostError.ofStorageError
+  let toBal ← readBalance req.ctx.storage store1 req.toAddr
+  let store2 ← (Storage.set req.ctx.storage store1 .persistent balanceCodec
+    req.toAddr (toBal + req.amount)).mapError HostError.ofStorageError
+  return ((), { authed with store := store2 })
+
+/-- 1. Unauthorized `cappedMint` fails `require_auth` and rolls back atomically. -/
+theorem mint_unauthorized_rollback (state : LedgerState.State) (req : MintReq)
+    (hNonneg : 0 ≤ req.amount) (hNoSigned : state.signedAuthorization = none)
+    (hFrames : state.auth.frames ≠ []) (hWrong : req.owner ≠ state.auth.source) :
+    LedgerState.runAtomic cappedMint state req = (.error (.hostError 9 6), state) := by
+  apply LedgerState.runAtomic_error
+  have hNotLt : ¬ req.amount < 0 := Int.not_lt.mpr hNonneg
+  simp [cappedMint, hNotLt, Address.require_auth_wrong_source (some req.ctx) hNoSigned hFrames hWrong,
+    Bind.bind, Except.bind]
+
+/-- 2. Paused token rejects `guardedTransfer` (`EnforcedPause = 1000`) and rolls back atomically. -/
+theorem transfer_when_paused_rollback (state : LedgerState.State) (req : TransferReq)
+    (hPaused : readPaused req.ctx.storage state.store = .ok true) :
+    LedgerState.runAtomic guardedTransfer state req = (.error (.hostError 0 1000), state) := by
+  apply LedgerState.runAtomic_error
+  simp [guardedTransfer, hPaused, Bind.bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+
+/-- 3. Any successful `cappedMint` respects the configured supply cap (`newSupply ≤ cap`). -/
+theorem cappedMint_respects_cap {state next : LedgerState.State} {req : MintReq} {newSupply : Int}
+    (hOk : cappedMint state req = .ok (newSupply, next)) :
+    newSupply ≤ req.cap := by
+  unfold cappedMint at hOk
+  split at hOk
+  · contradiction
+  · obtain ⟨authed, _, hOk⟩ := SacContractBalance.successfulBind hOk
+    obtain ⟨supply, _, hOk⟩ := SacContractBalance.successfulBind hOk
+    dsimp only at hOk
+    split at hOk
+    · contradiction
+    · rename_i hNotGt
+      obtain ⟨_, _, hOk⟩ := SacContractBalance.successfulBind hOk
+      obtain ⟨_, _, hOk⟩ := SacContractBalance.successfulBind hOk
+      obtain ⟨_, _, hOk⟩ := SacContractBalance.successfulBind hOk
+      cases hOk
+      exact Int.not_lt.mp hNotGt
+
+/-- 4. Pure balance conservation arithmetic for distinct-account transfers. -/
+theorem transfer_balance_sum_conserved (fromBal toBal amount : Int) :
+    (fromBal - amount) + (toBal + amount) = fromBal + toBal := by
+  omega
+
+/-- 5. Concrete non-vacuity witness: a valid capped mint succeeds within cap. -/
+theorem oz_token_nonvacuous_witness :
+    ∃ (state next : LedgerState.State) (req : MintReq),
+      cappedMint state req = .ok (5, next) ∧ 5 ≤ req.cap := by
+  let cid : Auth.ContractId := 31#256
+  let admin : BitVec 256 := 41#256
+  let recipient : BitVec 256 := 51#256
+  let inv : Auth.Invocation RuntimeVal := ⟨cid, "mint", []⟩
+  let ctx : LedgerState.Context := {
+    storage := ⟨cid, fun _ => some .readWrite, 100, 100⟩
+    source := admin
+  }
+  let state : LedgerState.State := {
+    store := fun _ => none
+    auth := SourceAccountAuth.State.start admin inv [.node inv []]
+    contractTtl := fun _ => none
+    events := #[]
+    signedAuthorization := none
+  }
+  let authed : LedgerState.State := {
+    state with auth := { state.auth with trackers := [⟨.node inv [], [[]], [⟨inv, some []⟩]⟩] }
+  }
+  let req : MintReq := ⟨admin, recipient, 5, 100, ctx⟩
+  have ⟨next, hOk⟩ : ∃ next, cappedMint state req = .ok (5, next) := by
+    have hAuth : Address.require_auth state req.owner (some req.ctx) = .ok authed := rfl
+    have hSup : readSupply req.ctx.storage authed.store = .ok 0 := rfl
+    simp only [cappedMint, show ¬ req.amount < 0 by decide, hAuth, hSup,
+      show ¬ req.cap < 0 + req.amount by decide, ↓reduceIte, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    simp [Storage.set, Storage.putContractData, readBalance, Storage.get, Storage.has,
+      Storage.hasContractData, Storage.valueAt, Storage.enforce, Storage.Access.permits,
+      Storage.Context.slot, Storage.updateSlot, supplyCodec, balanceCodec, req, ctx, authed, state,
+      Bind.bind, Except.bind, Pure.pure, Except.pure, Except.mapError]
+  exact ⟨state, next, req, hOk, by decide⟩
+
+#assert_module_standard_axioms
+
+end @NAME@Proofs

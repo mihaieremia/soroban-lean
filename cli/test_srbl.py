@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import srbl
-from srbl_core import execution
+from srbl_core import agents, execution, extraction, manifest as manifests, providers, scan, suite, verify
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +24,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "srbl.json"
             self.assertEqual(self.cli("init", "--manifest", path).returncode, 0)
-            self.assertEqual(srbl.load(path)[1]["properties"], [])
+            self.assertEqual(manifests.load(path)[1]["properties"], [])
             self.assertEqual(self.cli("init", "--manifest", path).returncode, 2)
 
     def test_scaffold_selects_contract_in_workspace(self):
@@ -48,7 +48,7 @@ class CliTests(unittest.TestCase):
             result = self.cli(*args, "--package", "b")
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn("wasm-regression", " ".join(json.loads(result.stdout)["setup_required"]))
-            m = srbl.load(path)[1]
+            m = manifests.load(path)[1]
             self.assertEqual(m["package"], "b")
             self.assertEqual(m["wasm"], "target/wasm32v1-none/release/b.wasm")
             self.assertIn('path = "../b/src/lib.rs"', (root / m["audit"]).read_text())
@@ -63,17 +63,17 @@ class CliTests(unittest.TestCase):
         helper = {**root, "id": 3, "path": "test::other::set_limit", "contract_method": False}
         for mode, functions in (("native", [root, dispatcher, helper]), ("shim", [root, helper])):
             with self.subTest(mode=mode):
-                evidence, _ = srbl.scan_endpoint("set_limit", functions, mode)
+                evidence, _ = scan.scan_endpoint("set_limit", functions, mode)
                 self.assertEqual(evidence["rust"], root["path"])
                 root["body_available"] = False
-                self.assertIsNone(srbl.scan_endpoint("set_limit", functions, mode)[0])
+                self.assertIsNone(scan.scan_endpoint("set_limit", functions, mode)[0])
                 root["body_available"] = True
-        self.assertIsNone(srbl.scan_endpoint("set_limit", [helper], "native")[0])
+        self.assertIsNone(scan.scan_endpoint("set_limit", [helper], "native")[0])
         dependency = {**root, "local": False, "path": "dependency::Limit::set_limit"}
-        self.assertEqual(srbl.scan_endpoint("set_limit", [dispatcher, dependency], "native")[0]["origin"],
+        self.assertEqual(scan.scan_endpoint("set_limit", [dispatcher, dependency], "native")[0]["origin"],
                          "dependency")
         dependency["body_available"] = False
-        self.assertIsNone(srbl.scan_endpoint("set_limit", [dispatcher, dependency], "native")[0])
+        self.assertIsNone(scan.scan_endpoint("set_limit", [dispatcher, dependency], "native")[0])
 
     def test_scan_ethnum_override_copies_only_the_resolved_dependency(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -87,8 +87,8 @@ class CliTests(unittest.TestCase):
             metadata = {"packages": [{"name": "ethnum", "version": "1.5.0",
                                      "source": "registry+https://github.com/rust-lang/crates.io-index",
                                      "manifest_path": str(source / "Cargo.toml")}]}
-            with patch.object(srbl, "run", return_value=json.dumps(metadata)) as command:
-                flags, evidence = srbl.scan_ethnum_compatibility(root, root / "output", 30)
+            with patch.object(scan, "run", return_value=json.dumps(metadata)) as command:
+                flags, evidence = scan.scan_ethnum_compatibility(root, root / "output", 30)
             self.assertIn("--locked", command.call_args.args[0])
             self.assertEqual(flags[0], "--config")
             self.assertIn("u8::try_from(-1i8).unwrap_err()", (Path(evidence["path"]) / evidence["file"]).read_text())
@@ -102,15 +102,15 @@ class CliTests(unittest.TestCase):
             manifest["properties"][0]["theorem"] += "\n#eval 1"
             path = Path(tmp) / "srbl.json"
             path.write_text(json.dumps(manifest))
-            with self.assertRaisesRegex(srbl.CheckError, "invalid theorem"):
-                srbl.load(path)
+            with self.assertRaisesRegex(execution.CheckError, "invalid theorem"):
+                manifests.load(path)
 
     def test_failed_stage_leaves_properties_unchecked(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
-            with patch.object(srbl, "doctor", return_value={"lake": {"ok": True}}), \
-                    patch.object(execution, "run", side_effect=srbl.CheckError("build failed")):
-                report = srbl.verify(FEE, output)
+            with patch.object(verify, "doctor", return_value={"lake": {"ok": True}}), \
+                    patch.object(execution, "run", side_effect=execution.CheckError("build failed")):
+                report = verify.verify(FEE, output)
             self.assertEqual(report["status"], "failed")
             self.assertEqual(report["stages"], [{"name": "native", "status": "failed"}])
             self.assertEqual(report["properties"][0]["status"], "unchecked")
@@ -124,10 +124,10 @@ class CliTests(unittest.TestCase):
         self.assertIn("FeeSplitProof.split_conserves", draft["prompt"])
 
     def test_proof_tactics_accept_only_the_supported_grammar(self):
-        self.assertEqual(srbl.proof_tactics('["intro h", "exact h"]'), ["intro h", "exact h"])
+        self.assertEqual(agents.proof_tactics('["intro h", "exact h"]'), ["intro h", "exact h"])
         for tactic in ("sorry", "exact by run_tac", "rfl\n  #eval 0", "omega; omega"):
-            with self.subTest(tactic=tactic), self.assertRaisesRegex(srbl.CheckError, "unsupported tactic"):
-                srbl.proof_tactics(json.dumps([tactic]))
+            with self.subTest(tactic=tactic), self.assertRaisesRegex(execution.CheckError, "unsupported tactic"):
+                agents.proof_tactics(json.dumps([tactic]))
 
     def test_suite_rejects_a_regression_command_that_runs_zero_tests(self):
         fixture = json.loads((ROOT / "cli/pilots/net-settlement.json").read_text())
@@ -158,11 +158,11 @@ class CliTests(unittest.TestCase):
                     self.fail("failed regression must stop the suite before the Lean stage")
 
             with patch.object(execution, "run", side_effect=simulated_run), patch.object(
-                srbl, "inventory", return_value=[
+                suite, "inventory", return_value=[
                     {"name": "repay_debt_with_collateral"}, {"name": "net_settle"}
                 ]
             ):
-                result = srbl.run_suite(manifest, root, root / "result")
+                result = suite.run_suite(manifest, root, root / "result")
             self.assertEqual(result["status"], "failed")
             self.assertIn("exact test did not pass", result["error"])
             report = json.loads(Path(result["report"]).read_text())
@@ -192,11 +192,11 @@ class CliTests(unittest.TestCase):
             (root / "replay.sh").touch()
             manifest = root / "suite.json"
             manifest.write_text(json.dumps(fixture))
-            self.assertEqual(srbl.suite_manifest(manifest, root)["compiled_replay"], fixture["compiled_replay"])
+            self.assertEqual(manifests.suite_manifest(manifest, root)["compiled_replay"], fixture["compiled_replay"])
             fixture["compiled_replay"]["production_host_cases"] = 4
             manifest.write_text(json.dumps(fixture))
-            with self.assertRaisesRegex(srbl.CheckError, "must fit"):
-                srbl.suite_manifest(manifest, root)
+            with self.assertRaisesRegex(execution.CheckError, "must fit"):
+                manifests.suite_manifest(manifest, root)
 
     def test_suite_extraction_requires_fresh_matching_files(self):
         with tempfile.TemporaryDirectory() as work:
@@ -211,7 +211,7 @@ class CliTests(unittest.TestCase):
 
             def stage(name, argv, cwd, check, env):
                 log = out / f"{name}.log"
-                srbl.run(argv, cwd, log, env)
+                execution.run(argv, cwd, log, env)
                 check(log)
 
             for command, error in [
@@ -221,20 +221,20 @@ class CliTests(unittest.TestCase):
             ]:
                 with self.subTest(command=command):
                     driver.write_text(command + "\n")
-                    with patch.object(srbl, "binaries", return_value=("/opt/aeneas/charon", "/opt/aeneas/aeneas")), \
-                            patch.object(srbl, "doctor", return_value={tool: {"ok": True} for tool in ("charon", "aeneas")}):
+                    with patch.object(suite, "binaries", return_value=("/opt/aeneas/charon", "/opt/aeneas/aeneas")), \
+                            patch.object(suite, "doctor", return_value={tool: {"ok": True} for tool in ("charon", "aeneas")}):
                         if error:
-                            with self.assertRaisesRegex(srbl.CheckError, error):
-                                srbl.compare_suite_extraction(config, root / "suite.json", root, root, out, stage)
+                            with self.assertRaisesRegex(execution.CheckError, error):
+                                suite.compare_suite_extraction(config, root / "suite.json", root, root, out, stage)
                         else:
-                            snapshot, report = srbl.compare_suite_extraction(
+                            snapshot, report = suite.compare_suite_extraction(
                                 config, root / "suite.json", root, root, out, stage)
-                            self.assertEqual(report["generated_sha256"][original.name], srbl.digest(original))
+                            self.assertEqual(report["generated_sha256"][original.name], execution.digest(original))
                     self.assertEqual(original.read_text(), "def exampleValue := 1\n")
-            srbl.check_workspace_snapshot(root, out, snapshot)
+            suite.check_workspace_snapshot(root, out, snapshot)
             original.write_text("def exampleValue := 3\n")
-            with self.assertRaisesRegex(srbl.CheckError, "workspace changed"):
-                srbl.check_workspace_snapshot(root, out, snapshot)
+            with self.assertRaisesRegex(execution.CheckError, "workspace changed"):
+                suite.check_workspace_snapshot(root, out, snapshot)
 
     def test_inventory_follows_dependency_bodies_and_links_multiline_lean_def(self):
         with tempfile.TemporaryDirectory() as work:
@@ -257,9 +257,9 @@ class CliTests(unittest.TestCase):
             funs.write_text("namespace Inv\n/-- [dependency::settle]:\n"
                             "    Source: 'src/lib.rs', lines 10:0-11:0 -/\n"
                             "def\n  dependency.settle\n  := ()\nend Inv\n")
-            rows = srbl.link_sources(llbc, funs)
+            rows = extraction.link_sources(llbc, funs)
             self.assertEqual(rows[0]["lean_candidates"], ["Inv.dependency.settle"])
-            graph = srbl.call_graph(rows, [rows[0]])
+            graph = extraction.call_graph(rows, [rows[0]])
             self.assertEqual([f["name"] for f in graph["reachable_static_functions"]], ["settle", "host"])
             self.assertEqual(graph["body_unavailable"], [2])
 
@@ -281,15 +281,15 @@ class CliTests(unittest.TestCase):
 
                 config = Namespace(provider=provider, manifest=FEE, model=None,
                                    context=None, property="conservation")
-                with patch.object(srbl.subprocess, "run", side_effect=simulate):
-                    self.assertEqual(srbl.propose(config)["draft"], "lean draft")
+                with patch.object(providers.subprocess, "run", side_effect=simulate):
+                    self.assertEqual(agents.propose(config)["draft"], "lean draft")
 
     def test_antigravity_login_url_is_not_recorded_as_a_proof_error(self):
         error = "Authentication required. https://accounts.google.com/oauth?state=temporary"
-        with patch.object(srbl.subprocess, "run",
+        with patch.object(providers.subprocess, "run",
                           return_value=subprocess.CompletedProcess(["agy"], 1, "", error)):
-            with self.assertRaisesRegex(srbl.CheckError, "^Antigravity requires sign-in.*retry\\.$"):
-                srbl.provider_complete("agy", None, "public example")
+            with self.assertRaisesRegex(execution.CheckError, "^Antigravity requires sign-in.*retry\\.$"):
+                providers.provider_complete("agy", None, "public example")
 
     def test_grok_returns_draft_without_a_tool_configuration(self):
         config = Namespace(provider="grok", manifest=FEE, model="test-model",
@@ -299,9 +299,9 @@ class CliTests(unittest.TestCase):
             "status": "completed",
             "output": [{"type": "message", "content": [{"type": "output_text", "text": "lean draft"}]}],
         })
-        with patch.dict(srbl.os.environ, {"XAI_API_KEY": "test-key"}), \
+        with patch.dict(providers.os.environ, {"XAI_API_KEY": "test-key"}), \
                 patch("urllib.request.urlopen", return_value=response) as http:
-            draft = srbl.propose(config)
+            draft = agents.propose(config)
         request = http.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.x.ai/v1/responses")
         self.assertNotIn("tools", json.loads(request.data))

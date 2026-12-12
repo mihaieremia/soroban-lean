@@ -73,6 +73,19 @@ class WheelCompatibility(unittest.TestCase):
         self.assertEqual((report["version"], report["status"], report["stages"], report["properties"]),
                          (1, "failed", [], []))
 
+    def test_model_starters(self):
+        for template in ("minimal", "oz-token", "oz-vault"):
+            target = self.root / template
+            args = ("init", "--template", template, "--contract-name", "example",
+                    "--target-dir", target, "--json")
+            result = json.loads(self.cli(*args))
+            self.assertEqual(len(result["created"]), 7)
+            proof = target / "lean/ExampleProofs.lean"
+            self.assertIn("#assert_module_standard_axioms", proof.read_text())
+            proof.write_text("local edits")
+            self.assertIn("overwrite", self.cli(*args, code=2))
+            self.assertEqual(proof.read_text(), "local edits")
+
     def test_offline_proposal(self):
         result = json.loads(self.cli("propose", "--manifest", ROOT / "examples/fee-split/srbl.json",
                                      "--property", "conservation", "--json"))
