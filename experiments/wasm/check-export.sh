@@ -27,8 +27,8 @@ wasm-tools validate "$SRBL_FEE_WASM"
 cp compiled/FeeWords.lean "$scratch/compiled/"
 cd lean
 export LEAN_PATH="$scratch"
-lake build FeeSplitAeneas
-for spec in ../additional/ExactFee "$scratch/compiled/FeeWords" "$dir"/{Fragment,FeeModule,FeeMemory,FeeSteps,FeeExport,FeeCases}; do
+lake build FeeSplitAeneas SorobanLean.ProofAudit
+for spec in ../additional/ExactFee "$scratch/compiled/FeeWords" "$dir"/{Fragment,FeeModule,FeeMemory,FeeSteps,FeeExport,FeeCases,FeeGoal}; do
   lake env lean -s 65536 --root "$(dirname "$spec")" -o "$scratch/$(basename "$spec").olean" "$spec.lean"
 done
 wc -c "$scratch"/Fee{Module,Memory,Steps,Export,Cases}.olean

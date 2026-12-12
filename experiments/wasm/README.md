@@ -20,3 +20,9 @@ The sole import follows the restricted behavior of soroban-env-host 28.0.2 `host
 The model assumes enough runtime budget for all instructions, memory, object allocation and host charges. The depth limits and available vector slot are explicit model resources. No production fee schedule, CPU limit, diagnostic trace, ledger transaction or deployment identity is covered. Application state excludes the transient vector, Wasm frame and metering.
 
 Trust includes staging and hashing, the Lean file loader, wasm-tools validation, the Lean toolchain and dependencies. The modules audit their declarations for standard axioms. The local decoder, instruction semantics, ABI and host contract require review against Wasm and the deployed runtime. Their fidelity is unproved. The proof uses the checked extracted fee relation for arithmetic. It establishes no general Rust compiler or extraction correctness result. The original [fragment check](check.sh) remains separate.
+
+## Offline certificate replay
+
+Use the trusted project revision and [certificate input pins](certificate.json). Run `python3 experiments/wasm/recheck.py path/to/original.wasm --out /new/path`. The output contains report.json and raw Lean diagnostics in lean.log. A changed artifact fails before Lean starts. A changed tracked dependency or local proof source fails the input checks. The checker copies the pinned sources into an empty workspace, checks the tool inputs, rebuilds the proof and matches the elaborated type of [the observation](FeeGoal.lean). The direct shell script alone omits these source and type comparisons.
+
+The trusted inputs include the rechecker and pin file, the local toolchain installation, primed third-party Lake build caches and Git metadata. Protect those inputs separately from the candidate artifact. A matching local run still requires independent review. This checker has no rule for any other export.

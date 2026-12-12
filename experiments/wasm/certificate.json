@@ -1,0 +1,43 @@
+{
+  "artifact": "d1504653d8282356354836b515b7f055df198847f268d8d401f455a7a9d8d9f3",
+  "statement": "ed7c3dd1bc0dd662499dc3104b16fbc5ab61245543a97a8505f71d37db0bd2fc",
+  "sources": {
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "aeneas-bridge/lake-manifest.json": "ce807ba97a5e70c9f7dd7a2211e4f5dd384f68752d19d79b5de9b2beecdcf87b",
+    "aeneas-bridge/lakefile.toml": "08d9e2f3b7832e945762d92e55cea226658d7014156d26fd19efa28d9dc5f958",
+    "aeneas-bridge/lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3",
+    "examples/fee-split/additional/ExactFee.lean": "6e778b8ed61f9ee893006f0a145946a66db6c7c9114ecc07907b86b750847dc7",
+    "examples/fee-split/compiled/FeeWords.lean": "450d446979afa7e5c378310841b09058e637908f3e9120fa83fd920940f8c8e4",
+    "examples/fee-split/contract/Cargo.toml": "e7e741e171073c44630f7a3b632284525745b465ad86199385396c58f40a16e7",
+    "examples/fee-split/contract/src/lib.rs": "d53dd7538f904333e025a2561bde61e3261cdb1956a65a9275f1354ac903854e",
+    "examples/fee-split/contract/tests/wasm_endpoint.rs": "46649c39df42a99ddcd0bdd415aac9eddd9a846c93957b8c46c1d8821ee30d0b",
+    "examples/fee-split/lean/FeeSplitAeneas.lean": "b5352b0fb44e651533b0c18056afa0eb86ca6a8c413d61258971c8d2f35f4179",
+    "examples/fee-split/lean/FeeSplitAeneas/Funs.lean": "fe18394fe0284058965df6b8eb8e123726f7d666373ad956d0ae9549a743edce",
+    "examples/fee-split/lean/FeeSplitAeneas/Types.lean": "fe5d09f749b7da3a83d9d6b7f1dabb64e250dbd9514d0c0d6425cef8c33dad80",
+    "examples/fee-split/lean/FeeSplitAeneas/TypesExternal.lean": "0c7fd2955b4f41a6af8f93525c1a6e4b08d86a7026bb7ee862170f4aa9837bd8",
+    "examples/fee-split/lean/FeeSplitProof.lean": "9623cd340d8b1d03a16ab6950b650ba20fe931f938e2ae78e3200953c7c0b6ad",
+    "examples/fee-split/lean/lake-manifest.json": "5cdf0389bafe9199c9faa3ab3ec01fb2068753d9c7171b76473aa4b37250f39b",
+    "examples/fee-split/lean/lakefile.toml": "56783c81d60e4c4e84298f5fc2e8bf8406a8d24d43209c3831b7c438285f4f93",
+    "examples/fee-split/lean/lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3",
+    "experiments/wasm/FeeCases.lean": "e663621761f6db7cab07cc5114e6d603a5b36fc5121182dfa7559ee88e8b9f70",
+    "experiments/wasm/FeeExport.lean": "4ad024e403d86bfe83baf0d1651684f730f131e29c7bfc1b0ee7b7a907b831e4",
+    "experiments/wasm/FeeGoal.lean": "0d6cba2b15a6e172af58673154c45ad2e8f65286584ec45e67bd4396052dd4e8",
+    "experiments/wasm/FeeMemory.lean": "7f06fae8484fa67db5bc88e7e1596925e937c564482c71a88de70f4f0125a76b",
+    "experiments/wasm/FeeModule.lean": "c94ec471b8291989735744ab569b76c449fce10e8e51f4aed3f931999b50a102",
+    "experiments/wasm/FeeSteps.lean": "898e28a262a1e80d386f4d02c86e9ccd4b502462c6f7a955227ec54d15dc3d72",
+    "experiments/wasm/Fragment.lean": "db28c085661abf7947e5310c6cbb5d302a2bdf6ce30aac52b5d21a725137e49f",
+    "experiments/wasm/check-export.sh": "7ce886351113ebdbe6d360e9cd0b70bb577631f867f1ffcd2f45a47df0614d58",
+    "experiments/wasm/fee.lock": "10a8a960551ea95eb71cf284d52dc99e3f58e8bea0679cb6f6bb1de5f445b2bd",
+    "experiments/wasm/fee.wasm.hex": "8ca2c69cce22bd3096501a5218eb8ec587c34b3e802dc892991b5ae321ab07ac",
+    "lake-manifest.json": "f8dba514fcca28e5aa9d6e567745c92e08beb5ffa3c831b98f457d93fcb5e708",
+    "lakefile.toml": "5ccb62362f3b23a721022134a6453a1999c40470456581330da59e13bd2b0b34",
+    "lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3"
+  },
+  "assumptions": [
+    "Trusted Lean and cached Lake dependencies",
+    "Trusted byte staging, SHA-256 and wasm-tools validation",
+    "Restricted local instruction model with fixed execution depth and fresh vector slot",
+    "Production resource sufficiency and runtime fidelity assumed",
+    "No deployment identity or other exports"
+  ]
+}

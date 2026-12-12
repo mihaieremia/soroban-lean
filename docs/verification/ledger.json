@@ -463,11 +463,24 @@
       ],
       "paths": "optional Wasm refinement modules and certificate checker",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Prove direct observable behavior or compose a checked refinement with the frozen source theorem. State the host and protocol assumptions, quantifiers, resource limits and termination scope. Audit the final proof closure."
+      "evidence": [
+        "experiments/wasm/certificate.json",
+        "experiments/wasm/FeeGoal.lean",
+        "experiments/wasm/recheck.py",
+        "docs/verification/status/F3.json"
+      ],
+      "next": "F4 awaits E2. G3 awaits source release and independent sign-off.",
+      "base": "fa21308f7c80d160b69ceb78e5697aeb4f1451b2",
+      "tests": "python3 experiments/wasm/recheck.py <original.wasm> --out <new>. Separate agent reproduced signature and log on same host. Mutated byte rejected with code 3.",
+      "sha256": {
+        "experiments/wasm/certificate.json": "ce77411890a9de558a772ccf281a8329ec1f2e191e373239dd7c3e608df6ac02",
+        "experiments/wasm/FeeGoal.lean": "0d6cba2b15a6e172af58673154c45ad2e8f65286584ec45e67bd4396052dd4e8",
+        "experiments/wasm/recheck.py": "edae016734a81f1d5f6bf600a5daa7344caaf121ca82760bf1b4e3b57aecbe97",
+        "docs/verification/status/F3.json": "c92d3444b06fa15eb9b6c3a87618e70747f8a065e9240bd868fb1e6d074f0e0a"
+      }
     },
     "F4": {
       "owner": "Wasm",
