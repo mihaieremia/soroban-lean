@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Typed drafts in srbl-plan-v1 or one srbl-start-v1 package",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["template", "status", "source", "endpoints", "assumptions", "binders", "obligations"],
+    "properties": {
+      "template": {"enum": ["capped-fee", "read-after-write", "typed-slot"]},
+      "status": {"const": "review_required"},
+      "source": {
+        "type": "object", "minProperties": 1,
+        "additionalProperties": {
+          "type": "object",
+          "required": ["abi", "rust", "file", "line", "lean", "opaque_callees"],
+          "properties": {
+            "abi": {"type": "object", "required": ["name", "inputs", "outputs"]},
+            "rust": {"$ref": "#/$defs/text"},
+            "file": {"$ref": "#/$defs/text"},
+            "line": {"type": "integer", "minimum": 1},
+            "lean": {"$ref": "#/$defs/list", "maxItems": 1},
+            "opaque_callees": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+          }
+        }
+      },
+      "endpoints": {"$ref": "#/$defs/list"},
+      "assumptions": {"$ref": "#/$defs/list"},
+      "binders": {"$ref": "#/$defs/list"},
+      "obligations": {
+        "type": "object",
+        "required": ["witness"],
+        "additionalProperties": {"$ref": "#/$defs/text"}
+      }
+    },
+    "if": {"properties": {"template": {"const": "typed-slot"}}},
+    "then": {
+      "properties": {
+        "obligations": {"required": ["initialization", "preserve_read", "preserve_write", "failure_read", "failure_write"]}
+      },
+      "if": {"properties": {"source": {"required": ["announce"]}}},
+      "then": {"properties": {"obligations": {"required": ["preserve_announce", "failure_announce"]}}}
+    },
+    "else": {"properties": {"obligations": {"required": ["success", "failure"]}}}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "list": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/text"}}
+  }
+}

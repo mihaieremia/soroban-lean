@@ -68,3 +68,21 @@ bash scripts/compat/isolated.sh "$WHEEL" compiled.srbl .srbl/offline-compiled
 ```
 
 The measured producer used Rust 1.100.1 as the default. Explicitly setting RUSTUP_TOOLCHAIN to stable changed the recorded build environment even though Cargo and Rust versions matched. Both rechecks returned 4 in that configuration. Retain the producer's original configuration and examine `provenance.json` if a build changes. Report paths, tool checks and outputs are in the new directory. A container on the producer's host still shares its kernel and tool installations. Independent machine qualification remains separate.
+
+## Compare the same bundle across machines
+
+Keep the original bundle unchanged. On the producer, after a fresh
+technical replay, create a receipt. On a second machine, independently
+replay those same bytes, then compare against the producer receipt.
+
+```bash
+python3 scripts/compat/compare_replay.py fee.srbl producer-run > source-receipt.json
+python3 scripts/compat/compare_replay.py fee.srbl independent-run --match source-receipt.json
+```
+
+Repeat for the compiled bundle with its own receipt. The comparison checks
+the current run against the original goal, review inputs and certificate.
+It also compares the bundle digest, canonical JSON digest of the entire
+review draft, requested scopes and review status with the first receipt.
+Keep both output directories and machine identities. A matching receipt
+alone cannot establish that the runs used different machines.

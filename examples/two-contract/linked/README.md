@@ -19,8 +19,8 @@ python3 "$fixture/prepare.py" "$out/work"
 srbl suite --workspace "$out/work" --manifest "$fixture/suite.json" --out "$out/run"
 ```
 
-Preparation resolves the workspace offline, seeding it from the original
-two-contract Cargo.lock if available. Retain the staged lock and inputs.
+Preparation adds the local crate offline to the pinned two-contract Cargo.lock
+from the baseline fixtures using `patch`. Retain the staged lock and inputs.
 The suite checks the regeneration of the generated Lean modules in another
 snapshot. It locates the four definitions by exact source spans, checks direct
 calls to both decision functions in Rust and Lean, and checks their references

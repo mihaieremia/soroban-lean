@@ -17,3 +17,17 @@ Only a fresh checker produces verdicts. A proof scope requires proved_under_assu
 | 5 | 0 | satisfied | Every requested obligation met |
 
 The demonstration may ask for technical checks alone. Release policy additionally requires independent review. An unsigned review packet has no approval authority.
+
+## Drafts and technical checks
+
+The [typed draft schema](../../schemas/typed-drafts.schema.json) applies to
+`typed_drafts` in a plan or one workspace package. Each entry attributes
+an ABI and source location to its assumptions, binders and obligations.
+These are proposals. They do not populate approved properties.
+
+For a [total scalar rule](../tutorials/consumer.md), the scoped checker
+requires an exact min or max specification, ABI order, a direct original
+root and no outstanding provenance obligations. Lean checks the independent
+signature against the proof and statement lock. Changing the proof or
+inputs invalidates the previous review. Sampled execution and compiled
+proofs retain their own evidence fields.

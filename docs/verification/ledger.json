@@ -74,7 +74,7 @@
         "examples/verification/fee-export.goals.json": "9b9a6c7ce6634a89bd0706921390622b3a8259ff6609baa871571419f85286c2",
         "examples/verification/fee.goals.json": "b7f6bbc5a8ba17a28fb1465d6920258fdef57b15a3202a8bec2d9a99870d192c",
         "examples/verification/storage.goals.json": "f764307ad00c91f3199d40a48223ef2e2de84d5d25e8f14d6630a8d47d9422b3",
-        "docs/verification/CONTRACT.md": "6fde8e6243380aa2c6596f8d5261a9ae2fb2924aabe54a06f9de052e5620d2d9",
+        "docs/verification/CONTRACT.md": "809946a4f8c6c387523f66e280ba932bcf7070e23cb54dde4ffff0605a2f5ed2",
         "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c"
       }
     },
@@ -651,10 +651,10 @@
       "sha256": {
         "docs/verification/status/G1.json": "0a59bca0dfc76fc99d701bc4fb8004caf19fb32c9e474215e262af26c0895e24",
         "cli/test_bundle.py": "c691de32a404e22e9303f5b5213f718b6826fd69ef6f69a524770e57d0c606ae",
-        "docs/tutorials/offline-bundle.md": "40604f85982b4be986de0958e427b96f4ed1390f7e71e746256c6b749aceb4c3",
+        "docs/tutorials/offline-bundle.md": "4effc4530cd608d02441a68b18f9b9b5bbdb1f3cad4d6780ecc8121f3b539e9d",
         "cli/srbl_core/bundle.py": "11101cf0b6608e809f9e49ae57dc329dd0a793da6ab0dd1762ab36472fd31436",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
-        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "scripts/compat/compare_replay.py": "080ea905103220b48652ef1c9c626b4e2b1823dc96fade25f37d4fa89f58f376",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
         "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"
@@ -709,7 +709,7 @@
         "docs/verification/QUALIFICATION.md": "3e97667d9174218bec89a3ec2f7544ca91f9b5b3d59482f4c4318a2a5bb5250a",
         "scripts/compat/ledger.py": "266936c4484f7795a73725382035b7ffa7edc63e284b7e24ee9b047423d1f0f0",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
-        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "scripts/compat/compare_replay.py": "080ea905103220b48652ef1c9c626b4e2b1823dc96fade25f37d4fa89f58f376",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
         "scripts/compat/installed.py": "15a3737f8a60319d754743ec5dc8e84f01669a937189ddf38443b0aae782c0f8",
         "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
@@ -759,7 +759,7 @@
         "examples/verification/fee-restricted.goals.json": "ab765b5338675e0cd66ab078c28c5f5462dc92d096a884a0e2bbc6a89b3dc18c",
         "docs/verification/status/G3.json": "27ab3b5bdb228d3f2085f07cf3efdd9e60d95b9482283ecd779f64bf5c00c38f",
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
-        "scripts/compat/compare_replay.py": "ffc5ca01a17a559835e1e948b4bb4c228b73d4d3ee1432fb6496f3fb0e8c88fb",
+        "scripts/compat/compare_replay.py": "080ea905103220b48652ef1c9c626b4e2b1823dc96fade25f37d4fa89f58f376",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
         "docs/verification/status/G2.json": "ee3d77184a3169d4a344f77dd87b6a18aa4cd53c8706bf7d5500dbd7fe46acea",
         "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef"

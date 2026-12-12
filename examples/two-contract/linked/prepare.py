@@ -26,8 +26,9 @@ for package, old, new in [
     path.write_text(path.read_text().replace(old, new))
     path = dest / "Cargo.toml"
     path.write_text(path.read_text().replace("[dependencies]", '[dependencies]\nprotocol = { path = "../kernel" }'))
-if (base / "Cargo.lock").exists():
-    shutil.copy(base / "Cargo.lock", out)
+locks = repo / "tests/fixtures/baseline"
+subprocess.run(["patch", "-s", "-o", out / "Cargo.lock", locks / "fee.lock", locks / "counters.patch"],
+               check=True)
 subprocess.run(["cargo", "tree", "--offline", "--depth", "1"], cwd=out, check=True)
 
 # Reuse the pinned bridge package graph without changing either source checkout.
