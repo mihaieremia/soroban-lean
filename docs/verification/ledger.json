@@ -426,11 +426,34 @@
       ],
       "paths": "optional Wasm library, examples/fee-split/compiled/",
       "decision": "extend",
-      "state": "planned",
+      "state": "accepted",
       "reviewer": null,
       "blockers": [],
-      "evidence": [],
-      "next": "Decode and validate the exact module, resolve the export and imports, and prove execution from ABI entry to returns or specified failures. Address memory, stack, bounds, control flow and the vector import. Replace fragment assumptions with checked links."
+      "evidence": [
+        "docs/verification/status/F2.log",
+        "experiments/wasm/FeeCases.lean",
+        "experiments/wasm/FeeExport.lean",
+        "experiments/wasm/FeeMemory.lean",
+        "experiments/wasm/FeeModule.lean",
+        "experiments/wasm/FeeSteps.lean",
+        "experiments/wasm/check-export.sh",
+        "experiments/wasm/fee.wasm.hex",
+        "experiments/wasm/README.md"
+      ],
+      "next": "F3 independent offline replay. Fidelity of local semantics and production metering remain unproved.",
+      "base": "371bbe04a833a473f6f93fbe1b38aa2d51a20fea",
+      "tests": "bash experiments/wasm/check-export.sh examples/fee-split/contract/target/wasm32v1-none/release/fee_split_contract.wasm. Mismatched file refused, identity and instruction tests audited.",
+      "sha256": {
+        "docs/verification/status/F2.log": "cf314fef763b6fc8a67310290c40c5475be4397810376a1ad4110d417c75fc19",
+        "experiments/wasm/FeeCases.lean": "e663621761f6db7cab07cc5114e6d603a5b36fc5121182dfa7559ee88e8b9f70",
+        "experiments/wasm/FeeExport.lean": "4ad024e403d86bfe83baf0d1651684f730f131e29c7bfc1b0ee7b7a907b831e4",
+        "experiments/wasm/FeeMemory.lean": "7f06fae8484fa67db5bc88e7e1596925e937c564482c71a88de70f4f0125a76b",
+        "experiments/wasm/FeeModule.lean": "c94ec471b8291989735744ab569b76c449fce10e8e51f4aed3f931999b50a102",
+        "experiments/wasm/FeeSteps.lean": "898e28a262a1e80d386f4d02c86e9ccd4b502462c6f7a955227ec54d15dc3d72",
+        "experiments/wasm/check-export.sh": "4635c182d4c6c3fc6c398f03d4f179211f9c1a2fd28630c502dc924e82d3ae1f",
+        "experiments/wasm/fee.wasm.hex": "8ca2c69cce22bd3096501a5218eb8ec587c34b3e802dc892991b5ae321ab07ac",
+        "experiments/wasm/README.md": "276df6f8c079bfcc8130637ad94f5843e372cd727ec54338c368da5ff7c607b5"
+      }
     },
     "F3": {
       "owner": "Lean",
