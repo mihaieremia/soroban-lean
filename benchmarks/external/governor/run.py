@@ -74,6 +74,7 @@ def run(panel, out):
                       RUSTFLAGS='--cfg curve25519_dalek_backend="serial"')
     wasm = source / location / "soroban_governor.wasm"
     inventory = json.loads(subprocess.check_output([wheel, "discover", "--wasm", wasm, "--json"]))
+    (out / "scan.json").write_text(json.dumps(inventory))
     require("settings" in {e["name"] for e in inventory["endpoints"]}, "missing export")
     subprocess.run([wheel.with_name("python"), "-I", __file__, "--extract", out], check=True)
     os.environ.pop("RUSTFLAGS")

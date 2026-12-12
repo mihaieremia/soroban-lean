@@ -36,6 +36,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"srbl {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     for name, description in (
+        ("bench", "Repeat the pinned property panel from a trusted checkout"),
         ("bundle", "Package a supported check for offline reproduction"),
         ("recheck", "Rebuild a supported bundle from trusted local inputs"),
         ("review", "Copy an unsigned review draft from a completed check"),
@@ -60,6 +61,11 @@ def main():
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
             sub.add_argument("--manifest", type=Path, default=None if name == "doctor" else Path(MANIFEST))
+        if name == "bench":
+            sub.add_argument("--panel", type=Path, required=True)
+            sub.add_argument("--cache", type=Path, default=Path(".srbl/panel/frozen"))
+            sub.add_argument("--out", type=Path)
+            sub.add_argument("--offline", action="store_true", default=True)
         if name == "bundle":
             sub.add_argument("--run", type=Path, required=True)
             sub.add_argument("--out", type=Path, required=True)
@@ -168,6 +174,11 @@ def main():
     args = parser.parse_args()
     failed = False
     try:
+        if args.command == "bench":
+            from srbl_core.bench import bench
+            data = bench(args)
+            print(json.dumps(data, indent=2))
+            return data["exit_code"]
         if args.command in ("bundle", "recheck"):
             from srbl_core.bundle import bundle, recheck
             data = bundle(args) if args.command == "bundle" else recheck(args)

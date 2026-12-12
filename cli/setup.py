@@ -1,4 +1,6 @@
 """Build the offline examples from their canonical project inputs."""
+from hashlib import sha256
+import json
 from pathlib import Path
 import subprocess
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -19,6 +21,11 @@ class BuildExamples(build_py):
             def add(name, data):
                 archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
 
+            adapters = root / "benchmarks/external"
+            add("panel.lock.json", (root / "benchmarks/panel.lock.json").read_bytes())
+            pins = {str(f.relative_to(adapters)): sha256(f.read_bytes()).hexdigest()
+                    for f in sorted(adapters.glob("*/*")) if f.is_file() and f.suffix != ".md"}
+            add("adapters.json", json.dumps(pins).encode())
             for file in ("certificate.json", "recheck.py"):
                 add("export/" + file, (root / "experiments/wasm" / file).read_bytes())
             add("export/goals.json", (root / "examples/verification/fee-restricted.goals.json").read_bytes())
