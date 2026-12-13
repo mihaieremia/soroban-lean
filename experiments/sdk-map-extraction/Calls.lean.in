@@ -1,0 +1,26 @@
+import GuestMap.Types
+open Aeneas Aeneas.Std map_extraction
+
+def Bool.Insts.CoreConvertFromBool.from (b : soroban_env_common.val.Bool) : Result Bool := .ok b
+
+namespace soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever
+
+def map_put (env : soroban_sdk.env.Env) (m : soroban_env_common.val.MapObject)
+    (k v : soroban_env_common.val.Val) :
+    Result (core.result.Result soroban_env_common.val.MapObject Never) := do
+  let obj ← env.put m k v
+  .ok (.Ok obj)
+
+def map_has (env : soroban_sdk.env.Env) (m : soroban_env_common.val.MapObject)
+    (k : soroban_env_common.val.Val) :
+    Result (core.result.Result soroban_env_common.val.Bool Never) := do
+  let found ← env.has m k
+  .ok (.Ok found)
+
+def map_get (env : soroban_sdk.env.Env) (m : soroban_env_common.val.MapObject)
+    (k : soroban_env_common.val.Val) :
+    Result (core.result.Result soroban_env_common.val.Val Never) := do
+  let value ← env.get m k
+  .ok (.Ok value)
+
+end soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever

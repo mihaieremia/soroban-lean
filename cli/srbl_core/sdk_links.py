@@ -47,7 +47,7 @@ def _profile(directory, index_root, source):
 def links(graph, source, index, imports, host_rows):
     locations = defaultdict(list)
     for row in source["symbols"]:
-        if row["kind"] == "fn":
+        if row["kind"] in {"fn", "struct", "enum", "type", "trait"}:
             locations[row["file"], row["line"], row["symbol"].split("::")[-1]].append(row)
     symbols = defaultdict(list)
     for row in index.get("symbols", []):
@@ -55,10 +55,20 @@ def links(graph, source, index, imports, host_rows):
             symbols[row["symbol"]].append(row)
     observed = {r["name"]: r["symbol"] for r in imports if r.get("name")}
     forwarders = defaultdict(list)
+    by_span = defaultdict(list)
+    by_body = defaultdict(list)
+    for row in index.get("symbols", []):
+        if row.get("disposition") == "candidate" and len(row["bodies"]) == 1:
+            by_body[row["bodies"][0]].append(row)
     for body, node in index.get("nodes", {}).items():
         name = body.split("::")[-1]
+        location = node.get("location") or {}
+        if location.get("start"):
+            by_span[location["file"], location["start"][0], name].append(body)
         if (re.fullmatch(r"soroban_sdk\[[0-9a-f]+\]::env::\{impl#\d+\}::\w+", body)
-                and node["location"]["file"] == "src/env.rs" and node["direct_host_dependencies"] == [name]
+                and location.get("file") == "src/env.rs"
+                and (node["direct_host_dependencies"] == [name] or
+                     (name in {"dummy0", "protocol_gated_dummy"} and not node["direct_host_dependencies"]))
                 and any(re.fullmatch(r"soroban_env_common\[[0-9a-f]+\]::env::Env::" + re.escape(name),
                                      call) for call in node["calls"])):
             forwarders[name].append(body)
@@ -75,17 +85,33 @@ def links(graph, source, index, imports, host_rows):
             # Charon includes the whole native Env trait implementation. Keep
             # this group separate from calls reachable in a specific function.
             bodies = forwarders[node["name"]]
+            if len(bodies) > 1:
+                bodies = [b for b in bodies if any(
+                    call.endswith("::env::internal::reject_err") for call in index["nodes"][b]["calls"])]
             if (not candidates and found and relative == "src/env.rs" and len(bodies) == 1
                     and node["path"] == "soroban_sdk::env::" + node["name"]):
                 body, = bodies
-                entry.update(status="forwarder_candidate", body=body, body_sha256=index["nodes"][body]["sha256"],
+                entry.update(status=("forwarder_candidate" if index["nodes"][body]["direct_host_dependencies"]
+                                     else "uncatalogued_forwarder"),
+                             body=body, body_sha256=index["nodes"][body]["sha256"],
                              module_import=observed.get(node["name"]))
             continue
         row = candidates[0]
         entry.update(status="source_candidate", symbol=row["symbol"], source_sha256=row["sha256"])
+        if row["kind"] != "fn":
+            entry["kind"] = row["kind"]
+            continue
         module = "::".join(Path(relative).with_suffix("").parts[1:])
         symbol = row["symbol"].replace("soroban_sdk::", "soroban_sdk::" + module + "::", 1)
         bodies = symbols[symbol]
+        # Multiple TryFromVal implementations can share one rustdoc symbol.
+        # Only accept a unique typed body at the source method's own line.
+        at_line = by_span[relative, node.get("line"), node["name"]]
+        if len(at_line) == 1 and len(by_body[at_line[0]]) == 1:
+            bodies = by_body[at_line[0]]
+            symbol = bodies[0]["symbol"]
+        elif len(at_line) > 1:
+            continue
         if len(bodies) != 1 or len(bodies[0]["bodies"]) != 1 or bodies[0]["disposition"] != "candidate":
             continue
         body = bodies[0]["bodies"][0]
@@ -137,5 +163,6 @@ def resolve(root, index_root, inventory, packages, storage):
             key: dict(total=len(items), typed=sum(v["status"] == "typed_candidate" for v in items),
                       source=sum(v["status"] in ("source_candidate", "typed_candidate") for v in items),
                       forwarders=sum(v["status"] == "forwarder_candidate" for v in items),
+                      uncatalogued=sum(v["status"] == "uncatalogued_forwarder" for v in items),
                       unresolved=sum(v["status"] == "unresolved" for v in items))
             for key, items in endpoints.items()})

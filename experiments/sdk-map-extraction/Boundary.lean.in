@@ -1,0 +1,11 @@
+import SorobanLean.SDK.MapOperations
+import Aeneas
+
+/-- Callback semantics of an admitted SDK environment. MapObject denotes
+its decoded snapshot, and host failure propagates through Aeneas Result. -/
+structure MapBoundary where
+  put : SorobanLean.Host.CollectionAbi.Entries → SorobanLean.Host.RuntimeVal →
+    SorobanLean.Host.RuntimeVal → Aeneas.Std.Result SorobanLean.Host.CollectionAbi.Entries
+  has : SorobanLean.Host.CollectionAbi.Entries → SorobanLean.Host.RuntimeVal → Aeneas.Std.Result Bool
+  get : SorobanLean.Host.CollectionAbi.Entries → SorobanLean.Host.RuntimeVal →
+    Aeneas.Std.Result SorobanLean.Host.RuntimeVal

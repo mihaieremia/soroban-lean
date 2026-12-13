@@ -51,6 +51,23 @@ class CandidateLinks(unittest.TestCase):
             with self.assertRaises(CheckError):
                 validate(changed, self.source, "wasm32v1-none", [])
 
+    def test_distinguish_implementations_by_source_location(self):
+        node = self.index["nodes"]["get"]
+        node["location"] = dict(file="src/map.rs", start=[360, 4])
+        self.index["nodes"]["other::get"] = dict(sha256="other",
+            location=dict(file="src/map.rs", start=[421, 4]))
+        self.index["symbols"].append(dict(self.index["symbols"][0], bodies=["other::get"]))
+        self.assertEqual(self.rows()[0]["body"], "get")
+        self.index["nodes"]["other::get"]["location"]["start"][0] = 360
+        self.assertEqual(self.rows()[0]["status"], "source_candidate")
+
+    def test_declaration_is_not_a_method(self):
+        self.source["symbols"][0]["kind"] = "struct"
+        row, = self.rows()
+        self.assertEqual(row["kind"], "struct")
+        self.assertEqual(row["status"], "source_candidate")
+        self.assertNotIn("host", row)
+
     def test_forwarders_do_not_count_as_calls(self):
         body = "soroban_sdk[4c01]::env::{impl#11}::map_get"
         self.index["nodes"][body] = dict(location=dict(file="src/env.rs"), direct_host_dependencies=["map_get"],

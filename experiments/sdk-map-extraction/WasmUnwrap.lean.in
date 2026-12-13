@@ -1,0 +1,8 @@
+
+/-- The SDK wasm branch matches Result and calls wasm32::unreachable
+on Err. This is a declared model boundary, not a translated helper. -/
+def core.result.Result.Insts.Soroban_sdkUnwrapUnwrapOptimized.unwrap_optimized
+    {T : Type _} {E : Type _} (_ : core.fmt.Debug E) (x : core.result.Result T E) : Result T :=
+  match x with
+  | .Ok t => .ok t
+  | .Err _ => .fail .panic

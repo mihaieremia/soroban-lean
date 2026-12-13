@@ -1,0 +1,10 @@
+[package]
+name = "val-proofs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[lib]
+path = "entry.rs"
+[dependencies]
+soroban-sdk = "=30.0.0"
+soroban-env-common = "=30.0.1"

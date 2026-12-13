@@ -1,0 +1,44 @@
+{
+  "aeneas": "aeneas nightly-2026.11.12-0d21a9e",
+  "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+  "crates": {
+    "soroban-env-common-30.0.1/src/storage_type.rs": "056d61661c117c628f61dbc1307aa76a72254c69be680d9508f9e5598a977bc0",
+    "soroban-sdk-30.0.0/src/env.rs": "144363e670fbc31add3a0aaa6953554072e45acbf7f1d4c44c89c43da2c5e5b8",
+    "soroban-sdk-30.0.0/src/storage.rs": "02aae2fd42c6b4a26a70fe86170c6127a06612f5ab0a6027d7be9791b87cd427",
+    "soroban-sdk-30.0.0/src/unwrap.rs": "8a81f2e21e6753d24765ae75539f3077f62b0516b4b700d98722d2adc4c07cba"
+  },
+  "lean": {
+    "Funs.lean": "2220f7b1316362b1ee7b03086290c92e8c49cd6981a43ef069d6954248551fab",
+    "FunsExternal.lean": "e95e5eddd4b228e26b33c54e4991357f351b6c60fd8d4c9722a69cf0904b580b",
+    "FunsExternal_Template.lean": "5e6e524b897604afd809781c067cd154aa3ca55b5a1ac9db929e7f8a901681b8",
+    "Types.lean": "5aa10df1cefbd92d6d8582125ed447af0c1f5e267a8319309d36ed35a5f5f79c",
+    "TypesExternal.lean": "13e501cf8ec13c74865aa6799dd26864d882dd8bb9e5797f883d8d6afb3c2f05",
+    "TypesExternal_Template.lean": "26b3155f6cf3155111c5637bb549eea1ed1e588d1a9fd0275080591f9a49785e"
+  },
+  "mir": "26134b1900123b42272d7ec91865dd1db8c27ae17d550b18d8ae633526ba584b",
+  "sources": {
+    "SorobanLean/Host/LedgerState.lean": "7c391ea094f46b84f60fc4c2496bdcf6464b82d13451387a070edf35782e6ff0",
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "SorobanLean/SDK/StorageCodecs.lean": "6c572b1b70f0722e7a3ce7e5c22ffbcf37fb4baa9eda0ac04a493bec1b3c0baf",
+    "SorobanLean/SDK/TypedStorage.lean": "76ab053a5baf06a1b46dc7f9bd25559dbbaf912796bb9f85240a9d882a19d7f8",
+    "aeneas-bridge/lake-manifest.json": "ce807ba97a5e70c9f7dd7a2211e4f5dd384f68752d19d79b5de9b2beecdcf87b",
+    "aeneas-bridge/lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3",
+    "experiments/sdk-storage-extraction/Setter.lean": "1997aeafd285b95daaae9c5468e6d5b50666c7de0e4156fedea8202089d5b8ae",
+    "experiments/sdk-storage-extraction/entry.rs": "62963ecf63f6d2d718628a04e979ec0d780a4236dc657ba635c5bd913494a066",
+    "experiments/sdk-storage-extraction/put.lean.in": "dd71c8e0abebb9f39ce7c2f3ec66c4bd48ab4c85ab8211ae24bfbd1a5b6e1f80",
+    "experiments/strict/Contract.toml": "9cc08417603f0bd92589de42c18601d21dbb94ade8a31fde38901a054440f0a4",
+    "experiments/strict/contract.lock": "ec682b7f27c07bb4d2a1c3f174d2ac6d79eb339854cb154d8554b4c16a929965"
+  },
+  "statements": {
+    "SdkSetter.codec_set": "00556be5c46d683faaaa450293193238bd058055cdad95b5f8350faab11ce280",
+    "SdkSetter.dispatch": "0506628aa2a004840c5e85397ad76c4d71b3947c6f38e133f33f51626446d5f1",
+    "SdkSetter.dispatch_all": "fc29ff5a92117f14e701abad98a8547eefdb5d1e8f675791f12343d7f9b19f86",
+    "SdkSetter.exact_call": "a4719a053b04c1a8710d6f429ac86380a08a9a0a8b295e7bd2eeacc09d554cbc",
+    "SdkSetter.exact_observation": "c65b6cdb5a685a990f99acee563f34be01152dd436f1397b93d738d0a8bc69d0",
+    "SdkSetter.key_error": "86826a8da3adda672021a645f6da718f7226a07af9fa77e80a2f8edc24705c44",
+    "SdkSetter.observe_set": "dfe265d8ab61136c83222eb3457916f90a609aba7983b213ef69158b9890909a",
+    "SdkSetter.rollback": "a6b30bca9059d0872c38f7f55e2697c882ccde4f695c1747062e347fe4df1bfb",
+    "SdkSetter.success": "ceaf48a9be1d5ac942684624391602f7e9bc2378c12ef278bc2b248d56d03750",
+    "SdkSetter.value_error": "e8133d3ff8a41fa782e87c8045565afeb4200ea5963721a6383b07a2e0daf82c"
+  }
+}
