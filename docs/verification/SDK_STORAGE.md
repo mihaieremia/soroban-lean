@@ -165,10 +165,14 @@ The [read extractor](../../cli/srbl_core/map_read_transition.py) recognizes
 a persistent map read with an address argument and an optional record result.
 It checks both branches of the Option propagation, including the early return
 on absent storage, and traces the address into the final map lookup. The
-generated model uses SDK binary search over a fully decoded, canonical map.
-Its four laws cover load failure, absent storage, lookup of a present map
-and readback after a successful typed set. Malformed unrelated records
-can prevent eager decoding even when an SDK lookup would succeed.
+generated model admits the outer map, searches its ordered raw entries
+and decodes only the requested value. The [read laws](../../SorobanLean/SDK/LazyMapRead.lean)
+connect canonical typed reads to that outer representation. The generated
+claims cover storage failure, absent storage, a missing address, successful
+or invalid selected records, canonical lookup and typed write readback.
+Other records need no decode hypothesis. A selected conversion panic is
+an inner model error, separate from outer host errors. Exact production
+trap propagation and resource charging remain open.
 
 The [chain generator](../../cli/srbl_core/transition_chain.py) pairs a read
 with each compatible two-write endpoint in the same extraction. It selects

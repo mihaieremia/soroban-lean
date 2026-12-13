@@ -142,6 +142,7 @@ import SorobanLean.SDK.TypedStorage
 import SorobanLean.SDK.TypedStorageLaws
 import SorobanLean.SDK.OrderedWrites
 import SorobanLean.SDK.WriteRead
+import SorobanLean.SDK.LazyMapRead
 import SorobanLean.SDK.VecConstruction
 
 #assert_standard_axioms SorobanLean

@@ -36,7 +36,9 @@ jq -e '
     .chains == ["strict_registry::Registry::initialize"] and
     (.statements | keys) == ["RecordProof.Ledger.Chain0.after_commit", "RecordProof.Ledger.Chain0.after_failure",
                             "RecordProof.Ledger.read_absent", "RecordProof.Ledger.read_after_set",
-                            "RecordProof.Ledger.read_failure", "RecordProof.Ledger.read_present"]) and
+                            "RecordProof.Ledger.read_failure", "RecordProof.Ledger.read_invalid",
+                            "RecordProof.Ledger.read_missing_key", "RecordProof.Ledger.read_present",
+                            "RecordProof.Ledger.read_selected"]) and
   all(.strict.endpoints[]; .transition.correspondence == "open") and
   all(.strict.endpoints[]; .storage_status == "checked_under_model" and
     (.storage_statements | length) > 0 and (.open | index("production host") != null)) and

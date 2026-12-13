@@ -128,8 +128,8 @@ def plan(subject):
             generated = "import SorobanLean.SDK.WriteRead\n" + generated
             names = names + extra
             laws += chained
-        assumption = ("Typed read on a canonical ordered map. The model eagerly validates all entries. "
-                      "The SDK wrapper may instead decode only a requested record.")
+        assumption = ("Outer map admission and ordered raw entries. "
+                      "Only the requested record is decoded. Conversion panic is a modeled failure.")
     else:
         generated = render(writes, model["endpoint"].split("::")[0])
         names = ["rollback"]

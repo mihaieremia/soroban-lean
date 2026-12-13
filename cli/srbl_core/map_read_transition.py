@@ -110,8 +110,7 @@ def render(model):
     require(kt.startswith(crate) and model["record"].startswith(crate), "unknown read codec namespace")
     k, r = ("T_" + identifier(t[len(crate):]) for t in (kt, model["record"]))
     return f"""import CodecProof
-import SorobanLean.SDK.TypedStorage
-import SorobanLean.SDK.CollectionProjection
+import SorobanLean.SDK.LazyMapRead
 
 namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState
@@ -120,13 +119,16 @@ open SorobanLean.SDK SorobanLean.SDK.TypedStorage SorobanLean.SDK.StorageCodecs 
 def accounts (ctx : Context) : Cell {k} (OrderedMap ValCodec.address {r}) :=
   ⟨ctx, .persistent, {k}.codec.toKeyCodec, (ValCodec.sdkMap ValCodec.address {r}.codec), .v_{identifier(key)}⟩
 
-def lookup (xs : OrderedMap ValCodec.address {r}) (owner : StellarAsset.Address) :=
-  Map.get StoredMap.cmp {r}.codec.decode (OrderedMap.entries ValCodec.address {r}.codec xs)
+def outerAccounts (ctx : Context) : Cell {k} CollectionAbi.Entries :=
+  ⟨ctx, .persistent, {k}.codec.toKeyCodec, StoredMap.outer, .v_{identifier(key)}⟩
+
+def lookup (xs : CollectionAbi.Entries) (owner : StellarAsset.Address) :=
+  Map.get StoredMap.cmp {r}.codec.decode xs
     (ValCodec.address.encode owner)
 
 def readLedger (ctx : Context) (s : State) (owner : StellarAsset.Address) :
     Except HostError (Map.Result Empty (Option {r})) :=
-  match (accounts ctx).read s with
+  match (outerAccounts ctx).read s with
   | .error e => .error e
   | .ok none => .ok (.ok none)
   | .ok (some xs) => .ok (lookup xs owner)
@@ -142,20 +144,53 @@ namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK.StorageCodecs SrblTypes
 
 theorem read_failure (ctx : Context) (s : State) (owner : StellarAsset.Address) (e : HostError)
-    (h : (accounts ctx).read s = .error e) :
+    (h : (outerAccounts ctx).read s = .error e) :
     readLedger ctx s owner = .error e := by
   simp only [readLedger, h]
 
 theorem read_absent (ctx : Context) (s : State) (owner : StellarAsset.Address)
-    (h : (accounts ctx).read s = .ok none) :
+    (h : (outerAccounts ctx).read s = .ok none) :
     readLedger ctx s owner = .ok (.ok none) := by
   simp only [readLedger, h]
 
 theorem read_present (ctx : Context) (s : State) (owner : StellarAsset.Address)
     (xs : OrderedMap ValCodec.address {record}) (h : (accounts ctx).read s = .ok (some xs)) :
     readLedger ctx s owner = .ok (.ok (xs.val.lookup owner)) := by
-  simp only [readLedger, h]
+  have outer : (outerAccounts ctx).read s = .ok (some (OrderedMap.entries ValCodec.address {record}.codec xs)) :=
+    SorobanLean.SDK.TypedStorage.outer_of_typed ctx .persistent (accounts ctx).kc (accounts ctx).key
+      ValCodec.address {record}.codec s h
+  simp only [readLedger, outer]
   exact congrArg Except.ok ((OrderedMap.represents ValCodec.address {record}.codec xs).2 owner)
+
+theorem read_missing_key (ctx : Context) (s : State) (owner : StellarAsset.Address)
+    (xs : CollectionAbi.Entries) (h : (outerAccounts ctx).read s = .ok (some xs))
+    (ordered : CollectionAbi.Ordered xs)
+    (miss : ∀ raw, (ValCodec.address.encode owner, raw) ∉ xs) :
+    readLedger ctx s owner = .ok (.ok none) := by
+  simp only [readLedger, h]
+  exact congrArg Except.ok (SorobanLean.SDK.Map.get_missing _ _ _ _
+    (SorobanLean.SDK.TypedStorage.absent_map_key ordered miss))
+
+theorem read_selected (ctx : Context) (s : State) (owner : StellarAsset.Address)
+    (xs : CollectionAbi.Entries) (h : (outerAccounts ctx).read s = .ok (some xs))
+    (ordered : CollectionAbi.Ordered xs) (raw : RuntimeVal) (v : {record})
+    (member : (ValCodec.address.encode owner, raw) ∈ xs)
+    (valid : {record}.codec.decode raw = .ok v) :
+    readLedger ctx s owner = .ok (.ok (some v)) := by
+  have found := (CollectionAbi.mapGet_iff_mem ordered).mpr member
+  simp only [readLedger, h, lookup, SorobanLean.SDK.Map.get,
+    SorobanLean.SDK.Map.try_get_present _ _ _ _ _ found, valid]
+  rfl
+
+theorem read_invalid (ctx : Context) (s : State) (owner : StellarAsset.Address)
+    (xs : CollectionAbi.Entries) (h : (outerAccounts ctx).read s = .ok (some xs))
+    (ordered : CollectionAbi.Ordered xs) (raw : RuntimeVal) (e : HostError)
+    (member : (ValCodec.address.encode owner, raw) ∈ xs)
+    (invalid : {record}.codec.decode raw = .error e) :
+    readLedger ctx s owner = .ok (.error .conversionPanic) := by
+  have found := (CollectionAbi.mapGet_iff_mem ordered).mpr member
+  simp only [readLedger, h]
+  exact congrArg Except.ok (SorobanLean.SDK.Map.get_conversion_panics _ _ _ _ _ _ found invalid)
 
 theorem read_after_set (ctx : Context) (s t : State) (owner : StellarAsset.Address)
     (xs : OrderedMap ValCodec.address {record}) (h : ((accounts ctx).set xs).run s = (.ok (), t)) :
@@ -164,4 +199,4 @@ theorem read_after_set (ctx : Context) (s t : State) (owner : StellarAsset.Addre
 """
 
 
-NAMES = ["read_failure", "read_absent", "read_present", "read_after_set"]
+NAMES = ["read_failure", "read_absent", "read_present", "read_after_set", "read_missing_key", "read_selected", "read_invalid"]

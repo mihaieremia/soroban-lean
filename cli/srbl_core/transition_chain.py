@@ -56,7 +56,7 @@ theorem after_failure (ctx : Context) (s t : State) (owner : StellarAsset.Addres
     (bad : runTx (initializeLedger ctx) s = (.error e, t)) :
     readLedger ctx t owner = readLedger ctx s owner := by
   unfold readLedger
-  rw [read_after_failure (accounts ctx) bad]
+  rw [read_after_failure (outerAccounts ctx) bad]
 end {ns}
 """)
     return names, "\n".join(sections)
