@@ -51,7 +51,8 @@ def _storage(tokens, dot, aliases):
     return aliases.get(tokens[dot-1])
 
 
-def _calls(tokens, writes):
+def _calls(tokens, writes, accesses=None):
+    """Track lexical SDK candidates, including optional direct ledger accesses."""
     stores, clients, inline = {}, {}, {}
     scopes = []
     skip = -1
@@ -73,14 +74,22 @@ def _calls(tokens, writes):
         elif method == "}":
             stores, clients = scopes.pop()
 
-        if method == "let" and tokens[i+2:i+3] == ["="]:
-            var = tokens[i+1]
+        if method == "let" and i + 1 < len(tokens):
+            var_index = i + (2 if tokens[i + 1] == "mut" else 1)
+            if var_index >= len(tokens):
+                raise _Unsupported
+            var = tokens[var_index]
             stores.pop(var, None)
             clients.pop(var, None)
-            if tokens[i+12:i+13] == [";"]:
-                storage = _storage(tokens, i+12, {})
+            end = var_index + 11
+            if tokens[var_index+1:var_index+2] == ["="] and tokens[end:end+1] == [";"]:
+                storage = _storage(tokens, end, {})
                 if storage:
                     stores[var] = storage
+        if (method == "=" and i and tokens[i+1:i+2] not in (["="], [">"])
+                and tokens[i-2:i-1] != ["let"] and tokens[i-3:i-1] != ["let", "mut"]):
+            stores.pop(tokens[i-1], None)
+            clients.pop(tokens[i-1], None)
         if method.endswith("Client") and tokens[i+1:i+4] == ["::", "new", "("]:
             start = i
             while start >= 2 and tokens[start-1] == "::":
@@ -90,7 +99,8 @@ def _calls(tokens, writes):
                 address = args[1].removeprefix("&")
                 if tokens[end+1:end+2] == ["."]:
                     inline[end] = address
-                elif start >= 3 and tokens[start-3] == "let" and tokens[start-1] == "=":
+                elif (start >= 3 and tokens[start-1] == "=" and
+                      (tokens[start-3] == "let" or tokens[start-4:start-2] == ["let", "mut"])):
                     clients[tokens[start-2]] = address
         if i < 2 or tokens[i-1] != "." or not _IDENT.fullmatch(method):
             continue
@@ -108,12 +118,23 @@ def _calls(tokens, writes):
         client = clients.get(receiver, inline.get(i-2))
         if client is not None:
             yield i, _peer(client, method.removeprefix("try_"), args, method.startswith("try_"))
-        elif method in ("set", "remove") and args:
+        elif method in ("get", "has", "set", "remove", "update", "try_update") and args:
             storage = _storage(tokens, i-1, stores)
             if storage:
-                writes.append(dict(operation=method, storage=storage, key=args[0].removeprefix("&"), index=i))
+                key = args[0].removeprefix("&")
+                if method in ("set", "remove", "update", "try_update"):
+                    writes.append(dict(operation=method, storage=storage, key=key, index=i))
+                if accesses is not None:
+                    accesses.append((i, dict(operation=method, storage=storage, key=key, arguments=args[1:])))
+                if method in ("has", "get") and len(args) == 1 and storage == "temporary":
+                    yield i, ("ttl", dict(operation=method, storage="temporary", key=key,
+                                          after_expiry="missing"),
+                              "An expired temporary key should read as missing until rewritten.",
+                              "The ledger advanced past the live-until sequence and no intervening write occurred.")
         elif method in ("invoke_contract", "try_invoke_contract") and len(args) == 3:
             literal = re.fullmatch(r'&?(?:soroban_sdk::)?symbol_short!\("([A-Za-z0-9_]+)"\)', args[1])
+            if not literal:
+                literal = re.fullmatch(r'&?(?:soroban_sdk::)?Symbol::new\(&?\w+,"([A-Za-z0-9_]+)"\)', args[1])
             symbol = literal[1] if literal else None
             yield i, _peer(args[0].removeprefix("&"), symbol, [args[2]], method.startswith("try_"), args[1])
         elif method in ("require_auth", "require_auth_for_args") and len(args) == int(method.endswith("_args")):
@@ -135,11 +156,6 @@ def _calls(tokens, writes):
                                       threshold=args[-2], extend_to=args[-1], condition="live_below_threshold"),
                           f"If reached, request {args[-1]} ledgers for live {storage} storage below {args[-2]}.",
                           "Check each applicable ledger entry, TTL limits, restoration and host clamping.")
-        elif method in ("has", "get") and len(args) == 1 and _storage(tokens, i-1, stores) == "temporary":
-            yield i, ("ttl", dict(operation=method, storage="temporary", key=args[0].removeprefix("&"),
-                                  after_expiry="missing"),
-                      "An expired temporary key should read as missing until rewritten.",
-                      "The ledger advanced past the live-until sequence and no intervening write occurred.")
 
 
 def _peer(peer, symbol, args, recoverable, expression=None):

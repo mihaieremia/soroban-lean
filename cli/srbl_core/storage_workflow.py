@@ -79,12 +79,20 @@ def verify(args, *, inventory=None):
                 "need one discovered contract, use --package for a workspace")
         package, project = next(iter(scan["packages"].items()))
         root = Path(scan["workspace"])
-        source = root / project["project"]["source"]
+        from .source_resolution import resolve
+        methods = resolve(scan)
+        require(methods and all(m["status"] == "resolved" for m in methods.values()),
+                "missing or ambiguous storage method")
+        locations = {}
+        for target, method in methods.items():
+            source = root / method["file"]
+            pins[source] = method["source_sha256"]
+            locations[target.split("::")[1]] = source
         wasm = Path(project["wasm"]["path"])
         pins[root / "Cargo.lock"] = scan["lockfile"]["before_sha256"]
         pins[wasm] = project["wasm"]["sha256"]
         result.update(package=package, lock_sha256=pins[root / "Cargo.lock"], wasm_sha256=pins[wasm])
-        effects = storage_effects.extract(source.read_bytes().decode(), [ep["name"] for ep in project["endpoints"]])
+        effects = storage_effects.extract("\n".join(m["source"].lstrip() for m in methods.values()), list(locations))
         write_json(out / "effects.json", effects)
         require(not effects["diagnostics"], " | ".join(effects["diagnostics"]))
         require(isinstance(doc, dict), "expected a storage specification")
@@ -98,7 +106,8 @@ def verify(args, *, inventory=None):
         else:
             roles.update(doc["transitions"])
         result["bindings"] = {
-            ep["name"]: _binding(ep, effects["endpoints"][ep["name"]], roles[ep["name"]], source, root, effects["fields"])
+            ep["name"]: _binding(ep, effects["endpoints"][ep["name"]], roles[ep["name"]],
+                                 locations[ep["name"]], root, effects["fields"])
             for ep in project["endpoints"]}
         receipts = []
         for attempt in ("proof", "replay"):

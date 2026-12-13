@@ -106,7 +106,7 @@ theorem lookup (auth : Auth) (s : Ledger) (k : Address) :
 
 def proof(text, root, predicate):
     name = root.split(".", 1)[1]
-    require(re.fullmatch(r"[a-zA-Z_]\w*\.[a-zA-Z_]\w*", name, re.ASCII), "unsupported address method")
+    require(re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)+", name, re.ASCII), "unsupported address method")
     definitions = re.findall(rf"^def {re.escape(name)}(?=[ :\n])[^\n]*(?:\n +[^\n]+)*", text, re.M)
     require(len(definitions) == 1 and ":= do" in definitions[0], "missing or ambiguous extracted definition")
     write = predicate["operation"] == "write"
@@ -122,7 +122,9 @@ def check(item, scan, library, folder, predicate):
     ep, = [e for e in project["endpoints"] if e["name"] == name]
     root, origin = native_origin(ep)
     workspace = Path(scan["workspace"])
-    source = workspace / project["project"]["source"]
+    location = item["dependencies"].get("source_locations", {}).get(target, {})
+    source = workspace / location.get("file", project["project"]["source"])
+    require(source.resolve().is_relative_to(workspace.resolve()), "address method outside workspace")
     require(project["status"] == "discovered" and not origin["unresolved_calls"]
             and not origin["missing_function_ids"] and ep["abi"] == item["abi"][target]
             and (workspace / origin["file"]).resolve() == source.resolve(), "unresolved method binding")

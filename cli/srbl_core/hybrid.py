@@ -34,6 +34,20 @@ def _rows(source):
                     yield package + "::" + name, row
 
 
+def _translation_artifacts(out):
+    """Pin original discovery evidence separately from regenerated proof inputs."""
+    for pattern in ("scan/report.json", "scan/*/*/contract.llbc",
+                    "scan/*/*/rust-inventory.json", "scan/*/*/EndpointScan/*.lean",
+                    "translation-repair/*/boundary/report.json",
+                    "translation-repair/*/boundary/batch-*/contract.llbc",
+                    "translation-repair/*/boundary/batch-*/rust-inventory.json",
+                    "translation-repair/*/boundary/batch-*/EndpointScan/*.lean"):
+        for path in sorted(out.glob(pattern)):
+            require(path.resolve().is_relative_to(out.resolve()) and path.is_file(),
+                    "invalid translation artifact")
+            yield path
+
+
 def _receipt(folder):
     report = read(folder / "hybrid.json")
     require(report.get("format") == FORMAT and report.get("sha256") ==
@@ -103,7 +117,7 @@ def _scan(args, out, router):
     return result["result"]
 
 
-def _draft(args, scan, router, *, document=None):
+def _draft(args, scan, router, *, document=None, index=None):
     from .hybrid_review import propose, review
     workspace = Path(scan["workspace"])
     sources = {pkg: (workspace / p["project"]["source"]).read_text()
@@ -112,10 +126,10 @@ def _draft(args, scan, router, *, document=None):
         document = read(args.spec)
     report = obligations.collect(scan, spec=document,
                                  design=args.design.read_text() if args.design else None,
-                                 sources=sources, extended=args.mode != "assisted")
+                                 sources=sources, extended=args.mode != "assisted", index=index)
     if args.mode != "offline" and any(item.get("discoverable") for item in report["obligations"]):
         from .discover_rules import discover
-        report = discover(report, scan, sources, router)
+        report = discover(report, scan, sources, router, **(index or {}))
     reviews = {}
     for item in report["obligations"]:
         key = item["id"]
@@ -236,6 +250,8 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
                   artifacts={str(p.relative_to(out)): digest(p) for p in artifacts})
     if repository is not None:
         from .repository_report import render
+        for path in _translation_artifacts(out):
+            report["artifacts"][str(path.relative_to(out))] = digest(path)
         report["repository"] = repository
         for path in render(out, report):
             report["artifacts"][str(path.relative_to(out))] = digest(path)
@@ -256,7 +272,11 @@ def _router(args, out, previous=None):
     require(args.mode != "offline" or args.provider == "offline", "offline mode forbids providers")
     require(args.provider != "offline" or args.mode == "offline", "select an explicit draft provider")
     root = args.synthetic_root
-    if args.provider == "claude":
+    authorization = None
+    if getattr(args, "authorization", None):
+        from . import provider_authorization
+        authorization = provider_authorization.load(args, out)
+    if args.provider == "claude" and authorization is None:
         require(root and root.is_dir(), "supply an isolated --synthetic-root")
         root = root.resolve()
         require(not args.soroban_lean.resolve().is_relative_to(root) and
@@ -270,11 +290,12 @@ def _router(args, out, previous=None):
         if stage not in ("propose", "review", "proof", "build_repair", "discover"):
             return False
         body = json.dumps(packet)
-        return not any(str(path) in body for path in (Path.home(), args.soroban_lean.resolve(), root))
+        return not any(str(path) in body for path in (Path.home(), args.soroban_lean.resolve(), root) if path is not None)
 
     return Router(out / "queue", provider=args.provider, responses=args.responses,
                   attempts=args.attempts, timeout=args.timeout, budget=args.budget,
-                  max_requests=args.max_requests, max_usd=getattr(args, "provider_max_usd", None), synthetic_root=root, permit=permit)
+                  max_requests=args.max_requests, max_usd=getattr(args, "provider_max_usd", None), synthetic_root=root, permit=permit,
+                  **({"authorization": authorization} if authorization is not None else {}))
 
 
 def _execute(args, out, replay_from=None):
@@ -288,13 +309,17 @@ def _execute(args, out, replay_from=None):
                             router if args.mode != "offline" else None, args.attempts)
     require(_inputs(args, out) == inputs, "inputs changed during inventory")
     from . import hybrid_models
+    index = None
+    if getattr(args, "repository", False) and getattr(args, "indexed", True):
+        from .repository import index_sources
+        index = index_sources(scan)
     document, targets = hybrid_models.split(read(args.spec) if args.spec else None, scan)
     if targets and not (document or args.design):
         plan, reviews = dict(obligations=[]), {}
     else:
         if targets and document is None:
             document = dict(format="srbl-spec-v1", infer=True)
-        plan, reviews = _draft(args, scan, router, document=document)
+        plan, reviews = _draft(args, scan, router, document=document, index=index)
     models = []
     if targets:
         ids = {item["id"] for item in plan["obligations"]}
@@ -308,15 +333,15 @@ def _execute(args, out, replay_from=None):
         require(not targets or not any(item["id"] in {m["id"] for m in targets} for item in direct),
                 "duplicate address check")
         plan["inventory"] = sorted(plan["selected"] + plan["excluded"])
-        for index, item in enumerate(direct):
-            model, code = address_slot.verify(item, scan, args, out / "stateful" / f"address-{index}", router)
+        for ordinal, item in enumerate(direct):
+            model, code = address_slot.verify(item, scan, args, out / "stateful" / f"address-{ordinal}", router)
             models.append((model, code))
             if "review" in model:
                 reviews[item["id"]] = model["review"]
     repo = None
     if getattr(args, "repository", False):
         from .repository import collect
-        repo = collect(scan, plan, models, args.soroban_lean, out)
+        repo = collect(scan, plan, models, args.soroban_lean, out, index=index)
         if getattr(args, "repo_packages", None):
             repo["packages"] = sorted(set(args.repo_packages))
             repo["excluded_packages"] = sorted(k for k, v in scan["members"].items() if v["status"] == "excluded")
@@ -337,6 +362,7 @@ def _execute(args, out, replay_from=None):
     if previous is None and args.previous:
         previous = current(args.previous)
     ctx = Orchestration(scan, args, router, previous)
+    ctx.index = index
     config = Namespace(workspace=Path(scan["workspace"]), soroban_lean=args.soroban_lean,
                        spec=resolved, rules=None, design=None, expect=None, storage_manifest=[],
                        require_coverage=args.require_coverage and not models, jobs=args.jobs, out=out / "source")
@@ -371,6 +397,7 @@ def replay(args):
     base = current_dir(args.evidence)
     old = _receipt(base)
     config = Namespace(**{k: Path(v) if v else None for k, v in old["config"].items()},
+                       indexed="endpoint_index" in old.get("repository", {}),
                        repository="repository" in old, repo_packages=old.get("repository", {}).get("packages", []),
                        mode=old["mode"], independent_judge=old["independent_judge"],
                        require_coverage=old["require_coverage"], auto_repair=old["auto_repair"],

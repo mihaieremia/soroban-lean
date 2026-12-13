@@ -8,6 +8,13 @@ cli=${SRBL_BIN:-srbl}
 mkdir "${1:?pass a fresh output directory}"
 out=$(cd "$1" && pwd)
 cp -R "$SRBL_HOME/tests/fixtures/berth-planner" "$out/project"
+if [[ ${2:-} == --nested ]]; then
+    src="$out/project/src"
+    mkdir "$src/nested"
+    tail -n +2 "$src/lib.rs" > "$src/nested/berth.rs"
+    printf '#![no_std]\nmod nested;\n' > "$src/lib.rs"
+    printf 'pub mod berth;\n' > "$src/nested/mod.rs"
+fi
 sed 's/fee-split-contract/berth-planner/g' "$SRBL_HOME/experiments/wasm/fee.lock" > "$out/project/Cargo.lock"
 cat > "$out/responses.json" <<'JSON'
 [

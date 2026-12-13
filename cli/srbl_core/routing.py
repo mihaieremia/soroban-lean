@@ -1,6 +1,6 @@
 """Serialized proposal queue. Cached drafts carry no proof or approval credit.
 
-Only the trusted caller can enable Claude for an isolated synthetic workspace.
+Claude requires an isolated synthetic workspace or a pinned production authorization.
 It must authorize the exact outbound stage and packet, including any diagnostics.
 A recorded fixture is a list of JSON response objects in attempt order. Use
 {"_error": "timeout"}, {"_error": "refused"} or {"_error": "malformed"}
@@ -108,7 +108,8 @@ class Router:
     """
 
     def __init__(self, directory, *, provider="offline", responses=None, attempts=2,
-                 budget=60, timeout=30, max_requests=32, max_usd=None, synthetic_root=None, permit=None):
+                 budget=60, timeout=30, max_requests=32, max_usd=None, synthetic_root=None, permit=None,
+                 authorization=None):
         require(provider in ("offline", "recorded", "claude"), "unknown provider")
         require(type(attempts) is int and attempts > 0 and type(max_requests) is int and max_requests > 0,
                 "expected positive integer provider limits")
@@ -122,7 +123,14 @@ class Router:
                            max_requests=max_requests, max_usd=max_usd)
         self.permit = permit
         self.identity = dict(provider=provider)
-        if provider == "claude":
+        self.authorization = authorization
+        if authorization is not None:
+            from .provider_authorization import Authorization
+            require(provider == "claude" and synthetic_root is None and callable(permit)
+                    and isinstance(authorization, Authorization), "invalid repository authorization scope")
+            self.identity.update(root=str(authorization.root), prompt=fingerprint(PROMPT),
+                                 authorization_sha256=authorization.sha256)
+        elif provider == "claude":
             require(synthetic_root is not None and Path(synthetic_root).is_dir() and callable(permit),
                     "Claude requires an isolated synthetic workspace and packet authorization")
             self.identity.update(root=str(Path(synthetic_root).resolve()), prompt=fingerprint(PROMPT))
@@ -244,9 +252,11 @@ class Router:
                 require(spent is not None and spent < allowance, "provider estimate budget exhausted")
                 allowance -= spent
             if self.provider == "claude":
+                if self.authorization is not None:
+                    self.authorization.check(stage, dispatch["packet"])
                 require(Path(self.identity["root"]).is_dir() and
                         self.permit(stage, deepcopy(dispatch["packet"])) is True,
-                        "packet outside approved synthetic scope")
+                        "packet outside approved provider scope")
             limit = min(remaining, self.limits["timeout"])
             index = len(events)
             row = dict(stage=stage, request_sha256=key, attempt=number, elapsed=limit,

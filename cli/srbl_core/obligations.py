@@ -117,7 +117,7 @@ def _record(source, row, inventory, scan, dependencies, effects):
     return _seal(record)
 
 
-def _inference(scan, selected, sources, inferred):
+def _inference(scan, selected, sources, inferred, index=None):
     """Return patterns, per-method source pins and typed storage observations."""
     patterns, pins, effects = {}, {}, {}
     for package, text in sources.items():
@@ -125,15 +125,23 @@ def _inference(scan, selected, sources, inferred):
         methods = [t.split("::")[1] for t in selected if t.split("::")[0] == package]
         if not methods:
             continue
-        analysis = storage_effects.extract(text, methods, address_keys=True)
         for method in methods:
             target = f"{package}::{method}"
-            pins[target] = analysis["source_sha256"]
+            if index is not None:
+                resolution = index["resolved"][target]
+                if resolution["status"] != "resolved":
+                    continue
+                method_source = resolution["source"]
+                pins[target] = resolution["source_sha256"]
+            else:
+                method_source = text
+                pins[target] = sha256(text.encode()).hexdigest()
+            analysis = storage_effects.extract(method_source, [method], address_keys=True)
             observation = analysis["endpoints"].get(method, {})
             if observation.get("effects"):
                 effects[target] = dict(reads=observation["reads"], writes=observation["writes"],
                                        operations=observation["effects"], correspondence="open")
-            rule = infer(text, method)
+            rule = infer(method_source, method)
             if rule:
                 patterns[target] = rule
     for target, rule in inferred.items():
@@ -174,7 +182,7 @@ def _json_predicate(prop, targets, inventory, extended):
     return None
 
 
-def collect(scan, spec=None, design=None, inferred=None, dependencies=None, *, sources=None, extended=True):
+def collect(scan, spec=None, design=None, inferred=None, dependencies=None, *, sources=None, extended=True, index=None):
     """Combine JSON, line-oriented design requirements and optional source patterns.
 
     Supply package Rust text by package name, or precomputed predicates by
@@ -190,12 +198,12 @@ def collect(scan, spec=None, design=None, inferred=None, dependencies=None, *, s
         _, summary = spec_input.compile_spec(spec, scan)
         selected, infer_all = summary["selected"], summary["infer"]
         digest = fingerprint(spec)
-        for index, (prop, meta) in enumerate(zip(spec.get("properties", []), summary["properties"])):
+        for position, (prop, meta) in enumerate(zip(spec.get("properties", []), summary["properties"])):
             meta["entrypoints"] = meta.pop("selected")
             predicate = _json_predicate(prop, meta["entrypoints"], inventory, extended)
             ids.add(meta["id"])
             pending.append(("json", dict(meta, predicate=predicate,
-                                         citation=f"spec#/properties/{index} sha256={digest}")))
+                                         citation=f"spec#/properties/{position} sha256={digest}")))
     if design is not None:
         lines = list(_design_rows(design, inventory))
         require(lines, "no design requirements found")
@@ -203,7 +211,7 @@ def collect(scan, spec=None, design=None, inferred=None, dependencies=None, *, s
             if not set(row["entrypoints"]) <= set(selected):
                 row.update(diagnostics=["target outside selected JSON scope"], entrypoints=[])
             pending.append(("design", row))
-    patterns, pins, effects = _inference(scan, selected, sources or {}, inferred or {})
+    patterns, pins, effects = _inference(scan, selected, sources or {}, inferred or {}, index)
     covered = {target for _, row in pending for target in row["entrypoints"]}
     for target in selected:
         enabled = infer_all or target in (inferred or {}) or (spec is None and target not in covered)
@@ -230,6 +238,10 @@ def collect(scan, spec=None, design=None, inferred=None, dependencies=None, *, s
         if pins:
             require("rust_sources" not in deps, "rust_sources is reserved for source pins")
             deps["rust_sources"] = {t: pins[t] for t in row["entrypoints"] if t in pins}
+        if index is not None:
+            from .source_resolution import receipt
+            deps["source_locations"] = {t: receipt(index["resolved"][t]) for t in row["entrypoints"]}
+            deps["helper_closures"] = {t: index["closures"][t]["sha256"] for t in row["entrypoints"]}
         records.append(_record(source, row, inventory, scan, deps, effects))
     return _report(selected, inventory, records)
 

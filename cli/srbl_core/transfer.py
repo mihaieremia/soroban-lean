@@ -84,7 +84,7 @@ def derive(source: str, abi: dict) -> dict:
 
 def _body(lean: str, name: str) -> str:
     """Select only the two declarations, preserving their exact bodies."""
-    require(re.fullmatch(r"[a-zA-Z_]\w*\.[a-zA-Z_]\w*", name, re.ASCII), "unsupported transfer root")
+    require(re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)+", name, re.ASCII), "unsupported transfer root")
     declarations = []
     for suffix in (".SYMBOL", ""):
         pattern = rf"^def {re.escape(name + suffix)}(?=[ :\n])[^\n]*(?:\n +[^\n]+)*"
@@ -186,7 +186,10 @@ def check(scan: dict, library: Path, out: Path, package=None, endpoint="transfer
     ep = methods[0]
     root, origin = native_origin(ep)
     workspace = Path(scan["workspace"])
-    source = workspace / project["project"]["source"]
+    from .source_resolution import resolve
+    method = resolve(dict(scan, packages={package: project}))[package + "::" + endpoint]
+    require(method["status"] == "resolved", "unresolved transfer method")
+    source = workspace / method["file"]
     require(ep["abi"]["name"] == endpoint and not origin["unresolved_calls"]
             and not origin["missing_function_ids"]
             and (workspace / origin["file"]).resolve() == source.resolve(), "unresolved transfer origin")
@@ -197,7 +200,7 @@ def check(scan: dict, library: Path, out: Path, package=None, endpoint="transfer
     artifacts = attempts[0]["artifacts"]
     pins = {funs: artifacts["EndpointScan/Funs.lean"], llbc: artifacts["contract.llbc"],
             Path(project["wasm"]["path"]): project["wasm"]["sha256"],
-            workspace / "Cargo.lock": scan["lockfile"]["before_sha256"], source: digest(source)}
+            workspace / "Cargo.lock": scan["lockfile"]["before_sha256"], source: method["source_sha256"]}
     template = library / "tests/transfer/HostBridge.lean"
     pins[template] = digest(template)
     for file in ("Host/Transfer.lean", "Host/TransferFrame.lean", "Host/StrKey.lean", "ProofAudit.lean"):
@@ -212,7 +215,7 @@ def check(scan: dict, library: Path, out: Path, package=None, endpoint="transfer
     options["dest_file"] = "contract.llbc"
     inputs = {path.name: pin for path, pin in pins.items() if path != llbc}
     inputs["normalized_llbc"] = fingerprint(data)
-    effects = derive(source.read_text(), ep["abi"])
+    effects = derive(method["source"], ep["abi"])
     name = root.split(".", 1)[1]
     definition = _body(funs.read_text(), name)
     effects["symbol"] = "check"

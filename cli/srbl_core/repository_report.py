@@ -15,6 +15,8 @@ def _disposition(row, judge):
         return "refuted"
     if not row["entrypoints"]:
         return "endpoint_unresolved"
+    if row.get("hypothesis"):
+        return "advisory_hypothesis"
     if not row.get("predicate"):
         return "predicate_missing"
     if row["intent"] == "open" or (judge and row["intent"] != "matched"):
@@ -34,7 +36,7 @@ def _entry(row, judge):
         assumptions.extend(a for a in check.get("assumptions", []) if a not in assumptions)
     result = {k: row[k] for k in ("id", "entrypoints", "source", "intent", "status", "replay",
               "citation", "correspondence", "description", "kind", "model_report",
-              "source_report", "sha256", "dependencies_sha256") if k in row}
+              "source_report", "sha256", "dependencies_sha256", "ai_review", "hypothesis") if k in row}
     result["disposition"] = _disposition(row, judge)
     result["diagnostics"] = issues
     result["assumptions"] = assumptions
@@ -49,6 +51,16 @@ def summary(report):
     inventory = sorted(repository["inventory"])
     covered = {target for goal in goals for target in goal["entrypoints"]}
     scope = {k: repository[k] for k in ("packages", "excluded_packages") if k in repository}
+    if "endpoint_index" in repository:
+        index = repository["endpoint_index"]
+        counts = Counter(t for r in advice for t in r["entrypoints"])
+        scope["endpoints"] = {name: dict(
+            file=r["source"].get("file"), line=r["source"].get("line"), source=r["source"]["status"],
+            evidence=r["source"].get("evidence"), translation=r["translation"],
+            conditional=[k for k in ("codec_translation", "boundary_translation") if k in r],
+            closure=r["closure"]["status"], helpers=len(r["closure"]["helpers"]),
+            observations=counts[name], diagnostics=r["source"].get("diagnostics", []))
+            for name, r in sorted(index.items())}
     return dict(**scope, format=FORMAT, status=report["status"], exit_code=report["exit_code"],
                 mode=report["mode"], inventory=inventory, require_coverage=report["require_coverage"],
                 uncovered=sorted(set(inventory) - covered), requirements=goals, advisory=advice,
@@ -69,6 +81,22 @@ def _markdown(data):
     if "packages" in data:
         lines.extend(["Selected packages — " + _cell(", ".join(data["packages"])),
                       "", "Excluded contract packages — " + _cell(", ".join(data["excluded_packages"]) or "none"), ""])
+    if "endpoints" in data:
+        lines.extend(["## Endpoint coverage", "",
+                      "Helper counts include cited static Rust definitions. A conditional translation "
+                      "abstracts dependencies and grants no proof credit. See the endpoint index in "
+                      "[full evidence](hybrid.json) for assumptions and unresolved calls.", "",
+                      "| Endpoint | Source | Translation | Conditional | Helpers | Closure | Observations |",
+                      "|---|---|---|---|---:|---|---:|"])
+        for name, item in data["endpoints"].items():
+            location = item["file"] or "unresolved"
+            if item["line"]:
+                location += "#L" + str(item["line"])
+            conditional = ", ".join(k.removesuffix("_translation") for k in item["conditional"]) or "—"
+            cells = (name, location + " (" + item["source"] + ")", item["translation"], conditional,
+                     item["helpers"], item["closure"], item["observations"])
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
     for title, key in (("Requirements", "requirements"), ("Advisory protocol inferences", "advisory")):
         lines.extend([f"## {title}", ""])
         if key == "advisory":

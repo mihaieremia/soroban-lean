@@ -81,7 +81,8 @@ checks the current subject again.
 
 ## Use an approved isolated synthetic fixture
 
-Live mode requires an explicit provider and synthetic root. Only run this
+For production repositories use [authorized repository mode](provider_authorization.md).
+Live `srbl run` requires an explicit provider and synthetic root. Only run this
 example when the fixture and its specifications may be sent to Claude Code.
 The root is a caller declaration of scope. Use a separate directory containing
 only the intended fixture. The CLI checks input paths and uses a subscription

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
-from .extraction import call_graph, extract_commands, inventory, linked_inventory, source_inventory
+from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
 from .project import (bridge_paths, cargo_metadata, contract_targets, feature_selection,
                       project_paths, resolve_project, shim_cargo_file)
@@ -117,6 +117,9 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
         attempt["flags"][stage] = list(map(str, argv[1:]))
         result = scan_stage(stage, argv, cwd, out, timeout)
         attempt["stages"].append(result)
+        if stage == "charon" and result["status"] == "passed" and (out / "contract.llbc").is_file():
+            # A failed Lean translation still has a useful dispatcher inventory.
+            attempt["artifacts"] = {"contract.llbc": digest(out / "contract.llbc")}
         if result["status"] == "failed":
             attempt["status"] = "failed"
             if stage == "aeneas" and mode == "native" and not start_from:
@@ -178,6 +181,71 @@ def scan_endpoint(endpoint, functions, mode, root=None):
 def scan_dispatched_roots(endpoint, functions):
     callees = {callee for fn in scan_dispatchers(endpoint, functions) for callee in fn["calls"]}
     return [fn for fn in functions if fn["name"] == endpoint and fn["id"] in callees]
+
+
+CODEC_SELECTOR = "{impl soroban_env_common::convert::TryFromVal<_,_> for _}::try_from_val"
+
+
+def _codec_failure(attempt):
+    """Only retry a failed Aeneas evaluation of a global containing references."""
+    stages = attempt.get("stages", [])
+    if not stages or stages[-1]["stage"] != "aeneas" or stages[-1]["status"] != "failed":
+        return False
+    log = Path(stages[-1]["log"])
+    return log.is_file() and "interp/InterpStatements.ml, line 616" in log.read_text(errors="replace")
+
+
+def _codec_evidence(original, functions, endpoint):
+    """Keep the original dispatch link. A conditional definition never enters native evidence."""
+    dispatchers = scan_dispatchers(endpoint, original)
+    roots = scan_dispatched_roots(endpoint, original)
+    require(len(dispatchers) == len(roots) == 1, "ambiguous codec dispatcher")
+    root, = roots
+    require(root["local"] and root["body_available"] and root["file"] and
+            not Path(root["file"]).is_absolute() and all(root["span"].values()), "invalid codec root")
+    matches = [f for f in functions if f["local"] and f["body_available"]
+               and all(f[k] == root[k] for k in ("path", "file", "span"))]
+    require(len(matches) == 1 and len(matches[0]["lean_candidates"]) == 1, "ambiguous codec definition")
+    method, = matches
+    lean, = method["lean_candidates"]
+    require(lean.endswith("." + endpoint), "unexpected codec definition")
+    codecs = [dict(rust=f["path"], file=f["file"], span=f["span"]) for f in functions
+              if f["local"] and not f["body_available"] and f["name"] == "try_from_val"]
+    require(codecs and all(f["file"] and not Path(f["file"]).is_absolute() for f in codecs),
+            "missing local conversion boundary")
+    graph = call_graph(functions, [method])
+    require(not graph["missing_function_ids"], "incomplete codec call inventory")
+    return dict(status="conditional", correspondence="open", proof="open", lean=lean,
+                dispatcher=dispatchers[0]["path"], rust=method["path"], file=method["file"],
+                span=method["span"], conversions=sorted(codecs, key=lambda x: json.dumps(x, sort_keys=True)),
+                opaque_callees=sorted({f["path"] for f in graph["reachable_static_functions"]
+                                       if not f["body_available"]}),
+                unresolved_calls=graph["unresolved_calls"],
+                assumptions=["SDK TryFromVal conversions are opaque, including implicit trait calls.",
+                             "Generated Lean only. External calls and SDK semantics remain unverified."])
+
+
+def _retry_codec(report, row, original, root, out, timeout, cargo_args, selector, siblings, compatibility):
+    """One bounded code generation attempt, with no Rust or LLBC edits."""
+    attempt, _ = scan_extract("codec", root, out, timeout, cargo_args, start_from=selector,
+                              opaque=[*siblings, CODEC_SELECTOR])
+    attempt.update(endpoint=row["name"], selector=selector, opaque_entrypoints=siblings,
+                   opaque_codec=CODEC_SELECTOR)
+    report["attempts"].append(attempt)
+    if compatibility:
+        attempt["compatibility"] = compatibility
+    if attempt["status"] != "generated":
+        return
+    try:
+        functions = link_sources(out / "contract.llbc", Path(attempt["lean"]), full_span=True)
+        evidence = _codec_evidence(original, functions, row["name"])
+        evidence["opaque_entrypoints"] = siblings
+        if compatibility:
+            evidence["compatibility"] = {k: v for k, v in compatibility.items() if k != "path"}
+            evidence["assumptions"].append("Extraction used the recorded dependency compatibility override.")
+        row["codec_translation"] = evidence
+    except (OSError, ValueError, KeyError, TypeError, CheckError) as error:
+        attempt.update(status="unlinked", error=str(error))
 
 
 def scan_workspace(args):
@@ -357,6 +425,7 @@ def scan_workspace(args):
                 endpoint = row["name"]
                 if row["status"] != "adapter_required" or (attempt["status"] != "failed" and endpoint not in external):
                     continue
+                retry = None
                 if endpoint in body_roots:
                     root_fn = body_roots[endpoint]
                     # Charon can reach sibling methods through the trait impl even when the
@@ -371,6 +440,8 @@ def scan_workspace(args):
                     apply(report, body, body_functions, endpoints={endpoint}, root_fn=root_fn)
                     if row["status"] != "adapter_required":
                         continue
+                    if _codec_failure(body):
+                        retry = root_fn["selector"], opaque
                 dispatchers = scan_dispatchers(endpoint, functions)
                 if len(dispatchers) != 1:
                     row["diagnostics"].append({"mode": "native", "reason": "no unique SDK dispatcher for isolated retry"})
@@ -383,6 +454,12 @@ def scan_workspace(args):
                 if "compatibility" in attempt:
                     scoped["compatibility"] = attempt["compatibility"]
                 apply(report, scoped, scoped_functions, endpoints={endpoint})
+                if row["status"] == "adapter_required" and endpoint not in external:
+                    if not retry and _codec_failure(scoped):
+                        retry = dispatchers[0]["path"], []
+                    if retry:
+                        _retry_codec(report, row, functions, root, directory / f"codec-{index + 1}",
+                                     args.timeout, cargo_args, *retry, attempt.get("compatibility"))
         if shim and any(row["status"] == "adapter_required" for row in report["endpoints"]):
             scratch = directory / "shim"
             unresolved = {row["name"] for row in report["endpoints"] if row["status"] == "adapter_required"}

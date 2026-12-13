@@ -40,10 +40,37 @@ strategies. Every candidate still needs verification on the current subject.
 Assisted and hybrid modes enable independent review. Implementation-derived
 rules retain inferred intent, which can leave the overall run incomplete.
 The [provider instructions](hybrid.md) cover recorded fixtures, isolation and
-subscription limits. Live use is restricted to approved isolated synthetic
-fixtures and the existing Claude Code subscription. This command defaults to
+subscription limits. For approved production sources, follow the
+[production authorization guide](provider_authorization.md) to pin the
+workspace and package selection before using Claude Code. Use
+`--synthetic-root` only for isolated synthetic fixtures. This command defaults to
 two attempts, 20 requests, 120 seconds per request and 600 total provider
 seconds. Local compilation and proof checking have separate time limits.
+
+## Trace endpoints across modules
+
+The built Wasm ABI defines the endpoint inventory. In `hybrid.json`, inspect
+`repository.endpoint_index` by `package::method`. The source resolver follows
+the compiler dispatcher span when available. Its fallback walks Rust modules,
+literal path attributes and includes, and matches ABI signatures in recognized
+`contractimpl` blocks. Ambiguous matches and macro expansions without a
+unique literal body stay open. File and method digests pin the cited source.
+
+The helper list follows static local calls transitively. A helper can appear
+under several endpoints. Generated declarations, opaque bodies and external
+calls are reported separately. Protocol observations describe possible
+relationships in the cited code, including storage, accounting, authorization,
+TTL and peer calls. They do not establish execution order across branches,
+business intent or an invariant.
+
+A conditional translation can expose a Lean method with opaque SDK
+conversions or opaque direct helpers. Check its assumptions before use.
+The original translation disposition stays visible. Neither the conditional
+artifact nor a successful offline replay proves the behavior of an opaque call.
+
+To exercise recorded discovery and replay with a nested contract, run
+`bash scripts/compat/address-slot.sh "$work/nested" --nested` from the checkout
+with the installed CLI on the search path.
 
 ## Understand a run
 

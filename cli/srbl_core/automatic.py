@@ -426,7 +426,13 @@ def automatic(args, *, orchestration=None):
                             attempt["diagnostics"].append(supplied["unsupported"])
                             codes.add(3)
                             continue
-                    jobs.append((root, package, ep, source.read_text(), supplied, target, library, attempt, cfg["features"]))
+                    index_data = getattr(orchestration, "index", None)
+                    if index_data is not None:
+                        binding = index_data["resolved"][package + "::" + name]
+                        text = binding.get("source", "") if binding["status"] == "resolved" else ""
+                    else:
+                        text = source.read_text()
+                    jobs.append((root, package, ep, text, supplied, target, library, attempt, cfg["features"]))
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             if orchestration:
                 from functools import partial

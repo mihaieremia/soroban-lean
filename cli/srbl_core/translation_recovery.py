@@ -1,8 +1,9 @@
-"""One bounded retry of blocked native SDK dispatchers per package.
+"""One exact retry, followed by bounded conditional wrapper translations.
 
 Re-extract from a byte-checked copy, never by rewriting the original crate
 or editing the LLBC. This supplies candidate scan evidence. The normal
 native isolation and independent translation review still run before proof.
+Conditional translations are separate diagnostics and are never proof inputs.
 """
 from copy import deepcopy
 from pathlib import Path
@@ -10,6 +11,7 @@ import re
 import subprocess
 
 from .build_repair import _closure, recover
+from .boundary_translation import recover_boundaries
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, write_json
 from .extraction import call_graph, link_sources, source_inventory
@@ -109,7 +111,7 @@ def _retry_package(workspace, package, project, rows, out, router):
 
 
 def recover_scan(scan, workspace, out, router, attempts):
-    """Return a new scan with at most one locked, scoped retry per failed package."""
+    """Keep native proof candidates distinct from explicitly opaque wrappers."""
     require(type(attempts) is int and attempts > 0, "positive translation attempt limit required")
     result = deepcopy(scan)
     if result["status"] != "completed":
@@ -130,9 +132,23 @@ def recover_scan(scan, workspace, out, router, attempts):
             for row in rows:
                 if row["status"] != "translated":
                     _blocked(row, str(exc))
+        pending = [row for row in rows if row["status"] != "translated"
+                   and row.get("codec_translation", {}).get("status") != "conditional"]
+        if pending:
+            try:
+                require(Path(result["workspace"]).resolve() == workspace, "different scanned workspace")
+                lock = result["lockfile"]
+                require(lock["before_sha256"] == lock["after_sha256"] == digest(workspace / "Cargo.lock"),
+                        "lockfile changed since inventory")
+                recover_boundaries(workspace, package, project, pending, out / package / "boundary")
+            except _ERRORS as exc:
+                project["boundary_diagnostic"] = str(exc)
     counts = dict.fromkeys(result["counts"], 0)
     for project in result["packages"].values():
         for row in project["endpoints"]:
             counts[row["status"]] = counts.get(row["status"], 0) + 1
     result["counts"] = counts
+    result["boundary_translations"] = sum(
+        row.get("boundary_translation", {}).get("status") == "conditional"
+        for project in result["packages"].values() for row in project["endpoints"])
     return result

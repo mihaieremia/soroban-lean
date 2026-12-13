@@ -12,6 +12,8 @@ def configure(sub):
     sub.add_argument("--soroban-lean", type=Path, help="Primed checkout (default SRBL_HOME or cwd)")
     sub.add_argument("--package", dest="repo_packages", action="append", default=[],
                      help="Select a Cargo contract package (repeatable, defaults to all)")
+    sub.add_argument("--authorization", type=Path,
+                     help="Explicit production source authorization manifest for Claude subscription routing")
     sub.add_argument("--design", type=Path, help="Design requirements with endpoint citations")
     sub.add_argument("--spec", type=Path, help="Source, storage or mixed specification")
     sub.add_argument("--attempts", type=int, default=2)
@@ -44,7 +46,33 @@ def discover(root):
     return workspace
 
 
-def collect(scan, plan, models, library, out):
+def index_sources(scan):
+    """Resolve each ABI target once. Keep raw text in memory, separate from receipts."""
+    from . import source_resolution, helper_closure
+    resolved = source_resolution.resolve(scan)
+    closures = helper_closure.resolve(scan)
+    require(resolved.keys() == closures.keys(), "different source and helper inventories")
+    return dict(resolved=resolved, closures=closures)
+
+
+def _endpoint_index(scan, index):
+    from . import source_resolution, helper_closure
+    table = {}
+    for package, project in scan["packages"].items():
+        for ep in project["endpoints"]:
+            target = package + "::" + ep["name"]
+            location = source_resolution.receipt(index["resolved"][target])
+            closure = helper_closure.receipt(index["closures"][target])
+            row = dict(source=location, closure=closure, translation=ep.get("status", "unknown"),
+                       abi_sha256=fingerprint(ep["abi"]))
+            for field in ("codec_translation", "boundary_translation"):
+                if ep.get(field, {}).get("status") == "conditional":
+                    row[field] = ep[field]
+            table[target] = row
+    return table
+
+
+def collect(scan, plan, models, library, out, *, index=None):
     """Protocol observations can earn model evidence, never user intent or source credit."""
     from . import protocol
     root = Path(scan["workspace"])
@@ -55,7 +83,41 @@ def collect(scan, plan, models, library, out):
     selected = set(plan.get("selected", []))
     selected.update(ep for row, _ in models for ep in row["entrypoints"])
     inferences = []
-    for index, row in enumerate(protocol.infer(scan, sources, sorted(selected))):
+    observations = protocol.infer(scan, sources, sorted(selected))
+    extra = {}
+    if index is not None:
+        from . import protocol_flows
+        resolved, closures = index["resolved"], index["closures"]
+        extra["endpoint_index"] = _endpoint_index(scan, index)
+        # Keep the whole-crate model builders. Per-call observations should
+        # use the resolved method, never a namesake from a different impl.
+        observations = [r for r in observations if r.get("stateful") or
+                        all(resolved[t]["status"] != "resolved" and
+                            not resolved[t].get("file") for t in r["entrypoints"])]
+        # Infer whole-contract invariants only when every selected package
+        # method is bound. Never drop an unavailable transition from induction.
+        from . import protocol_accounting
+        for package, project in scan["packages"].items():
+            methods = {package + "::" + ep["name"]: resolved[package + "::" + ep["name"]]
+                       for ep in project["endpoints"]}
+            if not methods or any(r["status"] != "resolved" for r in methods.values()):
+                continue
+            if all(r["file"] == project["project"]["source"] and not r["trait_impl"]
+                   for r in methods.values()):
+                continue
+            observations = [r for r in observations if not
+                            (r.get("stateful") and r["stateful"]["package"] == package)]
+            text = "\n".join(r["source"].lstrip() for r in methods.values())
+            for row in protocol_accounting.infer(scan, {package: text}, sorted(selected)):
+                pins = {t: methods[t]["source_sha256"] for t in row["entrypoints"]}
+                row["citation"] = ", ".join(f"{methods[t]['file']}#L{methods[t]['line']}" for t in pins)
+                row["dependencies"]["module_sources"] = pins
+                row["dependencies_sha256"] = fingerprint(row["dependencies"])
+                row.pop("sha256", None)
+                row["sha256"] = fingerprint(row)
+                observations.append(row)
+        observations.extend(protocol_flows.infer(scan, resolved, closures, sorted(selected)))
+    for ordinal, row in enumerate(observations):
         require(row["source"] == "inferred" and row["intent"] == "inferred" and
                 row["locked"] is False and row["entrypoints"] and set(row["entrypoints"]) <= selected,
                 "protocol inference outside selected scope or attributed to user")
@@ -63,7 +125,7 @@ def collect(scan, plan, models, library, out):
         if proposal:
             require(proposal["id"] == row["id"], "model does not match inference")
             hybrid_models.split(dict(format=hybrid_models.FORMAT, stateful=[proposal]), scan)
-            check, _ = hybrid_models.verify(proposal, scan, library, out / "stateful" / f"inferred-{index}",
+            check, _ = hybrid_models.verify(proposal, scan, library, out / "stateful" / f"inferred-{ordinal}",
                                             inferred=True)
             row = dict(row, proposal_sha256=row.get("sha256"), checks=[check],
                        assumptions=list(dict.fromkeys(row["assumptions"] + check["assumptions"])),
@@ -73,4 +135,4 @@ def collect(scan, plan, models, library, out):
             row.pop("sha256", None)
             row["sha256"] = fingerprint(row)
         inferences.append(row)
-    return dict(inventory=inventory, selected=sorted(selected), inferences=inferences)
+    return dict(inventory=inventory, selected=sorted(selected), inferences=inferences, **extra)

@@ -71,3 +71,32 @@ print(result["status"], result["diagnostics"])
 Read `attempt-1/translation.json` for both extraction attempts and the
 call-graph fingerprint. The helper leaves source correspondence open and
 never modifies the original Rust files or awards a proof.
+
+## Conditional endpoint wrappers
+
+After exact translation retries, a blocked method with local helper calls
+can still yield a conditional Aeneas definition. This diagnostic leaves the
+original endpoint verdict and blockers intact. It never supplies a proof
+candidate. If the scanner already produced a conditional codec translation,
+the driver skips this broader abstraction.
+
+The driver runs locked Cargo in the original workspace, retaining generated
+build prerequisites. It checks workspace input hashes before and after the
+retry. Charon selects the original SDK dispatchers and can treat direct
+helpers and SDK conversion methods as opaque. The driver attempts at most
+three batches per package, sharing a 60-second command budget. It rejects
+ambiguous roots, changed dispatcher edges, differing direct calls and
+definitions that cannot be linked uniquely to the complete Rust source span.
+
+Inspect `translation-repair/<package>/boundary/report.json` in the run
+directory. Each successful entry links to a batch containing the generated
+Lean source and lists opaque helpers, external functions, unresolved calls
+and assumptions. The declaration hash identifies a generated definition.
+This does not establish that its callees are modeled, that the resulting
+module type-checks, or that the Rust program satisfies a property.
+
+Run the synthetic wrapper control from the repository root with
+
+```bash
+SRBL_REPAIR_E2E=1 PYTHONPATH=cli python3 -m unittest cli/test_boundary_translation.py
+```
