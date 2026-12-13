@@ -1,7 +1,7 @@
 """Generate inductive proofs of linear relations between typed storage slots."""
 from pathlib import Path
 
-from . import slot_model
+from . import slot_model, storage_effects
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
@@ -44,8 +44,29 @@ def predicate(expr, fields):
     return f"({a} {COMPARISONS[op]} {b})"
 
 
+def _result_terms(method, fields, selectors):
+    """Check user-selected observations without reading the implementation expressions."""
+    types = storage_effects.result_types(method["output"])
+    require(types and isinstance(selectors, list) and len(selectors) == len(types),
+            "return assertion must match the result arity")
+    terms = []
+    for ty, selector in zip(types, selectors):
+        require(isinstance(selector, dict) and len(selector) == 1, "expected one typed return selector")
+        origin, key = next(iter(selector.items()))
+        require(string(key), "expected a return selector name")
+        if origin == "argument":
+            require(method["inputs"].get(key) == ty, "unknown or mistyped return argument")
+            terms.append("x_" + key)
+        else:
+            require(origin in ("pre", "post") and key in fields and fields[key]["type"] == ty,
+                    "unknown or mistyped return field")
+            terms.append(("s" if origin == "pre" else "t") + ".f_" + key)
+    return "(" + ", ".join(terms) + ")"
+
+
 def check_effects(doc, effects):
-    shape(doc, ("format", "id", "state", "predicate", "initializers", "transitions"), "slot invariant")
+    keys = ("format", "id", "state", "predicate", "initializers", "transitions")
+    shape(doc, (*keys, "returns") if isinstance(doc, dict) and "returns" in doc else keys, "slot invariant")
     require(doc["format"] == FORMAT and string(doc["id"]), "expected a named slot invariant")
     fields = effects["fields"]
     require(effects["status"] == "supported" and fields and doc["state"] == {
@@ -59,6 +80,12 @@ def check_effects(doc, effects):
         method = effects["endpoints"][name]
         require(not method["reads"] and set(method["writes"]) == fields.keys(),
                 f"{name}: initializer must establish all fields without reading storage")
+    if "returns" in doc:
+        assertions = doc["returns"]
+        require(isinstance(assertions, dict) and assertions and assertions.keys() <= effects["endpoints"].keys(),
+                "expected return assertions for known endpoints")
+        for name, selectors in assertions.items():
+            _result_terms(effects["endpoints"][name], fields, selectors)
     predicate(doc["predicate"], fields)
 
 
@@ -78,7 +105,7 @@ def compile_invariant(doc, effects, refute=None):
     for name in sorted(effects["endpoints"]):
         initial = name in doc["initializers"]
         args = ["x_" + p for p in effects["endpoints"][name]["inputs"]]
-        binders = " ".join(["(s : State)", *[f"({a} : Nat)" for a in args], "(t : State)"])
+        binders = " ".join(["(s : State)", *[f"({a} : {slot_model.domain(effects['fields'])})" for a in args], "(t : State)"])
         params = " ".join(["s", *args, "t"])
         call = " ".join(["step_" + name, "s", *args])
         eq = f"{call} = some t"
@@ -92,6 +119,18 @@ def compile_invariant(doc, effects, refute=None):
   split at h
   · cases h
     simp only [Policy] at * <;> omega
+  · contradiction""")
+        if name in doc.get("returns", {}):
+            selectors = doc["returns"][name]
+            expected = _result_terms(effects["endpoints"][name], effects["fields"], selectors)
+            product = " × ".join([slot_model.domain(effects["fields"])] * len(selectors))
+            call = " ".join(["invoke_" + name, "s", *args])
+            emit("return_" + name,
+                 f"∀ {binders} (r : {product}), {call} = some (t, r) → r = {expected}",
+                 f"""  intro {params} r h
+  unfold invoke_{name} at h
+  split at h
+  · cases h; first | rfl | simp only [Prod.mk.injEq] <;> omega
   · contradiction""")
         if initial:
             zero = "⟨" + ", ".join(["0"] * len(effects["fields"])) + "⟩"
@@ -144,8 +183,10 @@ def _attempt(spec: Path, out: Path, effects: dict, library: Path, refute=None):
                   effects_sha256=fingerprint(effects), model_sha256=model_hash, theorem_types=types,
                   assumptions=["Typed slots are present after initialization and retain their values between calls.",
                                "Arithmetic failure rolls back atomically. No expiration or external mutations.",
-                               "Unsigned addition and subtraction require overflow checks in the deployed build.",
+                               "Integer addition and subtraction require overflow checks in the deployed build.",
                                "Source extraction and host correspondence remain assumptions."])
+    if "returns" in doc:
+        report["returns"] = doc["returns"]
     if refute is not None:
         report.update(status="refuted_under_model", exit_code=1, counterexample=dict(
             initializer=refute, inputs={k: 0 for k in effects["endpoints"][refute]["inputs"]},

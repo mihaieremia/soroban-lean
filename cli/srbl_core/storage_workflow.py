@@ -31,7 +31,7 @@ def _binding(ep, method, role, source, root, fields):
     name = ep["name"]
     inputs = [(k, "address" if v == "Address" else v) for k, v in method["inputs"].items()]
     abi = ep["abi"]
-    require(abi["name"] == name and not abi["outputs"] and
+    require(abi["name"] == name and storage_effects.matches_output(method, abi["outputs"]) and
             [(a["name"], a["type"]) for a in abi["inputs"]] == inputs,
             f"{name}: storage method and Wasm interface disagree")
     lean, origin = native_origin(ep)
@@ -45,8 +45,9 @@ def _binding(ep, method, role, source, root, fields):
     require(len(functions) == 1 and functions[0]["body"], f"{name}: missing native body")
     ops = list(_operators(functions[0]["body"]))
     if role == "update":
-        expected = ["Add" if char == "+" else "Sub" for item in method["effects"]
-                    for char in item.get("value", "") if char in "+-"]
+        expressions = [item.get("value", "") for item in method["effects"]]
+        expressions.extend(method.get("result_expressions", []))
+        expected = ["Add" if char == "+" else "Sub" for expr in expressions for char in expr if char in "+-"]
     else:
         expected = ARITHMETIC[role]
     require(ops == [{op: "Panic"} for op in expected],
@@ -122,6 +123,8 @@ def verify(args, *, inventory=None):
         result.update(status=proof["status"], exit_code=proof["exit_code"], replay="passed",
                       model_receipt=receipts[0], assumptions=proof["assumptions"],
                       theorem_types=proof["theorem_types"], predicate=proof["predicate"])
+        if "returns" in proof:
+            result["returns"] = proof["returns"]
         result["sha256"] = fingerprint({k: v for k, v in result.items() if k != "directory"})
     except ERRORS as error:
         result["diagnostics"].append(str(error))

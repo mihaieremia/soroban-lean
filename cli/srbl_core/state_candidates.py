@@ -157,7 +157,7 @@ def _goals(row, fields):
 
 
 def infer(scan, resolutions, closures, selected=None):
-    """Return sealed, source-cited drafts for straight-line, unit-returning methods."""
+    """Return sealed, source-cited drafts for straight-line methods with ABI-checked outputs."""
     inventory = _inventory(scan)
     targets = sorted(inventory if selected is None else set(selected))
     require(set(targets) <= inventory.keys(), "unknown storage candidate target")
@@ -171,7 +171,7 @@ def infer(scan, resolutions, closures, selected=None):
         require(pin == site["method_sha256"], "changed storage candidate source")
         abi = inventory[target]
         name = abi["name"]
-        if abi.get("outputs") != [] or not isinstance(abi.get("inputs"), list):
+        if not isinstance(abi.get("outputs"), list) or not isinstance(abi.get("inputs"), list):
             continue
         source = "pub " + method if site.get("trait_impl") and re.match(r"fn\b", method) else method
         analysis = storage_effects.extract(source, [name], address_keys=True)
@@ -179,13 +179,16 @@ def infer(scan, resolutions, closures, selected=None):
             continue
         row = analysis["endpoints"][name]
         args = [(k, v.lower()) for k, v in row["inputs"].items()]
-        if row["output"] is not None or args != [(arg["name"], arg["type"]) for arg in abi["inputs"]]:
+        if (not storage_effects.matches_output(row, abi["outputs"]) or
+                args != [(arg["name"], arg["type"]) for arg in abi["inputs"]]):
             continue
         closure = closures.get(target, {})
         deps = dict(abi_sha256=fingerprint(abi), method_sha256=pin, source_sha256=site["source_sha256"],
                     effects_sha256=fingerprint(analysis), closure_status=closure.get("status", "open"),
                     closure_sha256=closure.get("sha256"))
         for predicate, description in _goals(row, analysis["fields"]):
+            if row["output"] is not None:
+                predicate["result"] = dict(abi=abi["outputs"], expressions=row.get("result_expressions"))
             key = fingerprint([target, predicate["collection"], predicate["operation"]])
             item = dict(id=f"state-{predicate['operation']}-{key[:20]}", kind="accounting",
                         entrypoints=[target], predicate=predicate, description=description,

@@ -156,6 +156,10 @@ def _expected(method, fields):
         else:
             require(op == "let" and (checked or re.fullmatch(r"\w+(?:[+-]\w+)?", value.strip("()"))),
                     "unsupported source effect in LLBC review")
+    for value in method.get("result_expressions", []):
+        checked = re.search(r"\.(checked_add|checked_sub)\(", value)
+        if checked:
+            calls.extend([("core::num::" + checked[1], 2, None, None), (UNWRAP, 1, None, None)])
     return calls
 
 

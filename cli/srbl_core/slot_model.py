@@ -1,4 +1,4 @@
-"""Generate checked unsigned transitions from a straight-line storage inventory.
+"""Generate checked numeric transitions from a straight-line storage inventory.
 
 The abstract state contains present, live numeric slots. A step is atomic.
 The caller must interpret none as rollback. Plain Rust + and - require
@@ -8,6 +8,7 @@ remain separate assumptions.
 import re
 
 from .execution import require
+from .storage_effects import result_types
 
 
 def _identifier(name):
@@ -16,7 +17,10 @@ def _identifier(name):
 
 
 def _bound(value, kind):
-    require(kind in ("u32", "u64", "u128"), "expected unsigned u32, u64 or u128")
+    require(kind in ("u32", "u64", "u128", "i32", "i64", "i128"), "expected an integer slot")
+    if kind.startswith("i"):
+        limit = 2 ** (int(kind[1:]) - 1)
+        return f"(-{limit} ≤ {value} ∧ {value} < {limit})"
     return f"{value} < {2**int(kind[1:])}"
 
 
@@ -27,10 +31,10 @@ def _expr(raw, kind, locals_, guards):
             ty, term = locals_[word]
             require(ty == kind, "operand types differ")
             return term
-        literal = re.fullmatch(r"([0-9][0-9_]*)(u32|u64|u128)?", word)
+        literal = re.fullmatch(r"([0-9][0-9_]*)([ui]32|[ui]64|[ui]128)?", word)
         require(literal and literal[2] in (None, kind), "unknown or mistyped operand")
         digits = literal[1].replace("_", "")
-        require(len(digits) <= 39 and int(digits) < 2**int(kind[1:]), "constant outside field range")
+        require(len(digits) <= 39 and int(digits) < 2**(int(kind[1:]) - int(kind.startswith("i"))), "constant outside field range")
         return str(int(digits))
 
     require(isinstance(raw, str), "expected a scalar expression")
@@ -48,14 +52,31 @@ def _expr(raw, kind, locals_, guards):
         guards.append(_bound(term, kind))
     else:
         term = f"({lhs} - {rhs})"
-        guards.append(f"{rhs} ≤ {lhs}")
+        guards.append(_bound(term, kind) if kind.startswith("i") else f"{rhs} ≤ {lhs}")
     return term
+
+
+def domain(fields):
+    kinds = {v["type"] for v in fields.values()}
+    if kinds <= {"i32", "i64", "i128"}:
+        return "Int"
+    require(kinds <= {"u32", "u64", "u128"}, "expected consistently signed or unsigned slots")
+    return "Nat"
 
 
 def _transition(fields, name, row):
     """Symbolically execute in source order, retaining every intermediate check."""
     _identifier(name)
-    require(row["output"] is None, f"{name}: expected a unit-returning transition")
+    number = domain(fields)
+    types = result_types(row["output"])
+    raw = row.get("result_expressions", [])
+    tail = row["effects"][-1] if row["effects"] else {}
+    direct = tail.get("op") == "get" and "bind" not in tail and len(types or []) == 1
+    require(types is not None and isinstance(raw, list) and len(raw) + int(direct) == len(types),
+            f"{name}: missing or unsupported result expression")
+    supported = ("i32", "i64", "i128") if number == "Int" else ("u32", "u64", "u128")
+    require(all(t in supported for t in [*types, *row["inputs"].values()]),
+            f"{name}: inconsistent numeric types")
     values = {key: f"s.f_{key}" for key in fields}
     locals_, guards, reads, writes = {}, [], set(), set()
     for arg, ty in row["inputs"].items():
@@ -72,11 +93,15 @@ def _transition(fields, name, row):
             values[key] = _expr(item["value"], fields[key]["type"], locals_, guards)
             writes.add(key)
             continue
+        if direct and item is tail:
+            require("default" not in item and types[0] == fields[key]["type"], "expected typed final read")
+            reads.add(key)
+            continue
         bind = item["bind"]
         _identifier(bind)
         require(bind not in locals_, f"{name}: local name reused")
         ty = row["local_types"][bind]
-        require(ty in ("u32", "u64", "u128"), f"{name}: unsupported local type")
+        require(ty in supported, f"{name}: unsupported local type")
         if op == "get":
             require("default" not in item and ty == fields[key]["type"], f"{name}: expected typed unwrap")
             reads.add(key)
@@ -89,10 +114,14 @@ def _transition(fields, name, row):
     for key in fields:
         if key in reads or key not in writes:
             guards.append(_bound(f"s.f_{key}", fields[key]["type"]))
+    results = [_expr(expr, ty, locals_, guards) for expr, ty in zip(raw, types)]
+    if direct:
+        results.append(values[tail["field"]])
+    guards.extend(_bound(term, ty) for term, ty in zip(results, types))
     guard = " ∧ ".join(dict.fromkeys(guards)) or "True"
     result = ", ".join(values.values())
     step = f"step_{name}"
-    params = "".join(f" (x_{arg} : Nat)" for arg in row["inputs"])
+    params = "".join(f" (x_{arg} : {number})" for arg in row["inputs"])
     args = "".join(f" x_{arg}" for arg in row["inputs"])
     old = "s" if reads or writes != fields.keys() else "_s"
     body = [f"def {step} ({old} : State){params} : Option State :=",
@@ -105,6 +134,28 @@ def _transition(fields, name, row):
     for suffix, conclusion, proof in laws:
         body.extend([f"theorem {step}_{suffix} {head} : {conclusion} := by",
                      f"  unfold {step} at h", "  split at h", f"  · cases h; {proof}", "  · contradiction", ""])
+    if results:
+        # Project the *same* guarded execution into a state transition and a
+        # typed result. Expose both observations in one audited statement.
+        result_type = " × ".join([number] * len(results))
+        product = "(" + ", ".join(results) + ")"
+        call = f"invoke_{name}"
+        body.extend([f"def {call} ({old} : State){params} : Option (State × {result_type}) :=",
+                     f"  if {guard} then some (⟨{result}⟩, {product}) else none", "",
+                     f"theorem {call}_project (s : State){params} :",
+                     f"    ({call} s{args}).map Prod.fst = {step} s{args} := by",
+                     f"  unfold {call} {step}", "  split <;> rfl", ""])
+        facts = [f"{step} s{args} = some t", f"r = {product}"]
+        for i, (ty, term) in enumerate(zip(types, results)):
+            item = "r" + ".2" * i + (".1" if i < len(types) - 1 else "")
+            facts.append(_bound(item, ty))
+            facts.extend(f"{item} = t.f_{k}" for k in sorted(writes) if fields[k]["type"] == ty and values[k] == term)
+        body.extend([f"theorem {call}_result (s : State){params} (t : State) (r : {result_type})",
+                     f"    (h : {call} s{args} = some (t, r)) :",
+                     "    " + " ∧ ".join(facts) + " := by",
+                     f"  unfold {call} at h", "  split at h",
+                     f"  · rename_i ok; cases h; simp only [{step}, ok, ite_true, and_self] <;> omega",
+                     "  · contradiction", ""])
     return body
 
 
@@ -115,6 +166,8 @@ def theorems(effects):
         stem = f"SlotModel.step_{name}"
         names.append(f"{stem}_typed")
         names.extend(f"{stem}_frame_{key}" for key in sorted(effects["fields"]) if key not in row["writes"])
+        if row["output"] is not None:
+            names.extend(f"SlotModel.invoke_{name}_{suffix}" for suffix in ("project", "result"))
     return names
 
 
@@ -130,7 +183,7 @@ def generate(effects: dict) -> str:
         _identifier(key)
         require(info["storage"] in ("persistent", "instance", "temporary"), "unsupported durability")
         bounds.append(_bound(f"s.f_{key}", info["type"]))
-        lines.append(f"  f_{key} : Nat")
+        lines.append(f"  f_{key} : {domain(fields)}")
     lines.extend(["", "def WellTyped (s : State) : Prop :=", "  " + " ∧ ".join(bounds), ""])
     for name, row in sorted(effects["endpoints"].items()):
         lines.extend(_transition(fields, name, row))

@@ -131,7 +131,7 @@ def _storage(abi, text, key):
     require(effects["status"] == "supported", "incomplete effects")
     for name, row in effects["endpoints"].items():
         args = [(k, "address" if v == "Address" else v) for k, v in row["inputs"].items()]
-        require(not abi[name]["outputs"] and
+        require(storage_effects.matches_output(row, abi[name]["outputs"]) and
                 [(a["name"], a["type"]) for a in abi[name]["inputs"]] == args, "ABI drift")
     if all(v["type"] in UNSIGNED for v in effects["fields"].values()):
         spec = dict(_slot_spec(effects), id=key)

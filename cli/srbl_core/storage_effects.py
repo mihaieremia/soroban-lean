@@ -30,6 +30,29 @@ def _type(p, *, scalar=False):
     return name
 
 
+def result_types(output):
+    """Flat ABI order. Only numeric scalar and product results enter the slot checker."""
+    if output is None:
+        return []
+    if not isinstance(output, str):
+        return None
+    if output in _INTS:
+        return [output]
+    if output.startswith("(") and output.endswith(")"):
+        parts = output[1:-1].split(",")
+        if 2 <= len(parts) <= 12 and all(t in _INTS for t in parts):
+            return parts
+    return None
+
+
+def matches_output(row, outputs):
+    types = result_types(row.get("output"))
+    if types is None:
+        return False
+    expected = types if len(types) <= 1 else [{"tuple": {"value_types": types}}]
+    return outputs == expected
+
+
 def _key(p):
     p.expect("&")
     first = p.name()
@@ -66,7 +89,14 @@ class _Method:
         p.expect(")")
         self.output = None
         if p.accept("->"):
-            if p.accept("Option"):
+            if p.accept("("):
+                parts = [_type(p, scalar=True)]
+                while p.accept(",") and p.peek() != ")":
+                    parts.append(_type(p, scalar=True))
+                p.expect(")")
+                self.output = "(" + ",".join(parts) + ")"
+                _check(result_types(self.output))
+            elif p.accept("Option"):
                 p.expect("<")
                 self.output = f"Option<{_type(p)}>"
                 p.expect(">")
@@ -216,10 +246,12 @@ class _Method:
         self.signature()
         p = self.p
         returned = False
+        results = []
         while not p.accept("}"):
             if p.accept("let"):
                 self.binding()
-            elif self.address_keys and self.inputs.get(p.peek()) == "Address":
+            elif (self.address_keys and self.inputs.get(p.peek()) == "Address" and
+                  p.tokens[p.i+1:p.i+3] == [".", "require_auth"]):
                 address = p.name()
                 p.expect(".", "require_auth", "(", ")")
                 self.effects.append(dict(op="require_auth", address=address))
@@ -235,7 +267,20 @@ class _Method:
                 self.map_access(False)
             else:
                 _check(self.output)
-                self.expression(self.output)
+                explicit = p.accept("return")
+                parts = result_types(self.output)
+                if parts and len(parts) > 1:
+                    p.expect("(")
+                    for index, ty in enumerate(parts):
+                        if index:
+                            p.expect(",")
+                        results.append(self.expression(ty)[1])
+                    p.accept(",")
+                    p.expect(")")
+                else:
+                    results.append(self.expression(self.output)[1])
+                if explicit:
+                    p.accept(";")
                 p.expect("}")
                 returned = True
                 break
@@ -247,7 +292,8 @@ class _Method:
 
         locals_ = {k: v for k, v in self.types.items() if k not in self.inputs}
         return dict(env=self.env, inputs=self.inputs, local_types=locals_, output=self.output, effects=self.effects,
-                    reads=touched("get", "has"), writes=touched("set", "remove"))
+                    reads=touched("get", "has"), writes=touched("set", "remove"),
+                    **({"result_expressions": results} if results else {}))
 
 
 def _merge(fields, name, entry):

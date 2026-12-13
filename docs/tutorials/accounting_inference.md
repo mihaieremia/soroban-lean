@@ -58,7 +58,8 @@ python3 cli/test_protocol_accounting.py
 ## Read the post-state goals
 
 With resolved sources, `srbl repo` also emits per-call drafts for supported
-straight-line methods with no return value. Look under
+straight-line methods with unit, integer or flat integer tuple results.
+The [slot return specification](../../tests/storage-invariants/SLOTS.md#assert-returned-values) can bind a result to pre-state, post-state or an argument. Look under
 `.repository.inferences[].predicate.operation` and inspect the associated
 source citation, collection, effect positions and assumptions.
 

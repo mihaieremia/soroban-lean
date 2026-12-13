@@ -30,8 +30,9 @@ srbl storage-invariant --workspace "$workspace" --spec slots.json --out "$work/c
 Use `srbl-slots-v1` with an id, state, initializers, transitions and one
 predicate. Match every exported method exactly once. Initializers must
 write every slot without reading existing values. Each method uses one
-storage binding, direct enum keys, unit return and straight-line operations.
-Use unsigned 32-, 64- or 128-bit fields and arguments. Field names use the
+storage binding, direct enum keys and straight-line operations.
+Use 32-, 64- or 128-bit integers. All fields, locals, arguments and numeric
+results in a model must share signedness. Field names use the
 enum variant with its first letter lowercased. Durability can be persistent,
 temporary or instance. Reads assume the slots are present.
 
@@ -44,7 +45,7 @@ temporary or instance. Reads assume the slots are present.
 | `{"and":[p,q]}` | Combine predicates with and, or or implies |
 
 Here a and b stand for nonnegative integers or nested term objects.
-The predicate uses mathematical natural numbers. The transitions separately
+The predicate uses natural numbers for unsigned slots and integers for signed slots. The transitions separately
 check machine widths and arithmetic guards. A failed operation leaves the
 committed model unchanged.
 
@@ -68,3 +69,35 @@ always succeeds.
 A checked model returns 0. A replayed refutation under the model returns 1.
 A blocked extraction or proof returns 3 and cannot earn a receipt. A failed
 proof alone never establishes a refutation.
+
+## Assert returned values
+
+The [return fixture](../workflow/slot_returns.rs) returns the old and new
+lower bounds as a tuple and the new upper bound as a scalar. The optional
+`returns` section of [returns.json](returns.json) fixes the expected values
+in ABI order, including a one-element list for a scalar.
+
+```json
+{
+  "returns": {
+    "decrease": [{"pre": "lower"}, {"post": "lower"}],
+    "increase": [{"post": "upper"}]
+  }
+}
+```
+
+A selector may also name a typed argument, for example `{"argument":"amount"}`.
+The compiler checks widths, arity and selector names. Each `return_*` theorem
+uses the independently specified observations on a successful invocation.
+The `invoke_*_result` theorem describes the modeled return expression and its
+bounds. The projection theorem relates that same invocation to the storage
+transition used by induction. A failed operation has no successful result.
+
+Flat tuples of two to twelve integer components and scalar integers are
+supported. The model requires a supported straight-line body. Unsupported
+helpers or SDK calls still require a separate interpretation. Source binding
+checks the ABI and supported effects. Return operand equivalence with the
+compiler output remains an assumption.
+
+Run `PYTHONPATH=cli python3 cli/test_slot_returns.py` from the root to check
+the examples, including a reversed tuple that must fail its fixed assertion.
