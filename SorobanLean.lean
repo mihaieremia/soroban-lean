@@ -135,6 +135,7 @@ import SorobanLean.SDK.InstanceTtl
 import SorobanLean.SDK.MapOperations
 import SorobanLean.SDK.NestedPreservation
 import SorobanLean.SDK.PrimitiveCodecs
+import SorobanLean.SDK.SupplyLedger
 import SorobanLean.SDK.TypedStorage
 import SorobanLean.SDK.TypedStorageLaws
 import SorobanLean.SDK.VecConstruction

@@ -1,0 +1,33 @@
+# Reusable SDK and storage proofs
+
+The acceptance command is `srbl repo --workspace ./contract --spec invariants.json --strict`. Its status is incomplete whenever a required dependency is unresolved. A theorem about a model is useful on its own. Applying it to a deployed contract requires a separate proof that the implementation satisfies that model.
+
+## First integrated case
+
+Use a synthetic registry with a typed key, a map of structured records and a separate supply cell. Verify initialization, read, replace and remove, including repeated keys, malformed values, overflow and failure after the first write. Freeze the expected result, changed and unchanged cells, external effects and failure state before proof search. Independently derive the total from decoded rows and reconcile that total with the supply cell. Prove preservation by induction on arbitrary finite request lists. Include a successful state-changing witness.
+
+The [strict fixture](../../experiments/strict/Fixture.rs) currently exercises initialization and read. [SupplyLedger](../../SorobanLean/SDK/SupplyLedger.lean) separately proves laws for mixed histories under model assumptions. The next integration step is to translate a concrete update method, instantiate those laws with its extracted edits and close both the success and failure simulation obligations.
+
+## Work and acceptance gates
+
+| Order | Work | Evidence required to close |
+| --- | --- | --- |
+| 0 | Inventory | Every pinned SDK declaration and host import has a target, configuration, implementation identity, dependency graph and disposition. Reconcile all differences with the compiler output. |
+| 1 | Conversions | Prove representation, round trip, key injectivity and exact rejection for each supported primitive and recursively composed type. Include object-backed values and malformed inputs. |
+| 2 | Derives and traits | Match macro expansion and the selected conversion dictionary to extracted bodies. Prove each generated codec agrees with those bodies in both directions. |
+| 3 | Collections | Prove comparison, ordering, replacement, iteration, missing entries, bounds and errors for maps, vectors and bytes. Transport the laws through object handles. |
+| 4 | Structured storage | Compose the codecs with all three storage classes, read, write, update, removal, TTL, restoration and failure. Prove the frame for every untouched cell. |
+| 5 | Helpers | Resolve each call transitively through modules, generics, closures and generated methods. Bind every return path and ordered effect to the extracted method. |
+| 6 | Host | Check dispatch, ABI, state relation, borrowing, budget, errors, traps and rollback for every admissible input and corresponding initial state per import. |
+| 7 | Transactions | Compose call frames, authorization, external token state, events and rollback. Prove preservation through successful and failed calls over arbitrary histories. |
+| 8 | Invariants | Compile reviewed typed properties to frozen Lean statements with initialization, step, frame, failure and non-vacuity obligations for every public entry point. |
+| 9 | Reuse | Key checked statements by source, compiler, features, target, toolchain, assumptions and transitive proof dependencies. Invalidate dependents on changes and recheck each instantiation. |
+| 10 | Qualification | Rebuild offline in a clean directory, audit axioms and compare all pins. Require negative controls for changed bodies, claims, assumptions, dependencies and omitted endpoints. |
+
+Run inventory and extraction alongside library proofs. Advance one complete dependency chain through gates 1–5 before extending the generator to more shapes. Run host refinement in parallel, beginning with a ledger getter and then shared conversion, collection and storage dependencies. Extend by family only after one full import certificate passes independent replay.
+
+## Interpreting progress
+
+The [semantic inventory](SEMANTIC_INVENTORY.md) identifies candidate implementations. Matching a location or observing a Wasm import does not discharge correspondence. The [setter extraction](../../experiments/sdk-storage-extraction/README.md) checks native dispatch under conversion and host assumptions. Track these assumptions independently of the [storage model tests](../../tests/host/SupplyLedger.lean).
+
+Report distinct counts for discovered declarations, extracted bodies, checked model laws, conditional refinements and complete production import certificates. The production baseline is 0 of 200 universal import certificates. Count an endpoint only after its entire required chain replays. Preserve the previous result on a replay mismatch and report the changed evidence.

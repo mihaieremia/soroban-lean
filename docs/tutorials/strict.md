@@ -94,3 +94,18 @@ connects generated storage actions for both extracted method shapes to
 the supply predicate. Its history theorem covers the initializer and
 reader in a fixed context. Scope and assumptions are in the same report.
 See also [typed storage bindings](typed-storage-bindings.md).
+
+The separate `SupplyBinding.edit_history` theorem instantiates the reference
+ledger with the generated address, record and key codecs. For injectively
+projected addresses it preserves reconciliation across batches of edits
+and relates the supply delta to committed receipts. The edits are abstract.
+Each Rust mutator still needs its own simulation theorem.
+
+To independently regenerate this proof from a fixture run and check that
+substituting rewards for balance fails, use a fresh output directory.
+
+```bash
+python3 -B experiments/strict/history.py .srbl/strict-example/run .srbl/history-check
+```
+
+See the [SDK and storage roadmap](../verification/SDK_STORAGE.md) for the remaining acceptance gates.

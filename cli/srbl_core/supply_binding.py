@@ -72,6 +72,7 @@ def compose(spec, scan, bindings, inventory):
     _slot(total, b["total"], variants)
     require(record["kind"] == "struct" and [f["type"] for f in record["fields"] if f["name"] == field] == ["i128"],
             "supply requires an i128 record field")
+    require(b["durability"] == "persistent", "supply layout requires persistent cells")
     source = _BRIDGE
     for token, value in dict(BOOK=book, TOTAL=total, FIELD=field, ROW=b["row"], KEY=b["key"],
                              MAPKEY=b["book"], TOTALKEY=b["total"], RESET=reset["root"], READ=lookup["root"]).items():
@@ -82,8 +83,9 @@ def compose(spec, scan, bindings, inventory):
                   assumptions=["A fixed ledger context is used across the modeled history.",
                                "The history starts from a represented valid book or a successful initialization.",
                                "The address projection models keys as integers. Storage aliases follow the selected enum.",
+                               "Mixed edits use a reference transition. Each mutator needs its own simulation proof.",
                                "The two interpreted storage actions cover these methods only. CPU and memory are excluded."])
-    return shared + reset["lean"] + lookup["lean"], source, report
+    return "import SorobanLean.SDK.SupplyLedger\n" + shared + reset["lean"] + lookup["lean"], source, report
 
 
 _BRIDGE = """
@@ -109,6 +111,55 @@ def Reconciled (c : Context) (id : Address → Int) (s : State) : Prop :=
   ∃ x, decode c id s = some x ∧ SrblInvariant.invariant x ∧ SrblInvariant.validProjection x
 
 variable (c : Context) (id : Address → Int) (s t : State)
+
+open SorobanLean.SDK.SupplyLedger
+
+def schema : Schema Address Position :=
+  ⟨ValCodec.address, SrblTypes.T_@ROW@.codec, fun p => p.f_@FIELD@.toInt⟩
+
+def layout : Layout SrblTypes.T_@KEY@ (BitVec 128) :=
+  ⟨c, .persistent, SrblTypes.T_@KEY@.codec.toKeyCodec,
+    .v_@MAPKEY@, .v_@TOTALKEY@, (by intro h; cases h),
+    ValCodec.i128Bits, BitVec.toInt, BitVec.ofInt 128⟩
+
+theorem reconciliation_iff (inj : ∀ a b, id a = id b → a = b) :
+    Reconciled c id s ↔ Conserved schema (layout c) s := by
+  constructor
+  · rintro ⟨x, h, inv, _⟩
+    unfold decode at h
+    split at h
+    · rename_i rows n book total
+      cases h
+      refine ⟨rows, n, ⟨book, total⟩, ?_⟩
+      simpa [SrblInvariant.invariant, SrblInvariant.projectRows, project,
+        sum, SorobanLean.SDK.Map.sumBy, schema, layout, Function.comp_def] using inv
+    · contradiction
+  · rintro ⟨rows, n, ⟨book, total⟩, eq⟩
+    change (accounts c).read s = .ok (some rows) at book
+    change (supply c).read s = .ok (some n) at total
+    unfold Reconciled decode
+    rw [book, total]
+    refine ⟨_, rfl, ?_, ?_⟩
+    · simpa [SrblInvariant.invariant, SrblInvariant.projectRows, project,
+        sum, SorobanLean.SDK.Map.sumBy, schema, layout, Function.comp_def] using eq
+    · unfold SrblInvariant.validProjection SrblInvariant.projectRows List.Nodup
+      rw [List.pairwise_map, List.pairwise_map]
+      apply rows.property.2.imp
+      intro a b lt same
+      have keys : a.1 = b.1 := inj _ _ same
+      simp [keys] at lt
+
+/-- Abstract edits only. Each Rust mutator still requires a simulation proof. -/
+theorem edit_history (inj : ∀ a b, id a = id b → a = b)
+    (good : Reconciled c id s) (requests : List (List (Edit Address Position))) :
+    let last := requests.foldl (attempt schema (layout c)) s
+    Reconciled c id last ∧ UnrelatedUnchanged schema (layout c) s last ∧
+    ∀ pre post, (supply c).read s = .ok (some pre) →
+      (supply c).read last = .ok (some post) →
+      post.toInt - pre.toInt = ((receipts schema (layout c) s requests).map accounted).sum := by
+  obtain ⟨ok, rest⟩ := SorobanLean.SDK.SupplyLedger.history schema (layout c)
+    ((reconciliation_iff c id s inj).mp good) requests
+  exact ⟨(reconciliation_iff c id _ inj).mpr ok, rest⟩
 
 theorem decode_frame (same : t.store = s.store) : decode c id t = decode c id s := by
   unfold decode

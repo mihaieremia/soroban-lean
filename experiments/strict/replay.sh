@@ -36,6 +36,7 @@ jq -e '.model_replay.status == "passed" and .status == "open" and
         .storage_composition.replay == "passed" and
         (.dependencies["SupplyBinding.initialized_history"].edges | contains(
            ["SupplyBinding.history", "SupplyBinding.initialization"])) and
+        (.dependencies["SupplyBinding.edit_history"].imports | contains(["SorobanLean.SDK.SupplyLedger.history"])) and
         (.obligations | length) >= 17 and
         ([.obligations[] | select(.kind=="simulation") | .endpoint] | sort) == (.inventory | sort)' \
   "$out/run/stateful/0/proof/invariant.json"
