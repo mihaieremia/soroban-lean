@@ -60,3 +60,30 @@ The [object lookup projection](../../experiments/handle-extraction/lookup/README
 and [ledger comparator](../../experiments/universal/ledger_compare/README.md)
 have separate host replay instructions. Their projections and cost inputs
 do not establish full state and budget transitions.
+
+## Installed integration checks
+
+After [building and installing the wheel](QUALIFICATION.md), use a fresh SDK
+inventory and the fixture scan from [strict verification](../tutorials/strict.md).
+Set `CONSUMER` to the installed virtual environment's Python executable.
+The native SDK inventory requires the pinned nightly toolchain and primed
+Cargo dependencies. Keep its generated lockfile for the next run.
+
+```bash
+export SRBL_HOME="$PWD" SRBL_MACRO_E2E=1 CARGO_NET_OFFLINE=true
+export SRBL_STORAGE_SCAN="$PWD/.srbl/strict-example/run/scan/report.json"
+export SRBL_STRICT_SCAN="$SRBL_STORAGE_SCAN"
+export SRBL_SDK_INVENTORY="$PWD/.srbl/native-inventory"
+python3 -B scripts/compat/sdk_inventory.py --out "$SRBL_SDK_INVENTORY"
+sdk_manifest=$(cargo metadata --offline --locked --format-version 1 \
+  --manifest-path "$SRBL_SDK_INVENTORY/Cargo.toml" |
+  jq -er '[.packages[] | select(.name == "soroban-sdk" and .version == "30.0.0")] |
+    select(length == 1) | .[0].manifest_path')
+export SRBL_SDK_ROOT="$(dirname "$sdk_manifest")"
+"$CONSUMER" -I scripts/compat/installed.py
+```
+
+For a repeat run, pass `--lock /path/to/previous/Cargo.lock` to the inventory
+command and supply a new output directory. Older inventories without a
+manifest digest must be regenerated. The suite expects the authenticated
+provider test to be skipped and all local checks to run.
