@@ -7,6 +7,10 @@
 | Install the CLI and check a contract | [Quickstart](tutorials/quickstart.md) |
 | Write a Lean proof without the contract toolchain | [Storage model](../examples/storage-update/README.md) |
 | Verify my own Rust package | [Contract workflow](../cli/README.md#bring-your-own-contract) |
+| Inventory a repository, check requirements and replay in CI | [Repository verification](tutorials/repository.md) |
+| Mix JSON, design text and reviewed proposals | [Hybrid workflow](tutorials/hybrid.md) |
+| Inspect assumptions behind inferred protocol relationships | [Accounting](tutorials/accounting_inference.md) and [protocol observations](tutorials/protocol.md) |
+| Compare the initial hybrid and Lusterna trials | [Qualification results](../benchmarks/qualification/RESULTS.md) |
 | Check every package in a workspace | [End-to-end pipeline](tutorials/pipeline.md) |
 | Generate a proof of a custom Lean rule | [Formal specifications](tutorials/formal-spec.md) |
 | Compare storage calls with the protocol 30 host | [Storage replay](../experiments/wasm/storage30/README.md) |

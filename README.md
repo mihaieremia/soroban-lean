@@ -10,6 +10,26 @@ checks proofs, and runs tests against compiled Wasm.
 development build. Each result applies to a named property, implementation
 and set of assumptions.
 
+## Verify a repository
+
+After [setup](docs/tutorials/quickstart.md), point the installed CLI at a
+trusted Cargo workspace with a lockfile. Use a fresh output directory.
+
+```bash
+export SRBL_HOME="$PWD"
+work=$(mktemp -d)
+srbl repo --workspace "$workspace" --out "$work/check"
+srbl replay --evidence "$work/check" --offline --out "$work/replay"
+```
+
+The [repository workflow](docs/tutorials/repository.md) runs offline by
+default. Add `--design` or `--spec` to check independent requirements.
+Read `repository.md` for proofs, refutations, open cases and inferred
+protocol relationships. An inferred rule describes the implementation.
+It cannot establish the developer's intent. The
+[qualification results](benchmarks/qualification/RESULTS.md) describe
+the initial hybrid benchmark and its limits.
+
 ## Try a proof
 
 With the [toolchain and caches prepared](docs/tutorials/quickstart.md), run
