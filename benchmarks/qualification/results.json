@@ -1,0 +1,935 @@
+{
+  "format": "srbl-qualification-comparison-v1",
+  "trials": 3,
+  "corpus": "77b65f4e8ad93099c116bbfcf086924a01d003b5c3b57959efefc9380b644aa8",
+  "providers": {
+    "assisted": "claude",
+    "hybrid": "claude"
+  },
+  "archives": [
+    {
+      "evidence_sha256": "0323773c4af48714e95a0e05a5fb14db3c3e8cacc34790989d57f21bfb0bbdc7",
+      "modes": [
+        "offline"
+      ]
+    },
+    {
+      "evidence_sha256": "bcbdc5b9fae7af72362f68f247e10e931eb4b73b7d4e47ddd05e46b5ecfdeecb",
+      "modes": [
+        "hybrid",
+        "assisted"
+      ]
+    },
+    {
+      "evidence_sha256": "7393039897cbaebceae3958f63a3016049ef8f916ee6468c294e11f342d73c52",
+      "modes": [
+        "lusterna"
+      ]
+    }
+  ],
+  "summary": {
+    "matched": {
+      "assisted": {
+        "adapter": 0,
+        "changed": [
+          "dispatch-label"
+        ],
+        "contradictions": 0,
+        "drafted": 69,
+        "elapsed_seconds": 2601.733,
+        "estimated_usd": 1.6028498,
+        "exact_predicates": 66,
+        "expected_matches": 62,
+        "expected_refutations": 27,
+        "failed_invocations": 0,
+        "false_proofs": 0,
+        "invalid": 0,
+        "missing": 0,
+        "observations": 90,
+        "open_cases": {
+          "intent_open": {
+            "dispatch-label": [
+              1
+            ]
+          },
+          "no_predicate": {
+            "arena-spare": [
+              1,
+              2,
+              3
+            ],
+            "arena-standby": [
+              1,
+              2,
+              3
+            ],
+            "dispatch-divide": [
+              1,
+              2,
+              3
+            ],
+            "kiln-gradient": [
+              1,
+              2,
+              3
+            ],
+            "signal-adjust": [
+              1,
+              2,
+              3
+            ],
+            "signal-damp": [
+              1,
+              2,
+              3
+            ],
+            "transit-lag": [
+              1,
+              2,
+              3
+            ]
+          },
+          "predicate_differs": {
+            "signal-alarm": [
+              1,
+              2,
+              3
+            ]
+          },
+          "proof_open": {
+            "dispatch-extra": [
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        "outcomes": {
+          "Open": 28,
+          "Proven": 47,
+          "Refuted": 15
+        },
+        "predicate_targets": 90,
+        "provider_seconds": 605.5314227198251,
+        "replayed": 66,
+        "report_only": false,
+        "requests": 177,
+        "stable_credit": [
+          "arena-admit",
+          "arena-capacity",
+          "arena-ushers",
+          "dispatch-free",
+          "dispatch-paired",
+          "kiln-balance",
+          "kiln-floor",
+          "kiln-safety",
+          "kiln-thermostat",
+          "orchard-crates",
+          "orchard-gift",
+          "orchard-pick",
+          "orchard-trays",
+          "orchard-waste",
+          "signal-band",
+          "signal-silent",
+          "transit-early",
+          "transit-lateness",
+          "transit-same",
+          "transit-zone"
+        ],
+        "unique_cases": 30,
+        "usage_records": 18
+      },
+      "hybrid": {
+        "adapter": 0,
+        "changed": [
+          "dispatch-divide",
+          "dispatch-label",
+          "kiln-balance"
+        ],
+        "contradictions": 0,
+        "drafted": 83,
+        "elapsed_seconds": 4001.756,
+        "estimated_usd": 1.5925402,
+        "exact_predicates": 80,
+        "expected_matches": 74,
+        "expected_refutations": 27,
+        "failed_invocations": 0,
+        "false_proofs": 0,
+        "invalid": 0,
+        "missing": 0,
+        "observations": 90,
+        "open_cases": {
+          "intent_open": {
+            "dispatch-label": [
+              1,
+              2
+            ],
+            "kiln-balance": [
+              1
+            ]
+          },
+          "no_predicate": {
+            "arena-spare": [
+              1,
+              2,
+              3
+            ],
+            "dispatch-divide": [
+              3
+            ],
+            "signal-adjust": [
+              1,
+              2,
+              3
+            ]
+          },
+          "predicate_differs": {
+            "signal-alarm": [
+              1,
+              2,
+              3
+            ]
+          },
+          "proof_open": {
+            "dispatch-extra": [
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        "outcomes": {
+          "Open": 16,
+          "Proven": 56,
+          "Refuted": 18
+        },
+        "predicate_targets": 90,
+        "provider_seconds": 513.2337744303513,
+        "replayed": 80,
+        "report_only": false,
+        "requests": 137,
+        "stable_credit": [
+          "arena-admit",
+          "arena-capacity",
+          "arena-standby",
+          "arena-ushers",
+          "dispatch-free",
+          "dispatch-paired",
+          "kiln-floor",
+          "kiln-gradient",
+          "kiln-safety",
+          "kiln-thermostat",
+          "orchard-crates",
+          "orchard-gift",
+          "orchard-pick",
+          "orchard-trays",
+          "orchard-waste",
+          "signal-band",
+          "signal-damp",
+          "signal-silent",
+          "transit-early",
+          "transit-lag",
+          "transit-lateness",
+          "transit-same",
+          "transit-zone"
+        ],
+        "unique_cases": 30,
+        "usage_records": 18
+      },
+      "lusterna": {
+        "adapter": 0,
+        "changed": [],
+        "contradictions": 0,
+        "drafted": 0,
+        "elapsed_seconds": null,
+        "estimated_usd": null,
+        "exact_predicates": 0,
+        "expected_matches": 90,
+        "expected_refutations": 27,
+        "failed_invocations": 0,
+        "false_proofs": 0,
+        "invalid": 0,
+        "missing": 0,
+        "observations": 90,
+        "open_cases": {},
+        "outcomes": {
+          "Proven": 63,
+          "Refuted": 27
+        },
+        "predicate_targets": 90,
+        "provider_seconds": null,
+        "replayed": 0,
+        "report_only": true,
+        "requests": null,
+        "stable_credit": [],
+        "unique_cases": 30,
+        "usage_records": 0
+      },
+      "offline": {
+        "adapter": 0,
+        "changed": [],
+        "contradictions": 0,
+        "drafted": 48,
+        "elapsed_seconds": 2927.305,
+        "estimated_usd": 0,
+        "exact_predicates": 48,
+        "expected_matches": 45,
+        "expected_refutations": 27,
+        "failed_invocations": 0,
+        "false_proofs": 0,
+        "invalid": 0,
+        "missing": 0,
+        "observations": 90,
+        "open_cases": {
+          "no_predicate": {
+            "arena-spare": [
+              1,
+              2,
+              3
+            ],
+            "dispatch-divide": [
+              1,
+              2,
+              3
+            ],
+            "kiln-balance": [
+              1,
+              2,
+              3
+            ],
+            "kiln-safety": [
+              1,
+              2,
+              3
+            ],
+            "kiln-thermostat": [
+              1,
+              2,
+              3
+            ],
+            "orchard-trays": [
+              1,
+              2,
+              3
+            ],
+            "orchard-waste": [
+              1,
+              2,
+              3
+            ],
+            "signal-adjust": [
+              1,
+              2,
+              3
+            ],
+            "signal-alarm": [
+              1,
+              2,
+              3
+            ],
+            "signal-band": [
+              1,
+              2,
+              3
+            ],
+            "signal-silent": [
+              1,
+              2,
+              3
+            ],
+            "transit-early": [
+              1,
+              2,
+              3
+            ],
+            "transit-same": [
+              1,
+              2,
+              3
+            ],
+            "transit-zone": [
+              1,
+              2,
+              3
+            ]
+          },
+          "proof_open": {
+            "dispatch-extra": [
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        "outcomes": {
+          "Open": 45,
+          "Proven": 30,
+          "Refuted": 15
+        },
+        "predicate_targets": 90,
+        "provider_seconds": 0,
+        "replayed": 45,
+        "report_only": false,
+        "requests": 0,
+        "stable_credit": [
+          "arena-admit",
+          "arena-capacity",
+          "arena-standby",
+          "arena-ushers",
+          "dispatch-free",
+          "dispatch-label",
+          "dispatch-paired",
+          "kiln-floor",
+          "kiln-gradient",
+          "orchard-crates",
+          "orchard-gift",
+          "orchard-pick",
+          "signal-damp",
+          "transit-lag",
+          "transit-lateness"
+        ],
+        "unique_cases": 30,
+        "usage_records": 18
+      }
+    },
+    "platform": {
+      "assisted": {
+        "adapter": 0,
+        "changed": [
+          "harbor-headroom",
+          "harbor-inbound",
+          "harbor-offload"
+        ],
+        "contradictions": 0,
+        "drafted": 24,
+        "elapsed_seconds": 1212.531,
+        "estimated_usd": 1.4602068,
+        "exact_predicates": 15,
+        "expected_matches": 11,
+        "expected_refutations": 18,
+        "failed_invocations": 0,
+        "false_proofs": 0,
+        "invalid": 0,
+        "missing": 0,
+        "observations": 90,
+        "open_cases": {
+          "intent_open": {
+            "harbor-headroom": [
+              2,
+              3
+            ],
+            "harbor-inbound": [
+              1
+            ],
+            "harbor-offload": [
+              3
+            ]
+          },
+          "no_oracle": {
+            "archive-count": [
+              1,
+              2,
+              3
+            ],
+            "archive-label": [
+              1,
+              2,
+              3
+            ],
+            "archive-subjects": [
+              1,
+              2,
+              3
+            ]
+          },
+          "no_predicate": {
+            "archive-bookmark": [
+              1,
+              2,
+              3
+            ],
+            "archive-lookup": [
+              1,
+              2,
+              3
+            ],
+            "badges-assign": [
+              1,
+              2,
+              3
+            ],
+            "badges-exchange": [
+              1,
+              2,
+              3
+            ],
+            "badges-lookup": [
+              1,
+              2,
+              3
+            ],
+            "badges-occupied": [
+              1,
+              2,
+              3
+            ],
+            "badges-revoke": [
+              1,
+              2,
+              3
+            ],
+            "echo-accept": [
+              1,
+              2,
+              3
+            ],
+            "echo-forward": [
+              1,
+              2,
+              3
+            ],
+            "echo-relay": [
+              1,
+              2,
+              3
+            ],
+            "echo-revert": [
+              1,
+              2,
+              3
+            ],
+            "echo-value": [
+              1,
+              2,
+              3
+            ],
+            "lease-clear": [
+              1,
+              2,
+              3
+            ],
+            "lease-keep": [
+              1,
+              2,
+              3
+            ],
+            "lease-renew": [
+              1,
+              2,
+              3
+            ],
+            "lease-save": [
+              1,
+              2,
+              3
+            ],
+            "lease-seen": [
+              1,
+              2,
+              3
+            ],
+            "silo-increase": [
+              1,
+              2,
+              3
+            ],
+            "silo-move-out": [
+              1,
+              2,
+              3
+            ],
+            "silo-sample": [
+              1,
+              2,
+              3
+            ],
+            "silo-seed": [
+              1,
+              2,
+              3
+            ],
+            "silo-shipped": [
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        "outcomes": {
+          "Open": 79,
+          "Proven": 8,
+          "Refuted": 3
+        },
+        "predicate_targets": 15,
+        "provider_seconds": 546.2990513942204,
+        "replayed": 15,
+        "report_only": false,
+        "requests": 184,
+        "stable_credit": [
+          "harbor-moor",
+          "harbor-outbound"
+        ],
+        "unique_cases": 30,
+        "usage_records": 18
+      },
+      "hybrid": {
+        "adapter": 0,
+        "changed": [
+          "harbor-headroom",
+          "harbor-inbound"
+        ],
+        "contradictions": 0,
+        "drafted": 23,
+        "elapsed_seconds": 1745.464,
+        "estimated_usd": 1.9573934,
+        "exact_predicates": 15,
+        "expected_matches": 12,
+        "expected_refutations": 18,
+        "failed_invocations": 0,
+        "false_proofs": 0,
+        "invalid": 0,
+        "missing": 0,
+        "observations": 90,
+        "open_cases": {
+          "intent_open": {
+            "harbor-headroom": [
+              3
+            ],
+            "harbor-inbound": [
+              2,
+              3
+            ]
+          },
+          "no_oracle": {
+            "archive-count": [
+              1,
+              2,
+              3
+            ],
+            "archive-label": [
+              1,
+              2,
+              3
+            ],
+            "archive-subjects": [
+              1,
+              2
+            ]
+          },
+          "no_predicate": {
+            "archive-bookmark": [
+              1,
+              2,
+              3
+            ],
+            "archive-lookup": [
+              1,
+              2,
+              3
+            ],
+            "archive-subjects": [
+              3
+            ],
+            "badges-assign": [
+              1,
+              2,
+              3
+            ],
+            "badges-exchange": [
+              1,
+              2,
+              3
+            ],
+            "badges-lookup": [
+              1,
+              2,
+              3
+            ],
+            "badges-occupied": [
+              1,
+              2,
+              3
+            ],
+            "badges-revoke": [
+              1,
+              2,
+              3
+            ],
+            "echo-accept": [
+              1,
+              2,
+              3
+            ],
+            "echo-forward": [
+              1,
+              2,
+              3
+            ],
+            "echo-relay": [
+              1,
+              2,
+              3
+            ],
+            "echo-revert": [
+              1,
+              2,
+              3
+            ],
+            "echo-value": [
+              1,
+              2,
+              3
+            ],
+            "lease-clear": [
+              1,
+              2,
+              3
+            ],
+            "lease-keep": [
+              1,
+              2,
+              3
+            ],
+            "lease-renew": [
+              1,
+              2,
+              3
+            ],
+            "lease-save": [
+              1,
+              2,
+              3
+            ],
+            "lease-seen": [
+              1,
+              2,
+              3
+            ],
+            "silo-increase": [
+              1,
+              2,
+              3
+            ],
+            "silo-move-out": [
+              1,
+              2,
+              3
+            ],
+            "silo-sample": [
+              1,
+              2,
+              3
+            ],
+            "silo-seed": [
+              1,
+              2,
+              3
+            ],
+            "silo-shipped": [
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        "outcomes": {
+          "Open": 78,
+          "Proven": 9,
+          "Refuted": 3
+        },
+        "predicate_targets": 15,
+        "provider_seconds": 567.6300255421083,
+        "replayed": 15,
+        "report_only": false,
+        "requests": 183,
+        "stable_credit": [
+          "harbor-moor",
+          "harbor-offload",
+          "harbor-outbound"
+        ],
+        "unique_cases": 30,
+        "usage_records": 18
+      },
+      "offline": {
+        "adapter": 0,
+        "changed": [],
+        "contradictions": 0,
+        "drafted": 15,
+        "elapsed_seconds": 1399.179,
+        "estimated_usd": 0,
+        "exact_predicates": 15,
+        "expected_matches": 15,
+        "expected_refutations": 18,
+        "failed_invocations": 0,
+        "false_proofs": 0,
+        "invalid": 0,
+        "missing": 0,
+        "observations": 90,
+        "open_cases": {
+          "no_predicate": {
+            "archive-bookmark": [
+              1,
+              2,
+              3
+            ],
+            "archive-count": [
+              1,
+              2,
+              3
+            ],
+            "archive-label": [
+              1,
+              2,
+              3
+            ],
+            "archive-lookup": [
+              1,
+              2,
+              3
+            ],
+            "archive-subjects": [
+              1,
+              2,
+              3
+            ],
+            "badges-assign": [
+              1,
+              2,
+              3
+            ],
+            "badges-exchange": [
+              1,
+              2,
+              3
+            ],
+            "badges-lookup": [
+              1,
+              2,
+              3
+            ],
+            "badges-occupied": [
+              1,
+              2,
+              3
+            ],
+            "badges-revoke": [
+              1,
+              2,
+              3
+            ],
+            "echo-accept": [
+              1,
+              2,
+              3
+            ],
+            "echo-forward": [
+              1,
+              2,
+              3
+            ],
+            "echo-relay": [
+              1,
+              2,
+              3
+            ],
+            "echo-revert": [
+              1,
+              2,
+              3
+            ],
+            "echo-value": [
+              1,
+              2,
+              3
+            ],
+            "lease-clear": [
+              1,
+              2,
+              3
+            ],
+            "lease-keep": [
+              1,
+              2,
+              3
+            ],
+            "lease-renew": [
+              1,
+              2,
+              3
+            ],
+            "lease-save": [
+              1,
+              2,
+              3
+            ],
+            "lease-seen": [
+              1,
+              2,
+              3
+            ],
+            "silo-increase": [
+              1,
+              2,
+              3
+            ],
+            "silo-move-out": [
+              1,
+              2,
+              3
+            ],
+            "silo-sample": [
+              1,
+              2,
+              3
+            ],
+            "silo-seed": [
+              1,
+              2,
+              3
+            ],
+            "silo-shipped": [
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        "outcomes": {
+          "Open": 75,
+          "Proven": 12,
+          "Refuted": 3
+        },
+        "predicate_targets": 15,
+        "provider_seconds": 0,
+        "replayed": 15,
+        "report_only": false,
+        "requests": 0,
+        "stable_credit": [
+          "harbor-headroom",
+          "harbor-inbound",
+          "harbor-moor",
+          "harbor-offload",
+          "harbor-outbound"
+        ],
+        "unique_cases": 30,
+        "usage_records": 18
+      }
+    }
+  },
+  "hybrid_delta": {
+    "matched": {
+      "additions": null,
+      "blockers": [
+        "Incomplete, contradictory or inconsistent evidence"
+      ],
+      "losses": null
+    },
+    "platform": {
+      "additions": null,
+      "blockers": [
+        "Incomplete, contradictory or inconsistent evidence"
+      ],
+      "losses": null
+    }
+  }
+}

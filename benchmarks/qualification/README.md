@@ -128,3 +128,5 @@ Multiple checks can fail together. Inspect the corresponding
 `<project>/<mode>/<trial>/proofs/hybrid.json` for the underlying evidence.
 External open reports stay separate. Missing and invalid trials have their
 own totals. These diagnostics do not affect scoring.
+
+See the [three-trial qualification results](RESULTS.md) and [aggregate](results.json).

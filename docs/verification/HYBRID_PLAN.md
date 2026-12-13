@@ -125,3 +125,5 @@ sample cannot establish correctness for all contracts.
 - The [qualification runner](../../benchmarks/qualification/README.md)
   measures source proof outcomes separately from finite Wasm observations
   and imported Lusterna reports.
+
+The [developmental qualification results](../../benchmarks/qualification/RESULTS.md) record the initial three-trial comparison and its limits.

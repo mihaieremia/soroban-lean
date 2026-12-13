@@ -98,3 +98,25 @@ A successful check establishes that the formal statement fails at the
 chosen input under the extracted model. It does not certify external agent
 reasoning, policy interpretation or correspondence to a deployed contract.
 These results are separate from the original reports and benchmark scores.
+
+### Conditional diagnostic for an opaque environment
+
+In the December qualification run, trial 3 of Orchard declared an opaque
+`soroban_sdk.env.Env` with no accessible inhabitant. The unconditional check
+failed. In that run's failed rebuild directory, reproduce the narrower
+diagnostic below with the same Lean environment. Keep the failed receipt.
+
+```bash
+sed -e '/^private def sampleEnv/,/^$/d' \
+    -e 's/^theorem negated_4 :/theorem negated_4 (sampleEnv : soroban_sdk.env.Env) :/' \
+    -e '/  revert observed/i\  unfold trial_orchard.Orchard.gift at observed' \
+    Negations.lean > Conditional.lean
+lake env lean Conditional.lean > conditional.log
+grep "depends on axioms" conditional.log
+```
+
+With any supplied environment, unfolding the extracted function removes
+the unused environment argument from the computation. Lean can then decide
+the contradiction at the frozen inputs 3 and 2. This proves
+`Env → ¬ claim`. The audit still requires `¬ claim`, so the conditional
+result gets no unconditional credit.
