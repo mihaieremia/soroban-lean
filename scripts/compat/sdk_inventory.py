@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import shutil
 import tomllib
 
 TOOLCHAIN = "nightly-2026-11-25"
@@ -170,13 +171,21 @@ def main():
         features = selection(args.target, args.features.split(",") if args.features is not None else [])
     except ValueError as exc:
         parser.error(str(exc))
-    out = args.out.resolve()
+    result = build(args.out, args.target, features, args.lock)
+    print(json.dumps({k: v for k, v in result.items() if k != "items"}, sort_keys=True))
+
+
+def build(out, target=TARGET, features=(), lockfile=None, *, cache=None, jobs=3):
+    """Build one pinned rustdoc inventory, optionally sharing sequential Cargo outputs."""
+    features = selection(target, features)
+    out = out.resolve()
     out.mkdir(parents=True)
     (out / "src").mkdir()
     (out / "src/lib.rs").touch()
     source = manifest(features).encode()
     (out / "Cargo.toml").write_bytes(source)
-    env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(out / "target"),
+    cargo_target = Path(cache).resolve() if cache else out / "target"
+    env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(cargo_target),
                RUSTUP_TOOLCHAIN=TOOLCHAIN, RUSTUP_AUTO_INSTALL="0")
     for key in ("RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
                 "RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "STELLAR_CLI_VERSION"):
@@ -186,34 +195,39 @@ def main():
         return subprocess.check_output(argv, cwd=out, env=env, text=True)
 
     lock = out / "Cargo.lock"
-    if args.lock:
-        lock.write_bytes(args.lock.read_bytes())
+    if lockfile:
+        lock.write_bytes(lockfile.read_bytes())
     else:
         run("cargo", "generate-lockfile", "--offline")
     data = lock.read_bytes()
     check_lock(data)
-    common = ["--offline", "--locked", "--target", args.target, "-p", "soroban-sdk"]
+    common = ["--offline", "--locked", "--target", target, "-p", "soroban-sdk"]
     tree = run("cargo", "tree", *common, "--depth", "0", "-e", "normal", "--format", "{p} {f}")
     resolved = resolved_features(tree, features)
     std = []
     stellar = None
-    if args.target == WASM:
+    if target == WASM:
         stellar = run("stellar", "--version").splitlines()[0]
         if not stellar.startswith("stellar "):
             raise ValueError("unrecognized Stellar CLI version")
         env["STELLAR_CLI_VERSION"] = stellar.split()[1]
         std = ["-Z", "build-std=core,alloc"]
     run("cargo", "rustdoc", *common, "--lib", *std,
-        "-j", "3", "--", "-Z", "unstable-options", "--output-format", "json")
+        "-j", str(jobs), "--", "-Z", "unstable-options", "--output-format", "json")
     if lock.read_bytes() != data:
         raise ValueError("Cargo.lock changed")
-    raw = (out / "target" / args.target / "doc/soroban_sdk.json").read_bytes()
-    result = inventory(json.loads(raw), args.target, features)
+    doc = cargo_target / target / "doc/soroban_sdk.json"
+    if cache:
+        copy = out / "target" / target / "doc/soroban_sdk.json"
+        copy.parent.mkdir(parents=True)
+        shutil.copyfile(doc, copy)
+    raw = doc.read_bytes()
+    result = inventory(json.loads(raw), target, features)
     result.update(lock_sha256=digest(data), manifest_sha256=digest(source), rustdoc_sha256=digest(raw),
                   resolved_features=resolved, stellar_cli=stellar, build_std=std,
                   compiler=run("rustc", "-Vv").strip(), rustdoc=run("rustdoc", "-Vv").strip())
     (out / "inventory.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    print(json.dumps({k: v for k, v in result.items() if k != "items"}, sort_keys=True))
+    return result
 
 
 if __name__ == "__main__":
