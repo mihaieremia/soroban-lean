@@ -175,11 +175,16 @@ Add `--require-total` to an `--all` compiled check to verify that each
 endpoint's proved requirement guards collectively cover every canonical
 U32 input pair. Each guard list is a conjunction. Lean checks the disjunction
 of these conjunctions in `Domains.lean`. The report records the participating
-claim IDs and the statement hash under `input_coverage`. If Lean cannot
+claim IDs, input witnesses and statement hashes under `input_coverage`.
+For every requirement Lean also proves that at least one canonical pair
+satisfies its entire guard. Scalar claims reuse the formula example. For
+typed claims the checker probes boundary values and nearby integer literals
+(up to 64 candidates per argument). A failed search leaves the check open
+and does not establish that the guard is contradictory. If Lean cannot
 prove coverage, the endpoint remains open and the command exits with code 3.
 Coverage may be open for an unsupported arithmetic expression even when the
 guards are exhaustive. The check allows overlapping guards. It does not show
-that every case is reachable or that a postcondition uniquely determines
+that every case is reachable in a production ledger or that a postcondition uniquely determines
 the result.
 
 Run `bash experiments/wasm/translation/divmod.sh .srbl/divmod-fresh` to check

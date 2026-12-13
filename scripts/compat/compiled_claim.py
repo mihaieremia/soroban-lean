@@ -1,5 +1,6 @@
 """Transfer one replayed repository arithmetic claim to its exact Wasm export."""
 import argparse
+import itertools
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 import re
@@ -7,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from production_observations import ROOT, Typed, case
+from production_observations import ROOT, Typed, VALUES, case
 from srbl_core import formula, hybrid, source_replay
 from srbl_core.execution import CheckError, digest, require, run, write_json
 from srbl_core.lean import statement_hashes
@@ -65,6 +66,21 @@ def generate(method, name, expr):
 """
 
 
+def candidate(expr):
+    """Propose inputs only. Lean independently checks the exact guard."""
+    if not isinstance(expr, Typed):
+        return expr.example[:2]
+    guards = expr.rule.get("requires", [])
+    values = list(VALUES)
+    for literal in re.findall(r"(?<![a-zA-Z0-9])([0-9]+) : Int", " ".join(expr.parts["conditions"])):
+        n = int(literal)
+        values.extend(k for k in (n, n - 1, n + 1) if 0 <= k < formula.LIMIT)
+    for pair in itertools.product(dict.fromkeys(values[:64]), repeat=2):
+        if expr.holds(guards, *pair):
+            return pair
+    return None
+
+
 def verify(folder, out, target, claim):
     wasm, expr, binding = case(folder, target, claim)
     receipt = hybrid._receipt(folder)
@@ -100,7 +116,7 @@ def verify(folder, out, target, claim):
             "evidence changed during compilation")
     return dict(status="proved_under_assumptions", binding=binding, statements=pins,
                 proof=digest(proof), interpreter=digest(HERE / "Translation.lean"),
-                conditions=conditions, host_correspondence="open",
+                conditions=conditions, candidate=candidate(expr), host_correspondence="open",
                 assumptions=["Faithful source extraction and unused Env shim.",
                              "Canonical U32 inputs, validated module, sufficient resources and successful instantiation.",
                              "Host-free export with supported instruction semantics."])
@@ -116,18 +132,33 @@ def _transfer(folder, destination, item):
         proof = verify(folder, destination, item["endpoint"], item["claim"])
         write_json(destination / "report.json", proof)
         item.update(status=proof["status"], binding=proof["binding"], statements=proof["statements"],
-                    conditions=proof.get("conditions", []))
+                    conditions=proof.get("conditions", []), candidate=proof.get("candidate"))
     except (ValueError, KeyError, OSError, CheckError, subprocess.SubprocessError) as error:
         item["reason"] = str(error)
     return item
 
 
-def domain_proof(conditions):
+def domain_proof(conditions, witnesses=None):
     # Both source frontends use ABI order. Only compiler-generated terms
     # enter the theorem, never the serialized report or a user expression.
     require(conditions, "empty guard family")
     clauses = ["(" + " ∧ ".join(f"({term})" for term in group) + ")" if group else "True"
                for group in conditions]
+    extra = ""
+    if witnesses is not None:
+        require(len(witnesses) == len(clauses), "missing witnesses")
+        for i, (pair, clause) in enumerate(zip(witnesses, clauses)):
+            require(pair and len(pair) == 2 and all(type(n) is int and 0 <= n < formula.LIMIT for n in pair),
+                    f"no canonical input witness for guard {i}")
+            extra += f"""
+theorem guard_inhabited_{i} : ∃ a0 a1 : Std.U32,
+    let x := a0
+    let y := a1
+    {clause} := by
+  exact ⟨⟨{pair[0]}⟩, ⟨{pair[1]}⟩, by decide⟩
+#audit_local_soroban_theorem guard_inhabited_{i}
+#emit_soroban_theorem_type guard_inhabited_{i}
+"""
     return f"""import Aeneas
 import SorobanLean.ProofAudit
 open Aeneas Aeneas.Std
@@ -138,7 +169,7 @@ theorem input_coverage (a0 a1 : Std.U32) :
   dsimp only <;> first | trivial | omega
 #audit_local_soroban_theorem input_coverage
 #emit_soroban_theorem_type input_coverage
-#assert_module_standard_axioms
+{extra}#assert_module_standard_axioms
 """
 
 
@@ -149,14 +180,15 @@ def check_domains(rows, out):
     directory = out / rows[0]["directory"]
     project = directory / "replay"
     proof = project / "Domains.lean"
-    proof.write_text(domain_proof([item["conditions"] for item in rows]))
+    witnesses = [item.get("candidate") for item in rows]
     log = directory / "Domains.log"
     try:
+        proof.write_text(domain_proof([item["conditions"] for item in rows], witnesses))
         run(["lake", "env", "lean", proof.name], project, log, timeout=120)
-        pins = statement_hashes(log, ["input_coverage"])
+        pins = statement_hashes(log, ["input_coverage", *[f"guard_inhabited_{i}" for i in range(len(rows))]])
     except (CheckError, subprocess.SubprocessError) as error:
         return dict(status="open", reason=str(error))
-    return dict(status="covered", statements=pins, proof=digest(proof),
+    return dict(status="covered", witnesses=witnesses, statements=pins, proof=digest(proof),
                 directory=directory.name, claims=[item["claim"] for item in rows])
 
 

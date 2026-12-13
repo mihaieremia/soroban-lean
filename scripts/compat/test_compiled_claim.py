@@ -29,6 +29,8 @@ class Claims(unittest.TestCase):
                     ensures=[{"le": [{"result": True}, limit]}, {"ge": [{"result": True}, 0]}])
         typed = c.Typed(rule, names, compile_parts(rule, abi))
         proof = c.generate("quota.Policy.cap", "cap", typed)
+        self.assertEqual(c.candidate(typed), (0, 1))
+        self.assertEqual(c.candidate(c.formula.parse("add", native=True)), (0, 0))
         self.assertIn("SourceRule.selected () a0 a1 h0", proof)
         self.assertIn(typed.parts["postcondition"], proof)
         self.assertIn(typed.parts["conditions"][0], proof)
@@ -87,6 +89,17 @@ if __name__ == "__main__" and os.environ.get("SRBL_E2E") == "1":
                     source.write_text(c.domain_proof(family))
                     c.run(["lake", "env", "lean", source], c.ROOT / "aeneas-bridge", log, timeout=120)
                     self.assertIn("input_coverage", c.statement_hashes(log, ["input_coverage"]))
+                source.write_text(c.domain_proof(guards, [(0, 1), (0, 0)]))
+                c.run(["lake", "env", "lean", source], c.ROOT / "aeneas-bridge", log, timeout=120)
+                c.statement_hashes(log, ["input_coverage", "guard_inhabited_0", "guard_inhabited_1"])
+                # Complete union, but the second case is contradictory.
+                source.write_text(c.domain_proof([[], guards[0] + guards[1]], [(0, 0), (0, 1)]))
+                with self.assertRaises(c.CheckError):
+                    c.run(["lake", "env", "lean", source], c.ROOT / "aeneas-bridge", log, timeout=120)
+                self.assertIn("error", log.read_text())
+                for pair in (None, (-1, 0), (2**32, 0)):
+                    with self.assertRaises(c.CheckError):
+                        c.domain_proof([[]], [pair])
                 source.write_text(c.domain_proof(guards[:1]))
                 with self.assertRaises(c.CheckError):
                     c.run(["lake", "env", "lean", source], c.ROOT / "aeneas-bridge", log, timeout=120)
