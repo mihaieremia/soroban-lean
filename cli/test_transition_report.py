@@ -36,6 +36,15 @@ class TransitionTests(unittest.TestCase):
         model = tr.project(doc, source, "read")
         self.assertEqual(model["key"], ("strict_registry::DataKey", "Accounts"))
         self.assertEqual(model["record"], "strict_registry::Position")
+        init = tr.project(doc, report["repository"]["endpoint_index"]["strict-registry::initialize"]["source"],
+                          "initialize")
+        self.assertEqual(tr.transition_chain.matching_slot(init, model), 0)
+        duplicate = copy.deepcopy(init)
+        duplicate["writes"][1]["key"] = model["key"]
+        self.assertIsNone(tr.transition_chain.matching_slot(duplicate, model))
+        duplicate["writes"][1]["value"] = init["writes"][0]["value"]
+        self.assertEqual(tr.transition_chain.matching_slot(duplicate, model), 1)
+        self.assertEqual(tr._subject({}, model, {"init": init})["writers"][0]["endpoint"], init["endpoint"])
         self.assertEqual([x["callee"].split("::")[-1] for x in model["calls"]],
                          ["storage", "persistent", "get", "branch", "from_residual", "get"])
         fn = doc["translated"]["fun_decls"][model["declaration"]]
@@ -68,7 +77,9 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(read["status"], "checked_under_model")
         self.assertEqual(read["writes"], 0)
         self.assertEqual(set(read["statements"]), {"RecordProof.Ledger." + name for name in
-                                                   tr.map_read_transition.NAMES})
+                                                   tr.map_read_transition.NAMES + ["Chain0.after_commit",
+                                                                                   "Chain0.after_failure"]})
+        self.assertEqual(read["chains"], ["strict_registry::Registry::initialize"])
         self.assertTrue(all(r["transition"]["correspondence"] == "open" for r in rows.values()))
         self.assertTrue(all("production host" in r["open"] for r in rows.values()))
         dependencies = {}

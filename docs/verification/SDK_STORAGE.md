@@ -170,6 +170,15 @@ Its four laws cover load failure, absent storage, lookup of a present map
 and readback after a successful typed set. Malformed unrelated records
 can prevent eager decoding even when an SDK lookup would succeed.
 
+The [chain generator](../../cli/srbl_core/transition_chain.py) pairs a read
+with each compatible two-write endpoint in the same extraction. It selects
+the last write to the persistent key and checks that it stores an empty map
+with the same record type. After commit, every owner lookup returns None.
+After failure, the entire lookup result agrees with the pre-call result.
+Both statements use the same ledger context. TTL advancement, intervening
+transactions and production dispatch are outside these laws. Each producer
+is recorded in order in the read receipt's `chains` list.
+
 For writes the checker derives a storage and TTL rollback theorem. For two writes it
 also checks the second failure and successful typed readbacks, requiring
 different slots to retain the first value. The proof assumes decoded

@@ -33,7 +33,9 @@ jq -e '
                             "RecordProof.Ledger.second_failure"]) and
   (.strict.endpoints["strict-registry::read"].transition |
     .status == "checked_under_model" and .writes == 0 and
-    (.statements | keys) == ["RecordProof.Ledger.read_absent", "RecordProof.Ledger.read_after_set",
+    .chains == ["strict_registry::Registry::initialize"] and
+    (.statements | keys) == ["RecordProof.Ledger.Chain0.after_commit", "RecordProof.Ledger.Chain0.after_failure",
+                            "RecordProof.Ledger.read_absent", "RecordProof.Ledger.read_after_set",
                             "RecordProof.Ledger.read_failure", "RecordProof.Ledger.read_present"]) and
   all(.strict.endpoints[]; .transition.correspondence == "open") and
   all(.strict.endpoints[]; .storage_status == "checked_under_model" and

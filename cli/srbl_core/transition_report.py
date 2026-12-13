@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import codec_generator, codec_replay, map_read_transition
+from . import codec_generator, codec_replay, map_read_transition, transition_chain
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
 from .lean import theorem_commands
@@ -123,6 +123,11 @@ def plan(subject):
         generated = map_read_transition.render(model)
         names = map_read_transition.NAMES
         laws = map_read_transition.laws(model)
+        if subject.get("writers"):
+            extra, chained = transition_chain.generate(model, subject["writers"])
+            generated = "import SorobanLean.SDK.WriteRead\n" + generated
+            names = names + extra
+            laws += chained
         assumption = ("Typed read on a canonical ordered map. The model eagerly validates all entries. "
                       "The SDK wrapper may instead decode only a requested record.")
     else:
@@ -144,6 +149,25 @@ def plan(subject):
         dependency_commands(result["theorems"]), "#assert_module_standard_axioms", ""])
     result["assumptions"].append(assumption + " Extraction, SDK, production host and linked Wasm correspondence remain open.")
     return result
+
+
+def _subject(schema, model, projections):
+    subject = dict(schema=schema, transition=model)
+    if model["format"] == "srbl-map-read-v1":
+        writers = [w for _, w in sorted(projections.items()) if transition_chain.matching_slot(w, model) is not None]
+        if writers:
+            subject["writers"] = [{k: v for k, v in w.items() if k != "source"} for w in writers]
+    return subject
+
+
+def _projections(doc, keys, index):
+    models, gaps = {}, {}
+    for key in keys:
+        try:
+            models[key] = project(doc, index[key]["source"], key.split("::")[-1])
+        except ERRORS + (IndexError, AttributeError, RecursionError) as exc:
+            gaps[key] = str(exc) or "unsupported projection"
+    return models, gaps
 
 
 def _reason(exc, out):
@@ -169,10 +193,14 @@ def attach(report, out, library, workspace, name, project_info, package):
         for row in rows.values():
             row["diagnostic"] = _reason(exc, out)
         return rows
+    projections, gaps = _projections(doc, keys, index)
     for i, key in enumerate(keys):
         row = rows[key]
+        if key in gaps:
+            row["diagnostic"] = gaps[key]
+            continue
         try:
-            model = project(doc, index[key]["source"], key.split("::")[-1])
+            model = projections[key].copy()
             folder = dest / str(i)
             folder.mkdir()
             source = model.pop("source")
@@ -180,7 +208,10 @@ def attach(report, out, library, workspace, name, project_info, package):
             write_json(folder / "trace.json", model)
             row.update(status="projected", directory=str(i), writes=len(model["writes"]),
                        trace=digest(folder / "trace.json"), generated=digest(folder / "GeneratedLedger.lean"))
-            proof = codec_replay._replay(dict(schema=schema, transition=model), library, folder / "proof",
+            subject = _subject(schema, model, projections)
+            if subject.get("writers"):
+                row["chains"] = [w["endpoint"] for w in subject["writers"]]
+            proof = codec_replay._replay(subject, library, folder / "proof",
                                          generator=plan, scope="decoded_storage_projection")
             require(proof["status"] == "replayed", "transition replay incomplete")
             write_json(folder / "proof/report.json", proof)
@@ -219,10 +250,11 @@ def inspect(folder, report, package, base, check):
             require([t["key"] for t in doc["translated"]["target_information"]] == ["wasm32v1-none"],
                     "wrong transition target")
             pinned(root / "build.json")
+            projections, _ = _projections(doc, sorted(rows), report["repository"]["endpoint_index"])
         require(row["directory"] == str(i), "different transition ordinal")
         dest = root / str(i)
-        source = report["repository"]["endpoint_index"][key]["source"]
-        model = project(doc, source, key.split("::")[-1])
+        require(key in projections, "unresolved projected endpoint")
+        model = projections[key].copy()
         generated = pinned(dest / "GeneratedLedger.lean")
         trace = pinned(dest / "trace.json")
         require(model.pop("source") == generated.read_text() and row["generated"] == digest(generated)
@@ -233,7 +265,9 @@ def inspect(folder, report, package, base, check):
             continue
         proof = dest / "proof"
         receipt = read(pinned(proof / "report.json"))
-        subject = dict(schema=read(pinned(base / "schema.json")), transition=model)
+        subject = _subject(read(pinned(base / "schema.json")), model, projections)
+        require(row.get("chains", []) == [w["endpoint"] for w in subject.get("writers", [])],
+                "different transition chains")
         expected = plan(subject)
         require(receipt["schema_sha256"] == fingerprint(subject), "changed transition subject")
         require(receipt["scope"] == "decoded_storage_projection" and receipt["status"] == "replayed"

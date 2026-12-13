@@ -195,6 +195,8 @@ def _markdown(data):
             if "writes" in projection:
                 operation = f"{projection['writes']} writes" if projection["writes"] else "map read"
                 detail += f" ({operation}, {len(projection.get('statements', {}))} model claims)"
+            if projection.get("chains"):
+                detail += " · after " + ", ".join(projection["chains"])
             if projection.get("diagnostic"):
                 detail += " · " + projection["diagnostic"]
             cells = (target, row["storage_status"], detail, row["dependencies"]["unresolved"], ", ".join(row["open"]))
