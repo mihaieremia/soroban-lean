@@ -1,0 +1,22 @@
+{
+  "format": "srbl-storage-invariant-v1",
+  "id": "total-shares",
+  "kind": "storage-invariant",
+  "description": "Total shares equal the sum of all balances.",
+  "state": {
+    "totalShares": "u128",
+    "balances": "Map<Address,u128>"
+  },
+  "predicate": {
+    "eq": [
+      {"storage": "totalShares"},
+      {"sum": {"storage": "balances"}}
+    ]
+  },
+  "initializers": ["initialize"],
+  "transitions": {
+    "deposit": "credit",
+    "withdraw": "debit",
+    "transfer": "transfer"
+  }
+}

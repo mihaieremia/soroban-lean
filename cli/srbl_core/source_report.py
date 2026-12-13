@@ -47,7 +47,7 @@ def _obligation(package, method, project, item, storage):
                       statement=project.get("scope"), replay=project.get("replay"),
                       proof_sha256=project["automatic"].get("proof_sha256"))
     for field in ("theorem", "goal", "root", "file", "span", "directory", "counterexample", "statement_sha256",
-                  "proof_sha256", "replay", "invariant"):
+                  "proof_sha256", "replay", "invariant", "translation_review"):
         if field in item:
             result[field] = item[field]
     for field in ("obligation", "invariant"):

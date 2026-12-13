@@ -1,0 +1,99 @@
+"""Bind a conditional accounting proof to a freshly inventoried Cargo package."""
+from argparse import Namespace
+import json
+from pathlib import Path
+
+from . import storage_effects, storage_invariants
+from .automatic import workspace_inputs
+from .demo import new_run, offline
+from .evidence import fingerprint
+from .execution import digest, require, write_json
+from .native_extract import native_origin
+from .pipeline import ERRORS, read
+from .scan import scan_workspace
+
+ARITHMETIC = {"init": [], "credit": ["Add", "Add"], "debit": ["Sub", "Sub"],
+              "transfer": ["Sub", "Add"]}
+
+
+def _operators(node):
+    if isinstance(node, dict):
+        if "BinaryOp" in node:
+            yield node["BinaryOp"][0]
+        for value in node.values():
+            yield from _operators(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _operators(value)
+
+
+def _binding(ep, method, role, source, root):
+    name = ep["name"]
+    inputs = [(k, "address" if v == "Address" else v) for k, v in method["inputs"].items()]
+    abi = ep["abi"]
+    require(abi["name"] == name and not abi["outputs"] and
+            [(a["name"], a["type"]) for a in abi["inputs"]] == inputs,
+            f"{name}: storage method and Wasm interface disagree")
+    lean, origin = native_origin(ep)
+    require(not origin["unresolved_calls"] and not origin["missing_function_ids"] and
+            (root / origin["file"]).resolve() == source.resolve(),
+            f"{name}: unresolved source binding")
+    artifact = Path(origin["artifact"])
+    llbc = artifact.parent.parent / "contract.llbc"
+    decls = json.loads(llbc.read_bytes())["translated"]["fun_decls"]
+    functions = [f for f in decls if f and f["def_id"] == origin["llbc_id"]]
+    require(len(functions) == 1 and functions[0]["body"], f"{name}: missing native body")
+    ops = list(_operators(functions[0]["body"]))
+    require(ops == [{op: "Panic"} for op in ARITHMETIC[role]],
+            f"{name}: expected the checked arithmetic of {role}")
+    return dict(abi=abi, rust=origin["rust"], lean=lean, span=origin["span"], role=role,
+                dispatchers=origin["dispatchers"], opaque_callees=origin["opaque_callees"],
+                arithmetic=ops, generated_sha256=digest(artifact))
+
+
+def verify(args):
+    offline()
+    out = new_run(args.out)
+    library = args.soroban_lean.resolve()
+    result = dict(format="srbl-storage-workflow-v1", directory=str(out), status="blocked", exit_code=3,
+                  correspondence="open", diagnostics=[], scope="accounting transition model")
+    try:
+        pins = {args.spec: digest(args.spec)}
+        result["spec_sha256"] = pins[args.spec]
+        doc = read(args.spec)
+        result["sources"] = workspace_inputs(args.workspace, out)
+        scan = scan_workspace(Namespace(workspace=args.workspace, package=[args.package] if args.package else [],
+                                        adapter=[], soroban_lean=library, timeout=600, out=out / "scan"))
+        require(scan["status"] == "completed" and len(scan["packages"]) == 1,
+                "need one discovered contract, use --package for a workspace")
+        package, project = next(iter(scan["packages"].items()))
+        root = Path(scan["workspace"])
+        source = root / project["project"]["source"]
+        wasm = Path(project["wasm"]["path"])
+        pins[root / "Cargo.lock"] = scan["lockfile"]["before_sha256"]
+        pins[wasm] = project["wasm"]["sha256"]
+        result.update(package=package, lock_sha256=pins[root / "Cargo.lock"], wasm_sha256=pins[wasm])
+        effects = storage_effects.extract(source.read_bytes().decode(), [ep["name"] for ep in project["endpoints"]])
+        write_json(out / "effects.json", effects)
+        require(not effects["diagnostics"], " | ".join(effects["diagnostics"]))
+        storage_invariants.check_effects(doc, effects)
+        roles = {**{k: "init" for k in doc["initializers"]}, **doc["transitions"]}
+        result["bindings"] = {
+            ep["name"]: _binding(ep, effects["endpoints"][ep["name"]], roles[ep["name"]], source, root)
+            for ep in project["endpoints"]}
+        receipts = []
+        for attempt in ("proof", "replay"):
+            proof = storage_invariants.verify(args.spec, out / attempt, effects, library)
+            require(proof["exit_code"] == 0, " | ".join(proof["diagnostics"]))
+            receipts.append(proof["sha256"])
+        require(receipts[0] == receipts[1], "model replay changed")
+        require(workspace_inputs(args.workspace, out) == result["sources"] and
+                all(digest(path) == pin for path, pin in pins.items()), "source or inputs changed")
+        result.update(status="checked_under_model", exit_code=0, replay="passed",
+                      model_receipt=receipts[0], assumptions=proof["assumptions"],
+                      theorem_types=proof["theorem_types"], predicate=proof["predicate"])
+        result["sha256"] = fingerprint({k: v for k, v in result.items() if k != "directory"})
+    except ERRORS as error:
+        result["diagnostics"].append(str(error))
+    write_json(out / "report.json", result)
+    return result

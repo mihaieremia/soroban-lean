@@ -117,6 +117,7 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
             candidate = collection_rule(source, ep["abi"], root)
     else:
         root, origin = isolate(workspace, package, ep, lean)
+        row["translation_review"] = origin["translation_review"]
         candidate = propose(source, ep["abi"], root, supplied)
     row.update(root=root, file=origin["file"], span=origin["span"])
     if not candidate:
@@ -289,6 +290,10 @@ def automatic(args):
         if args.rules:
             pins[args.rules] = report["rules_sha256"] = digest(args.rules)
         spec = getattr(args, "spec", None)
+        design = getattr(args, "design", None)
+        if design:
+            require(not (spec or args.rules or args.storage_manifest), "--design needs a separate source run")
+            pins[design] = report["design_sha256"] = digest(design)
         if spec:
             require(not args.rules and not args.storage_manifest, "--spec cannot combine with --rules or --storage-manifest")
             pins[spec] = report["spec_sha256"] = digest(spec)
@@ -306,6 +311,15 @@ def automatic(args):
         if scan["status"] != "completed":
             report["diagnostics"].append(scan["status"])
             codes.add(3)
+        if design:
+            from .design import infer as infer_design
+            proposal = infer_design(design, out / "design", out / "scan/report.json")
+            report["design"] = {k: proposal[k] for k in ("citations", "drafted", "open")}
+            report["diagnostics"].extend(proposal["diagnostics"])
+            codes.add(proposal["exit_code"])
+            spec = out / "design/spec.json"
+            pins[spec] = report["spec_sha256"] = proposal["spec_sha256"]
+            document = read(spec)
         if spec:
             from .spec_input import compile_spec
             rules, report["spec"] = compile_spec(document, scan)

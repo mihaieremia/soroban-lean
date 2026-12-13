@@ -235,7 +235,7 @@ def main():
                 data = automatic(args)
                 print(json.dumps(data, indent=2))
                 return data["exit_code"]
-            require(not any((args.workspace, args.soroban_lean, args.rules, args.spec, args.expect, args.jobs, args.storage_manifest)),
+            require(not any((args.workspace, args.soroban_lean, args.rules, args.spec, args.design, args.expect, args.jobs, args.storage_manifest)),
                     "use --auto for workspace verification")
             args.manifest = args.manifest or Path(MANIFEST)
         if args.command == "bench":

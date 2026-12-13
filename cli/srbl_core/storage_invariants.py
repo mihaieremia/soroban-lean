@@ -1,0 +1,272 @@
+"""Generate and audit Lean accounting invariants over a persistent state model.
+
+The role assigned to each Rust entrypoint is an explicit modeling assumption.
+Inventory checks can reject mismatches. They cannot establish source refinement.
+"""
+import os
+from pathlib import Path
+import re
+
+from .demo import new_run, offline
+from .evidence import fingerprint
+from .execution import CheckError, digest, require, run, write_json
+from .lean import statement_hashes, theorem_commands
+from .manifest import string, string_list
+from .pipeline import ERRORS, read
+
+
+# Nat encodes an abstract address and quantity. A successful credit fits the
+# chosen Rust width and a debit needs sufficient balance. Failure is atomic.
+_MODEL = """\
+import SorobanLean.ProofAudit
+
+namespace StorageModel
+
+abbrev Address := Nat
+abbrev Balances := List (Address × Nat)
+
+def mass (m : Balances) : Nat := (m.map Prod.snd).sum
+def balance (m : Balances) (a : Address) : Nat :=
+  mass (m.filter fun e => e.1 == a)
+def rest (m : Balances) (a : Address) : Balances :=
+  m.filter fun e => e.1 != a
+def put (m : Balances) (a : Address) (n : Nat) : Balances := (a, n) :: rest m a
+
+theorem separate (m : Balances) (a : Address) :
+    balance m a + mass (rest m a) = mass m := by
+  induction m with
+  | nil => rfl
+  | cons p m ih =>
+    unfold balance rest mass at *
+    by_cases h : p.1 = a
+    · simp [h]
+      omega
+    · simp [h]
+      omega
+
+theorem mass_put (m : Balances) (a : Address) (n : Nat) :
+    mass (put m a n) + balance m a = mass m + n := by
+  have h := separate m a
+  change n + mass (rest m a) + balance m a = mass m + n
+  omega
+
+def Unique (m : Balances) : Prop := m.Pairwise fun x y => x.1 ≠ y.1
+
+theorem put_unique (m : Balances) (h : Unique m) (a : Address) (n : Nat) :
+    Unique (put m a n) := by
+  apply List.pairwise_cons.mpr
+  constructor
+  · intro y hy
+    exact Ne.symm (by simpa using (List.mem_filter.mp hy).2 : y.1 ≠ a)
+  · exact List.Pairwise.filter _ h
+
+structure State where
+  field_@TOTAL@ : Nat
+  field_@BALANCES@ : Balances
+
+def maxValue : Nat := 2 ^ @WIDTH@ - 1
+def Valid (s : State) : Prop := s.field_@TOTAL@ = mass s.field_@BALANCES@ ∧ s.field_@TOTAL@ ≤ maxValue ∧ Unique s.field_@BALANCES@
+
+def credit (s : State) (a : Address) (amount : Nat) : State :=
+  if s.field_@TOTAL@ + amount ≤ maxValue then
+    ⟨s.field_@TOTAL@ + amount, put s.field_@BALANCES@ a (balance s.field_@BALANCES@ a + amount)⟩
+  else s
+
+def debit (s : State) (a : Address) (amount : Nat) : State :=
+  if amount ≤ balance s.field_@BALANCES@ a then
+    ⟨s.field_@TOTAL@ - amount, put s.field_@BALANCES@ a (balance s.field_@BALANCES@ a - amount)⟩
+  else s
+
+def transfer (s : State) (a b : Address) (amount : Nat) : State :=
+  if amount ≤ balance s.field_@BALANCES@ a then credit (debit s a amount) b amount else s
+
+theorem credit_valid (s : State) (h : Valid s) (a : Address) (amount : Nat) :
+    Valid (credit s a amount) := by
+  have h' := mass_put s.field_@BALANCES@ a (balance s.field_@BALANCES@ a + amount)
+  unfold credit
+  split
+  · refine ⟨?_, ?_, put_unique _ h.2.2 _ _⟩
+    all_goals simp only [Valid] at *
+    all_goals omega
+  · exact h
+
+theorem debit_valid (s : State) (h : Valid s) (a : Address) (amount : Nat) :
+    Valid (debit s a amount) := by
+  have h' := mass_put s.field_@BALANCES@ a (balance s.field_@BALANCES@ a - amount)
+  unfold debit
+  split
+  · refine ⟨?_, ?_, put_unique _ h.2.2 _ _⟩
+    all_goals simp only [Valid] at *
+    all_goals omega
+  · exact h
+
+theorem transfer_valid (s : State) (h : Valid s) (a b : Address) (amount : Nat) :
+    Valid (transfer s a b amount) := by
+  unfold transfer
+  split
+  · exact credit_valid _ (debit_valid s h a amount) b amount
+  · exact h
+
+"""
+
+
+def _identifier(name):
+    return isinstance(name, str) and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", name)
+
+
+def _schema(doc):
+    required = {"format", "state", "predicate", "initializers", "transitions", "id"}
+    require(isinstance(doc, dict) and required <= doc.keys() <= required | {"kind", "description"}
+            and doc["format"] == "srbl-storage-invariant-v1"
+            and doc.get("kind", "storage-invariant") == "storage-invariant" and string(doc["id"])
+            and ("description" not in doc or string(doc["description"])), "invalid storage invariant")
+    state = doc["state"]
+    require(isinstance(state, dict) and len(state) == 2 and all(_identifier(f) for f in state),
+            "expected one total and one balance map")
+    totals = [field for field, ty in state.items() if ty in ("u32", "u64", "u128")]
+    require(len(totals) == 1, "expected one unsigned scalar total")
+    total = totals[0]
+    balances, = state.keys() - {total}
+    ty = state[total]
+    require(state[balances] == f"Map<Address,{ty}>", "balance map must match the total width")
+    expected = {"eq": [{"storage": total}, {"sum": {"storage": balances}}]}
+    require(doc["predicate"] == expected, "expected total equal to sum of balances")
+    init, steps = doc["initializers"], doc["transitions"]
+    require(string_list(init) and init and len(set(init)) == len(init)
+            and isinstance(steps, dict) and steps and not set(init).intersection(steps)
+            and all(_identifier(k) for k in [*init, *steps])
+            and all(v in ("credit", "debit", "transfer") for v in steps.values()),
+            "expected distinct initializers and credit, debit or transfer transitions")
+    return total, balances, ty
+
+
+def compile_invariant(doc):
+    """Return Lean source and the expected local theorem names for an audited run."""
+    total, balances, ty = _schema(doc)
+    source = _MODEL.replace("@WIDTH@", ty[1:]).replace("@TOTAL@", total).replace("@BALANCES@", balances)
+    declarations, constructors, cases, names = [], [], [], []
+    for name in sorted(doc["initializers"]):
+        declarations.append(f"""def call_{name} : State := ⟨0, []⟩
+theorem init_{name} : Valid call_{name} := by
+  exact ⟨rfl, Nat.zero_le _, List.Pairwise.nil⟩
+""")
+        constructors.append(f"  | start_{name} : Reachable call_{name}")
+        cases.append(f"  | start_{name} => exact init_{name}")
+        names.append(f"StorageModel.init_{name}")
+    for name, role in sorted(doc["transitions"].items()):
+        args = "a b" if role == "transfer" else "a"
+        binders = f"({args} : Address) (amount : Nat)"
+        application = f"call_{name} s {args} amount"
+        declarations.append(f"""def call_{name} (s : State) {binders} : State :=
+  {role} s {args} amount
+theorem preserve_{name} (s : State) (h : Valid s) {binders} :
+    Valid ({application}) := {role}_valid s h {args} amount
+""")
+        constructors.append(f"  | next_{name} (s : State) (h : Reachable s) {binders} : Reachable ({application})")
+        cases.append(f"  | next_{name} s _ {args} amount ih => exact preserve_{name} s ih {args} amount")
+        names.append(f"StorageModel.preserve_{name}")
+    constructors.append("  | rollback (s : State) (h : Reachable s) : Reachable s")
+    cases.append("  | rollback _ _ ih => exact ih")
+    names.append("StorageModel.all_reachable")
+    lines = [source, *declarations, "inductive Reachable : State → Prop where", *constructors, "",
+             "theorem all_reachable {s : State} (h : Reachable s) : Valid s := by",
+             "  induction h with", *cases, "", "end StorageModel", "",
+             theorem_commands(names, True), "#assert_module_standard_axioms", ""]
+    return "\n".join(lines), names
+
+
+def _check_action(row, role, total, balances, ty):
+    """Match the ordered writes and the origin of each operand, allowing local renaming."""
+    effects = row["effects"]
+    inputs = row["inputs"]
+    require(isinstance(inputs, dict) and isinstance(effects, list), "missing method shape")
+    require(row["output"] is None and len(effects) == (3 if role == "init" else 6),
+            "unexpected output or effect count")
+    if role == "init":
+        require(not inputs, "initializer must have no arguments")
+        m = effects[0]["bind"]
+        expected = [dict(op="let", bind=m, value=f"Map::new(&{row['env']})"),
+                    dict(op="set", field=total, value=f"0{ty}")]
+    else:
+        owners = [k for k, v in inputs.items() if v == "Address"]
+        amounts = [k for k, v in inputs.items() if v == ty]
+        move = role == "transfer"
+        require(len(owners) == (2 if move else 1) and len(amounts) == 1
+                and len(inputs) == len(owners) + 1, "unexpected account or amount parameters")
+        amount, = amounts
+        m = effects[0 if move else 1]["bind"]
+        expected = []
+        if not move:
+            t = effects[0]["bind"]
+            expected.append(dict(op="get", field=total, bind=t))
+        expected.append(dict(op="get", field=balances, bind=m))
+        for index, owner in enumerate(owners):
+            op = "+" if role == "credit" or index == 1 else "-"
+            prior = effects[len(expected)]["bind"]
+            expected += [dict(op="let", bind=prior, value=f"{m}.get({owner}.clone()).unwrap_or(0)"),
+                         dict(op="map_set", variable=m, index=owner, value=f"{prior}{op}{amount}")]
+        if not move:
+            expected.append(dict(op="set", field=total, value=f"({t}{op}{amount})"))
+    expected.append(dict(op="set", field=balances, value=m))
+    locals_ = {e["bind"]: f"Map<Address,{ty}>" if e["bind"] == m else ty
+               for e in expected if "bind" in e}
+    require(row["local_types"] == locals_, "unexpected local types")
+    require(effects == expected, f"ordered effects do not implement the {role} template")
+
+
+def check_effects(doc, effects):
+    total, balances, ty = _schema(doc)
+    require(isinstance(effects, dict) and effects.get("format") == "srbl-storage-effects-v1" and effects["status"] == "supported"
+            and not effects["diagnostics"], "need a supported storage inventory")
+    fields = effects["fields"]
+    require(fields.keys() == doc["state"].keys() and all(
+        fields[k]["storage"] == "persistent" and fields[k]["type"] == v for k, v in doc["state"].items()),
+        "storage fields or types differ from specification")
+    roles = {**{k: "init" for k in doc["initializers"]}, **doc["transitions"]}
+    require(roles.keys() == effects["endpoints"].keys(), "every endpoint must have exactly one role")
+    for name, role in roles.items():
+        try:
+            _check_action(effects["endpoints"][name], role, total, balances, ty)
+        except ERRORS as error:
+            raise CheckError(f"{name}: {error}") from error
+
+
+def verify(spec: Path, out: Path, effects: dict | None = None, library: Path | None = None):
+    """Prove the declared transition model. No ABI or Rust equivalence credit."""
+    offline()
+    out = new_run(out)
+    home = (library or Path(os.environ.get("SRBL_HOME", "."))).resolve()
+    report = dict(format="srbl-storage-invariant-report-v1", directory=str(out), status="error",
+                  exit_code=2, diagnostics=[], correspondence="open", scope="explicit accounting model",
+                  assumptions=["A persistent total and address map start at zero and empty.",
+                               "The listed roles exhaust transitions. Arithmetic failure rolls back atomically.",
+                               "Addresses preserve equality. Lookup defaults to zero. No expiry or external writes.",
+                               "Rust, SDK, authorization and host equivalence remain open."])
+    try:
+        report["spec_sha256"] = digest(spec)
+        doc = read(spec)
+        source, names = compile_invariant(doc)
+        report.update(id=doc["id"], roles=dict(initializers=doc["initializers"], transitions=doc["transitions"]),
+                      predicate=doc["predicate"], state=doc["state"], effects_check="absent")
+        if effects is not None:
+            require(isinstance(effects, dict), "expected an effects inventory")
+            report.update(effects_sha256=fingerprint(effects), source_sha256=effects.get("source_sha256"),
+                          effects_check="blocked")
+            write_json(out / "effects.json", effects)
+            check_effects(doc, effects)
+            report["effects_check"] = "matched_template"
+        proof = out / "Accounting.lean"
+        proof.write_text(source)
+        report["model_sha256"] = digest(proof)
+        log = out / "lean.log"
+        run(["lake", "env", "lean", "--root", out, proof], home, log, timeout=120)
+        require(proof.read_text() == source and digest(spec) == report["spec_sha256"],
+                "specification or generated model changed")
+        report["theorem_types"] = statement_hashes(log, names)
+        report["sha256"] = fingerprint({k: v for k, v in report.items()
+                                       if k not in ("status", "exit_code", "directory")})
+        report.update(status="checked_under_model", exit_code=0)
+    except ERRORS as error:
+        report["diagnostics"].append(str(error))
+    write_json(out / "report.json", report)
+    return report

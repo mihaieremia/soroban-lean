@@ -15,7 +15,7 @@ def _subjects(report):
         for name, row in project["endpoints"].items():
             items = row.get("properties", [row])
             keys = ("root", "model", "imported_models", "property", "invariant", "adapter",
-                    "goal", "origin", "statement_sha256")
+                    "goal", "origin", "statement_sha256", "translation_review")
             obligations = sorted(fingerprint({k: item.get(k) for k in keys}) for item in items)
             subject = fingerprint([context, project.get("manifest_sha256"), project.get("receipt"),
                                    project.get("assumptions"), row.get("abi"), obligations])

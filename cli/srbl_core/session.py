@@ -78,7 +78,8 @@ def _checkpoint(state, name):
 
 def _args(state):
     config = state["config"]
-    return Namespace(**{key: Path(config[key]) if config[key] else None
+    return Namespace(design=Path(config["design"]) if config.get("design") else None,
+                     **{key: Path(config[key]) if config[key] else None
                         for key in ("workspace", "rules", "spec", "soroban_lean")},
                      storage_manifest=list(map(Path, config["storage_manifest"])),
                      expect=config["expect"], require_coverage=config.get("require_coverage", False),
@@ -89,7 +90,7 @@ def _inputs(args, base):
     metadata = cargo_metadata(args.workspace, args.workspace / "Cargo.toml")
     root = Path(metadata["workspace_root"])
     lock = root / "Cargo.lock"
-    paths = [args.rules, args.spec, *args.storage_manifest]
+    paths = [args.rules, args.spec, args.design, *args.storage_manifest]
     return dict(root=str(root), sources=automatic.workspace_inputs(args.workspace, base),
                 lock=digest(lock) if lock.exists() else None,
                 bindings={str(p): digest(p) for p in paths if p})
@@ -159,6 +160,8 @@ def _worker(base, stage, out):
     if stage == "infer":
         data = _infer(args, pins)
     elif stage == "pre-translate":
+        require(not args.design or not (args.spec or args.rules or args.storage_manifest),
+                "--design needs a separate source run")
         require(not args.spec or not (args.rules or args.storage_manifest),
                 "--spec cannot combine with --rules or --storage-manifest")
         automatic.rules_from(args.rules)
@@ -174,7 +177,17 @@ def _worker(base, stage, out):
         files["scan/report.json"] = digest(out / "scan/report.json")
         data = dict(report=scan["report"], inventory=scan["status"], counts=scan["counts"])
     elif stage == "formalize":
-        data = _formalize(args, read(Path(_checkpoint(state, "translate")["report"])))
+        scan = Path(_checkpoint(state, "translate")["report"])
+        draft_args = Namespace(**vars(args))
+        if args.design:
+            from .design import infer as infer_design
+            infer_design(args.design, out / "design", scan)
+            draft_args.spec = out / "design/spec.json"
+            for rel in ("design/design.json", "design/spec.json"):
+                files[rel] = digest(out / rel)
+        data = _formalize(draft_args, read(scan))
+        if args.design:
+            data["spec_sha256"] = files["design/spec.json"]
     else:
         require(stage == "prove", "unknown session stage")
         args.out = out / "run"
@@ -183,6 +196,11 @@ def _worker(base, stage, out):
         code = report["exit_code"]
         if code == 2:
             raise CheckError(str(report["diagnostics"]))
+        if args.design:
+            require(report.get("spec_sha256") == _checkpoint(state, "formalize")["spec_sha256"],
+                    "design bindings changed, reset formalize")
+            for rel in ("run/design/design.json", "run/design/spec.json"):
+                files[rel] = digest(out / rel)
         files["run/source.json"] = digest(args.out / "source.json")
         if (args.out / "report.json").is_file():
             files["run/report.json"] = digest(args.out / "report.json")
@@ -245,7 +263,7 @@ def start(args):
     config = dict(workspace=str(workspace), soroban_lean=str(library), expect=args.expect,
                   require_coverage=getattr(args, "require_coverage", False),
                   storage_manifest=[str(p.resolve()) for p in args.storage_manifest])
-    for key in ("rules", "spec"):
+    for key in ("rules", "spec", "design"):
         path = getattr(args, key, None)
         config[key] = str(path.resolve()) if path else None
     base = new_run(args.out)

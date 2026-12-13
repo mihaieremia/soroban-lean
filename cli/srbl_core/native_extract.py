@@ -1,11 +1,13 @@
 """Isolate a native method while preserving the original dispatcher binding."""
+import json
 from pathlib import Path
 import re
 
-from .execution import require, write_json
+from .execution import digest, require, write_json
 from .extraction import call_graph, link_sources
 from .manifest import IDENT
 from .scan import scan_extract
+from .translation_review import review
 
 MODULE = "EndpointScan"
 ENV = "soroban_sdk.env.Env"
@@ -40,13 +42,30 @@ def native_origin(ep):
     return root, origin
 
 
+def _cargo_args(package, origin):
+    args = ["--locked", "--package", package, "--lib"]
+    compat = origin.get("compatibility")
+    if compat:
+        # Reproduce the scanner's exact extraction-only ethnum override.
+        # Never pass arbitrary flags from scan metadata to Cargo.
+        require(compat["package"] == "ethnum" and compat["version"] in ("1.5.0", "1.5.2")
+                and compat["file"] == "src/error.rs", "unexpected extraction compatibility override")
+        crate = Path(compat["path"])
+        require(digest(crate / compat["file"]) == compat["patched_sha256"], "changed compatibility override")
+        args.extend(["--config", "paths=" + json.dumps([str(crate)], ensure_ascii=False)])
+    return args
+
+
 def isolate(workspace, package, ep, lean):
     root, origin = native_origin(ep)
     module = lean / MODULE
     require(not lean.exists() or not any(lean.iterdir()), "need a fresh native extraction directory")
 
+    selectors = []
+
     def extract(selector):
-        attempt, _ = scan_extract("native", workspace, lean, 300, ["--locked", "--package", package, "--lib"],
+        selectors.append(selector)
+        attempt, _ = scan_extract("native", workspace, lean, 300, _cargo_args(package, origin),
                                   start_from=selector)
         write_json(lean / "extraction.json", attempt)
         if attempt["status"] != "generated":
@@ -78,4 +97,4 @@ def isolate(workspace, package, ep, lean):
         require(re.findall(r"^axiom (.*)$", types.read_text(), re.M) == [ENV + " : Type"],
                 "unsupported external types")
         (module / "TypesExternal.lean").write_text(f"import Aeneas\nabbrev {ENV} := Unit\n")
-    return root, origin
+    return root, dict(origin, translation_review=review(lean, origin, root, selectors))

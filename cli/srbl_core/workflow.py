@@ -6,6 +6,8 @@ from .execution import require
 from .pipeline import read
 
 COMMANDS = {
+    "design": "Draft cited source requirements from a local design document",
+    "storage-invariant": "Check a storage model against scanned contract effects and prove its invariant",
     "setup": "Check the offline environment and create a source specification",
     "run": "Start a checkpointed local verification run",
     "status": "Inspect a checkpointed run",
@@ -22,11 +24,23 @@ def source_options(sub):
                      help="Use generated storage adapters with a locked project")
     group = sub.add_mutually_exclusive_group()
     group.add_argument("--rules", type=Path, help="Independent srbl-source-rules-v1 rules")
+    group.add_argument("--design", type=Path, help="Local design requirements to bind to the scanned ABI")
     group.add_argument("--spec", type=Path, help="srbl-spec-v1 rules, invariants and endpoint patterns")
     sub.add_argument("--expect", help="Require a matching proof receipt")
 
 
 def configure(name, sub):
+    if name in ("storage-invariant", "design"):
+        sub.add_argument("--out", type=Path, required=True)
+        if name == "design":
+            sub.add_argument("--document", type=Path, required=True)
+            sub.add_argument("--scan", type=Path, help="Existing workspace scan report.json")
+        else:
+            sub.add_argument("--workspace", type=Path, required=True)
+            sub.add_argument("--package", help="Select one contract in a multi-package workspace")
+            sub.add_argument("--spec", type=Path, required=True)
+            sub.add_argument("--soroban-lean", type=Path, default=Path(os.environ.get("SRBL_HOME", ".")))
+        return
     if name == "setup":
         sub.add_argument("--workspace", type=Path, default=Path.cwd())
         sub.add_argument("--soroban-lean", type=Path, default=Path(os.environ.get("SRBL_HOME", ".")))
@@ -65,6 +79,12 @@ def source_dir(directory):
 
 
 def execute(args):
+    if args.command == "design":
+        from .design import infer
+        return infer(args.document, args.out, args.scan)
+    if args.command == "storage-invariant":
+        from .storage_workflow import verify
+        return verify(args)
     if args.command == "setup":
         from .setup_source import setup
         return setup(args.workspace, args.soroban_lean, args.out or args.workspace / ".srbl/source")

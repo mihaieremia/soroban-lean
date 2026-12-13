@@ -48,8 +48,11 @@ class ScopedExtraction(unittest.TestCase):
 
     def test_trait_retry_uses_clean_output_and_new_scoped_id(self):
         with patch.object(native, "scan_extract", side_effect=self.extract) as scan, \
-             patch.object(native, "link_sources", side_effect=[[self.fn], [dict(self.fn, id=1)]]):
-            root, _ = native.isolate(self.workspace, "p", self.entry, self.lean)
+             patch.object(native, "link_sources", side_effect=[[self.fn], [dict(self.fn, id=1)]]), \
+             patch.object(native, "review", return_value={"status": "matched"}) as review:
+            root, origin = native.isolate(self.workspace, "p", self.entry, self.lean)
+            self.assertEqual(origin["translation_review"], {"status": "matched"})
+            self.assertEqual(review.call_args.args[-1], [self.root.replace(".", "::"), self.selector])
             self.assertEqual(root, self.root)
             self.assertEqual([call.kwargs["start_from"] for call in scan.call_args_list],
                              [self.root.replace(".", "::"), self.selector])
@@ -75,3 +78,22 @@ class ScopedExtraction(unittest.TestCase):
              self.assertRaisesRegex(CheckError, "source span"):
             native.isolate(self.workspace, "p", self.entry, self.lean)
         self.assertEqual(scan.call_count, 2)
+
+    def test_scoped_replays_only_the_pinned_ethnum_adjustment(self):
+        import json
+        crate = self.workspace / "compatibility/ethnum-1.5.2"
+        file = crate / "src/error.rs"
+        file.parent.mkdir(parents=True)
+        file.write_text("model")
+        compat = dict(package="ethnum", version="1.5.2", path=str(crate),
+                      file="src/error.rs", patched_sha256=native.digest(file))
+        self.origin.update(compatibility=compat)
+        self.assertEqual(native._cargo_args("p", self.origin),
+                         ["--locked", "--package", "p", "--lib", "--config",
+                          "paths=" + json.dumps([str(crate)], ensure_ascii=False)])
+        file.write_text("changed")
+        with self.assertRaisesRegex(CheckError, "changed compatibility"):
+            native._cargo_args("p", self.origin)
+        compat.update(package="other")
+        with self.assertRaisesRegex(CheckError, "unexpected extraction"):
+            native._cargo_args("p", self.origin)
