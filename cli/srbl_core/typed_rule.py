@@ -208,7 +208,12 @@ class _Compiler:
         if op in ("min", "max"):
             return _Term("int", f"({op} {x} {y})")
         if op in ("div", "mod"):
-            require(type(value[1]) is int and value[1] > 0, "expected a positive literal divisor")
+            # Only completed preconditions may justify a variable divisor.
+            # Guards inside disjunctions and implications do not narrow limits.
+            low = self.limits.get(y, (-1, 0))[0]
+            positive = low > 0 or (low == 0 and 0 in self.excluded.get(y, ()))
+            require((type(value[1]) is int and value[1] > 0) or (self.post and positive),
+                    "expected a positive literal or guarded positive argument divisor")
         return _Term("int", f"({x} {_ARITH[op]} {y})")
 
 

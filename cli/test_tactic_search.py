@@ -33,12 +33,19 @@ def Sample.subtract (x y : Std.U32) : Result Std.U32 := x - y
 def Sample.left (x y : Std.U32) : Result Std.U32 := x <<< y
 def Sample.right (x y : Std.U32) : Result Std.U32 := x >>> y
 def Sample.sum (x y : Std.U32) : Result Std.U32 := x + y
+def Sample.divide_ok (x y : Std.U32) : Result Std.U32 := x / y
+def Sample.modulo_ok (x y : Std.U32) : Result Std.U32 := x % y
 def Sample.divide (x y : Std.U32) : Result Std.U32 := x / y
 def Sample.modulo (x y : Std.U32) : Result Std.U32 := x % y
 def Sample.add (x y : Std.U32) : Result Std.U32 := x + y
 """
 # Signature, diagnostic goal, first expected strategy.
 CASES = {
+    "divide_ok": ("∀ x y : Std.U32, (y.val : Int) ≠ 0 → Sample.divide_ok x y ⦃ r => "
+                  "(r.val : Int) = (x.val : Int) / (y.val : Int) ⦄", "", "guarded_division"),
+    "modulo_ok": ("∀ x y : Std.U32, (y.val : Int) > 0 → Sample.modulo_ok x y ⦃ r => "
+                  "(r.val : Int) = (x.val : Int) % (y.val : Int) ∧ (r.val : Int) < (y.val : Int) ⦄",
+                  "", "guarded_division"),
     **{op: (f"∀ x y : Std.U32, {cond} → Sample.{op} x y = Result.fail .integerOverflow",
              "", "u32_overflow") for op, cond in (
         ("sum", "(x.val : Int) + y.val > 4294967295"),

@@ -81,9 +81,14 @@ separate stateful evidence.
 
 Expression operands in the table stand for nested JSON expressions. JSON
 integers and booleans are literals. Numeric arithmetic uses Lean integers,
-including subtraction on unsigned inputs. Division and remainder use a
-positive literal divisor and Euclidean semantics. Specify the intended
-success domain explicitly if the Rust operation may overflow.
+including subtraction on unsigned inputs. Division and remainder use Euclidean semantics. A divisor may be a
+positive integer literal. In a postcondition it may also be an ABI argument
+whose positivity follows from simple conjunctive preconditions. For example,
+`{"ne": [{"arg": "b"}, 0]}` is enough for unsigned `b`. Signed inputs need
+a positive lower bound. Disjunctions and implications do not establish that
+bound for other expressions. Specify the intended success domain explicitly
+if the Rust operation may overflow. For signed Rust arithmetic, check the
+rounding direction when the dividend may be negative.
 
 Supported ABI types include signed and unsigned 32, 64 and 128 bit integers,
 bool, Option of u32, Vec of u32, Bytes and Map from u32 to u32. A single

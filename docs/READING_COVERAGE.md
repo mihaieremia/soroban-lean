@@ -168,3 +168,20 @@ observe only the public host error class `WasmVm.InvalidAction`. Such rows
 carry `observation_scope = host_error_class_only`. They cannot distinguish
 division by zero from overflow or establish post-trap rollback. A failed
 harness process never counts as a matching trap.
+
+### Require all input pairs to be covered
+
+Add `--require-total` to an `--all` compiled check to verify that each
+endpoint's proved requirement guards collectively cover every canonical
+U32 input pair. Each guard list is a conjunction. Lean checks the disjunction
+of these conjunctions in `Domains.lean`. The report records the participating
+claim IDs and the statement hash under `input_coverage`. If Lean cannot
+prove coverage, the endpoint remains open and the command exits with code 3.
+Coverage may be open for an unsupported arithmetic expression even when the
+guards are exhaustive. The check allows overlapping guards. It does not show
+that every case is reachable or that a postcondition uniquely determines
+the result.
+
+Run `bash experiments/wasm/translation/divmod.sh .srbl/divmod-fresh` to check
+both quotient and remainder for positive and zero divisors. See the
+[typed specification](../experiments/wasm/translation/divmod.json).

@@ -115,13 +115,52 @@ def _transfer(folder, destination, item):
     try:
         proof = verify(folder, destination, item["endpoint"], item["claim"])
         write_json(destination / "report.json", proof)
-        item.update(status=proof["status"], binding=proof["binding"], statements=proof["statements"])
+        item.update(status=proof["status"], binding=proof["binding"], statements=proof["statements"],
+                    conditions=proof.get("conditions", []))
     except (ValueError, KeyError, OSError, CheckError, subprocess.SubprocessError) as error:
         item["reason"] = str(error)
     return item
 
 
-def batch(folder, out, observations=False, jobs=1):
+def domain_proof(conditions):
+    # Both source frontends use ABI order. Only compiler-generated terms
+    # enter the theorem, never the serialized report or a user expression.
+    require(conditions, "empty guard family")
+    clauses = ["(" + " ∧ ".join(f"({term})" for term in group) + ")" if group else "True"
+               for group in conditions]
+    return f"""import Aeneas
+import SorobanLean.ProofAudit
+open Aeneas Aeneas.Std
+theorem input_coverage (a0 a1 : Std.U32) :
+    let x := a0
+    let y := a1
+    {" ∨ ".join(clauses)} := by
+  dsimp only <;> first | trivial | omega
+#audit_local_soroban_theorem input_coverage
+#emit_soroban_theorem_type input_coverage
+#assert_module_standard_axioms
+"""
+
+
+def check_domains(rows, out):
+    if not rows or any(item["status"] != "proved_under_assumptions" for item in rows):
+        return dict(status="open", reason="missing replayed compiled requirement")
+    require(len({item["binding"]["wasm"] for item in rows}) == 1, "different artifacts for one endpoint")
+    directory = out / rows[0]["directory"]
+    project = directory / "replay"
+    proof = project / "Domains.lean"
+    proof.write_text(domain_proof([item["conditions"] for item in rows]))
+    log = directory / "Domains.log"
+    try:
+        run(["lake", "env", "lean", proof.name], project, log, timeout=120)
+        pins = statement_hashes(log, ["input_coverage"])
+    except (CheckError, subprocess.SubprocessError) as error:
+        return dict(status="open", reason=str(error))
+    return dict(status="covered", statements=pins, proof=digest(proof),
+                directory=directory.name, claims=[item["claim"] for item in rows])
+
+
+def batch(folder, out, observations=False, jobs=1, require_total=False):
     """Preserve every requirement and inventory gap, including missing targets."""
     receipt = hybrid._receipt(folder)
     inventory = sorted(set(receipt["repository"]["inventory"]))
@@ -148,6 +187,10 @@ def batch(folder, out, observations=False, jobs=1):
             for task in as_completed(futures):
                 rows[futures[task]] = task.result()
                 write_json(out / "progress.json", rows)
+    domains = {}
+    if require_total:
+        for name in inventory:
+            domains[name] = check_domains([r for r in rows if r["endpoint"] == name], out)
     if observations:
         from production_observations import build, observe
         host = out / "host"
@@ -167,9 +210,11 @@ def batch(folder, out, observations=False, jobs=1):
     complete = bool(inventory) and len(passed) == len(inventory) and receipt["exit_code"] == 0 and all(
         item["status"] == "proved_under_assumptions" and
         (not observations or item.get("observations") == "matched_samples") for item in rows)
+    complete = complete and all(entry["status"] == "covered" for entry in domains.values())
     require(hybrid._receipt(folder)["sha256"] == receipt["sha256"], "repository receipt changed")
     return dict(status="proved_under_assumptions" if complete else "incomplete",
                 inventory=inventory, endpoints_with_all_compiled_claims=sorted(passed),
+                require_total=require_total, input_coverage=domains,
                 receipt=receipt["sha256"], host_correspondence="open", claims=rows)
 
 
@@ -181,15 +226,16 @@ if __name__ == "__main__":
     parser.add_argument("--claim")
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--all", action="store_true", help="check the entire selected inventory")
+    parser.add_argument("--require-total", action="store_true", help="prove guard coverage of every U32 input pair")
     parser.add_argument("--observe", action="store_true", help="run production host samples after --all")
     args = parser.parse_args()
     if (args.all and (args.endpoint or args.claim)) or (not args.all and
-            (args.jobs != 1 or args.observe or not args.endpoint or not args.claim)):
-        parser.error("specify --all [--observe] or both --endpoint and --claim")
+            (args.require_total or args.jobs != 1 or args.observe or not args.endpoint or not args.claim)):
+        parser.error("specify --all [--observe] [--require-total] [--jobs N] or both --endpoint and --claim")
     out = args.out.resolve()
     out.mkdir(parents=True)
     try:
-        result = (batch(args.run.resolve(), out, args.observe, args.jobs) if args.all else
+        result = (batch(args.run.resolve(), out, args.observe, args.jobs, args.require_total) if args.all else
                   verify(args.run.resolve(), out, args.endpoint, args.claim))
     except (ValueError, KeyError, OSError, CheckError, subprocess.SubprocessError) as error:
         result = dict(status="incomplete", error=str(error))

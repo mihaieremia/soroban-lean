@@ -1,4 +1,5 @@
 """Negative controls for direct repository-to-Wasm claim transfer."""
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -39,6 +40,17 @@ class Claims(unittest.TestCase):
         self.assertIn("some .trap ∧ trapReason code0 = .divisionByZero", proof)
         self.assertIn("Result.fail_injective", proof)
 
+    def test_guard_family_requires_proved_compiled_claims(self):
+        partial = [dict(status="open")]
+        self.assertEqual(c.check_domains(partial, Path("."))["status"], "open")
+        mixed = [dict(status="proved_under_assumptions", binding=dict(wasm=k)) for k in ("a", "b")]
+        with self.assertRaises(c.CheckError):
+            c.check_domains(mixed, Path("."))
+        with self.assertRaises(c.CheckError):
+            c.domain_proof([])
+        text = c.domain_proof([["P", "Q"], ["R"]])
+        self.assertIn("((P) ∧ (Q)) ∨ ((R))", text)
+
     def test_batch_keeps_gaps_and_unresolved_endpoints(self):
         receipt = dict(repository=dict(inventory=["p::pay", "p::read", "p::unused"]),
                        obligations=[dict(entrypoints=["p::pay", "p::read"], id="a"),
@@ -62,6 +74,23 @@ class Claims(unittest.TestCase):
         receipt = dict(repository=dict(inventory=[]), obligations=[], exit_code=0, sha256="receipt")
         with patch.object(c.hybrid, "_receipt", return_value=receipt):
             self.assertEqual(c.batch(Path("."), Path("."))["status"], "incomplete")
+
+
+if __name__ == "__main__" and os.environ.get("SRBL_E2E") == "1":
+    class DomainReplay(unittest.TestCase):
+        def test_exhaustive_and_missing_zero(self):
+            with tempfile.TemporaryDirectory() as work:
+                source = Path(work) / "Domains.lean"
+                log = Path(work) / "Domains.log"
+                guards = [["(a1.val : Int) ≠ 0"], ["(a1.val : Int) = 0"]]
+                for family in (guards, [[]]):
+                    source.write_text(c.domain_proof(family))
+                    c.run(["lake", "env", "lean", source], c.ROOT / "aeneas-bridge", log, timeout=120)
+                    self.assertIn("input_coverage", c.statement_hashes(log, ["input_coverage"]))
+                source.write_text(c.domain_proof(guards[:1]))
+                with self.assertRaises(c.CheckError):
+                    c.run(["lake", "env", "lean", source], c.ROOT / "aeneas-bridge", log, timeout=120)
+                self.assertIn("error:", log.read_text())
 
 
 if __name__ == "__main__":

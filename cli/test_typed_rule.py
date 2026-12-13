@@ -28,6 +28,20 @@ KEYS = dict(ensures=[{"forall": {"in": X, "as": "item", "where": {"le": [R, {"ke
 
 
 class TypedRules(unittest.TestCase):
+    def test_variable_divisor_must_be_guarded_positive(self):
+        y = {"arg": "y"}
+        for op in ("div", "mod"):
+            ensures = [{"eq": [R, {op: [X, y]}]}]
+            for guard in ({"gt": [y, 0]}, {"lt": [0, y]}, {"ge": [y, 1]}, {"ne": [y, 0]}):
+                rule = dict(requires=[guard], ensures=ensures)
+                self.assertIn("a1.val", compile_rule(rule, abi(x="u32", y="u32"))["proposition"])
+            for guard in ({"ge": [y, 0]}, {"ne": [X, 0]}, {"or": [{"gt": [y, 0]}, True]},
+                          {"implies": [{"eq": [X, 0]}, {"ne": [y, 0]}]}):
+                with self.assertRaisesRegex(CheckError, "guarded positive"):
+                    compile_rule(dict(requires=[guard], ensures=ensures), abi(x="u32", y="u32"))
+            with self.assertRaisesRegex(CheckError, "guarded positive"):
+                compile_rule(dict(requires=[{"ne": [y, 0]}], ensures=ensures), abi(x="i32", y="i32"))
+
     def test_scoped_spec(self):
         ep = dict(name="endpoint", abi=U)
         scan = dict(packages={"p": dict(endpoints=[ep])})

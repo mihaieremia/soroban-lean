@@ -53,7 +53,8 @@ _TYPED_ERRORS = {
     "identical comparison operands": ("vacuous", "a meaningful comparison with distinct operands"),
     "expected a single result": ("result", 'use {"result":true} for one output or {"new":0}, {"new":1} for a pair'),
     "invalid result index": ("component", "a zero-based result index within the ABI output"),
-    "expected a positive literal divisor": ("divisor", "a positive integer literal for div or mod"),
+    "expected a positive literal or guarded positive argument divisor":
+        ("divisor", "a positive integer literal or a postcondition divisor proven positive by requires"),
     "integer literal exceeds 256 bits": ("literal", "an integer with at most 256 bits of magnitude"),
     "typed rule exceeds expression limits": ("size", "at most 512 expression nodes and depth 32"),
     "expected two operands": ("arity", "a binary operator with a two-element array"),

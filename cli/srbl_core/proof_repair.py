@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 
-from .agents import REDUCE_RESULT, U32_OVERFLOW, ZERO_DIVISOR, division_tactic
+from .agents import GUARDED_DIVISION, REDUCE_RESULT, U32_OVERFLOW, ZERO_DIVISOR, division_tactic
 from .repair_guidance import diagnosis, edits
 from .evidence import fingerprint
 from .execution import CheckError, digest, lean_inputs, require, write_json
@@ -57,6 +57,7 @@ _LEMMAS = {
     ),
 }
 _TACTICS.update({
+    "guarded_division": " ; ".join("(" + line + ")" for line in GUARDED_DIVISION),
     "u32_overflow": U32_OVERFLOW,
     "zero_divisor": " ; ".join("(" + line + ")" for line in ZERO_DIVISOR),
     "prepare_result": "all_goals try simp only [bind_ok, WP.spec_ok, WP.uncurry']",
@@ -92,6 +93,8 @@ def local_proposals(signature, diagnostics=""):
         if proposal not in proposals:
             proposals.append(proposal)
 
+    if wp and "Std.U32" in claim and " : Int)" in claim and (" / " in claim or " % " in claim):
+        add(*start, "guarded_division")
     if "Result.fail .integerOverflow" in claim and "Std.U32" in claim:
         add(*start, "u32_overflow")
     if "Result.fail .divisionByZero" in claim:

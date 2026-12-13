@@ -130,6 +130,17 @@ U32_OVERFLOW = (
     "simp only [UScalar.shiftLeft, UScalar.shiftRight, UScalarTy.U32_numBits_eq]; rw [if_neg (by omega)])"
 )
 
+GUARDED_DIVISION = (
+    "first | apply WP.spec_mono (Std.U32.div_spec _ (by omega)) "
+    "| apply WP.spec_mono (Std.U32.rem_spec _ (by omega))",
+    "intro r hr",
+    "rw [hr]",
+    "norm_cast",
+    "all_goals repeat' apply And.intro",
+    "all_goals first | rfl | (apply Nat.mod_lt; omega) | exact Nat.div_mul_le_self _ _ "
+    "| exact Nat.mul_div_le _ _ | omega",
+)
+
 ZERO_DIVISOR = (
     "first | change UScalar.div _ _ = _ | change UScalar.rem _ _ = _",
     "simp only [UScalar.div, UScalar.rem, bne_iff_ne]",
@@ -170,6 +181,8 @@ def derive_template(prop, signatures, inventory):
         tactics = (start + ZERO_DIVISOR,) + tactics
     if "Result.fail .integerOverflow" in source[decl.end():] and "Std.U32" in source:
         tactics = (start + (U32_OVERFLOW,),) + tactics
+    if "⦃" in source and "Std.U32" in source and any(op in source[decl.end():] for op in (" / ", " % ")):
+        tactics = (start + GUARDED_DIVISION,) + tactics
     return template, tactics
 
 
