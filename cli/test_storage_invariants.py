@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from srbl_core.execution import CheckError
+from srbl_core.execution import CheckError, run
 from srbl_core.pipeline import read
 from srbl_core.storage_effects import extract
 from srbl_core.storage_invariants import check_effects, compile_invariant, verify
@@ -47,12 +47,15 @@ class AccountingTests(unittest.TestCase):
         self.assertIn("induction h with", lean)
         self.assertIn("rollback", lean)
         self.assertIn("StorageModel.all_reachable", names)
+        self.assertIn("StorageModel.transfer_sdk", names)
+        self.assertIn("StorageModel.represents_set", names)
         self.assertIn("StorageModel.init_initialize", names)
         self.assertIn("#assert_module_standard_axioms", lean)
         self.assertNotIn("sorry", lean)
         for name in self.spec["transitions"]:
             self.assertIn(f"StorageModel.preserve_{name}", names)
             self.assertIn(f"next_{name}", lean)
+            self.assertIn(f"StorageModel.post_{name}", names)
 
     def test_schema_errors(self):
         for update in (dict(predicate={"eq": [1, 1]}), dict(initializers=["deposit"]),
@@ -81,13 +84,35 @@ class AccountingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     class LeanTests(unittest.TestCase):
+        def test_symbolic_readback(self):
+            source, _ = compile_invariant(read(SPEC))
+            assertions = """
+namespace StorageModel
+example (s : State) (h : Valid s) (a : Address) (n : Nat) :
+    balance (call_transfer s a a n).field_balances a = balance s.field_balances a := by
+  rw [(post_transfer s h a a n a).2]
+  split <;> simp <;> omega
+
+example (s : State) (h : Valid s) (a b q : Address) (n : Nat) (ha : q ≠ a) (hb : q ≠ b) :
+    balance (call_transfer s a b n).field_balances q = balance s.field_balances q := by
+  rw [(post_transfer s h a b n q).2]
+  simp [ha, hb]
+end StorageModel
+#assert_module_standard_axioms
+"""
+            with tempfile.TemporaryDirectory() as work:
+                path = Path(work) / "Readback.lean"
+                path.write_text(source + assertions)
+                run(["lake", "env", "lean", "--root", work, path], FIXTURES.parent,
+                    Path(work) / "readback.log", timeout=120)
+
         def test_audit_and_replay(self):
             with tempfile.TemporaryDirectory() as work:
                 runs = [verify(SPEC, Path(work) / folder, extract(SOURCE)) for folder in ("one", "two")]
                 for result in runs:
                     self.assertEqual(result["status"], "checked_under_model", result["diagnostics"])
                     self.assertEqual(result["correspondence"], "open")
-                    self.assertEqual(len(result["theorem_types"]), 5)
+                    self.assertEqual(len(result["theorem_types"]), 10)
                 self.assertEqual(runs[0]["sha256"], runs[1]["sha256"])
 
     unittest.main()

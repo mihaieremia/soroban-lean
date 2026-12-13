@@ -20,7 +20,8 @@ from .pipeline import ERRORS
 from .scan import scan_workspace
 
 THEOREMS = ["SorobanLean.Host.Transfer.Interpretation." + name
-            for name in ("extracted", "effects", "denied", "rejected", "total_preserved")]
+            for name in ("extracted", "effects", "denied", "rejected", "total_preserved",
+                         "history_total", "history_frame")]
 ASSUMPTIONS = [
     "Trusted Cargo workspace, Charon and Aeneas extraction, dispatcher and source binding.",
     "Interpret the generated definitions with Transfer.Interpretation and its stateful Result.",
@@ -165,6 +166,41 @@ theorem total_preserved (keys : List Address) (paired : keys.count a = keys.coun
     total (commit s (discardValue (Transfer.transfer () a b n hook) ctx s)) keys = total s keys := by
   rw [extracted]
   exact total_conservation _ _ _ _ _ _ keys paired
+
+structure Request where
+  context : Context
+  sender : Address
+  recipient : Address
+  amount : UInt64
+  hookAddress : Address
+
+def attempt (ledger : Balances) (r : Request) : Balances :=
+  commit ledger (discardValue
+    (Transfer.transfer () r.sender r.recipient r.amount r.hookAddress) r.context ledger)
+
+theorem history_total (xs : List Request) (initial : Balances) (keys : List Address)
+    (paired : ∀ r ∈ xs, keys.count r.sender = keys.count r.recipient) :
+    total (xs.foldl attempt initial) keys = total initial keys := by
+  induction xs generalizing initial with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [List.foldl_cons, ih _ (fun x hx => paired x (List.mem_cons_of_mem _ hx))]
+    exact total_preserved keys (paired r (by simp))
+
+theorem history_frame (xs : List Request) (initial : Balances) (q : Address)
+    (away : ∀ r ∈ xs, q ≠ r.sender ∧ q ≠ r.recipient) :
+    xs.foldl attempt initial q = initial q := by
+  induction xs generalizing initial with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [List.foldl_cons, ih _ (fun x hx => away x (List.mem_cons_of_mem _ hx))]
+    obtain ⟨left, right⟩ := away r (by simp)
+    unfold attempt
+    rw [extracted]
+    cases h : execute initial r.sender r.recipient r.amount
+        (r.context.authorized r.sender) (r.context.invoke r.hookAddress "check") with
+    | error _ => rfl
+    | ok _ => exact frame h left right
 
 end Interpretation
 end SorobanLean.Host.Transfer

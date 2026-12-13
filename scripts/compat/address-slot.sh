@@ -37,7 +37,8 @@ jq -e '.status == "satisfied" and .provider.requests == 9 and
     all(.obligations[]; .intent == "matched" and .replay == "passed" and .correspondence == "open") and
     ([.obligations[]|select(.status=="proved")]|length) == 3 and
     ([.obligations[]|select(.status=="checked_under_model")|.theorem_types|keys[]]|sort) ==
-    ["AddressSlot.committed","AddressSlot.denied","AddressSlot.lookup","AddressSlot.transition"] and
+    ["AddressSlot.committed","AddressSlot.denied","AddressSlot.history_frame",
+     "AddressSlot.history_induction","AddressSlot.history_readback","AddressSlot.lookup","AddressSlot.transition"] and
     (.obligations[]|select(.id=="design-L2")|.domain.conditions == [])' "$out/run.json"
 "$cli" replay --offline --jobs 3 --evidence "$out/run" --out "$out/replay" --json |
     jq -e '.status == "matched" and .provider == "offline"'

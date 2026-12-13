@@ -27,7 +27,9 @@ cli=(python3 cli/srbl.py)
 if [[ -n ${SRBL_BIN:-} ]]; then cli=("$SRBL_BIN"); fi
 "${cli[@]}" transfer --library "$PWD" --workspace "$out/transfer-contract" \
     --out "$out/proof" --json > "$out/transfer-result.json"
-jq -e '.status == "checked_under_model" and .correspondence == "open" and .replay == "passed"' \
+jq -e '.status == "checked_under_model" and .correspondence == "open" and .replay == "passed" and
+    (.theorem_types | has("SorobanLean.Host.Transfer.Interpretation.history_total") and
+     has("SorobanLean.Host.Transfer.Interpretation.history_frame"))' \
     "$out/transfer-result.json"
 cmp "$out/proof/scan/transfer-contract/transfer_contract.wasm" "$TRANSFER_WASM_DIR/transfer_contract.wasm"
 (cd "$TRANSFER_WASM_DIR" && sha256sum --check "$out/wasm.sha256")

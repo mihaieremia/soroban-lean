@@ -60,6 +60,8 @@ class TransferTests(unittest.TestCase):
         proof = _proof(body, "Transfer.transfer")
         self.assertIn(SYMBOL, proof)
         self.assertIn(METHOD, proof)
+        self.assertIn("theorem history_total", proof)
+        self.assertIn("theorem history_frame", proof)
         self.assertNotIn("unrelated", proof)
         self.assertIn("#assert_module_standard_axioms", proof)
 

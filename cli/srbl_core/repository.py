@@ -86,7 +86,7 @@ def collect(scan, plan, models, library, out, *, index=None):
     observations = protocol.infer(scan, sources, sorted(selected))
     extra = {}
     if index is not None:
-        from . import protocol_flows
+        from . import protocol_flows, state_candidates
         resolved, closures = index["resolved"], index["closures"]
         extra["endpoint_index"] = _endpoint_index(scan, index)
         # Keep the whole-crate model builders. Per-call observations should
@@ -117,6 +117,7 @@ def collect(scan, plan, models, library, out, *, index=None):
                 row["sha256"] = fingerprint(row)
                 observations.append(row)
         observations.extend(protocol_flows.infer(scan, resolved, closures, sorted(selected)))
+        observations.extend(state_candidates.infer(scan, resolved, closures, sorted(selected)))
     for ordinal, row in enumerate(observations):
         require(row["source"] == "inferred" and row["intent"] == "inferred" and
                 row["locked"] is False and row["entrypoints"] and set(row["entrypoints"]) <= selected,

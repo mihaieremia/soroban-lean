@@ -185,6 +185,26 @@ theorem first_index_of_error (compare : α → α → Except ε Ordering) (needl
     firstIndexOf compare (head :: tail) needle = .error error := by
   simp [firstIndexOf, scan, failed, Bind.bind, Except.bind]
 
+/-- A total comparison that recognizes equality on these elements suffices for
+membership. The ordering between unequal elements is irrelevant. -/
+theorem first_index_of_membership {compare : α → α → Except ε Ordering} {values : List α}
+    {needle : α} (law : ∀ x ∈ values, ∃ o, compare needle x = .ok o ∧ (o = .eq ↔ needle = x)) :
+    ∃ index, firstIndexOf compare values needle = .ok index ∧
+      (index.isSome = true ↔ needle ∈ values) := by
+  suffices ∀ start, ∃ index, scan (compare needle) start values = .ok index ∧
+      (index.isSome = true ↔ needle ∈ values) from this 0
+  induction values with
+  | nil => exact fun _ => ⟨none, rfl, by simp⟩
+  | cons x xs ih =>
+    intro start
+    obtain ⟨o, tested, matchesEq⟩ := law x (by simp)
+    by_cases h : o = .eq
+    · exact ⟨some start, by simp [scan, tested, h, Bind.bind, Except.bind, Pure.pure, Except.pure],
+        by simp [matchesEq.mp h]⟩
+    · obtain ⟨index, raw, found⟩ := ih (fun y hy => law y (List.mem_cons_of_mem _ hy)) (start + 1)
+      exact ⟨index, by simp [scan, tested, h, Bind.bind, Except.bind, raw],
+        by simpa [mt matchesEq.mpr h] using found⟩
+
 theorem last_index_of_reverse (compare : α → α → Except ε Ordering) (values : List α) (needle : α) :
     lastIndexOf compare values needle =
       (firstIndexOf compare values.reverse needle).map (·.map (values.length - 1 - ·)) := rfl

@@ -54,3 +54,72 @@ Run the portable controls and the local Lean induction cases from the root.
 ```bash
 python3 cli/test_protocol_accounting.py
 ```
+
+## Read the post-state goals
+
+With resolved sources, `srbl repo` also emits per-call drafts for supported
+straight-line methods with no return value. Look under
+`.repository.inferences[].predicate.operation` and inspect the associated
+source citation, collection, effect positions and assumptions.
+
+| Operation | Requested observation after success |
+| --- | --- |
+| `storage_frame` | Every unrelated entry retains its previous value or absence. |
+| `storage_reconciliation` | For each key, add all matching signed changes to the old balance. |
+| `storage_conservation` | The sum over distinct keys stays constant when the symbolic changes cancel. |
+| `storage_total_reconciliation` | The change in one scalar total equals the change in the sum of map entries. |
+
+The last proposal requires a unique scalar and persisted map of the same
+numeric type and storage class with matching nonzero changes by argument.
+It leaves initial equality open. All four proposals are inferred, unlocked
+and open. Their presence contributes no proof or user-intent credit.
+Unrecognized arithmetic can still support a frame proposal. A local map
+mutation alone provides no evidence of a persistent write.
+
+### Check the accounting fixture
+
+From the repository root with an installed matching CLI and primed toolchain,
+run the following offline check.
+
+```bash
+out=$(mktemp -d)/accounting
+bash scripts/compat/accounting.sh "$out"
+jq '.theorem_types | keys' "$out/result.json"
+```
+
+The [fixture](../../tests/workflow/accounting.rs) uses a persistent total and
+an address map. Generated `post_*` theorems quantify over any observed
+account. They cover credit, debit and transfer, including unchanged balances
+on arithmetic failure. Transfer subtracts the amount when the observer is
+the sender and adds it when the observer is the recipient. Both tests can
+hold at once. The result then preserves that balance.
+
+`StorageModel.represents_set` relates a successful decoded SDK write to
+the abstract accounting map at every key, with missing quantities read as
+zero. `StorageModel.transfer_sdk` applies this relation twice. It requires
+an ordered initial map, lawful comparison, injective key encoding, correct
+decoded amounts, sufficient funds, and a recipient read from the intermediate
+map. The two successful writes are premises. To apply this theorem to
+another implementation, establish those premises for its actual execution.
+The model proof does not establish storage lifetime or Rust and Wasm equivalence.
+
+### Compose calls
+
+The [address-slot check](../../scripts/compat/address-slot.sh) interprets
+repeated extracted persistent Address-to-u32 writes with explicit authorization.
+`AddressSlot.history_readback` identifies the most recent authorized value
+or the initial value. `history_frame` covers untouched keys.
+`history_induction` requires a proof of preservation by each successful call.
+
+The [transfer check](../../tests/transfer/README.md) composes the interpreted
+extracted transfer over finite histories. Its frame theorem preserves an
+arbitrary key outside all requested pairs. Its total theorem requires equal
+multiplicity of the two participants in the observed list for each request.
+Both history checks remain conditional on their SDK interpretations.
+
+For direct Lean proofs, see the [symbolic key examples](../../tests/host/KeyReasoning.lean)
+and [host history examples](../../tests/host/TransactionHistory.lean).
+The `srbl_keys` tactic takes read-after-write lemmas and splits key equalities.
+The decoded host history runs each request on the previous output ledger.
+Failed calls preserve committed state while retaining rollback diagnostics.
+The model does not advance time automatically.

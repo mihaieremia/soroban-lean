@@ -71,6 +71,8 @@ import SorobanLean.Host.RestoredFrame
 import SorobanLean.Host.StrKey
 import SorobanLean.Host.SymbolCodec
 import SorobanLean.Host.Transaction
+import SorobanLean.Host.TransactionLaws
+import SorobanLean.Host.TransactionHistory
 import SorobanLean.Host.Value
 import SorobanLean.Host.ValueOrder
 import SorobanLean.Host.VectorModel
@@ -88,10 +90,13 @@ import SorobanLean.SDK.Ledger
 import SorobanLean.SDK.LedgerBindings
 import SorobanLean.SDK.LifecycleBindings
 import SorobanLean.SDK.Map
+import SorobanLean.SDK.MapLaws
+import SorobanLean.SDK.KeyReasoning
 import SorobanLean.SDK.Math
 import SorobanLean.SDK.Storage
 import SorobanLean.SDK.StorageCodecs
 import SorobanLean.SDK.Vector
+import SorobanLean.SDK.VecLaws
 import SorobanLean.OpenZeppelin.AccessControl
 import SorobanLean.OpenZeppelin.FungibleToken
 import SorobanLean.OpenZeppelin.FungibleVault

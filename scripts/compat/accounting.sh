@@ -18,7 +18,7 @@ cp tests/workflow/accounting_wasm.rs "$contract/tests/"
   --out "$out/check" --json > "$out/result.json"
 jq -e '.status == "checked_under_model" and .correspondence == "open" and
        .replay == "passed" and (.bindings|length) == 4 and
-       (.theorem_types|has("StorageModel.all_reachable"))' "$out/result.json"
+       (.theorem_types|has("StorageModel.all_reachable") and has("StorageModel.transfer_sdk") and has("StorageModel.post_transfer"))' "$out/result.json"
 cmp "$out/check/scan/share-accounting/share_accounting.wasm" \
     "$contract/target/wasm32v1-none/release/share_accounting.wasm"
 cargo test --manifest-path "$contract/Cargo.toml" --locked --offline --test accounting_wasm

@@ -97,6 +97,58 @@ theorem committed (auth : Auth) (s t : Ledger) (k : Address) (n : UInt32)
 
 theorem denied (auth : Auth) (s : Ledger) (k : Address) (n : UInt32) (h : auth k = false) :
     ROOT () k n auth s = none := by simp [transition, h]
+
+structure Invocation where
+  auth : Auth
+  key : Address
+  value : UInt32
+
+-- Each step calls the extracted method. Failed calls leave the ledger unchanged.
+def attempt (s : Ledger) (x : Invocation) : Ledger :=
+  match ROOT () x.key x.value x.auth s with
+  | some (_, t) => t
+  | none => s
+
+theorem history_induction (P : Ledger → Prop)
+    (preserve : ∀ auth s t k n, P s → ROOT () k n auth s = some ((), t) → P t)
+    (xs : List Invocation) (s : Ledger) (initial : P s) :
+    P (xs.foldl attempt s) := by
+  induction xs generalizing s with
+  | nil => exact initial
+  | cons x xs ih =>
+    apply ih
+    unfold attempt
+    split
+    · exact preserve _ _ _ _ _ initial (by assumption)
+    · exact initial
+
+-- The specification inspects arguments and permissions, independently of the ledger.
+theorem history_readback (xs : List Invocation) (s : Ledger) (j : Address) :
+    xs.foldl attempt s j =
+      (xs.reverse.find? (fun x => decide (j = x.key) && x.auth x.key)).elim
+        (s j) (fun x => some x.value) := by
+  generalize hx : xs.reverse = ys
+  rw [← List.reverse_reverse xs, hx]
+  clear hx
+  induction ys with
+  | nil => rfl
+  | cons x ys ih =>
+    rw [List.reverse_cons, List.foldl_append, List.foldl_cons, List.foldl_nil, attempt, transition]
+    by_cases hj : j = x.key <;> cases ha : x.auth x.key <;>
+      simp [ha, hj] at ih ⊢ <;> exact ih
+
+theorem history_frame (xs : List Invocation) (s : Ledger) (j : Address)
+    (untouched : ∀ x ∈ xs, x.auth x.key = true → j ≠ x.key) :
+    xs.foldl attempt s j = s j := by
+  rw [history_readback]
+  have absent : xs.reverse.find? (fun x => decide (j = x.key) && x.auth x.key) = none := by
+    apply List.find?_eq_none.mpr
+    intro x hx
+    cases ha : x.auth x.key with
+    | false => simp
+    | true => simp [untouched x (List.mem_reverse.mp hx) ha]
+  rw [absent]
+  rfl
 """
 READ = """
 theorem lookup (auth : Auth) (s : Ledger) (k : Address) :
@@ -110,7 +162,8 @@ def proof(text, root, predicate):
     definitions = re.findall(rf"^def {re.escape(name)}(?=[ :\n])[^\n]*(?:\n +[^\n]+)*", text, re.M)
     require(len(definitions) == 1 and ":= do" in definitions[0], "missing or ambiguous extracted definition")
     write = predicate["operation"] == "write"
-    names = ["AddressSlot." + n for n in (("transition", "committed", "denied") if write else ("lookup",))]
+    claims = ("transition", "committed", "denied", "history_induction", "history_readback", "history_frame")
+    names = ["AddressSlot." + n for n in (claims if write else ("lookup",))]
     program = HEADER + definitions[0] + "\n" + (WRITE if write else READ).replace("ROOT", name)
     return program + "\nend AddressSlot\n" + theorem_commands(names, True) + "\n#assert_module_standard_axioms\n", names
 

@@ -66,7 +66,7 @@ if __name__ == "__main__":
             report = storage.verify(SPEC, self.root / "proof", EFFECTS)
             self.assertEqual(report["status"], "checked_under_model", report["diagnostics"])
             self.assertEqual(report["correspondence"], "open")
-            self.assertEqual(len(report["theorem_types"]), 10)
+            self.assertEqual(len(report["theorem_types"]), 15)
             self.assertEqual(len(report["expected_types"]), 5)
             for name, pin in report["expected_types"].items():
                 self.assertEqual(report["theorem_types"][name], pin)

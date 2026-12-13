@@ -19,6 +19,7 @@ from .pipeline import ERRORS, read
 # chosen Rust width and a debit needs sufficient balance. Failure is atomic.
 _MODEL = """\
 import SorobanLean.ProofAudit
+import SorobanLean.SDK.MapLaws
 
 namespace StorageModel
 
@@ -79,6 +80,93 @@ def debit (s : State) (a : Address) (amount : Nat) : State :=
 
 def transfer (s : State) (a b : Address) (amount : Nat) : State :=
   if amount ≤ balance s.field_@BALANCES@ a then credit (debit s a amount) b amount else s
+
+theorem balance_put (m : Balances) (a : Address) (n : Nat) (q : Address) :
+    balance (put m a n) q = if q = a then n else balance m q := by
+  by_cases h : q = a
+  · subst q
+    have empty : (rest m a).filter (fun e => e.1 == a) = [] := by
+      apply List.filter_eq_nil_iff.mpr
+      intro e he
+      have hn : e.1 ≠ a := by simpa using (List.mem_filter.mp he).2
+      simp [hn]
+    simp [balance, mass, put, empty]
+  · have filter : (rest m a).filter (fun e => e.1 == q) = m.filter (fun e => e.1 == q) := by
+      unfold rest
+      rw [List.filter_filter]
+      apply List.filter_congr
+      intro e _
+      by_cases he : e.1 = q
+      · simp [he, h]
+      · simp [he]
+    simp [balance, put, h, Ne.symm h, filter, mass]
+
+theorem transfer_effect (s : State) (h : Valid s) (a b : Address) (amount : Nat) (q : Address) :
+    (transfer s a b amount).field_@TOTAL@ = s.field_@TOTAL@ ∧
+    balance (transfer s a b amount).field_@BALANCES@ q =
+      if amount ≤ balance s.field_@BALANCES@ a then
+        (balance s.field_@BALANCES@ q - (if q = a then amount else 0)) +
+          (if q = b then amount else 0)
+      else balance s.field_@BALANCES@ q := by
+  by_cases can : amount ≤ balance s.field_@BALANCES@ a
+  · have splitMass := separate s.field_@BALANCES@ a
+    have le : amount ≤ s.field_@TOTAL@ := by have := h.1; omega
+    have ok := h.2.1
+    simp only [transfer, debit, credit, can, ite_true, ok, Nat.sub_add_cancel le, balance_put]
+    constructor
+    · trivial
+    by_cases eq : q = b
+    · subst q
+      by_cases hba : b = a <;> simp [hba]
+    · simp only [eq, ite_false]
+      by_cases hqa : q = a <;> simp [hqa]
+  · simp [transfer, can]
+
+open SorobanLean.Host.MapModel (Entries KeyCompare KeyLt)
+open SorobanLean.SDK
+
+-- Observe successful decoded reads with the fixture's missing-key default.
+def Represents {κ ν ε δ : Type} (cmp : KeyCompare κ ε) (key : Address → κ)
+    (decode : ν → Except δ Nat) (entries : Entries κ ν) (m : Balances) : Prop :=
+  ∀ q, ∃ v, Map.get cmp decode entries (key q) = .ok v ∧ v.getD 0 = balance m q
+
+variable {κ ν ε δ : Type} {cmp : KeyCompare κ ε} {key : Address → κ}
+  {decode : ν → Except δ Nat} {entries mid finalMap : Entries κ ν}
+
+theorem represents_set (laws : Map.ComparisonLaws cmp) (keys : Function.Injective key)
+    (ordered : entries.Pairwise (KeyLt cmp)) {m : Balances}
+    (prior : Represents cmp key decode entries m) {a : Address} {v : ν} {n : Nat}
+    (write : Map.set cmp entries (key a) v = .ok mid) (value : decode v = .ok n) :
+    Represents cmp key decode mid (put m a n) := by
+  intro q
+  rw [balance_put]
+  by_cases same : q = a
+  · subst q
+    exact ⟨some n, Map.get_after_set_same laws write value, by simp⟩
+  · rw [ite_eq_right same, Map.get_after_set_other laws ordered write (fun eq => same (keys eq))]
+    exact prior q
+
+-- The second operand is read from the intermediate SDK map. This also covers a = b.
+theorem transfer_sdk (laws : Map.ComparisonLaws cmp) (keys : Function.Injective key)
+    (ordered : entries.Pairwise (KeyLt cmp)) (s : State) (valid : Valid s)
+    (prior : Represents cmp key decode entries s.field_@BALANCES@)
+    (a b : Address) (amount : Nat) (can : amount ≤ balance s.field_@BALANCES@ a)
+    (v w : ν) (seen : Option Nat)
+    (first : Map.set cmp entries (key a) v = .ok mid)
+    (decreased : decode v = .ok (balance s.field_@BALANCES@ a - amount))
+    (read : Map.get cmp decode mid (key b) = .ok seen)
+    (second : Map.set cmp mid (key b) w = .ok finalMap)
+    (increased : decode w = .ok (seen.getD 0 + amount)) :
+    Represents cmp key decode finalMap (transfer s a b amount).field_@BALANCES@ := by
+  have middle := represents_set laws keys ordered prior first decreased
+  obtain ⟨seen', read', hv⟩ := middle b
+  have same := Except.ok.inj (read.symm.trans read')
+  subst seen'
+  rw [hv] at increased
+  have result := represents_set laws keys (Map.set_ordered laws first) middle second increased
+  have sep := separate s.field_@BALANCES@ a
+  have le : amount ≤ s.field_@TOTAL@ := by have := valid.1; omega
+  simpa only [transfer, debit, credit, can, ite_true, Nat.sub_add_cancel le, valid.2.1] using result
 
 theorem credit_valid (s : State) (h : Valid s) (a : Address) (amount : Nat) :
     Valid (credit s a amount) := by
@@ -223,9 +311,31 @@ theorem init_{name} : Valid call_{name} := by
 theorem preserve_{name} (s : State) (h : Valid s) {binders} :
     Valid ({application}) := {role}_valid s h {args} amount
 """)
+        before = f"balance s.field_{balances}"
+        if role == "transfer":
+            total_after = f"s.field_{total}"
+            post = (f"if amount ≤ {before} a then ({before} q - (if q = a then amount else 0)) "
+                    f"+ (if q = b then amount else 0) else {before} q")
+            proof = "transfer_effect s h a b amount q"
+        else:
+            guard = f"s.field_{total} + amount ≤ maxValue" if role == "credit" else f"amount ≤ {before} a"
+            op = "+" if role == "credit" else "-"
+            total_after = f"if {guard} then s.field_{total} {op} amount else s.field_{total}"
+            post = f"if {guard} ∧ q = a then {before} q {op} amount else {before} q"
+            proof = (f"by\n  by_cases can : {guard} <;> by_cases key : q = a <;> "
+                     f"simp [call_{name}, {role}, can, key, balance_put]")
+        valid = "(h : Valid s) " if role == "transfer" else ""
+        declarations.append(f"""theorem post_{name} (s : State) {valid}{binders} (q : Address) :
+    ({application}).field_{total} = ({total_after}) ∧
+    balance ({application}).field_{balances} q = ({post}) := {proof}
+""")
+        names.append(f"StorageModel.post_{name}")
         constructors.append(f"  | next_{name} (s : State) (h : Reachable s) {binders} : Reachable ({application})")
         cases.append(f"  | next_{name} s _ {args} amount ih => exact preserve_{name} s ih {args} amount")
         names.append(f"StorageModel.preserve_{name}")
+    names.append("StorageModel.represents_set")
+    if "transfer" in doc["transitions"].values():
+        names.append("StorageModel.transfer_sdk")
     constructors.append("  | rollback (s : State) (h : Reachable s) : Reachable s")
     cases.append("  | rollback _ _ ih => exact ih")
     names.append("StorageModel.all_reachable")
