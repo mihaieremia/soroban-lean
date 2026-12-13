@@ -1,4 +1,4 @@
-import SorobanLean.SDK.EffectfulStorage
+import SorobanLean.SDK.UpdateHistory
 
 /-! Compare the synthetic contract in effectful-storage/lib.rs, including the
     values read after a closure performs a same-key write. -/
@@ -87,6 +87,29 @@ theorem denied_read_skips_callback :
       publish denied [] (.u32 11)
       return .ok 4
     body.run initial = (.error (.hostError 3 5), initial) := by rfl
+
+open SorobanLean.SDK.UpdateHistory
+
+def request (f : Option UInt32 → Action (Except UInt32 UInt32)) : Request UInt32 UInt32 UInt32 :=
+  ⟨ctx, .persistent, KeyCodec.u32, ValCodec.u32, 7, f⟩
+
+def sequence : List (Request UInt32 UInt32 UInt32) :=
+  [request (fun _ => pure (.ok 8)),
+   request (fun old => do
+     write 7 43
+     return .error (old.getD 0)),
+   request (fun _ => do
+     write 7 99
+     throw (.contractError 17)),
+   request (fun old => pure (.ok (old.getD 0 + 1)))]
+
+deriving instance DecidableEq for Except
+
+theorem mixed_history :
+    let (outputs, finalState) := SorobanLean.SDK.UpdateHistory.run sequence initial
+    outputs = [.ok (.ok 8), .ok (.error 8), .error (.contractError 17), .ok (.ok 44)] ∧
+    finalState.store ⟨1, .persistent, .u32 7⟩ = some ⟨.u32 44, some 199⟩ := by
+  decide +kernel
 
 end EffectfulStorageTests
 #assert_module_standard_axioms

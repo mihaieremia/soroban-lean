@@ -6,6 +6,33 @@ pub struct Updates;
 
 #[contractimpl]
 impl Updates {
+    pub fn initialize(env: Env) -> u32 {
+        env.storage().persistent().update(&7u32, |_: Option<u32>| 8)
+    }
+
+    pub fn decline(env: Env) -> u32 {
+        let p = env.storage().persistent();
+        let reply: Result<u32, u32> = p.try_update(&7u32, |prior: Option<u32>| {
+            p.set(&7u32, &43u32);
+            Err(prior.unwrap())
+        });
+        reply.unwrap_err()
+    }
+
+    pub fn abort(env: Env) -> u32 {
+        let p = env.storage().persistent();
+        p.update(&7u32, |_: Option<u32>| {
+            p.set(&7u32, &99u32);
+            soroban_sdk::panic_with_error!(&env, soroban_sdk::Error::from_contract_error(17))
+        })
+    }
+
+    pub fn increment(env: Env) -> u32 {
+        env.storage()
+            .persistent()
+            .update(&7u32, |prior: Option<u32>| prior.unwrap() + 1)
+    }
+
     pub fn exercise(env: Env) -> (u32, u32, u32, u32, u32, u32) {
         let p = env.storage().persistent();
         p.set(&7u32, &8u32);
@@ -37,6 +64,22 @@ impl Updates {
 #[cfg(test)]
 fn verify(env: &Env, contract: soroban_sdk::Address) {
     let client = UpdatesClient::new(env, &contract);
+    let stored = || {
+        env.as_contract(&contract, || {
+            env.storage().persistent().get::<_, u32>(&7u32)
+        })
+    };
+    assert_eq!(client.initialize(), 8);
+    assert_eq!(stored(), Some(8));
+    assert_eq!(client.decline(), 8);
+    assert_eq!(stored(), Some(43));
+    assert_eq!(
+        client.try_abort(),
+        Err(Ok(soroban_sdk::Error::from_contract_error(17)))
+    );
+    assert_eq!(stored(), Some(43));
+    assert_eq!(client.increment(), 44);
+    assert_eq!(stored(), Some(44));
     assert_eq!(client.exercise(), (9, 9, 32, 43, 2, 3));
     env.as_contract(&contract, || {
         let storage = env.storage();
