@@ -13,7 +13,40 @@ SPEC = ROOT / "tests/storage-invariants/slots.json"
 EFFECTS = extract((ROOT / "tests/workflow/slots.rs").read_text())
 
 
+RETURN_SPEC = ROOT / "tests/storage-invariants/returns.json"
+RETURN_EFFECTS = extract((ROOT / "tests/workflow/slot_returns.rs").read_text())
+POST = {
+    "__constructor": {"eq": [{"post": "lower"}, 10]},
+    "decrease": {"and": [
+        {"eq": [{"add": [{"result": 1}, {"argument": "amount"}]}, {"result": 0}]},
+        {"lt": [{"result": 1}, {"post": "upper"}]},
+    ]},
+    "increase": {"gt": [{"result": 0}, {"pre": "lower"}]},
+}
+
+
 class InvariantTests(unittest.TestCase):
+    def test_postconditions(self):
+        spec = dict(read(RETURN_SPEC), postconditions=POST)
+        source, signatures, names = compile_invariant(spec, RETURN_EFFECTS)
+        self.assertIn("SlotModel.post___constructor", names)
+        self.assertIn("SlotModel.history_call_decrease", names)
+        self.assertIn("SlotModel.history_rollback_decrease", names)
+        self.assertIn("invoke_decrease s x_amount = none → attempt s (.call_decrease x_amount) = s", signatures)
+        self.assertNotIn("SlotModel.history_call___constructor", names)
+        self.assertIn("attempt s (.call_decrease x_amount) = t ∧ Policy t", signatures)
+        self.assertIn("(r.2 + x_amount) = r.1", signatures)
+        self.assertIn("invoke_decrease_project, h", source)
+        for operand in ({"result": -1}, {"result": 2}, {"result": False}, {"storage": "lower"},
+                        {"pre": "absent"}, {"post": "absent"}, {"argument": "unknown"}):
+            with self.subTest(operand=operand), self.assertRaises(CheckError):
+                check_effects(dict(spec, postconditions={"decrease": {"eq": [operand, 1]}}), RETURN_EFFECTS)
+        for invalid in ({}, {"other": POST["increase"]}, {"__constructor": POST["increase"]}):
+            with self.assertRaises(CheckError):
+                check_effects(dict(spec, postconditions=invalid), RETURN_EFFECTS)
+        with self.assertRaises(CheckError):
+            check_effects(dict(spec, predicate=POST["increase"]), RETURN_EFFECTS)
+
     def test_partition(self):
         for update in (dict(transitions=["increase"]), dict(initializers=["increase", "__constructor"]),
                        dict(initializers=["increase"], transitions=["__constructor", "decrease"]),
@@ -46,6 +79,31 @@ class InvariantTests(unittest.TestCase):
 
 if __name__ == "__main__":
     class LeanTests(unittest.TestCase):
+        def test_observed_postconditions(self):
+            with tempfile.TemporaryDirectory() as work:
+                spec = Path(work) / "post.json"
+                doc = dict(read(RETURN_SPEC), postconditions=POST)
+                write_json(spec, doc)
+                result = verify(spec, Path(work) / "checked", RETURN_EFFECTS, ROOT)
+                self.assertEqual(result["status"], "checked_under_model")
+                self.assertEqual(result["postconditions"], POST)
+                self.assertIn("SlotModel.history_call_increase", result["theorem_types"])
+                # This strengthening fails on a successful zero-amount call.
+                write_json(spec, dict(doc, postconditions={
+                    "increase": {"gt": [{"result": 0}, {"pre": "upper"}]}}))
+                with self.assertRaises(CheckError):
+                    verify(spec, Path(work) / "false", RETURN_EFFECTS, ROOT)
+
+        def test_no_return_postconditions(self):
+            with tempfile.TemporaryDirectory() as work:
+                spec = Path(work) / "post.json"
+                post = {"decrease": {"eq": [{"add": [{"post": "lower"}, {"argument": "amount"}]},
+                                            {"pre": "lower"}]}}
+                write_json(spec, dict(read(SPEC), postconditions=post))
+                result = verify(spec, Path(work) / "checked", EFFECTS, ROOT)
+                self.assertEqual(result["status"], "checked_under_model")
+                self.assertIn("SlotModel.history_call_decrease", result["theorem_types"])
+
         def test_mixed_history(self):
             source, _, _ = compile_invariant(read(SPEC), EFFECTS)
             examples = """

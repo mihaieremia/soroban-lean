@@ -1,8 +1,9 @@
 """Offline compiler-visible SDK inventory. Run with --out NEW_DIR, then reuse --lock NEW_DIR/Cargo.lock.
 
-The public rustdoc graph covers one host target and default features. Reexports
-are recorded as edges. It does not recursively inventory external crates, hidden
-items, other feature sets or Wasm-only APIs. No declaration grants proof credit.
+Select one target and one comma-separated SDK feature set per run. Wasm uses
+the pinned rust-src and the installed Stellar CLI version for SDK build checks.
+This produces documentation, not a deployable artifact. External crates and
+hidden items are excluded. No declaration grants proof credit.
 """
 import argparse
 from collections import Counter
@@ -10,11 +11,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tomllib
 
 TOOLCHAIN = "nightly-2026-11-25"
 TARGET = "x86_64-unknown-linux-gnu"
+WASM = "wasm32v1-none"
+FEATURES = {"alloc", "docs", "hazmat", "hazmat-crypto", "hazmat-address", "testutils"}
 SDK = "30.0.0"
 CHECKSUM = "80af0935fffbfbc58a2ea9ff69ad2922fbc7f5253748f5d8b00803837d6c0bc5"
 MANIFEST = f"""[package]
@@ -25,6 +29,36 @@ edition="2021"
 soroban-sdk="={SDK}"
 [workspace]
 """
+
+
+def selection(target, features):
+    if target not in (TARGET, WASM):
+        raise ValueError("unsupported target")
+    names = sorted(set(features))
+    if set(names) - FEATURES:
+        raise ValueError(f"unknown SDK feature, choose from {sorted(FEATURES)}")
+    if target == WASM and "testutils" in names:
+        raise ValueError("SDK testutils is unavailable on Wasm")
+    return names
+
+
+def manifest(features):
+    if not features:
+        return MANIFEST
+    return MANIFEST.replace(f'"={SDK}"', f'{{version="={SDK}", features={json.dumps(features)}}}')
+
+
+def resolved_features(tree, features):
+    match = re.fullmatch(rf"soroban-sdk v{re.escape(SDK)}(?: ([a-z,-]*))?", tree.strip())
+    if not match:
+        raise ValueError("unexpected SDK feature graph")
+    resolved = set(filter(None, (match.group(1) or "").split(",")))
+    expected = set(features)
+    if "hazmat" in expected:
+        expected.update(("hazmat-address", "hazmat-crypto"))
+    if resolved != expected:
+        raise ValueError(f"unexpected resolved SDK features {sorted(resolved)}")
+    return sorted(resolved)
 
 
 def digest(data):
@@ -41,9 +75,10 @@ def check_lock(data):
         raise ValueError("unexpected SDK version or registry checksum")
 
 
-def inventory(doc):
+def inventory(doc, target=TARGET, features=()):
+    features = selection(target, features)
     if (doc["format_version"] != 61 or doc["crate_version"] != SDK or doc["includes_private"]
-            or doc["target"]["triple"] != TARGET):
+            or doc["target"]["triple"] != target):
         raise ValueError("unexpected rustdoc version, SDK, target or visibility")
     index = doc["index"]
     root = index[str(doc["root"])]
@@ -116,8 +151,8 @@ def inventory(doc):
     if not rows:
         raise ValueError("empty API")
     rows.sort(key=lambda r: (r["path"], r["kind"], r["sha256"]))
-    return dict(format="srbl-sdk-inventory-v1", sdk=SDK, checksum=CHECKSUM, target=TARGET,
-                features="default", toolchain=TOOLCHAIN, rustdoc_format=61,
+    return dict(format="srbl-sdk-inventory-v1", sdk=SDK, checksum=CHECKSUM, target=target,
+                features=",".join(features) or "default", toolchain=TOOLCHAIN, rustdoc_format=61,
                 scope="Public rustdoc graph, local declarations and reexport edges only",
                 correspondence="open", counts=dict(Counter(r["kind"] for r in rows)),
                 functions=dict(Counter(r["scope"] for r in rows if r["kind"] == "function")),
@@ -128,34 +163,55 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--lock", type=Path, help="Reuse a previous inventory's offline Cargo.lock")
+    parser.add_argument("--target", choices=(TARGET, WASM), default=TARGET)
+    parser.add_argument("--features", help="Comma-separated additional SDK features")
     args = parser.parse_args()
+    try:
+        features = selection(args.target, args.features.split(",") if args.features is not None else [])
+    except ValueError as exc:
+        parser.error(str(exc))
     out = args.out.resolve()
     out.mkdir(parents=True)
     (out / "src").mkdir()
     (out / "src/lib.rs").touch()
-    (out / "Cargo.toml").write_text(MANIFEST)
+    source = manifest(features).encode()
+    (out / "Cargo.toml").write_bytes(source)
     env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(out / "target"),
                RUSTUP_TOOLCHAIN=TOOLCHAIN, RUSTUP_AUTO_INSTALL="0")
-    for key in ("RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS"):
+    for key in ("RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
+                "RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "STELLAR_CLI_VERSION"):
         env.pop(key, None)
 
-    def cargo(*argv):
-        subprocess.run(["cargo", *argv], cwd=out, env=env, check=True)
+    def run(*argv):
+        return subprocess.check_output(argv, cwd=out, env=env, text=True)
 
     lock = out / "Cargo.lock"
     if args.lock:
         lock.write_bytes(args.lock.read_bytes())
     else:
-        cargo("generate-lockfile", "--offline")
+        run("cargo", "generate-lockfile", "--offline")
     data = lock.read_bytes()
     check_lock(data)
-    cargo("rustdoc", "--offline", "--locked", "--target", TARGET, "-p", "soroban-sdk", "--lib",
-          "-j", "3", "--", "-Z", "unstable-options", "--output-format", "json")
+    common = ["--offline", "--locked", "--target", args.target, "-p", "soroban-sdk"]
+    tree = run("cargo", "tree", *common, "--depth", "0", "-e", "normal", "--format", "{p} {f}")
+    resolved = resolved_features(tree, features)
+    std = []
+    stellar = None
+    if args.target == WASM:
+        stellar = run("stellar", "--version").splitlines()[0]
+        if not stellar.startswith("stellar "):
+            raise ValueError("unrecognized Stellar CLI version")
+        env["STELLAR_CLI_VERSION"] = stellar.split()[1]
+        std = ["-Z", "build-std=core,alloc"]
+    run("cargo", "rustdoc", *common, "--lib", *std,
+        "-j", "3", "--", "-Z", "unstable-options", "--output-format", "json")
     if lock.read_bytes() != data:
         raise ValueError("Cargo.lock changed")
-    raw = (out / "target" / TARGET / "doc/soroban_sdk.json").read_bytes()
-    result = inventory(json.loads(raw))
-    result.update(lock_sha256=digest(data), rustdoc_sha256=digest(raw))
+    raw = (out / "target" / args.target / "doc/soroban_sdk.json").read_bytes()
+    result = inventory(json.loads(raw), args.target, features)
+    result.update(lock_sha256=digest(data), manifest_sha256=digest(source), rustdoc_sha256=digest(raw),
+                  resolved_features=resolved, stellar_cli=stellar, build_std=std,
+                  compiler=run("rustc", "-Vv").strip(), rustdoc=run("rustdoc", "-Vv").strip())
     (out / "inventory.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k != "items"}, sort_keys=True))
 

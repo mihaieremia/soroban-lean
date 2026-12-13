@@ -94,6 +94,9 @@ import SorobanLean.SDK.LifecycleBindings
 import SorobanLean.SDK.Map
 import SorobanLean.SDK.MapLaws
 import SorobanLean.SDK.EnumCodec
+import SorobanLean.SDK.StructCodec
+import SorobanLean.Host.BytesRefinement
+import SorobanLean.Wasm.Composition
 import SorobanLean.SDK.NestedMap
 import SorobanLean.SDK.SettlementEvents
 import SorobanLean.SDK.RecordAccounting

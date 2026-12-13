@@ -14,32 +14,48 @@ LOGIC = {"and": "∧", "or": "∨", "implies": "→"}
 COMPARISONS = {"le": "≤", "lt": "<", "eq": "=", "ne": "≠", "ge": "≥", "gt": ">"}
 
 
-def _term(expr, fields, used):
+def _term(expr, fields, used, method):
     if type(expr) is int and expr >= 0:
         return str(expr)
     require(isinstance(expr, dict) and len(expr) == 1, "expected storage field or nonnegative integer")
     op, value = next(iter(expr.items()))
-    if op == "storage":
+    if method is not None and op in ("pre", "post", "argument", "result"):
+        # All values share the slot model's Nat or Int domain. Addition and
+        # scaling are mathematical operations, independent of source widths.
+        if op == "result":
+            types = storage_effects.result_types(method["output"])
+            require(types and type(value) is int and 0 <= value < len(types),
+                    "expected an in-range zero-based result index")
+            term = "r" + ".2" * value + (".1" if value + 1 < len(types) else "")
+        elif op == "argument":
+            require(string(value) and value in method["inputs"], "unknown argument")
+            term = "x_" + value
+        else:
+            require(string(value) and value in fields, "unknown pre/post field")
+            term = ("s" if op == "pre" else "t") + ".f_" + value
+        used.add(term)
+        return term
+    if op == "storage" and method is None:
         require(string(value) and value in fields, f"unknown field {value}")
         used.add(value)
         return "s.f_" + value
     require(op in ("add", "scale") and isinstance(value, list) and len(value) == 2,
             "expected add or scale of two operands")
     require(op == "add" or (type(value[0]) is int and value[0] > 0), "scale needs a positive constant")
-    a, b = [_term(e, fields, used) for e in value]
+    a, b = [_term(e, fields, used, method) for e in value]
     return f"({a} {'+' if op == 'add' else '*'} {b})"
 
 
-def predicate(expr, fields):
+def predicate(expr, fields, method=None):
     require(isinstance(expr, dict) and len(expr) == 1, "expected one predicate operator")
     op, pair = next(iter(expr.items()))
     require(isinstance(pair, list) and len(pair) == 2, "predicate operator needs two operands")
     if op in LOGIC:
-        a, b = [predicate(e, fields) for e in pair]
+        a, b = [predicate(e, fields, method) for e in pair]
         return f"({a} {LOGIC[op]} {b})"
     require(op in COMPARISONS, f"unsupported comparison {op}")
     used = set()
-    a, b = [_term(e, fields, used) for e in pair]
+    a, b = [_term(e, fields, used, method) for e in pair]
     require(used and a != b, "need a nonconstant comparison of distinct expressions")
     return f"({a} {COMPARISONS[op]} {b})"
 
@@ -66,7 +82,8 @@ def _result_terms(method, fields, selectors):
 
 def check_effects(doc, effects):
     keys = ("format", "id", "state", "predicate", "initializers", "transitions")
-    shape(doc, (*keys, "returns") if isinstance(doc, dict) and "returns" in doc else keys, "slot invariant")
+    optional = tuple(k for k in ("returns", "postconditions") if isinstance(doc, dict) and k in doc)
+    shape(doc, (*keys, *optional), "slot invariant")
     require(doc["format"] == FORMAT and string(doc["id"]), "expected a named slot invariant")
     fields = effects["fields"]
     require(effects["status"] == "supported" and fields and doc["state"] == {
@@ -86,6 +103,12 @@ def check_effects(doc, effects):
                 "expected return assertions for known endpoints")
         for name, selectors in assertions.items():
             _result_terms(effects["endpoints"][name], fields, selectors)
+    if "postconditions" in doc:
+        assertions = doc["postconditions"]
+        require(isinstance(assertions, dict) and assertions and assertions.keys() <= effects["endpoints"].keys(),
+                "expected postconditions for known endpoints")
+        for name, expr in assertions.items():
+            predicate(expr, fields, effects["endpoints"][name])
     predicate(doc["predicate"], fields)
 
 
@@ -96,7 +119,7 @@ def compile_invariant(doc, effects, refute=None):
     shared = [model, "namespace SlotModel", f"def Policy (s : State) : Prop := {formula}",
               "inductive Reachable : State → Prop where"]
     proofs, signatures, cases, names = [], [], [], []
-    requests, dispatch, preservation = [], [], []
+    requests, dispatch, preservation, histories = [], [], [], []
 
     def emit(name, claim, body):
         names.append("SlotModel." + name)
@@ -106,7 +129,9 @@ def compile_invariant(doc, effects, refute=None):
     for name in sorted(effects["endpoints"]):
         initial = name in doc["initializers"]
         args = ["x_" + p for p in effects["endpoints"][name]["inputs"]]
-        binders = " ".join(["(s : State)", *[f"({a} : {slot_model.domain(effects['fields'])})" for a in args], "(t : State)"])
+        number = slot_model.domain(effects["fields"])
+        inputs = "(s : State)" + "".join(f" ({a} : {number})" for a in args)
+        binders = inputs + " (t : State)"
         params = " ".join(["s", *args, "t"])
         call = " ".join(["step_" + name, "s", *args])
         eq = f"{call} = some t"
@@ -124,7 +149,6 @@ def compile_invariant(doc, effects, refute=None):
         # Histories begin after initialization. Failed transitions retain
         # the previous committed state and execution continues.
         if not initial:
-            number = slot_model.domain(effects["fields"])
             variant = f"call_{name}"
             requests.append(f"  | {variant}" + "".join(f" ({a} : {number})" for a in args))
             pattern = " ".join([variant, *args])
@@ -133,18 +157,64 @@ def compile_invariant(doc, effects, refute=None):
     cases h : {call} with
     | none => simpa [attempt, h] using before
     | some t => simpa [attempt, h] using {label} {" ".join(["s", *args])} t before h""")
+        # A successful invocation exposes state and (when present) the full
+        # typed result. Connect both to the same committed step after any
+        # prefix of mixed requests, including failed attempts.
+        observations, evidence = [], []
+        method = effects["endpoints"][name]
+        arity = len(storage_effects.result_types(method["output"]))
+        product = " × ".join([number] * arity)
+        observed, success, intro_obs = binders, eq, params
+        step_proof = "exact h"
+        if arity:
+            invoke = " ".join(["invoke_" + name, "s", *args])
+            observed += f" (r : {product})"
+            success = f"{invoke} = some (t, r)"
+            intro_obs += " r"
+            step_proof = f"rw [← invoke_{name}_project, h]; rfl"
+        if name in doc.get("postconditions", {}):
+            post = predicate(doc["postconditions"][name], effects["fields"], method)
+            requirement = "" if initial else "Policy s → "
+            introductions = "h" if initial else "before h"
+            function = ("invoke_" if arity else "step_") + name
+            emit("post_" + name, f"∀ {observed}, {requirement}{success} → {post}",
+                 f"""  intro {intro_obs} {introductions}
+  unfold {function} at h
+  split at h
+  · cases h <;> simp only{"" if initial else " [Policy]"} at * <;> omega
+  · contradiction""")
+            observations.append(post)
+            evidence.append(f"post_{name} {intro_obs} before h")
         if name in doc.get("returns", {}):
             selectors = doc["returns"][name]
             expected = _result_terms(effects["endpoints"][name], effects["fields"], selectors)
-            product = " × ".join([slot_model.domain(effects["fields"])] * len(selectors))
-            call = " ".join(["invoke_" + name, "s", *args])
+            observations.append(f"r = {expected}")
+            evidence.append(f"return_{name} {intro_obs} h")
             emit("return_" + name,
-                 f"∀ {binders} (r : {product}), {call} = some (t, r) → r = {expected}",
+                 f"∀ {observed}, {success} → r = {expected}",
                  f"""  intro {params} r h
   unfold invoke_{name} at h
   split at h
   · cases h; first | rfl | simp only [Prod.mk.injEq] <;> omega
   · contradiction""")
+        if observations and not initial:
+            failed = invoke if arity else call
+            histories.append(("history_rollback_" + name,
+                f"∀ (base : State) (xs : List Request) {inputs}, Policy base → "
+                f"xs.foldl attempt base = s → {failed} = none → "
+                f"attempt s (.{pattern}) = s ∧ Policy (attempt s (.{pattern}))",
+                f"""  intro base xs s {' '.join(args)} start prefixEq h
+  have before : Policy s := by rw [← prefixEq]; exact history_preserves base start xs
+  have rollback : {call} = none := by {step_proof}
+  simpa [attempt, rollback] using before"""))
+            histories.append(("history_call_" + name,
+                f"∀ (base : State) (xs : List Request) {observed}, Policy base → "
+                f"xs.foldl attempt base = s → {success} → attempt s (.{pattern}) = t ∧ "
+                f"Policy t ∧ {' ∧ '.join(observations)}",
+                f"""  intro base xs {intro_obs} start prefixEq h
+  have before : Policy s := by rw [← prefixEq]; exact history_preserves base start xs
+  have commit : {eq} := by {step_proof}
+  exact ⟨by simp [attempt, commit], {label} {params} before commit, {', '.join(evidence)}⟩"""))
         if initial:
             zero = "⟨" + ", ".join(["0"] * len(effects["fields"])) + "⟩"
             witness = " ".join(["step_" + name, zero, *(["0"] * len(args))])
@@ -163,6 +233,8 @@ def compile_invariant(doc, effects, refute=None):
   induction xs generalizing s with
   | nil => exact before
   | cons r rs ih => exact ih _ (attempt_preserves s before r)""")
+    for history in histories:
+        emit(*history)
     if refute is not None:
         require(refute in doc["initializers"], "expected an initializer")
         proofs.clear()
@@ -207,8 +279,9 @@ def _attempt(spec: Path, out: Path, effects: dict, library: Path, refute=None):
                                "Arithmetic failure rolls back atomically. No expiration or external mutations.",
                                "Integer addition and subtraction require overflow checks in the deployed build.",
                                "Source extraction and host correspondence remain assumptions."])
-    if "returns" in doc:
-        report["returns"] = doc["returns"]
+    for key in ("returns", "postconditions"):
+        if key in doc:
+            report[key] = doc[key]
     if refute is not None:
         report.update(status="refuted_under_model", exit_code=1, counterexample=dict(
             initializer=refute, inputs={k: 0 for k in effects["endpoints"][refute]["inputs"]},

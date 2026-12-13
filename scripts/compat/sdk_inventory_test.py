@@ -1,5 +1,6 @@
 """Portable controls for the pinned SDK rustdoc inventory."""
 import unittest
+import tomllib
 
 import sdk_inventory as sdk
 
@@ -53,6 +54,34 @@ class InventoryTests(unittest.TestCase):
         for invalid in (block * 2, block.replace(sdk.CHECKSUM, "other"), block.replace(sdk.SDK, "29.0.1")):
             with self.assertRaises(ValueError):
                 sdk.check_lock(invalid.encode())
+
+    def test_guest_target(self):
+        guest = dict(fixture(), target=dict(triple=sdk.WASM))
+        observed = sdk.inventory(guest, sdk.WASM, ["hazmat", "alloc", "alloc"])
+        self.assertEqual(observed["target"], sdk.WASM)
+        self.assertEqual(observed["features"], "alloc,hazmat")
+        self.assertEqual(observed["correspondence"], "open")
+        with self.assertRaises(ValueError):
+            sdk.inventory(fixture(), sdk.WASM)
+
+    def test_reject_unsupported_combinations(self):
+        for target, features in ((sdk.WASM, ["testutils"]), ("wasm32-unknown-unknown", []),
+                                 (sdk.TARGET, ["other"]), (sdk.TARGET, ["alloc", ""])):
+            with self.assertRaises(ValueError):
+                sdk.selection(target, features)
+
+    def test_dependency_features(self):
+        self.assertEqual(sdk.manifest([]), sdk.MANIFEST)
+        features = sdk.selection(sdk.TARGET, ["testutils", "hazmat"])
+        dep = tomllib.loads(sdk.manifest(features))["dependencies"]["soroban-sdk"]
+        self.assertEqual(dep, dict(version=f"={sdk.SDK}", features=["hazmat", "testutils"]))
+        tree = f"soroban-sdk v{sdk.SDK} "
+        self.assertEqual(sdk.resolved_features(tree, []), [])
+        closure = ["hazmat", "hazmat-address", "hazmat-crypto", "testutils"]
+        self.assertEqual(sdk.resolved_features(tree + ",".join(closure), features), closure)
+        for bad in (tree, tree + "hazmat,testutils", tree + "unknown", tree + "docs\nother"):
+            with self.assertRaises(ValueError):
+                sdk.resolved_features(bad, features)
 
 
 if __name__ == "__main__":
