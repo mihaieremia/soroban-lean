@@ -7,7 +7,7 @@ from hashlib import sha256
 from itertools import combinations
 import re
 
-from . import protocol_spreads, slot_inequalities, slot_invariants, slot_model, slot_relations
+from . import protocol_orbits, protocol_spreads, slot_inequalities, slot_invariants, slot_model, slot_relations
 from . import storage_effects, storage_invariants, transfer
 from .evidence import fingerprint
 from .execution import CheckError, require
@@ -174,12 +174,12 @@ def _numeric_proposal(effects):
         return _slot_spec(effects)
     except (CheckError, KeyError):
         pass
-    for engine in (slot_relations, slot_inequalities):
+    for engine in (slot_relations, slot_inequalities, protocol_spreads):
         try:
             return engine.infer(effects)
         except CheckError:
             continue
-    return protocol_spreads.infer(effects)
+    return protocol_orbits.infer(effects)
 
 
 def _storage(abi, text, key):

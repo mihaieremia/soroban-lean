@@ -200,3 +200,23 @@ two-hop configuration setter. The script compares tested and scanned Wasm
 bytes and requires offline replay. It expects incomplete source coverage.
 Neither the finite test nor the reference model establishes that the
 extracted Rust implements the reference model for every input.
+
+### Weighted relationships that reverse during settlement
+
+The numeric fallback can infer a bounded linear relationship even when the
+relationship changes direction across calls. For example, suppose initialization
+sets `left = 2 * right`, deposits increase left by twice the deposit and right by
+the deposit, and settlement replaces the remainder `left - 2 * right` with
+`1 - (left - 2 * right)`. The inferred condition is
+`2 * right ≤ left ≤ 2 * right + 1`.
+
+The search starts with integer combinations that cancel argument changes.
+It substitutes each transition into these expressions until the set closes.
+A candidate is discarded if it still depends on an arbitrary argument or
+would exceed 64 distinct expressions. The search supports 2 to 16 numeric
+slots. It is a fallback after the existing equality and inequality engines.
+The guarded slot compiler independently checks initialization, preservation,
+and modeled histories. Successful replay gives conditional model evidence.
+
+Run the positive history proof and rejection controls offline with
+`python3 -B cli/test_protocol_orbits.py`.
