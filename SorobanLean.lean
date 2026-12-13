@@ -60,6 +60,9 @@ import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.StellarAsset
 import SorobanLean.Host.Storage
 import SorobanLean.Host.StorageFrame
+import SorobanLean.Host.FrameTtl
+import SorobanLean.Host.AuthorizedCall
+import SorobanLean.Host.Refinement
 import SorobanLean.Host.StrKey
 import SorobanLean.Host.SymbolCodec
 import SorobanLean.Host.Transaction

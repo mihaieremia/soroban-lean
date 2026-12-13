@@ -470,10 +470,29 @@ theorem authorizeAddressOpt_source_preserves_store {ctx : Option Context} {state
     next.store = state.store :=
   (authorizeSource_preserves_fields (authorizeAddressOpt_none noSigned ▸ ok)).1
 
-private theorem defaultAccountAuth_effects {ctx : Context}
+private theorem authorizeSource_frames {state next : State} {addr : StrKey.Address}
+    {args : Auth.Args RuntimeVal} (noSigned : state.signedAuthorization = none)
+    (ok : authorizeSource state addr args = .ok next) :
+    next.activeFrames = state.activeFrames := by
+  obtain ⟨auth, mapped, rfl⟩ := map_eq_ok ok
+  have ran := mapError_eq_ok mapped
+  simp only [State.activeFrames, noSigned]
+  cases addr with
+  | account id =>
+    obtain ⟨_, _, _, _, _, _, _, rfl, _⟩ := SourceAccountAuth.authorize_consumes_first ran
+    rfl
+  | contract id =>
+    change SourceAccountAuth.authorizeContract state.auth id args = .ok auth at ran
+    unfold SourceAccountAuth.authorizeContract at ran
+    split at ran
+    · contradiction
+    · split at ran <;> cases ran
+      rfl
+
+private theorem defaultAccountAuth_identity {ctx : Context}
     {pending checked : SignedAuthorization.State AuthEffects} {req : SignedAuthorization.Check}
     (hDef : defaultAccountAuth ctx pending req = .ok checked) :
-    checked.effects = pending.effects := by
+    checked = pending := by
   cases hAddr : req.address with
   | contract _ => simp [defaultAccountAuth, hAddr, throw, throwThe, MonadExceptOf.throw] at hDef
   | account id =>
@@ -486,12 +505,12 @@ private theorem defaultAccountAuth_effects {ctx : Context}
 private theorem authorizeAddress_default_summary {ctx : Context} {state next : State}
     {addr : StrKey.Address} {args : Auth.Args RuntimeVal}
     (ok : authorizeAddress ctx state addr args none = .ok next) :
-    next.classic = state.classic ∧ next.events = state.events ∧
+    next.classic = state.classic ∧ next.events = state.events ∧ next.activeFrames = state.activeFrames ∧
       ∀ slot, (∀ key, slot ≠ nonceSlot key) → next.store slot = state.store slot := by
   cases hSA : state.signedAuthorization with
   | none =>
     obtain ⟨hStore, hClassic, hEvents⟩ := authorizeSource_preserves_fields (authorizeAddress_none hSA ▸ ok)
-    exact ⟨hClassic, hEvents, fun slot _ => congrFun hStore slot⟩
+    exact ⟨hClassic, hEvents, authorizeSource_frames hSA (authorizeAddress_none hSA ▸ ok), fun slot _ => congrFun hStore slot⟩
   | some sa =>
     unfold authorizeAddress at ok; rw [hSA] at ok
     cases hCtx : ctx.signedAuthorization with
@@ -504,28 +523,34 @@ private theorem authorizeAddress_default_summary {ctx : Context} {state next : S
       | ok decision =>
         rw [hDec] at ok
         have preserveEff : ∀ {finalSa}, SignedAuthorization.Decision.finish saCtx decision = .ok finalSa →
-            finalSa.effects = packEffects state := fun {finalSa} hFin =>
+            finalSa.effects = packEffects state ∧ finalSa.frames = sa.frames := fun {finalSa} hFin =>
           let hFull : SignedAuthorization.authorize saCtx (defaultAccountAuth ctx)
               (sa.withEffects (packEffects state)) addr args = .ok finalSa := by
             simp [SignedAuthorization.authorize, hDec, hFin, Bind.bind, Except.bind]
-          SignedAuthorization.authorize_preserves_effects hFull (fun _ _ _ => defaultAccountAuth_effects)
+          ⟨SignedAuthorization.authorize_preserves_effects hFull (fun _ _ _ h =>
+             congrArg SignedAuthorization.State.effects (defaultAccountAuth_identity h)),
+           SignedAuthorization.authorize_preserves_frames hFull (fun _ _ _ h =>
+             congrArg SignedAuthorization.State.frames (defaultAccountAuth_identity h))⟩
         cases decision with
         | ready nextSa =>
           simp only [Pure.pure, Except.pure, Except.ok.injEq] at ok; subst next
-          have hEff := preserveEff (finalSa := nextSa) rfl
-          simp [unpackState, hEff, packEffects, SignedAuthorization.State.withEffects]
+          obtain ⟨hEff, hFrames⟩ := preserveEff (finalSa := nextSa) rfl
+          simp [unpackState, hEff, packEffects, SignedAuthorization.State.withEffects,
+            State.activeFrames, hFrames, hSA]
         | consume nextSa index tracker key expiration =>
           simp only at ok
           cases hFin : SignedAuthorization.Decision.finish saCtx (.consume nextSa index tracker key expiration) with
           | error => simp [hFin] at ok
           | ok finishedSa =>
-            have hEff := preserveEff hFin
+            obtain ⟨hEff, hFrames⟩ := preserveEff hFin
             simp only [hFin, Except.mapError] at ok
             cases hEnf : Storage.enforce ctx.storage (nonceSlot key) .readWrite <;> simp [hEnf] at ok
             split at ok <;> simp [throw, throwThe, MonadExceptOf.throw, Pure.pure, Except.pure] at ok
             subst next
             refine ⟨by simp [unpackState, hEff, packEffects, SignedAuthorization.State.withEffects],
-              by simp [unpackState, hEff, packEffects, SignedAuthorization.State.withEffects], fun slot nonNonce => ?_⟩
+              by simp [unpackState, hEff, packEffects, SignedAuthorization.State.withEffects],
+              by simp [unpackState, State.activeFrames, hSA, SignedAuthorization.State.withEffects, hFrames],
+              fun slot nonNonce => ?_⟩
             change Storage.updateSlot finishedSa.effects.store (nonceSlot key) _ slot = state.store slot
             rw [Storage.update_slot_other _ _ _ _ (nonNonce key), hEff]; rfl
 
@@ -534,7 +559,13 @@ theorem authorizeAddress_default_preserves {ctx : Context} {state next : State}
     (ok : authorizeAddress ctx state addr args none = .ok next) :
     next.classic = state.classic ∧
       ∀ slot, (∀ key, slot ≠ nonceSlot key) → next.store slot = state.store slot :=
-  let h := authorizeAddress_default_summary ok; ⟨h.1, h.2.2⟩
+  let h := authorizeAddress_default_summary ok; ⟨h.1, h.2.2.2⟩
+
+theorem authorizeAddress_preserves_frames {ctx : Context} {state next : State}
+    {addr : StrKey.Address} {args : Auth.Args RuntimeVal}
+    (ok : authorizeAddress ctx state addr args none = .ok next) :
+    next.activeFrames = state.activeFrames :=
+  (authorizeAddress_default_summary ok).2.2.1
 
 theorem authorizeAddress_preserves_events {ctx : Context} {state next : State}
     {addr : StrKey.Address} {args : Auth.Args RuntimeVal}

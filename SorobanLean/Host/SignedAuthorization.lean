@@ -329,6 +329,20 @@ theorem authorize_preserves_effects {ctx authenticate address args} {before afte
   exact (decision_finish_effects ran).trans
     (authorizeBeforeNonce_preserves_proj (fun _ _ => rfl) (fun _ _ => rfl) preserves hDec)
 
+theorem authorize_preserves_frames {ctx authenticate address args} {before after : State Effects}
+    (ran : authorize ctx authenticate before address args = .ok after)
+    (preserves : ∀ pending request checked, authenticate pending request = .ok checked →
+      checked.frames = pending.frames) : after.frames = before.frames := by
+  unfold authorize at ran
+  cases hDec : authorizeBeforeNonce ctx authenticate before address args <;>
+    simp [hDec, Bind.bind, Except.bind] at ran
+  have same := authorizeBeforeNonce_preserves_proj (proj := State.frames)
+    (fun _ _ => rfl) (fun _ _ => rfl) preserves hDec
+  rename_i decision
+  cases decision with
+  | ready => cases ran; exact same
+  | consume _ _ _ _ _ => obtain ⟨_, _, rfl⟩ := decision_finish_consume_ok ran; exact same
+
 theorem ofGrants_account_contract_fn_rejects_invalid_symbol
     (source account : SourceAccountAuth.Account) (badFn : ByteArray)
     (args : List Value) (nonces : AuthNonce.State) (effects : Effects)
