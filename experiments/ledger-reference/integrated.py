@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import fuel_cost
 import tracker
 from check import HERE, ROOT, digest, require
 
@@ -16,6 +17,12 @@ BUDGET = HERE.parent / "budget-extraction"
 STATEMENT = "578f13910244f538b096e3bbbb9199154306ae65dc456ecc4150d1f7892db056"
 
 TYPES = {
+    "LedgerIntegration.metered_agrees": "5bbd2d513b6e1fb0677b94047c33a1c578f368f265fb6180ef852200b37ed4f7",
+    "LedgerIntegration.prepaid": "ec86d07bc6b13221c2c2c1d3ac0393357c060dd11e00f0223674e749253d5a32",
+    "FuelCounter.settle_exact": "0dc4777ff579aa0ed5e0ed67b1a54a8437c09d29c97f995d58273572553295cb",
+    "FuelCounter.cpu_bound": "29d3a078d8a9afaa1a79b78c03f038daf06094a6e5662a657075637bae4f2b06",
+    "FuelCounter.fresh_failure": "428282077832286e5fb4b864e5a98dca0edf0402a88af998f8aaa2ebef81f79d",
+    "FuelCounter.fresh_success": "d135e42ea2389a12c7ec3e9880ba0e70d290b1609c6bced64108299a758a2680",
     "LedgerIntegration.settled_agrees": "c9fa2b6391d1c85d3354c958177d6247f88fe179efcdeb7aec0923f35b8a9dba",
     "LedgerIntegration.refill_agrees": "700bb014a3d56a7f67fee8039e815fafa31bf5ea15a43e2a55858029327ad3af",
     "LedgerIntegration.guest_agrees": "f0aacfb2787b0cef35b38b5a4de7f5ed68e70598537099cdff5a46aa16a7ca75",
@@ -51,9 +58,13 @@ def integrated(out):
     metadata = out / "budget/metadata.log"
     generated.write_text(tracker.generate(metadata))
     tracker.verify_vm_sources(metadata)
+    prediction = fuel_cost.predict(metadata, ledger / "execution/guest/wasm/inventory.wasm")
+    require(prediction["fuel"] == [157, 0, 0] and prediction["wasm_sha256"] == reports["ledger"]["wasm_sha256"],
+            "fuel prediction differs from prepaid guest")
     sources = (ABI / "Conversion.lean", HERE / "Integrated.lean", generated,
                HERE / "Rates.lean", HERE / "FromTables.lean", HERE / "Outcome.lean",
-               HERE / "GuestOutcome.lean", HERE / "Settlement.lean")
+               HERE / "GuestOutcome.lean", HERE / "Settlement.lean",
+               HERE / "FuelCounter.lean", HERE / "Prepaid.lean")
     for src in sources:
         run(src.stem, "lake", "--dir", ROOT / "aeneas-bridge", "env", "lean",
             "--root=" + str(src.parent), "-o", out / (src.stem + ".olean"), src)
@@ -61,7 +72,7 @@ def integrated(out):
             if line.startswith("SRBL_THEOREM_TYPE ")]
     require(len(rows) == 1 and rows[0]["name"] == "LedgerIntegration.linked"
             and hashlib.sha256(rows[0]["type"].encode()).hexdigest() == STATEMENT, "statement changed")
-    rows = [json.loads(line.split(" ", 1)[1]) for module in ("Rates", "FromTables", "Outcome", "GuestOutcome", "Settlement")
+    rows = [json.loads(line.split(" ", 1)[1]) for module in (src.stem for src in sources[3:])
             for line in (out / (module + ".log")).read_text().splitlines()
             if line.startswith("SRBL_THEOREM_TYPE ")]
     require(len(rows) == len(TYPES) and
@@ -69,9 +80,10 @@ def integrated(out):
             "cost table statements changed")
     result = dict(status="proved_under_assumptions", production_import_equivalence="open",
                   assumptions=[s for report in reports.values() for s in report["assumptions"]] +
-                              ["Ordinary tracker initialization, consumed fuel and VM dispatch order are modeled."],
+                              prediction["assumptions"] + ["Ordinary tracker initialization and VM dispatch order are modeled."],
+                  fuel_prediction=prediction,
                   vm_sources=tracker.VM, tracker_source_sha256=tracker.PIN, cost_categories=95, table_statements=TYPES,
-                  sources={src.name: digest(src) for src in (*sources, HERE / "tracker.py")},
+                  sources={src.name: digest(src) for src in (*sources, HERE / "tracker.py", HERE / "fuel_cost.py")},
                   evidence={k: digest(out / k / "report.json") for k in jobs},
                   wasm_sha256=reports["ledger"]["wasm_sha256"], statement_sha256=STATEMENT,
                   proof_sha256=digest(HERE / "Integrated.lean"))

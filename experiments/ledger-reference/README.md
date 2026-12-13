@@ -95,3 +95,39 @@ sequence word and an incorrect final fuel count.
 ```sh
 python3 experiments/ledger-reference/guest_controls.py --evidence .srbl/ledger-integrated --out .srbl/guest-controls
 ```
+
+## Derive fuel and check VM boundaries
+
+The same integrated command now checks [FuelCounter.lean](FuelCounter.lean)
+and [Prepaid.lean](Prepaid.lean). The latter computes the debit from the
+compiled body. In the pinned straight-line fragment, the entry block prepays
+both imports and all intervening arithmetic. Its debit is 157. A fresh
+counter with fewer units traps before the first import and charges zero
+consumed fuel. Otherwise the three fuel returns are 157, 0 and 0. The
+`metered_agrees` theorem takes no fuel observations as inputs. It assumes
+the modeled single-block translation, ordinary dispatch and reset semantics.
+The [independent decoder](fuel_cost.py) checks source hashes and calibration.
+
+Run these against the fresh integrated directory.
+
+```sh
+python3 experiments/ledger-reference/observe.py --evidence .srbl/ledger-integrated --out .srbl/ledger-metered
+python3 experiments/ledger-reference/exhaustion.py --evidence .srbl/ledger-integrated --out .srbl/ledger-exhaustion
+python3 experiments/ledger-reference/fuel_controls.py --evidence .srbl/ledger-integrated --observations .srbl/ledger-metered --out .srbl/ledger-fuel-controls
+```
+
+The observer adds logging at supply and return in a disposable host copy.
+It compares the same fixture on the unmodified host, including the returned
+XDR and final CPU and memory. Lean replays each distinct trace from the
+first observed budget, checking fuel, CPU, net and peak memory and both
+remaining balances. Controls move a debit without changing its total and
+alter an intermediate net memory value.
+
+The separate exhaustion harness uses public budget debits to leave 156,
+157, 230, 231, 304 or 305 fuel units at guest entry. Both hosts report
+Budget/ExceededLimit in all six trials. At 305 the guest fits and leaves
+two CPU units, then subsequent host processing exhausts the budget.
+The Lean replay stops at guest settlement. For that trial the successful
+guest value is a model prediction, with only the final guest budget observed.
+The outer error is independently asserted in Rust. Production VM equivalence,
+general control flow, setup and postprocessing costs remain open.
