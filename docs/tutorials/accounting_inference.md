@@ -130,3 +130,69 @@ endpoint with its ABI outputs, draft count and any extraction diagnostics.
 An unsupported method leaves this analysis open even when a separate
 theorem checks its return values. Treat persistent state, external balances
 and history preservation as separate observations when setting requirements.
+
+## Accounting coverage and CI
+
+Every new repository report contains an `accounting` section. Read it alongside
+the verdict for the requested properties. For example, a return assertion
+can pass while the relationship between storage and token balances is open.
+The section lists accounting requirements and inferred claims, their
+endpoints, conditional results and endpoints without storage drafts.
+A model check and a draft about the same method are separate claims.
+JUnit marks missing coverage and unproved accounting checks as skipped.
+For a strict CI check on the saved repository evidence, run
+
+```bash
+srbl report "$work/run" --require-accounting --json
+```
+
+The check preserves existing run failures. With a successful requirements
+run it returns 3 for missing, conditional or open evidence, and 1 for a
+reported refutation. Only a nonempty set of proved listed accounting claims
+with complete storage coverage can return 0. Inferred drafts remain open
+even if a separate source property passes. This conservative gate will
+remain incomplete for the current model-only storage backends.
+An endpoint without an applicable storage rule is also reported as a gap.
+
+### Helper effects
+
+The inference pass follows the pinned local call graph. It retains a cited
+path to each reachable helper storage site. Reachability alone establishes
+neither order nor execution. For a complete chain of up to 16 direct
+forwarders it also substitutes positional identifiers through typed helper
+parameters. This supports a renamed amount argument and a borrowed
+environment. The terminal implementation must match the straight-line
+storage grammar. Ambiguous callees, recursion, computed arguments and
+incomplete graphs leave the substitutions open. The resulting observations
+are advisory.
+
+### Check a structured record and external balances
+
+Run the [record vault regression](../../scripts/compat/record-vault.sh)
+from a primed checkout.
+
+```bash
+work=$(mktemp -d)
+CARGO_BUILD_JOBS=4 CARGO_PROFILE_TEST_DEBUG=0 LEAN_NUM_THREADS=3 \
+    bash scripts/compat/record-vault.sh "$work/record-vault"
+```
+
+The [Lean model](../../SorobanLean/SDK/RecordAccounting.lean) encodes
+`amount` and `epoch` using the SDK two-field codec, with signed i128 bounds
+and a u32 epoch. The outer map uses decoded runtime keys. Read-after-write
+and frame lemmas apply to successful SDK operations on ordered maps.
+`history` requires independently observed exact token settlements and
+atomic rollback. `mixed_history` proves reconciliation and token conservation
+for arbitrary finite histories in an executable exact-settlement model.
+It assumes a reconciled initial state, registered assets, no fees or outside
+mutations, and a supplied acceptance decision. The model covers deposits,
+withdrawals and checkpoints. It does not interpret the separate limit setter.
+
+The [Wasm test](../../tests/workflow/record_vault_wasm.rs) uses two Stellar
+asset contracts in the SDK test host with mocked authorization. It checks
+stored quantities, epochs, independent token balances and wallet totals after
+every sampled call, including rejection. The synthetic fixture exercises a
+two-hop configuration setter. The script compares tested and scanned Wasm
+bytes and requires offline replay. It expects incomplete source coverage.
+Neither the finite test nor the reference model establishes that the
+extracted Rust implements the reference model for every input.

@@ -91,6 +91,7 @@ import SorobanLean.SDK.LedgerBindings
 import SorobanLean.SDK.LifecycleBindings
 import SorobanLean.SDK.Map
 import SorobanLean.SDK.MapLaws
+import SorobanLean.SDK.RecordAccounting
 import SorobanLean.SDK.KeyReasoning
 import SorobanLean.SDK.Math
 import SorobanLean.SDK.Storage

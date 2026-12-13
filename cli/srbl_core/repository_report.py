@@ -43,6 +43,49 @@ def _entry(row, judge):
     return result
 
 
+def accounting(report):
+    """Report unproved obligations separately from the required-property verdict.
+
+    A source proof for another property on the same endpoint cannot discharge
+    a draft. Current storage and transfer backends supply conditional evidence.
+    """
+    repo = report["repository"]
+    scope = repo.get("storage_inference", {})
+    missing = {}
+    for target in repo["inventory"]:
+        row = scope.get(target)
+        if row is None:
+            missing[target] = "not_assessed"
+        elif row["status"] != "drafted":
+            missing[target] = row["status"]
+    obligations = []
+    for group, rows in (("requirement", report["obligations"]), ("inference", repo["inferences"])):
+        for row in rows:
+            if row.get("kind") != "accounting" and row.get("source") not in ("storage", "transfer"):
+                continue
+            status = row["status"]
+            if status in ("refuted", "refuted_under_model"):
+                outcome = "refuted"
+            elif row.get("replay") != "passed":
+                outcome = "open"
+            elif status == "checked_under_model":
+                outcome = "conditional"
+            elif (group == "requirement" and status == "proved" and row.get("entrypoints")
+                  and row.get("predicate") and row.get("intent") in ("locked", "matched")
+                  and _disposition(row, report["independent_judge"]) == "proved"):
+                outcome = "proved"
+            else:
+                outcome = "open"
+            obligations.append(dict(id=row["id"], group=group, endpoints=row["entrypoints"], outcome=outcome))
+    counts = Counter(item["outcome"] for item in obligations)
+    verdict = "incomplete"
+    if counts["refuted"]:
+        verdict = "refuted"
+    elif obligations and not missing and counts["proved"] == len(obligations):
+        verdict = "listed_claims_proved"
+    return dict(status=verdict, counts=dict(counts), missing=missing, obligations=obligations)
+
+
 def summary(report):
     """Keep protocol suggestions separate from the obligations controlling the exit code."""
     repository = report["repository"]
@@ -61,7 +104,7 @@ def summary(report):
             closure=r["closure"]["status"], helpers=len(r["closure"]["helpers"]),
             observations=counts[name], diagnostics=r["source"].get("diagnostics", []))
             for name, r in sorted(index.items())}
-    return dict(**scope, format=FORMAT, status=report["status"], exit_code=report["exit_code"],
+    return dict(**scope, accounting=accounting(report), format=FORMAT, status=report["status"], exit_code=report["exit_code"],
                 mode=report["mode"], inventory=inventory, require_coverage=report["require_coverage"],
                 uncovered=sorted(set(inventory) - covered), requirements=goals, advisory=advice,
                 counts=dict(Counter(goal["disposition"] for goal in goals)),
@@ -74,10 +117,28 @@ def _cell(value):
 
 def _markdown(data):
     lines = ["# Repository verification", "",
-             f"**{data['status']}** · Exit {data['exit_code']} · Endpoints {len(data['inventory'])} · "
+             f"Requirements **{data['status']}** · Exit {data['exit_code']} · Endpoints {len(data['inventory'])} · "
              f"Requirements {len(data['requirements'])}", "",
              "Proof status concerns the stated model. Inferred rules describe code behavior. "
              "Production host and compiled execution correspondence remain open.", ""]
+    section = data["accounting"]
+    counts = section["counts"]
+    lines.extend([f"**Accounting checks · {section['status']}**", "",
+                  f"Source-proved {counts.get('proved', 0)} · Conditional {counts.get('conditional', 0)} · "
+                  f"Open {counts.get('open', 0)} · Refuted {counts.get('refuted', 0)} · "
+                  f"Endpoints without a storage draft {len(section['missing'])}", "",
+                  "The run verdict above covers requested properties. Accounting drafts, missing "
+                  "coverage and conditional proofs cannot establish full accounting correctness.", ""])
+    if section["missing"]:
+        lines.extend(["### Missing storage coverage", ""])
+        lines.extend(f"- {_cell(k)} · {_cell(v)}" for k, v in sorted(section["missing"].items()))
+        lines.append("")
+    if section["obligations"]:
+        lines.extend(["| Accounting obligation | Endpoints | Origin | Evidence |", "|---|---|---|---|"])
+        for item in section["obligations"]:
+            cells = (item["id"], ", ".join(item["endpoints"]), item["group"], item["outcome"])
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
     if "packages" in data:
         lines.extend(["Selected packages — " + _cell(", ".join(data["packages"])),
                       "", "Excluded contract packages — " + _cell(", ".join(data["excluded_packages"]) or "none"), ""])
@@ -104,7 +165,12 @@ def _markdown(data):
                       "| Endpoint | ABI outputs | Inference | Drafts | Details |",
                       "|---|---|---|---:|---|"])
         for name, row in sorted(data["storage_inference"].items()):
-            cells = (name, row["outputs"], row["status"], row["drafts"], " ".join(row.get("diagnostics", [])))
+            info = list(row.get("diagnostics", []))
+            if row.get("helper_calls"):
+                info.append("Forwarded via " + " → ".join(h["path"] for h in row["helper_calls"]))
+            if row.get("helper_effects"):
+                info.append(f"{len(row['helper_effects'])} reachable helper storage sites")
+            cells = (name, row["outputs"], row["status"], row["drafts"], " ".join(info))
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
         lines.append("")
     for title, key in (("Requirements", "requirements"), ("Advisory protocol inferences", "advisory")):
@@ -158,6 +224,14 @@ def _junit(data):
     for endpoint in data["uncovered"]:
         testcase("coverage", endpoint, "failure" if data["require_coverage"] else "skipped",
                  "uncovered", [])
+    section = data["accounting"]
+    if data.get("storage_inference") is not None:
+        for target, reason in sorted(section["missing"].items()):
+            testcase("accounting", target, "skipped", reason, [])
+        for item in section["obligations"]:
+            if item["outcome"] != "proved":
+                testcase("accounting", item["group"] + "." + item["id"], "skipped",
+                         item["outcome"], item["endpoints"])
     # A global translation, input or tool error can escape the individual rows.
     if data["exit_code"] and not suite.findall("testcase/failure"):
         testcase("run", "repository", "failure", data["status"], data["diagnostics"])

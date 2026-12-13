@@ -249,10 +249,11 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
                   diagnostics=source["diagnostics"], status=STATUS[code], exit_code=code,
                   artifacts={str(p.relative_to(out)): digest(p) for p in artifacts})
     if repository is not None:
-        from .repository_report import render
+        from .repository_report import accounting, render
         for path in _translation_artifacts(out):
             report["artifacts"][str(path.relative_to(out))] = digest(path)
         report["repository"] = repository
+        report["accounting"] = accounting(report)
         for path in render(out, report):
             report["artifacts"][str(path.relative_to(out))] = digest(path)
     report["sha256"] = fingerprint(report)
@@ -422,6 +423,9 @@ def _markdown(out, report):
              f"Overall verdict **{report['status']}**", "",
              "| Requirement | Endpoint | Origin | Intent | Proof | Replay |",
              "|---|---|---|---|---|---|"]
+    if "accounting" in report:
+        lines[2] = (f"Requested requirements **{report['status']}** · "
+                    f"[Accounting checks](repository.md) **{report['accounting']['status']}**")
     for row in report["obligations"]:
         fields = (row["id"], ", ".join(row["entrypoints"]), row["source"],
                   row["intent"], row["status"], row.get("replay") or "pending")

@@ -93,6 +93,8 @@ def configure(name, sub):
         return
     if name == "report":
         sub.add_argument("--previous", type=Path, help="Earlier source run to compare")
+        sub.add_argument("--require-accounting", action="store_true",
+                         help="Fail CI for unassessed storage or unproved accounting claims")
     if name in ("run", "continue", "reset"):
         from .session import STAGES
         if name == "reset":
@@ -144,11 +146,19 @@ def execute(args):
             return hybrid_session.load(args.directory.resolve())
         from .hybrid import _comparison, _receipt
         report = _receipt(hybrid_session.current(args.directory))
+        if getattr(args, "require_accounting", False):
+            from .repository_report import accounting
+            require("repository" in report and not args.previous, "accounting requires a single repository run")
+            result = accounting(report)
+            code = dict(listed_claims_proved=0, incomplete=3, refuted=1)[result["status"]]
+            return dict(accounting=result, requirement_status=report["status"],
+                        exit_code=report["exit_code"] or code, receipt=report["sha256"])
         if args.previous:
             old = _receipt(hybrid_session.current(args.previous))
             return dict(report, comparison={"match": _comparison(report) == _comparison(old)})
         return report
     if args.command == "report":
+        require(not getattr(args, "require_accounting", False), "accounting requires repository evidence")
         folder = source_dir(args.directory)
         report = read(folder / "report.json")
         if args.previous:

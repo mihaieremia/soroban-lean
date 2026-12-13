@@ -225,7 +225,9 @@ def main():
         if args.command in workflow.COMMANDS:
             data = workflow.execute(args)
             print(json.dumps(data, indent=2))
-            return 0 if args.command in ("status", "report") else data.get("exit_code", 0)
+            if args.command in ("status", "report") and not getattr(args, "require_accounting", False):
+                return 0
+            return data.get("exit_code", 0)
         if args.command == "verify":
             if args.auto:
                 from srbl_core.automatic import automatic

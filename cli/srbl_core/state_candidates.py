@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import re
 
-from . import storage_effects
+from . import storage_effects, storage_helpers
 from .design import _inventory
 from .evidence import fingerprint
 from .execution import require
@@ -182,6 +182,16 @@ def analyze(scan, resolutions, closures, selected=None):
             continue
         source = "pub " + method if site.get("trait_impl") and re.match(r"fn\b", method) else method
         analysis = storage_effects.extract(source, [name], address_keys=True)
+        closure = closures.get(target, {})
+        sites = storage_helpers.observations(closure)
+        if sites:
+            detail["helper_effects"] = sites
+        chain = []
+        if analysis["status"] != "supported":
+            forwarded = storage_helpers.forwarded(source, name, closure)
+            if forwarded:
+                analysis, chain = forwarded
+                detail["helper_calls"] = chain
         if analysis["status"] != "supported":
             detail.update(status="unsupported_effects", diagnostics=analysis["diagnostics"])
             continue
@@ -191,11 +201,12 @@ def analyze(scan, resolutions, closures, selected=None):
         if (not storage_effects.matches_output(row, abi["outputs"]) or
                 args != [(arg["name"], arg["type"]) for arg in abi["inputs"]]):
             continue
-        closure = closures.get(target, {})
         deps = dict(abi_sha256=fingerprint(abi), method_sha256=pin, source_sha256=site["source_sha256"],
                     effects_sha256=fingerprint(analysis), closure_status=closure.get("status", "open"),
                     closure_sha256=closure.get("sha256"))
         detail["status"] = "no_supported_update"
+        if chain:
+            deps["helper_calls"] = chain
         for predicate, description in _goals(row, analysis["fields"]):
             if row["output"] is not None:
                 predicate["result"] = dict(abi=abi["outputs"], expressions=row.get("result_expressions"))
@@ -211,6 +222,10 @@ def analyze(scan, resolutions, closures, selected=None):
                                      "Numeric changes require checked arithmetic and a common accounting unit.",
                                      "Only direct storage effects are considered. SDK, host and token balance "
                                      "correspondence remain open."])
+            if chain:
+                item["citation"] += " → " + " → ".join(h["citation"] for h in chain)
+                item["assumptions"][-1] = ("Forwarded arguments follow the cited direct calls. "
+                                           "SDK, host and token balance correspondence remain open.")
             item["sha256"] = fingerprint(item)
             rows.append(item)
             detail["status"] = "drafted"
