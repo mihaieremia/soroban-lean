@@ -3,8 +3,8 @@
 Search for c, k with c · state >= k initially and c · (next - state) >= 0
 on every successful update. All coordinates, including the offset k, use
 exact integers. First drop all arithmetic guards. If that produces no
-cross-slot claim, use nonnegativity of each successful unsigned arithmetic
-result to restrict the input cone. Upper overflow bounds are still dropped.
+cross-slot claim, restrict the input cone using unsigned nonnegativity
+or both fixed-width signed bounds at each successful operation.
 This is conservative because checked arithmetic agrees with mathematical
 arithmetic on success, and failed transactions stutter. Lean checks the
 proposed statements again against the guarded transition model.
@@ -14,6 +14,7 @@ from math import gcd
 
 from . import slot_invariants, slot_model, slot_relations
 from .execution import require
+from .storage_effects import result_types
 
 
 def _dot(a, b):
@@ -73,7 +74,53 @@ def _rays(size, constraints):
     return sorted(rays)
 
 
-def _guarded_columns(fields, row, keys, columns):
+def _limit(kind):
+    return 1 << (int(kind[1:]) - 1)
+
+
+def _signed_columns(fields, row, keys, columns, observations, types):
+    """Enumerate vertices of the signed success polytope using exact integers.
+
+    The step compiler does not check the old value of a slot overwritten
+    without reading it. Its coefficient must vanish even on a signed step.
+    Keep those free directions separate from the bounded coordinates.
+    """
+    guards, free = set(), []
+    one = slot_relations._ONE
+    active = {one}
+    bounds = list(zip(observations, types, strict=True))
+    for key, column in zip(keys[:-1], columns[:-1]):
+        source, name = key
+        if source == "pre":
+            if name in row["writes"] and name not in row["reads"]:
+                free.extend([column, tuple(-x for x in column)])
+                continue
+            kind = fields[name]["type"]
+        else:
+            kind = row["inputs"][name]
+        bounds.append(({key: 1}, kind))
+        if any(column):
+            active.add(key)
+    # Omit uncontributing inputs and frame slots to avoid enumerating
+    # exponentially many copies of the same projected vertex.
+    for form in observations:
+        active.update(form)
+    coords = [key for key in keys if key in active]
+    require(len(coords) <= 64, "guarded slot input cone exceeds dimension budget")
+    guards.add(tuple(int(k == one) for k in coords))
+    for form, kind in bounds:
+        limit = _limit(kind)
+        terms = tuple(form.get(k, 0) for k in coords[:-1])
+        offset = form.get(one, 0)
+        guards.add(terms + (limit + offset,))
+        guards.add(tuple(-x for x in terms) + (limit - 1 - offset,))
+    rays = _rays(len(coords), guards)
+    require(any(ray[-1] for ray in rays), "infeasible signed arithmetic guards")
+    projected = [column for key, column in zip(keys, columns) if key in active]
+    return free + [tuple(_dot(ray, row) for row in zip(*projected)) for ray in rays]
+
+
+def _guarded_columns(fields, row, keys, columns, signed):
     """Check each coefficient inequality on the rays of the successful input cone.
 
     Homogenize constants with a final nonnegative coordinate. Rays with
@@ -87,6 +134,11 @@ def _guarded_columns(fields, row, keys, columns):
     values = [item["value"] for item in effects if item["op"] in ("let", "set")]
     values.extend(row.get("result_expressions", []))
     _, observations = slot_relations._execute(fields, dict(row, effects=effects, result_expressions=values))
+    if signed:
+        types = [fields[item["field"]]["type"] if item["op"] == "set" else row["local_types"][item["bind"]]
+                 for item in effects if item["op"] in ("let", "set")]
+        types.extend(result_types(row["output"])[:len(row.get("result_expressions", []))])
+        return _signed_columns(fields, row, keys, columns, observations, types)
     guards = {tuple(form.get(k, 0) for k in keys) for form in observations if any(x < 0 for x in form.values())}
     if not guards:
         return columns
@@ -107,13 +159,13 @@ def _claims(effects, fields, signed, initializers, guarded):
         keys.extend(("argument", arg) for arg in row["inputs"])
         columns = [tuple(state[k].get(key, 0) - int(key == ("pre", k)) for k in fields) + (0,)
                    for key in keys]
-        if signed:
+        if signed and not guarded:
             # Signed variables may have either sign, so their coefficients must vanish.
             constraints.update(tuple(-x for x in column) for column in columns)
         keys.append(slot_relations._ONE)
         constants = tuple(state[k].get(slot_relations._ONE, 0) for k in fields)
         columns.append(constants + (-int(init),))
-        constraints.update(_guarded_columns(fields, row, keys, columns) if guarded else columns)
+        constraints.update(_guarded_columns(effects["fields"], row, keys, columns, signed) if guarded else columns)
 
     storage = [("storage", k) for k in fields] + [slot_relations._ONE]
     claims = []
@@ -121,6 +173,11 @@ def _claims(effects, fields, signed, initializers, guarded):
         coefficients, offset = ray[:-1], ray[-1]
         if sum(bool(c) for c in coefficients) < 2:
             continue
+        if signed:
+            # Exclude tautologies implied by the field widths alone.
+            limits = [_limit(effects["fields"][k]["type"]) for k in fields]
+            if offset <= sum(c * (-n if c > 0 else n - 1) for c, n in zip(coefficients, limits)):
+                continue
         if not signed and min(coefficients) >= 0 and offset <= 0:
             continue  # follows directly from nonnegative slot types
         # Transform k - c · state <= 0 into a sum on each side.
@@ -144,7 +201,7 @@ def infer(effects):
             transitions.append(name)
     require(initializers and transitions, "expected complete initialization and at least one transition")
     claims = _claims(effects, fields, signed, initializers, guarded=False)
-    if not claims and not signed:
+    if not claims:
         claims = _claims(effects, fields, signed, initializers, guarded=True)
     require(claims, "no inductive cross-slot lower or upper bound found")
     state = {k: dict(type=v["type"], storage=v["storage"]) for k, v in effects["fields"].items()}

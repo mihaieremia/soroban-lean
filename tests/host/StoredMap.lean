@@ -26,6 +26,13 @@ theorem ready : Stored schema cell initialized (fun _ => none) := by
   apply ledgerGet_after_ledgerSet_same cell.ctx initial initialized cell.durability cell.codec outer cell.key []
   rfl
 
+theorem bounded : Bounded schema cell initialized (fun _ => none) 0 :=
+  ⟨[], by
+    apply ledgerGet_after_ledgerSet_same cell.ctx initial initialized cell.durability cell.codec outer cell.key []
+    rfl, empty schema, Nat.le_refl _⟩
+
+theorem writable : Writable cell := by rfl
+
 def put (k n : UInt32) : Edit UInt32 Record := ⟨k, fun _ => some (n, true, ())⟩
 def disable (k : UInt32) : Edit UInt32 Record :=
   ⟨k, fun old => old.map fun r => (r.1, false, ())⟩
@@ -40,11 +47,19 @@ def final := actions.foldl (execute schema cell) initialized
 #guard observe schema cell (execute schema cell final [erase 9]) 9 == some none
 #guard (commit schema cell initial [put 4 7]).isNone
 
-example (k : UInt32) (s : State)
-    (ok : commit schema cell initialized [put k 7, disable k] = some s) :
-    observe schema cell s k = some (some (7, false, ())) := by
+example (k : UInt32) :
+    ∃ s, commit schema cell initialized [put k 7, disable k] = some s ∧
+      observe schema cell s k = some (some (7, false, ())) := by
+  obtain ⟨s, ok, _⟩ := commit_available schema cell [put k 7, disable k] bounded writable (by simp)
+  refine ⟨s, ok, ?_⟩
   rw [committed_readback schema cell ready ok, put, disable, repeated]
   rfl
+
+example (es : List (Edit UInt32 Record)) (room : es.length < 2^32) :
+    ∃ s, commit schema cell initialized es = some s ∧
+      ∀ k, observe schema cell s k = some (es.foldl update (fun _ => none) k) := by
+  obtain ⟨s, ok, _⟩ := commit_available schema cell es bounded writable (by omega)
+  exact ⟨s, ok, committed_readback schema cell ready ok⟩
 
 example (xs : List (List (Edit UInt32 Record))) :
     ∃ v, Stored schema cell (xs.foldl (execute schema cell) initialized) v := by
@@ -83,6 +98,15 @@ def expected : List (Option Answer) :=
 #guard (replay (fun _ => none) none sequence [true, true, true, true]).map Prod.snd == some expected
 #guard (replay (fun _ => none) none sequence [true, true, true]).isNone
 #guard (replay (fun _ => none) none sequence [true, true, true, true, false]).isNone
+
+example (xs : List NextCall) (fits : Fits (fun _ => none) none 0 xs) :
+    ∃ final, replay (fun _ => none) none xs (List.replicate xs.length true) =
+      some (final, (chain schema cell initialized none xs).2) := by
+  obtain ⟨v, h, _⟩ := chain_available schema cell bounded writable none xs fits
+  exact ⟨v, h⟩
+
+example : Fits (fun _ => none) none 0 sequence := by
+  simp [Fits, sequence, logical, capture, abortAfterWrite, update, put, disable]
 
 def tick (old : Option Record) : Option Answer → Option Record
   | none => old

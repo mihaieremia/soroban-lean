@@ -109,6 +109,24 @@ impl Reserve {
 """
 
 
+def signed_upper(bits):
+    # A successful addition of MAX to (gross - net) implies gross <= net.
+    return GUARDED.replace("u64", f"i{bits}").replace(
+        "gross.checked_sub(net).unwrap()",
+        f"let delta = gross.checked_sub(net).unwrap();\n        delta.checked_add({2**(bits-1)-1}).unwrap()")
+
+
+SIGNED_LOWER = GUARDED.replace("u64", "i32").replace("gross.checked_sub(net).unwrap()", """
+        let delta = gross.checked_sub(net).unwrap();
+        let shifted = delta.checked_sub(2147483647).unwrap();
+        shifted.checked_sub(1).unwrap()""")
+SIGNED_INIT = GUARDED_INITIAL.replace("u64", "i64").replace("b + n", "b + 1").replace(
+    "gross.checked_sub(net).unwrap()", """
+        let delta = net.checked_sub(gross).unwrap();
+        delta.checked_add(9223372036854775807).unwrap()""")
+SIGNED_TUPLE = signed_upper(32).replace("-> i32", "-> (i32, i64)").replace(
+    "net: i32", "net: i32, other: i64").replace(
+    "delta.checked_add(2147483647).unwrap()", "(delta.checked_add(2147483647).unwrap(), other)")
 SIGNED = RESERVES.replace("u64", "i128").replace("checked_add(n)", "checked_add(1i128)")
 ASYMMETRIC = RESERVES.replace("a + twice", "a + triple").replace("c + triple", "c + twice")
 UPPER = RESERVES.replace("checked_add(n)", "checked_sub(n)")
@@ -136,6 +154,28 @@ class Inequalities(unittest.TestCase):
         extra = "".join(f"r{i}: u64, " for i in range(60))
         with self.assertRaisesRegex(CheckError, "dimension budget"):
             proposal(GUARDED.replace("gross: u64,", extra + "gross: u64,"))
+
+    def test_signed_guards(self):
+        a, b = {"storage": "a"}, {"storage": "b"}
+        for source in (signed_upper(32), signed_upper(64), signed_upper(128), SIGNED_TUPLE):
+            self.assertEqual(proposal(source)["predicate"], {"le": [b, {"add": [a, 5]}]})
+        self.assertEqual(proposal(SIGNED_LOWER)["predicate"], {"le": [{"add": [a, 5]}, b]})
+        self.assertEqual(proposal(SIGNED_INIT)["predicate"], {"le": [a, b]})
+
+    def test_signed_guard_rejections(self):
+        # Dropping the final subtraction admits delta = -1. Using MAX-1
+        # admits delta = 1. Neither supports a monotonic difference.
+        for source in (SIGNED_LOWER.replace("shifted.checked_sub(1).unwrap()", "shifted"),
+                       signed_upper(32).replace("2147483647", "2147483646"),
+                       SIGNED_LOWER.replace("let b: i32 = s.get(&Key::B).unwrap();", "let b = gross + 1;")):
+            with self.subTest(source=source), self.assertRaisesRegex(CheckError, "no inductive"):
+                proposal(source)
+        impossible = signed_upper(32).replace("delta.checked_add(2147483647).unwrap()", """
+        let high = delta.checked_add(2147483647).unwrap();
+        let low = high.checked_add(2147483647).unwrap();
+        low.checked_add(2147483647).unwrap()""")
+        with self.assertRaisesRegex(CheckError, "infeasible signed arithmetic guards"):
+            proposal(impossible)
 
     def test_numeric_weights(self):
         self.assertEqual(proposal(RESERVES)["predicate"], weighted())
@@ -173,7 +213,7 @@ class Inequalities(unittest.TestCase):
         self.assertEqual(slot_inequalities._rays(4, constraints + [(0, 0, -1, 0)]), [])
 
     def test_repository_path(self):
-        for source in (RESERVES, GUARDED, GUARDED_INITIAL, GUARDED_STATE):
+        for source in (RESERVES, GUARDED, GUARDED_INITIAL, GUARDED_STATE, SIGNED_LOWER, SIGNED_INIT):
             with self.subTest(source=source):
                 self.check_repository(source)
 
@@ -196,7 +236,9 @@ if __name__ == "__main__":
     class Replay(unittest.TestCase):
         def test_audited_induction(self):
             for source in (GUARDED, GUARDED_WEIGHTED, GUARDED_INITIAL, GUARDED_STATE, GUARDED_CONSTANT,
-                           GUARDED_REVERSED, RESERVES, SIGNED, ASYMMETRIC, UPPER):
+                           GUARDED_REVERSED, RESERVES, SIGNED, ASYMMETRIC, UPPER,
+                           signed_upper(32), signed_upper(64), signed_upper(128),
+                           SIGNED_LOWER, SIGNED_INIT, SIGNED_TUPLE):
                 with self.subTest(source=source), tempfile.TemporaryDirectory() as work:
                     doc = proposal(source)
                     spec = Path(work) / "candidate.json"
