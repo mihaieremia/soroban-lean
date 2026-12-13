@@ -52,3 +52,7 @@ changed evidence and a deliberately incorrect native tag observation.
 ```sh
 python3 -B experiments/admission/controls.py .srbl/admission-replay
 ```
+
+The export proofs in `Export.lean` characterize field construction, the
+model's 31-bit table bound and roundtrip success through admission. They
+include malformed absolute inputs. Allocation charges are outside this model.

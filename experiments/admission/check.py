@@ -21,7 +21,7 @@ VERSIONS = ("30.0.0", "30.0.1")
 INCLUDES = ("soroban_env_common::val", "soroban_env_common::symbol", "soroban_env_common::error",
             "stellar_xdr::generated::sc_error_code", "stellar_xdr::generated::sc_error_type",
             "core::str::error::Utf8Error")
-MODULES = ("Admission", "Native", "Fields", "Symbol", "Error", "Format", "Check", "Decoded", "Handles", "Returns")
+MODULES = ("Admission", "Native", "Fields", "Symbol", "Error", "Format", "Check", "Decoded", "Handles", "Export", "Returns")
 
 
 def require(ok, message):

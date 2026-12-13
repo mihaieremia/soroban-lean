@@ -1,0 +1,20 @@
+{
+  "generated": "46def3732324c48614ee7151bb01949d0ec9741e4adb350c6b9fb0ec8c0bc63a",
+  "original": "116fc3f90a18890875223ac668f5fe29ff197af88e6e7307c0f68241b19f82a9",
+  "roots": "4b31cea92e350ce0773bd80f6d8ef9f3ecad83ef764120ea7f2a31e8ebfb7da5",
+  "sources": {
+    "experiments/admission/check.py": "48bfc0d1394009faf74d127730480ba247b5b251af42839523403034504d8a19",
+    "experiments/admission/pins.json": "dc07298773af299b0664b2e1f696ef82cbad6705ffe433d23ba7863f656a66cd",
+    "experiments/handle-extraction/Lookup.lean": "1a584849f0763a12c108b9430753a2d7f32d5dea2cd4e014a6534e7bf9770e3f",
+    "experiments/object-codec/check.py": "d1c4883c9803ee65898a4a5a54ea87714950f76ef17e677a204459f30dd7efd8",
+    "experiments/object-codec/pins.json": "f626b305963a55dd3c02802fd1f6c5ee95b5842827623a47e21e5a3e90720a9d",
+    "experiments/wasm/host30/Cargo.toml": "badd2e6df7ee599fddf4275384f43787aac052f6b46e2f22afad618e75a069e7",
+    "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987"
+  },
+  "statements": {
+    "HostLookup.index": "985fdd8bb1ba57448223c41fe54c8c804a5f8300d0700a2bde6e561411abe9fa",
+    "HostLookup.location_correct": "def8055fb7d41f30fac6cf79c2d05e776d2dbf7ee73229f3115e3182433a1863",
+    "HostLookup.lookup": "128fd4604227aa8268bd0800fea05e51db767314f0f0f80d357d3854ecd0d873",
+    "HostLookup.relative": "b8e9cf21ee3cbc6af10c5a87b42e620c46855c9b341ee607762211a5c58069d4"
+  }
+}
