@@ -15,6 +15,10 @@ theorem check@IDX@ (env : soroban_sdk_aeneas_shim.Env) (x y : Std.U32) :
       exact division x y
     | have : code@IDX@ = .rem := by rfl
       exact remainder x y
+    | have : code@IDX@ = .shl := by rfl
+      exact shift_left x y
+    | have : code@IDX@ = .shr := by rfl
+      exact shift_right x y
     | left
   all_goals unfold @METHOD@
   all_goals simp only [code@IDX@, execute, Option.map_some, Outcome.returned.injEq, compute, WP.spec_ok, UScalar.bv_and, UScalar.bv_or, UScalar.bv_xor,

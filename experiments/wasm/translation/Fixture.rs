@@ -19,6 +19,12 @@ impl Quota {
     pub fn remainder(_env: Env, a: u32, b: u32) -> u32 {
         a % b
     }
+    pub fn shift_left(_env: Env, a: u32, b: u32) -> u32 {
+        a << b
+    }
+    pub fn shift_right(_env: Env, a: u32, b: u32) -> u32 {
+        a >> b
+    }
     pub fn larger(_env: Env, a: u32, b: u32) -> u32 {
         if a < b {
             b

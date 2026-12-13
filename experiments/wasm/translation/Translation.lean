@@ -41,7 +41,7 @@ def prefixCode : Bytes :=
 
 inductive Program where
   | total (bytes : Bytes)
-  | add | sub | mul | div | rem
+  | add | sub | mul | div | rem | shl | shr
 
 inductive Outcome where
   | returned (word : Word)
@@ -65,7 +65,7 @@ def panicChain (fs code tail : Bytes) : Option Unit := do
   let 0 :: 0x41 :: a :: b :: 192 :: 128 :: 0 :: 0x41 :: rest ← nthBody handler code | none
   guard (a ≥ 128 ∧ b ≥ 128)
   let rest ← match rest with
-    | 51 :: xs | 57 :: xs | 195 :: 0 :: xs | 243 :: 0 :: xs => some xs
+    | 51 :: xs | 57 :: xs | 195 :: 0 :: xs | 199 :: 0 :: xs | 201 :: 0 :: xs | 243 :: 0 :: xs => some xs
     | _ => none
   let 32 :: 0 :: rest := rest | none
   let fmt ← callTarget rest
@@ -93,6 +93,10 @@ def checkedBody (op : Program) : Bytes :=
     | .div | .rem =>
         let opcode := match op with | .div => 0x6e | _ => 0x70
         [32,1,66,32,136,34,1,66,0,81,13,1,32,0,66,32,136,167,32,1,167,opcode,173]
+    | .shl | .shr =>
+        -- Test the entire tagged argument against 32 × 2^32 before wrapping to i32.
+        let opcode := match op with | .shl => 0x74 | _ => 0x76
+        [32,1,66,128,128,128,128,128,4,90,13,1,32,0,66,32,136,167,32,1,66,32,136,167,opcode,173]
     | .total _ => []
   locals ++ beginBlocks ++ instructions ++ pack ++ [15,11,0,11]
 
@@ -128,7 +132,7 @@ def resolve (module : Bytes) (name : String) : Option Program := do
     guard (after.drop k = [0x0f,0x0b,0,0x0b])
     return .total (after.take k)
   else
-    let op ← [Program.add, .sub, .mul, .div, .rem].find? (fun o =>
+    let op ← [Program.add, .sub, .mul, .div, .rem, .shl, .shr].find? (fun o =>
       body.take (checkedBody o).length == checkedBody o)
     panicChain fs code (body.drop (checkedBody op).length)
     return op
@@ -186,6 +190,12 @@ def execute (x y : Word) (op : Program) : Option Outcome :=
       some (if b = 0 then .trap else .returned (encode (a.setWidth 32 / b.setWidth 32)))
   | .rem =>
       some (if b = 0 then .trap else .returned (encode (a.setWidth 32 % b.setWidth 32)))
+  | .shl =>
+      some (if 137438953472 ≤ y then .trap else
+        .returned (encode (a.setWidth 32 <<< ((b.setWidth 32).toNat % 32))))
+  | .shr =>
+      some (if 137438953472 ≤ y then .trap else
+        .returned (encode (a.setWidth 32 >>> ((b.setWidth 32).toNat % 32))))
 
 def invoke (module : Bytes) (name : String) (x y : Word) : Option Outcome := do
   let code ← resolve module name

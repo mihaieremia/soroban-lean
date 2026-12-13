@@ -7,7 +7,7 @@ from hashlib import sha256
 from itertools import combinations
 import re
 
-from . import slot_inequalities, slot_invariants, slot_model, slot_relations
+from . import protocol_spreads, slot_inequalities, slot_invariants, slot_model, slot_relations
 from . import storage_effects, storage_invariants, transfer
 from .evidence import fingerprint
 from .execution import CheckError, require
@@ -169,6 +169,19 @@ def _slot_spec(effects):
     raise CheckError("no supported linear relationship")
 
 
+def _numeric_proposal(effects):
+    try:
+        return _slot_spec(effects)
+    except (CheckError, KeyError):
+        pass
+    for engine in (slot_relations, slot_inequalities):
+        try:
+            return engine.infer(effects)
+        except CheckError:
+            continue
+    return protocol_spreads.infer(effects)
+
+
 def _storage(abi, text, key):
     effects = storage_effects.extract(text, sorted(abi))
     require(effects["status"] == "supported", "incomplete effects")
@@ -178,13 +191,7 @@ def _storage(abi, text, key):
                 [(a["name"], a["type"]) for a in abi[name]["inputs"]] == args, "ABI drift")
     kinds = {v["type"] for v in effects["fields"].values()}
     if kinds <= UNSIGNED or kinds <= {"i32", "i64", "i128"}:
-        try:
-            proposal = _slot_spec(effects)
-        except (CheckError, KeyError):
-            try:
-                proposal = slot_relations.infer(effects)
-            except CheckError:
-                proposal = slot_inequalities.infer(effects)
+        proposal = _numeric_proposal(effects)
         spec = dict(proposal, id=key, postconditions=slot_relations.observations(effects))
         slot_invariants.check_effects(spec, effects)
         # A simple conservation law can hide independent equalities. Keep

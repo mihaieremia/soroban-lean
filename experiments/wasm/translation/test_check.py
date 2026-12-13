@@ -26,7 +26,7 @@ class TranslationTest(unittest.TestCase):
         self.assertIn(".div | .rem => .divisionByZero", proof)
         self.assertIn("_ => .integerOverflow", proof)
         cases = {"add": "addition", "sub": "subtraction", "mul": "multiplication",
-                 "div": "division", "rem": "remainder"}
+                 "div": "division", "rem": "remainder", "shl": "shift_left", "shr": "shift_right"}
         for opcode, lemma in cases.items():
             self.assertIn(f"have : code0 = .{opcode} := by rfl\n      exact {lemma} x y", proof)
 

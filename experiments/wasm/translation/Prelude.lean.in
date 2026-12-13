@@ -26,6 +26,8 @@ elab "loadBody" key:str : term => do
   | .mul => return mkConst ``Program.mul
   | .div => return mkConst ``Program.div
   | .rem => return mkConst ``Program.rem
+  | .shl => return mkConst ``Program.shl
+  | .shr => return mkConst ``Program.shr
 
 def artifact : List Nat := loadModule
 
@@ -142,6 +144,38 @@ theorem remainder (x y : Std.U32) :
     left
     rw [WP.spec_ok]
     rfl
+
+theorem shift_guard (y : Std.U32) : 137438953472 ≤ encode y.bv ↔ ¬ y.val < 32 := by
+  have eq := congrArg BitVec.toNat (unpack y.bv)
+  rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow,
+    BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64)] at eq
+  rw [BitVec.le_def, show (137438953472 : BitVec 64).toNat = 137438953472 by rfl]
+  change _ ↔ ¬ y.bv.toNat < 32
+  omega
+
+theorem shift_left (x y : Std.U32) :
+    agrees (UScalar.shiftLeft x y.val) (execute (encode x.bv) (encode y.bv) .shl) .integerOverflow := by
+  simp only [execute, unpack, BitVec.setWidth_setWidth_of_le _ (by decide : 32 ≤ 64),
+    BitVec.setWidth_eq, shift_guard, UScalar.shiftLeft, UScalarTy.U32_numBits_eq]
+  by_cases h : y.val < 32
+  · rw [ite_eq_left h, ite_eq_right (not_not.mpr h), Nat.mod_eq_of_lt (show y.bv.toNat < 32 from h)]
+    left
+    rw [WP.spec_ok]
+    rfl
+  · rw [ite_eq_right h, ite_eq_left h]
+    exact Or.inr ⟨rfl, rfl⟩
+
+theorem shift_right (x y : Std.U32) :
+    agrees (UScalar.shiftRight x y.val) (execute (encode x.bv) (encode y.bv) .shr) .integerOverflow := by
+  simp only [execute, unpack, BitVec.setWidth_setWidth_of_le _ (by decide : 32 ≤ 64),
+    BitVec.setWidth_eq, shift_guard, UScalar.shiftRight, UScalarTy.U32_numBits_eq]
+  by_cases h : y.val < 32
+  · rw [ite_eq_left h, ite_eq_right (not_not.mpr h), Nat.mod_eq_of_lt (show y.bv.toNat < 32 from h)]
+    left
+    rw [WP.spec_ok]
+    rfl
+  · rw [ite_eq_right h, ite_eq_left h]
+    exact Or.inr ⟨rfl, rfl⟩
 
 theorem admitted {r : Result Std.U32} {outcome : Option Outcome}
     {reason : Aeneas.Std.Error} (h : agrees r outcome reason) : outcome ≠ none := by

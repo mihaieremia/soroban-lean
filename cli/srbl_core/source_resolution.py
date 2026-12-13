@@ -114,7 +114,7 @@ class _File:
         # The SDK ABI may encode failures separately from Result<T, Error>.
         return "Result" in output or len(values) == 1 and _compatible(output, values[0])
 
-    def _scope(self, i, stop, modules, enabled, impl=None):
+    def _scope(self, i, stop, modules, enabled, impl=None, directories=()):
         """Walk items, skipping delimited token trees instead of searching their contents."""
         t, attrs = self.tokens, []
         aliases = {"contractimpl"}
@@ -170,18 +170,19 @@ class _File:
                 self.includes.append((modules, self._literal_path(i+3)))
             elif t[i] == "mod" and j == i + 2 and _IDENT.fullmatch(t[i+1]) and impl is None:
                 name = t[i+1]
+                path = None
+                paths = [a for a in attrs if a[:1] == ["path"]]
+                if active and paths:
+                    attr = paths[0]
+                    _check(len(paths) == 1 and attr == ["path", "=", "<literal>"])
+                    # Locate the literal in this item's own path attribute.
+                    k = next(k for k in range(i-1, 1, -1) if t[k-2:k+1] == attr)
+                    path = self._literal_path(k)
                 if block:
-                    self._scope(j+1, last, modules + (name,), active)
+                    self._scope(j+1, last, modules + (name,), active,
+                                directories=directories + (path,))
                 elif active:
-                    paths = [a for a in attrs if a[:1] == ["path"]]
-                    path = None
-                    if paths:
-                        attr = paths[0]
-                        _check(len(paths) == 1 and attr == ["path", "=", "<literal>"])
-                        # Locate the literal in this item's own path attribute.
-                        k = next(k for k in range(i-1, 1, -1) if t[k-2:k+1] == attr)
-                        path = self._literal_path(k)
-                    self.modules.append((modules, name, path))
+                    self.modules.append((modules, directories, name, path))
             elif block and t[i] == "impl" and impl is None:
                 contract = any((len(a) == 1 and a[0] in aliases) or
                                (len(a) == 3 and a[0] in sdk_paths and a[1:] == ["::", "contractimpl"])
@@ -249,8 +250,12 @@ class _Package:
             for inline, hint in rust.includes:
                 child = path.parent / hint
                 pending.append((child, prefix + inline, child.parent))
-            for inline, name, hint in rust.modules:
-                directory = base.joinpath(*inline)
+            for inline, directories, name, hint in rust.modules:
+                # The first explicit path in a file is file-relative, even in foo.rs.
+                # Once inside an inline module, paths use its selected directory.
+                directory = path.parent if directories and directories[0] else base
+                for module, override in zip(inline, directories):
+                    directory /= override or module
                 if hint is not None:
                     child = (directory if inline else path.parent) / hint
                     next_base = child.parent

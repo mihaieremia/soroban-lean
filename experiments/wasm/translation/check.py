@@ -134,6 +134,26 @@ def check(project, out, controls):
         failure = run("lean", "-R", out, out / "Proof.lean", reject=True)
         if "unsupported layout" in failure or f"{claims['quotient']['theorem']} uses [sorryAx]" not in failure:
             raise ValueError("division control failed for an unexpected reason")
+        # Both shift directions are supported. Swapping the instructions
+        # preserves their trap condition but changes their computed results.
+        left = bytes.fromhex("20 01 42 20 88 a7 74 ad 42 20 86")
+        right = bytes.fromhex("20 01 42 20 88 a7 76 ad 42 20 86")
+        original = wasm.read_bytes()
+        if original.count(left) != 1 or original.count(right) != 1:
+            raise ValueError("shift control does not match fixture")
+        swapped = bytearray(original)
+        for previous, replacement in ((left, right), (right, left)):
+            pos = original.index(previous)
+            swapped[pos:pos + len(previous)] = replacement
+        changed = out / "changed-shifts.wasm"
+        changed.write_bytes(swapped)
+        run("wasm-tools", "validate", changed)
+        env["SRBL_WASM"] = str(changed)
+        failure = run("lean", "-R", out, out / "Proof.lean", reject=True)
+        if "unsupported layout" in failure or any(
+                f"{claims[name]['theorem']} uses [sorryAx]" not in failure
+                for name in ("shift_left", "shift_right")):
+            raise ValueError("shift control failed for an unexpected reason")
         # A returning panic handler leaves the final unreachable intact. This
         # deliberately falls outside the accepted call graph and must fail closed.
         handler = bytes.fromhex("03 00 00 0b 47 01 01 7f 23")
@@ -146,7 +166,7 @@ def check(project, out, controls):
         failure = run("lean", "-R", out, out / "Proof.lean", reject=True)
         if "unsupported layout or missing function" not in failure or any(
                 f"{claims[name]['theorem']} uses [sorryAx]" not in failure
-                for name in ("credit", "debit", "scale", "quotient", "remainder")):
+                for name in ("credit", "debit", "scale", "quotient", "remainder", "shift_left", "shift_right")):
             raise ValueError("unwind control failed for an unexpected reason")
     if digest(wasm) != pin or before != inventory(work):
         raise ValueError("artifact or source changed")

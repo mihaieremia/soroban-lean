@@ -8,7 +8,7 @@ python3 experiments/wasm/translation/test_check.py
 python3 experiments/wasm/translation/check.py --controls --out .srbl/translation-first
 ```
 
-The default run builds [ten functions](Fixture.rs) in the quota fixture with its
+The default run builds [twelve functions](Fixture.rs) in the quota fixture with its
 protocol 28 lock. It invokes Stellar CLI, validates the Wasm with wasm-tools,
 enumerates all function exports using Node's module reader, and extracts
 the same Rust source with SRBL, Charon and Aeneas. Lean checks the named
@@ -21,23 +21,29 @@ the exact trap condition.
 
 The five original functions exercise selection and bitwise operations. The
 remaining functions use ordinary Rust addition, subtraction, multiplication,
-division and remainder with overflow checks enabled in the release profile.
+division, remainder and unsigned shifts with overflow checks enabled in the
+release profile.
 Division and remainder compare the widened divisor with zero before the
 unsigned 32-bit operation. Their only possible trap on canonical inputs
-corresponds to `divisionByZero`. The decoder accepts exact
+corresponds to `divisionByZero`. For both shifts Lean proves that comparing the
+full tagged argument with 137438953472 implements the Rust count check. Counts
+of 32 and above map to `integerOverflow`. For valid counts Wasm masks the
+shift amount modulo 32, left shifts truncate the high bits, and unsigned
+right shifts fill with zeros. The decoder accepts exact
 checked instruction sequences and checks their branch depths, local types,
 function indices, panic helpers, formatter and terminal `unreachable`. The
 interpreter summarizes these recognized instruction blocks with bit-vector
 operations. It observes trap versus return, omitting partial memory writes
 and panic diagnostics. A different panic layout requires new decoder rules.
 
-The optional controls run the built module on Node.js for 81 boundary pairs
+The optional controls run the built module on Node.js for 144 boundary pairs
 per arithmetic export, with a fresh instance per call. They independently
 check exact return words and arithmetic traps. They also require rejection
-of three validated module changes. One replaces AND with OR, breaking the mask
+of four validated module changes. One replaces AND with OR, breaking the mask
 theorem. The second replaces `i32.div_u` with `i32.rem_u`, retaining the same
 trap condition while changing the result of successful calls. The third
-replaces the terminal unwind instruction with a no-op,
+swaps the two admitted shift opcodes, which preserves the count check while
+breaking both result proofs. The fourth replaces the terminal unwind instruction with a no-op,
 putting the call graph outside the accepted fragment.
 
 Use a separate trusted standalone project with a locked Cargo manifest, sources

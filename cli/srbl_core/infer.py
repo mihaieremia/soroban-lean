@@ -22,7 +22,7 @@ def _check(condition):
 
 _TOKEN = re.compile(
     r'\s+|//[^\n]*|/\*|(?:b|c)?r#*"|(?:b|c)?"(?:[^"\\]|\\.)*"|'
-    r"'(?:[^'\\]|\\.)'|\w+|->|::|<=|>=|==|!=|.", re.S)
+    r"'(?:[^'\\]|\\.)'|r#\w+|\w+|->|::|<=|>=|==|!=|.", re.S)
 _COMMENT = re.compile(r'/\*|\*/')
 _IDENT = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
 _CLOSE = {"(": ")", "[": "]", "{": "}"}
@@ -37,6 +37,7 @@ def _tokens(source):
 def _spans(source):
     """Normalized Rust tokens with half-open character offsets."""
     i = 0
+    declaration = False
     while i < len(source):
         start = i
         token = _TOKEN.match(source, i)[0]
@@ -52,6 +53,12 @@ def _spans(source):
                 i = mark.end()
             continue
         _check(token != '"')
+        # Charon omits the raw marker from item names. Keep offsets on
+        # the original spelling, and never turn a raw name into syntax.
+        raw_name = declaration and token.startswith("r#") and _IDENT.fullmatch(token[2:])
+        declaration = token in ("fn", "mod")
+        if raw_name and token[2:] not in ("_", "self", "super", "crate", "Self"):
+            token = token[2:]
         if token.endswith('"') and token.count('"') == 1:  # raw string opener
             end = '"' + '#' * token.count('#')
             close = source.find(end, i)
