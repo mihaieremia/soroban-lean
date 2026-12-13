@@ -1,0 +1,14 @@
+{
+  "generated": "4bb611360e2bd643aca7e91865e887352db9639950ab75e7324b2dd0c561a8e0",
+  "sources": {
+    "SearchProof.lean": "ce57b7dd2ae8b5a3675b07b4aae5793b8947f0858e7bf7a419e2d72361566b32",
+    "check_metered.py": "e0d3bca56cb5fb4ff1b39205a6c2574fe5642b0646eab64d97bd45c97bab25af",
+    "metered_pins.json": "7810ccb137394636700c6d2e62cdc1d036371bbe65b97c901a1ea91273cb7412",
+    "replay_search.py": "de3ab9742d0d0c5fd5ee89f0c8cc1ba14fc8e71b8e64b7afbbcba09bd830dbdc",
+    "search.py": "09d15027f3b0d7fdcba14edfe8715d08eaba85f07a5eef1d771dd0835ab9da8e"
+  },
+  "statements": {
+    "SorobanUniversal.LedgerAccess.charge_formula": "51e3ddd5ea33c57ff349d01fa54f982f5bab2d0de8f1c9bfda6552da987737fd",
+    "SorobanUniversal.LedgerAccess.full_lookup": "96d13261ca9c857bbc2ee445c7884c4665981c6da4d036252c8e9d7d5b08de0d"
+  }
+}

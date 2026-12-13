@@ -1,0 +1,15 @@
+{
+  "generated": "556e6594b2cc1b37e3198bd404cddeedef163e2ef3e8cc1c510bcf7dfa83025f",
+  "mir": "8940b25449dad4f9cbaa2884b268d175336ab3a1c992973e57b82704d20cc6c8",
+  "sources": {
+    "MeteredProof.lean": "cb29ce3987cdda2d3d882cb27378b893617c53ad66b10e761409048078f63db7",
+    "controls.py": "2fa9ecf6f7f20b42bd5272db98c961b3ac6b616a4723c1719c467d5f8aef8504",
+    "metered.py": "f301c995a558088c8f3c09f845321e3f4c5817e72ff7236cf00376387bea0fa5",
+    "pins.json": "1fe20af9d608f0841ed8a3c0718f58478297c4a317a37ee75a49304fb49472a0",
+    "replay_metered.py": "38ee1905ae117e012f58380450c96dbda6ae7e4d3ed3c6fa35d2ed729ee08a2a"
+  },
+  "statements": {
+    "SorobanUniversal.LedgerAccess.bad_index_payload": "08dfb05bbd0fad16117b4438eb79231b8b8f2789ad5a5140597138fe60173c36",
+    "SorobanUniversal.LedgerAccess.checked_lookup": "299a4898cf3627fccce4cc40ab24a66fb0e65525f3f190efbf935200fdabd621"
+  }
+}

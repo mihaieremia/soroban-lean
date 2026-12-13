@@ -79,3 +79,12 @@ All three budget accesses use an exclusive borrow, including the remaining
 fuel read. The replay rejects a change allowing a shared refill borrow, a
 return replaced by zero, an omitted dispatch charge, and an off-by-one
 final host count.
+
+## Contract data footprint
+
+The separate [ledger access replay](ledger_access/README.md) follows six
+production contract-data and TTL methods to their enforcing footprint
+guard. It checks the permission decision, metered map lookup and two
+MemCpy charge inputs. Comparison and budget effects remain parameters.
+Run it separately from the x.3 aggregate. The component adds no complete
+imports to the production correspondence count.
