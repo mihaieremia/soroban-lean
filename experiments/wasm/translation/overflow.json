@@ -1,0 +1,121 @@
+{
+  "format": "srbl-spec-v1",
+  "properties": [
+    {
+      "id": "credit",
+      "description": "Trap on invalid credit",
+      "entrypoints": [
+        "quota-policy::credit"
+      ],
+      "typed": {
+        "requires": [
+          {
+            "gt": [
+              {
+                "add": [
+                  {
+                    "arg": "a"
+                  },
+                  {
+                    "arg": "b"
+                  }
+                ]
+              },
+              4294967295
+            ]
+          }
+        ],
+        "fails": "integerOverflow"
+      }
+    },
+    {
+      "id": "scale",
+      "description": "Trap on invalid scale",
+      "entrypoints": [
+        "quota-policy::scale"
+      ],
+      "typed": {
+        "requires": [
+          {
+            "gt": [
+              {
+                "mul": [
+                  {
+                    "arg": "a"
+                  },
+                  {
+                    "arg": "b"
+                  }
+                ]
+              },
+              4294967295
+            ]
+          }
+        ],
+        "fails": "integerOverflow"
+      }
+    },
+    {
+      "id": "debit",
+      "description": "Trap on invalid debit",
+      "entrypoints": [
+        "quota-policy::debit"
+      ],
+      "typed": {
+        "requires": [
+          {
+            "lt": [
+              {
+                "arg": "a"
+              },
+              {
+                "arg": "b"
+              }
+            ]
+          }
+        ],
+        "fails": "integerOverflow"
+      }
+    },
+    {
+      "id": "shift_left",
+      "description": "Trap on invalid shift_left",
+      "entrypoints": [
+        "quota-policy::shift_left"
+      ],
+      "typed": {
+        "requires": [
+          {
+            "ge": [
+              {
+                "arg": "b"
+              },
+              32
+            ]
+          }
+        ],
+        "fails": "integerOverflow"
+      }
+    },
+    {
+      "id": "shift_right",
+      "description": "Trap on invalid shift_right",
+      "entrypoints": [
+        "quota-policy::shift_right"
+      ],
+      "typed": {
+        "requires": [
+          {
+            "ge": [
+              {
+                "arg": "b"
+              },
+              32
+            ]
+          }
+        ],
+        "fails": "integerOverflow"
+      }
+    }
+  ]
+}

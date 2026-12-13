@@ -70,3 +70,19 @@ models canonical inputs after successful instantiation with sufficient
 resources. It omits host effects, general control flow, malformed argument
 handling, gas and general Wasm machine equivalence. Each result concerns
 one freshly compiled artifact. No universal compiler theorem is claimed.
+
+## Replay typed overflow requirements
+
+Run `bash experiments/wasm/translation/overflow.sh .srbl/overflow-fresh` from
+the repository root. This offline workflow builds five exports from the
+fixture and checks the guarded failure claims in [overflow.json](overflow.json)
+first on the extracted Rust, then on the scanned Wasm. It checks addition
+and multiplication above U32.max, subtraction below zero and unsigned shifts
+by at least 32. The guards use mathematical integers. A proof for an overflow
+region makes no additional assertion about the contract's behavior outside
+that region.
+
+The script requires a replayed source claim for each selected endpoint,
+then transfers the claims in three parallel workers. The production samples
+check the public Wasm host error class only. See the [coverage guide](../../../docs/READING_COVERAGE.md)
+for the interpreter assumptions and the separate host evidence scope.

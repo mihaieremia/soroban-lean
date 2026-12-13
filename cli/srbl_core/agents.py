@@ -118,6 +118,18 @@ ITERATE_PRESERVATION = (
     "· first | assumption | scalar_tac",
     "intro t ht",
 )
+# Reduce only the operation in the extracted method. Its original domain
+# must independently imply the overflow condition.
+U32_OVERFLOW = (
+    "first | (apply (show ∀ n : Nat, 4294967296 ≤ n → UScalar.tryMk .U32 n = fail .integerOverflow "
+    "from by intro n large; have hb : ¬ UScalar.check_bounds .U32 n = true := fun h => "
+    "(Nat.not_lt_of_ge large) (of_decide_eq_true h); "
+    "rw [UScalar.tryMk, UScalar.tryMkOpt, dite_eq_right hb]; rfl); first | omega | (zify; omega)) "
+    "| (change UScalar.sub _ _ = _; rw [UScalar.sub, if_pos (by omega)]) "
+    "| ((first | change UScalar.shiftLeft _ _ = _ | change UScalar.shiftRight _ _ = _); "
+    "simp only [UScalar.shiftLeft, UScalar.shiftRight, UScalarTy.U32_numBits_eq]; rw [if_neg (by omega)])"
+)
+
 ZERO_DIVISOR = (
     "first | change UScalar.div _ _ = _ | change UScalar.rem _ _ = _",
     "simp only [UScalar.div, UScalar.rem, bne_iff_ne]",
@@ -156,6 +168,8 @@ def derive_template(prop, signatures, inventory):
     )
     if "Result.fail .divisionByZero" in source[decl.end():]:
         tactics = (start + ZERO_DIVISOR,) + tactics
+    if "Result.fail .integerOverflow" in source[decl.end():] and "Std.U32" in source:
+        tactics = (start + (U32_OVERFLOW,),) + tactics
     return template, tactics
 
 

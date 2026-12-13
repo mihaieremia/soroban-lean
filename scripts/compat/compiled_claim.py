@@ -1,5 +1,6 @@
 """Transfer one replayed repository arithmetic claim to its exact Wasm export."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 import re
 import subprocess
@@ -105,7 +106,22 @@ def verify(folder, out, target, claim):
                              "Host-free export with supported instruction semantics."])
 
 
-def batch(folder, out, observations=False):
+def _transfer(folder, destination, item):
+    if item["endpoint"] is None or not item["claim"]:
+        item["reason"] = "missing requirement or target outside the selected inventory"
+        return item
+    destination.mkdir()
+    item["directory"] = destination.name
+    try:
+        proof = verify(folder, destination, item["endpoint"], item["claim"])
+        write_json(destination / "report.json", proof)
+        item.update(status=proof["status"], binding=proof["binding"], statements=proof["statements"])
+    except (ValueError, KeyError, OSError, CheckError, subprocess.SubprocessError) as error:
+        item["reason"] = str(error)
+    return item
+
+
+def batch(folder, out, observations=False, jobs=1):
     """Preserve every requirement and inventory gap, including missing targets."""
     receipt = hybrid._receipt(folder)
     inventory = sorted(set(receipt["repository"]["inventory"]))
@@ -116,20 +132,22 @@ def batch(folder, out, observations=False):
     covered = {item["endpoint"] for item in rows}
     rows.extend(dict(endpoint=name, claim=None, status="no_requirement")
                 for name in inventory if name not in covered)
-    for index, item in enumerate(rows):
-        if item["endpoint"] not in inventory or not item["claim"]:
-            item["reason"] = "missing requirement or target outside the selected inventory"
-            continue
-        destination = out / str(index)
-        destination.mkdir()
-        item["directory"] = destination.name
-        try:
-            proof = verify(folder, destination, item["endpoint"], item["claim"])
-            write_json(destination / "report.json", proof)
-            item.update(status=proof["status"], binding=proof["binding"], statements=proof["statements"])
-        except (ValueError, KeyError, OSError, CheckError, subprocess.SubprocessError) as error:
-            item["reason"] = str(error)
-        write_json(out / "progress.json", rows)
+    require(1 <= jobs <= 8, "expected 1 to 8 workers")
+    requests = [(i, dict(item)) for i, item in enumerate(rows)
+                if item["endpoint"] is None or item["endpoint"] in inventory]
+    for item in rows:
+        if item["endpoint"] is not None and item["endpoint"] not in inventory:
+            item["reason"] = "target outside the selected inventory"
+    if jobs == 1:
+        for index, item in requests:
+            rows[index] = _transfer(folder, out / str(index), item)
+            write_json(out / "progress.json", rows)
+    else:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            futures = {pool.submit(_transfer, folder, out / str(i), item): i for i, item in requests}
+            for task in as_completed(futures):
+                rows[futures[task]] = task.result()
+                write_json(out / "progress.json", rows)
     if observations:
         from production_observations import build, observe
         host = out / "host"
@@ -161,16 +179,17 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--endpoint")
     parser.add_argument("--claim")
+    parser.add_argument("--jobs", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--all", action="store_true", help="check the entire selected inventory")
     parser.add_argument("--observe", action="store_true", help="run production host samples after --all")
     args = parser.parse_args()
     if (args.all and (args.endpoint or args.claim)) or (not args.all and
-            (args.observe or not args.endpoint or not args.claim)):
+            (args.jobs != 1 or args.observe or not args.endpoint or not args.claim)):
         parser.error("specify --all [--observe] or both --endpoint and --claim")
     out = args.out.resolve()
     out.mkdir(parents=True)
     try:
-        result = (batch(args.run.resolve(), out, args.observe) if args.all else
+        result = (batch(args.run.resolve(), out, args.observe, args.jobs) if args.all else
                   verify(args.run.resolve(), out, args.endpoint, args.claim))
     except (ValueError, KeyError, OSError, CheckError, subprocess.SubprocessError) as error:
         result = dict(status="incomplete", error=str(error))
