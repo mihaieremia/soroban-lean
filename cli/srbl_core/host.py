@@ -123,8 +123,51 @@ def imports(data):
         require(not block.read(1), "trailing Wasm section data")
 
 
+def _binding_obligations(report, catalog_bytes):
+    """Enumerate pending refinement work, without treating aliases as evidence.
+
+    Each entry refers to its import occurrence by zero-based position. The
+    subject digest identifies the ABI and selected model across runs, while
+    the manifest digest additionally binds the artifact and import order.
+    """
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    goals = {
+        "guest_abi": "Relate admitted guest words, memory and object handles to decoded arguments and results.",
+        "host_refinement": "Prove equal return values, state changes and ordered errors against a pinned Rust host.",
+        "metering": "Prove identical charges, resource limits and exhaustion behavior.",
+    }
+    entries = []
+    counts = Counter()
+    for index, row in enumerate(report["imports"]):
+        available = row["status"] == "model_reference"
+        stages = list(row["limitations"])
+        if available:
+            stages.insert(1, "host_refinement")
+        status = "open" if available else "blocked"
+        entry = dict(import_index=index, subject_sha256=digest([report["protocol"], row]),
+                     status=status, required=stages)
+        if available:
+            prefix = "CandidateHost." + row["name"]
+            entry["aliases"] = dict(admit=prefix + "_admit", decoded=prefix, export=prefix + "_export")
+        entries.append(entry)
+        counts.update(stages)
+
+    obligations = dict(format="srbl-host-binding-obligations-v1", protocol=report["protocol"],
+                       catalog_sha256=hashlib.sha256(catalog_bytes).hexdigest(),
+                       wasm_sha256=report.get("wasm_sha256"), entries=entries,
+                       blocked=sum(e["status"] == "blocked" for e in entries),
+                       open=sum(e["status"] == "open" for e in entries), proved=0,
+                       required_counts=dict(sorted(counts.items())),
+                       descriptions={k: goals[k] if k in goals else LIMITATIONS[k] for k in sorted(counts)})
+    obligations["sha256"] = digest(obligations)
+    return obligations
+
+
 def report(wasm=None):
-    catalog = json.loads(Path(__file__).with_name("host30.json").read_text())
+    catalog_bytes = Path(__file__).with_name("host30.json").read_bytes()
+    catalog = json.loads(catalog_bytes)
     rows = []
     by_module = defaultdict(list)
     result = dict(protocol=30, catalog_size=len(catalog), imports=rows, correspondence="open")
@@ -164,6 +207,7 @@ def report(wasm=None):
     result["module_coverage"] = {key: coverage(group) for key, group in by_module.items()}
     used = {key for row in rows for key in row["limitations"]}
     result["limitation_details"] = {key: LIMITATIONS[key] for key in sorted(used)}
+    result["binding_obligations"] = _binding_obligations(result, catalog_bytes)
     return result
 
 

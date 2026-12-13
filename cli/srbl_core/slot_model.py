@@ -83,8 +83,17 @@ def _transition(fields, name, row):
         _identifier(arg)
         locals_[arg] = (ty, f"x_{arg}")
         guards.append(_bound(f"x_{arg}", ty))
+    terminal_reads = []
     for item in row["effects"]:
         op = item["op"]
+        if "result_index" in item:
+            index = item["result_index"]
+            require(op == "get" and type(index) is int and 0 <= index < len(raw)
+                    and raw[index] == item.get("bind") and (not terminal_reads or terminal_reads[-1] < index),
+                    f"{name}: result read does not match the typed component")
+            terminal_reads.append(index)
+        else:
+            require(not terminal_reads, f"{name}: unexpected effect following a returned read")
         require(op in ("get", "set", "let"), f"{name}: unsupported slot effect {op}")
         if op != "let":
             key = item["field"]

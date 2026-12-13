@@ -102,6 +102,10 @@ class _File:
             if not _compatible(arg, entry.get("type")):
                 return False
         output = t[stop+1:body]
+        # A method-level where clause constrains the implementation, not
+        # the ABI return type. The original source and digest retain it.
+        if "where" in output:
+            output = output[:output.index("where")]
         if output[:1] == ["->"]:
             output = output[1:]
         values = abi["outputs"]
@@ -114,6 +118,7 @@ class _File:
         """Walk items, skipping delimited token trees instead of searching their contents."""
         t, attrs = self.tokens, []
         aliases = {"contractimpl"}
+        sdk_paths = {"soroban_sdk"}
         while i < stop:
             if t[i] == "#":
                 mark = i + 1
@@ -141,11 +146,26 @@ class _File:
                 break
             block = t[j] == "{"
             last = self.end[j] if block else j
-            if t[i] == "use" and active and impl is None and t[i+1:i+3] == ["soroban_sdk", "::"]:
-                group = last + 1 if block else j
-                for pos in range(i+3, group-2):
-                    if t[pos:pos+2] == ["contractimpl", "as"] and _IDENT.fullmatch(t[pos+2]):
-                        aliases.add(t[pos+2])
+            if t[i] == "use" and active and impl is None:
+                # An SDK namespace alias is local to this module. Only
+                # direct imports are trusted, never nested re-exports.
+                path = i + 1 + (t[i+1] == "::")
+                if t[path] == "soroban_sdk" and j == path+3 and t[path+1] == "as":
+                    if _IDENT.fullmatch(t[path+2]):
+                        sdk_paths.add(t[path+2])
+                elif t[path] in sdk_paths and t[path+1] == "::":
+                    if block and j == path+2:
+                        pos = j + 1
+                        while pos < last:
+                            if (t[pos:pos+2] in (["contractimpl", "as"], ["self", "as"]) and
+                                    _IDENT.fullmatch(t[pos+2]) and t[pos+3] in (",", "}")):
+                                (aliases if t[pos] == "contractimpl" else sdk_paths).add(t[pos+2])
+                            while pos < last and t[pos] != ",":
+                                pos = self.end.get(pos, pos) + 1
+                            pos += 1
+                    elif (t[path+2:path+4] == ["contractimpl", "as"] and j == path+5
+                          and _IDENT.fullmatch(t[path+4])):
+                        aliases.add(t[path+4])
             elif t[i:j] == ["include", "!", "(", "<literal>", ")"] and active and impl is None:
                 self.includes.append((modules, self._literal_path(i+3)))
             elif t[i] == "mod" and j == i + 2 and _IDENT.fullmatch(t[i+1]) and impl is None:
@@ -163,9 +183,19 @@ class _File:
                         path = self._literal_path(k)
                     self.modules.append((modules, name, path))
             elif block and t[i] == "impl" and impl is None:
-                contract = any((len(a) == 1 and a[0] in aliases) or a == ["soroban_sdk", "::", "contractimpl"]
+                contract = any((len(a) == 1 and a[0] in aliases) or
+                               (len(a) == 3 and a[0] in sdk_paths and a[1:] == ["::", "contractimpl"])
                                for a in attrs)
-                self._scope(j+1, last, modules, active and contract, "for" in t[i+1:j])
+                # Ignore higher-ranked "for" bounds inside impl<T: ...>
+                # and in trailing where clauses when identifying trait impls.
+                depth, trait = 0, False
+                for token in t[i+1:j]:
+                    if not depth and token == "where":
+                        break
+                    if not depth and token == "for":
+                        trait = True
+                    depth += (token == "<") - (token == ">")
+                self._scope(j+1, last, modules, active and contract, trait)
             elif block and impl is not None and (public or impl) and t[i] == "fn" and t[i+2] == "(":
                 self.methods.append((t[i+1], start, last, i+2, j, modules, active, impl))
             elif block and "!" in t[i:j]:

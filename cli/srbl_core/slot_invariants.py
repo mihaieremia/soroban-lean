@@ -96,6 +96,7 @@ def compile_invariant(doc, effects, refute=None):
     shared = [model, "namespace SlotModel", f"def Policy (s : State) : Prop := {formula}",
               "inductive Reachable : State → Prop where"]
     proofs, signatures, cases, names = [], [], [], []
+    requests, dispatch, preservation = [], [], []
 
     def emit(name, claim, body):
         names.append("SlotModel." + name)
@@ -120,6 +121,18 @@ def compile_invariant(doc, effects, refute=None):
   · cases h
     simp only [Policy] at * <;> omega
   · contradiction""")
+        # Histories begin after initialization. Failed transitions retain
+        # the previous committed state and execution continues.
+        if not initial:
+            number = slot_model.domain(effects["fields"])
+            variant = f"call_{name}"
+            requests.append(f"  | {variant}" + "".join(f" ({a} : {number})" for a in args))
+            pattern = " ".join([variant, *args])
+            dispatch.append(f"  | .{pattern} => ({call}).getD s")
+            preservation.append(f"""  | {pattern} =>
+    cases h : {call} with
+    | none => simpa [attempt, h] using before
+    | some t => simpa [attempt, h] using {label} {" ".join(["s", *args])} t before h""")
         if name in doc.get("returns", {}):
             selectors = doc["returns"][name]
             expected = _result_terms(effects["endpoints"][name], effects["fields"], selectors)
@@ -141,6 +154,15 @@ def compile_invariant(doc, effects, refute=None):
     shared.append("  | rollback (s : State) : Reachable s → Reachable s")
     cases.append("  | rollback _ _ ih => exact ih")
     emit("all_reachable", "∀ s, Reachable s → Policy s", "  intro s h\n  induction h with\n" + "\n".join(cases))
+    shared.extend(["", "inductive Request where", *requests, "",
+                   "def attempt (s : State) : Request → State", *dispatch, ""])
+    emit("attempt_preserves", "∀ s, Policy s → ∀ r, Policy (attempt s r)",
+         "  intro s before r\n  cases r with\n" + "\n".join(preservation))
+    emit("history_preserves", "∀ s, Policy s → ∀ xs : List Request, Policy (xs.foldl attempt s)",
+         """  intro s before xs
+  induction xs generalizing s with
+  | nil => exact before
+  | cons r rs ih => exact ih _ (attempt_preserves s before r)""")
     if refute is not None:
         require(refute in doc["initializers"], "expected an initializer")
         proofs.clear()

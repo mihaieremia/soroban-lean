@@ -27,6 +27,41 @@ def _parts(text):
     return tokens[:start], names, tokens[end+1:start], tokens[start+1:-1]
 
 
+def _tail(body, bindings, types, output):
+    """Peel immutable argument aliases and require the exact result as the tail."""
+    names = bindings.copy()
+    for _ in range(32):
+        if body[0] != "let":
+            break
+        end = body.index(";")
+        eq = body.index("=")
+        alias = body[1]
+        _check(eq in (2, 4, 5) and eq < end and re.fullmatch(r"[a-zA-Z_]\w*", alias)
+               and alias != "_" and alias not in names)
+        annotation = body[2:eq]
+        _check(not annotation or annotation[0] == ":")
+        value = body[eq+1:end]
+        rest = body[end+1:]
+        if "(" in value:
+            _check(output and (not annotation or annotation[1:] == output[1:]))
+            _check(rest in ([alias], ["return", alias], ["return", alias, ";"]))
+            return value, names
+        if value[:1] == ["&"]:
+            value = value[1:]
+        _check(len(value) == 1 and value[0] in names)
+        root = names[value[0]]
+        _check(not annotation or annotation[1:] in ([types[root]], ["&", types[root]]))
+        names[alias] = root
+        body = rest
+    explicit = body[:1] == ["return"]
+    if explicit:
+        body = body[1:]
+    if body[-1:] == [";"]:
+        _check(explicit or not output)
+        body = body[:-1]
+    return body, names
+
+
 def forwarded(source, name, closure):
     """Return a renamed terminal inventory and its call chain, or decline."""
     if closure.get("status") != "complete" or not closure.get("helpers"):
@@ -38,13 +73,12 @@ def forwarded(source, name, closure):
         chain = []
         seen = {current}
         for _ in range(16):
-            if body and body[0] == "return":
-                body = body[1:]
+            body, bindings = _tail(body, bindings, types, output)
             call = body.index("(")
             _check(call > 0 and all(x == "::" if i % 2 else re.fullmatch(r"\w+", x)
                                     for i, x in enumerate(body[:call])) and call % 2)
             args, end = _args(body, call)
-            _check(body[end+1:] in ([], [";"]))
+            _check(end + 1 == len(body))
             matches = [h for h in closure["helpers"] if current in h["called_by"]
                        and h["path"].split("::")[-1] == body[call-1]]
             _check(len(matches) == 1)

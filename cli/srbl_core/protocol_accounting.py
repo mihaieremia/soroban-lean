@@ -48,33 +48,71 @@ def _map_spec(effects):
                 predicate={"eq": [{"storage": total}, {"sum": {"storage": balances}}]})
 
 
+def _origin(raw, origins, inputs):
+    if raw.startswith("(") and raw.endswith(")"):
+        raw = raw[1:-1]
+    binary = (re.fullmatch(r"(\w+)\.checked_(add|sub)\((\w+)\)\.unwrap\(\)", raw)
+              or re.fullmatch(r"(\w+)([+-])(\w+)", raw))
+    if binary:
+        field, arg, _ = origins[binary[1]]
+        require(arg is None and binary[3] in inputs, "unsupported delta")
+        term = field, binary[3], 1 if binary[2] in ("+", "add") else -1
+    else:
+        term = origins[raw]
+    return term
+
+
+def _selectors(row, origins, changes):
+    """Match every result to a named observation, or omit the entire tuple."""
+    values = row.get("result_expressions", [])
+    if not values:
+        return []
+    reads = {e["result_index"]: e for e in row["effects"] if "result_index" in e}
+    selectors = []
+    for index, value in enumerate(values):
+        if index in reads:
+            item = reads[index]
+            require(item["op"] == "get" and item["bind"] == value, "result read mismatch")
+            selectors.append({"post": item["field"]})
+            continue
+        if value.strip("()") in row["inputs"]:
+            selectors.append({"argument": value.strip("()")})
+            continue
+        try:
+            field, arg, sign = _origin(value, origins, row["inputs"])
+        except (KeyError, CheckError):
+            return []
+        if arg is None:
+            selectors.append({"pre": field})
+        elif changes.get(field) == (arg, sign):
+            selectors.append({"post": field})
+        else:
+            return []
+    return selectors
+
+
 def _deltas(row):
     """Recognize each write as a prior value updated by an unsigned argument."""
     origins, changes = {}, {}
     for item in row["effects"]:
         op = item["op"]
         if op == "get":
+            if "result_index" in item:
+                continue
+            if "bind" not in item and item is row["effects"][-1] and row["output"] in UNSIGNED:
+                return changes, [{"post": item["field"]}]
             require(item["field"] not in changes, "read after write")
             origins[item["bind"]] = (item["field"], None, 0)
             continue
         raw = item["value"]
-        if raw.startswith("(") and raw.endswith(")"):
-            raw = raw[1:-1]
-        binary = (re.fullmatch(r"(\w+)\.checked_(add|sub)\((\w+)\)\.unwrap\(\)", raw)
-                  or re.fullmatch(r"(\w+)([+-])(\w+)", raw))
-        if binary:
-            field, arg, _ = origins[binary[1]]
-            require(arg is None and binary[3] in row["inputs"], "unsupported delta")
-            term = field, binary[3], 1 if binary[2] in ("+", "add") else -1
-        else:
-            term = origins[raw]
+        term = _origin(raw, origins, row["inputs"])
         if op == "let":
             origins[item["bind"]] = term
         else:
             field, arg, sign = term
             require(op == "set" and field == item["field"] and field not in changes, "nonlocal update")
             changes[field] = (arg, sign)
-    return changes
+    return changes, _selectors(row, origins, changes)
 
 
 def _slot_spec(effects):
@@ -83,7 +121,7 @@ def _slot_spec(effects):
     require(2 <= len(fields) <= 16, "slot inference requires two to sixteen fields")
     # Validate expression types, storage operations and checked arithmetic first.
     slot_model.generate(effects)
-    initial, steps, deltas = {}, [], []
+    initial, steps, deltas, returns = {}, [], [], {}
     for method, row in sorted(effects["endpoints"].items()):
         if not row["reads"] and row["writes"] == fields:
             values = {}
@@ -95,12 +133,16 @@ def _slot_spec(effects):
             initial[method] = values
         else:
             steps.append(method)
-            changes = _deltas(row)
+            changes, selectors = _deltas(row)
+            if selectors:
+                returns[method] = selectors
             for arg in row["inputs"]:
                 deltas.append({key: sign if name == arg else 0 for key, (name, sign) in changes.items()})
     require(initial and steps and deltas, "need initialization and updates")
     state = {k: dict(type=v["type"], storage=v["storage"]) for k, v in effects["fields"].items()}
     spec = dict(format=slot_invariants.FORMAT, state=state, initializers=list(initial), transitions=steps)
+    if returns:
+        spec["returns"] = returns
     terms = {k: {"storage": k} for k in fields}
     for a, b in combinations(fields, 2):
         if not any(d.get(a) for d in deltas) or not any(d.get(b) for d in deltas):
@@ -199,6 +241,8 @@ def infer(scan, sources, selected=None):
         description = ("Preserve the inferred linear relationship over reachable storage slots."
                        if spec["format"] == slot_invariants.FORMAT else
                        "Keep the stored total equal to the sum of all address balances.")
+        if spec.get("returns"):
+            description += " Check inferred return observations for " + ", ".join(spec["returns"]) + "."
         assumptions = list(ASSUMPTIONS)
         if spec["format"] != slot_invariants.FORMAT:
             assumptions.append("The map starts empty. Missing balances read as zero and addresses preserve equality.")

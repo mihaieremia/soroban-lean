@@ -158,6 +158,13 @@ class _Method:
         p.expect(".")
         op = p.take()
         _check(op in ("get", "has", "set", "remove"))
+        if op == "get" and p.accept("::"):
+            p.expect("<", "_", ",")
+            annotated = _type(p)
+            p.expect(">")
+            _check(expected in (None, annotated, f"Option<{annotated}>"))
+            if expected is None:
+                expected = annotated
         p.expect("(")
         if p.peek() == "&" and self.inputs.get(p.tokens[p.i+1]) == "Address":
             _check(self.address_keys)
@@ -242,6 +249,22 @@ class _Method:
         if not from_storage:
             self.effects.append(dict(op="let", bind=name, value="".join(p.tokens[start:p.i])))
 
+    def result_expression(self, ty, index):
+        """Keep terminal reads ordered with writes, including reads inside tuples."""
+        p = self.p
+        if p.peek() != self.env and p.peek() not in self.stores:
+            return self.expression(ty)[1]
+        _check(ty in _INTS)
+        storage = self.storage()
+        _check(self.access(storage, ty) == ty)
+        # This temporary is an inventory label, never a source identifier.
+        name = f"__srbl_result_{index}"
+        while name in p.tokens or name in self.types:
+            name += "_"
+        self.effects[-1].update(bind=name, result_index=index)
+        self.types[name] = ty
+        return name
+
     def parse(self):
         self.signature()
         p = self.p
@@ -274,11 +297,11 @@ class _Method:
                     for index, ty in enumerate(parts):
                         if index:
                             p.expect(",")
-                        results.append(self.expression(ty)[1])
+                        results.append(self.result_expression(ty, index))
                     p.accept(",")
                     p.expect(")")
                 else:
-                    results.append(self.expression(self.output)[1])
+                    results.append(self.result_expression(self.output, 0))
                 if explicit:
                     p.accept(";")
                 p.expect("}")
