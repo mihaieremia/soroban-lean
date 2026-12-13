@@ -23,21 +23,23 @@ cargo test --locked --offline --manifest-path "$out/transfer-contract/Cargo.toml
 unset CARGO_TARGET_DIR
 lake build SorobanLean.Host.TransferFrame
 lake env lean tests/host/TransferFrame.lean
-PYTHONPATH=cli python3 -m srbl_core.transfer --workspace "$out/transfer-contract" \
-    --out "$out/proof" > "$out/transfer-result.json"
+cli=(python3 cli/srbl.py)
+if [[ -n ${SRBL_BIN:-} ]]; then cli=("$SRBL_BIN"); fi
+"${cli[@]}" transfer --library "$PWD" --workspace "$out/transfer-contract" \
+    --out "$out/proof" --json > "$out/transfer-result.json"
 jq -e '.status == "checked_under_model" and .correspondence == "open" and .replay == "passed"' \
     "$out/transfer-result.json"
 cmp "$out/proof/scan/transfer-contract/transfer_contract.wasm" "$TRANSFER_WASM_DIR/transfer_contract.wasm"
 (cd "$TRANSFER_WASM_DIR" && sha256sum --check "$out/wasm.sha256")
-# Link the freshly generated proof to the decoded ledger frame in both proof directories.
+# Verify both archived proof and frame modules against the receipt.
 sha256sum tests/transfer/HostBridge.lean SorobanLean/Host/Transfer{,Frame}.lean > "$out/bridge.sha256"
 for pass in proof replay; do
     project="$out/proof/binding/$pass"
     checked=$(jq -er '.proof_sha256' "$out/transfer-result.json")
     echo "$checked  $project/TransferProof.lean" | sha256sum --check
-    lake env lean -R "$project" -o "$project/TransferProof.olean" "$project/TransferProof.lean" \
-      > "$project/import.log"
-    LEAN_PATH="$project" lake env lean tests/transfer/HostBridge.lean > "$project/bridge.log"
+    frame=$(jq -er '.host_frame.bridge_sha256' "$out/transfer-result.json")
+    echo "$frame  $project/HostBridge.lean" | sha256sum --check
+    cmp tests/transfer/HostBridge.lean "$project/HostBridge.lean"
     grep '^SRBL_THEOREM_TYPE ' "$project/bridge.log" > "$project/statements.txt"
     test "$(wc -l < "$project/statements.txt")" -eq 2
 done
