@@ -187,6 +187,17 @@ def _storage(abi, text, key):
                 proposal = slot_inequalities.infer(effects)
         spec = dict(proposal, id=key, postconditions=slot_relations.observations(effects))
         slot_invariants.check_effects(spec, effects)
+        # A simple conservation law can hide independent equalities. Keep
+        # the checked single law when the larger basis exceeds model limits.
+        if "eq" in spec["predicate"] and len(effects["fields"]) > 2:
+            try:
+                basis = slot_relations.infer(effects)["predicate"]
+                if "and" in basis:
+                    combined = dict(spec, predicate=basis)
+                    slot_invariants.check_effects(combined, effects)
+                    return combined, effects
+            except CheckError:
+                return spec, effects
     else:
         spec = dict(_map_spec(effects), id=key)
         storage_invariants.check_effects(spec, effects)

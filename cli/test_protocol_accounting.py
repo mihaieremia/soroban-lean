@@ -54,6 +54,17 @@ impl Issuance {
 """
 
 
+MIRRORED = TRIPLE.replace(
+    "s.set(&Key::Total, &13u64);",
+    "s.set(&Key::Total, &13u64); s.set(&Key::Mirror, &13u64);"
+).replace(
+    "s.set(&Key::Total, &(total + qty));",
+    """let mirror: u64 = s.get(&Key::Mirror).unwrap();
+        s.set(&Key::Mirror, &(mirror + qty));
+        s.set(&Key::Total, &(total + qty));"""
+)
+
+
 def inventory(source):
     methods = []
     for name, method in storage_effects.extract(source)["endpoints"].items():
@@ -69,6 +80,17 @@ def infer(text, selected=None, scan=None):
 
 
 class Accounting(unittest.TestCase):
+    def test_independent_laws(self):
+        row, = infer(MIRRORED)
+        a, b, mirror, total = ({"storage": k} for k in ("left", "right", "mirror", "total"))
+        self.assertEqual(row["predicate"], {"and": [
+            {"eq": [{"add": [a, b]}, mirror]}, {"eq": [mirror, total]}]})
+        self.assertEqual(row["status"], "open")
+        # A separate argument can change one copy independently.
+        changed = MIRRORED.replace("qty: u64", "qty: u64, other: u64").replace(
+            "mirror + qty", "mirror + other")
+        self.assertEqual(infer(changed)[0]["predicate"], {"eq": [total, {"add": [a, b]}]})
+
     def test_map_by_effects(self):
         text = MAP.replace("deposit", "minted").replace("withdraw", "burned").replace("total", "supply")
         row, = infer(text)
@@ -125,7 +147,7 @@ class Accounting(unittest.TestCase):
 if __name__ == "__main__":
     class LeanTests(unittest.TestCase):
         def test_induction(self):
-            for text in (MAP, SLOTS, PAIR, TRIPLE):
+            for text in (MAP, SLOTS, PAIR, TRIPLE, MIRRORED):
                 with self.subTest(text=text[:40]), tempfile.TemporaryDirectory() as tmp:
                     doc = infer(text)[0]["stateful"]["specification"]
                     path = Path(tmp) / "inferred.json"

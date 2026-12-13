@@ -29,8 +29,12 @@ initialization, preservation, enabled initialization and induction.
 
 - For two to sixteen initialized unsigned slots, track each update by its
   argument and sign. Try an aggregate equal to two components, a conserved
-  sum, then a constant or monotone difference. Return the first supported
-  relationship. Distinct arguments cannot cancel merely because the same
+  sum, then a constant or monotone difference. When a simple equality
+  holds for a model with three or more slots, also compute the independent
+  affine equalities. If their conjunction passes the model limits, submit it
+  as one induction claim. For example, a contract maintaining two totals can
+  require both `left + right = mirror` and `mirror = total`. Otherwise the
+  report covers only the displayed predicate. Distinct arguments cannot cancel merely because the same
   arithmetic operator appears. Require literal initializers, typed unwrapped
   reads and straight-line updates. Unsupported operations skip this inference.
 - For a persistent total and an address map with the same unsigned width,
