@@ -33,7 +33,7 @@ class RecordTests(unittest.TestCase):
 
     def test_wrong_literal(self):
         doc = self.raw()
-        doc["translated"]["global_decls"][77]["value"]["Untagged"][0]["Str"] = "rewards"
+        doc["translated"]["global_decls"][79]["value"]["Untagged"][0]["Str"] = "rewards"
         with self.assertRaisesRegex(ValueError, "literals"):
             expand(doc)
 
@@ -60,7 +60,7 @@ class RecordTests(unittest.TestCase):
     def test_adapter_bodies_required(self):
         doc = self.raw()
         rows = adapters(doc)
-        self.assertEqual(len(rows), 9)
+        self.assertEqual(len(rows), 28)
         for row in rows:
             with self.subTest(method=row["method"], line=row["line"]):
                 fn = doc["translated"]["fun_decls"][row["declaration"]]
@@ -71,13 +71,19 @@ class RecordTests(unittest.TestCase):
 
     def test_no_option_dispatch_callbacks(self):
         names = json.loads((out / "initial/callbacks.json").read_bytes())
-        self.assertEqual(len(names), 283)
+        self.assertEqual(len(names), 279)
         self.assertEqual(len(set(names.values())), len(names))
         for method in (".branch", ".from_residual", ".try_into_val", ".into_val_for_contract_fn",
                        ".try_from_val_for_contract_fn", ".from_val", ".into_val"):
             self.assertFalse(any(k.endswith(method) for k in names), method)
         self.assertFalse(any("TryFromValEOption" in k for k in names))
-        self.assertIn("Calls.unwrapResult", names.values())
+        for method in ("soroban_sdk.map.Map.get", "soroban_sdk.map.Map.try_get",
+                       "soroban_sdk.storage.Persistent.get", "soroban_sdk.storage.Persistent.set",
+                       "soroban_sdk.storage.Storage.get", "soroban_sdk.storage.Storage.set",
+                       "soroban_sdk.storage.Storage.persistent"):
+            self.assertNotIn(method, names)
+        for callback in ("mapGetRaw", "mapHas", "getData", "hasData", "putData", "unwrapResult"):
+            self.assertIn("Calls." + callback, names.values())
         self.assertIn("Calls.fromVoid", names.values())
 
     def test_receipt(self):
@@ -99,7 +105,12 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(statements((work / "proof.log").read_text()), self.pins["statements"])
             self.assertEqual(statements((work / "codec.log").read_text()), self.pins["codec_statements"])
             self.assertEqual(report["read_dispatch"], "conditional")
-            expected = {"wrong-option": ("WrongOption", "match v with\n  | none =>\n    let v1 ← Calls.voidConstant",
+            self.assertEqual(report["storage_dispatch"], "conditional")
+            expected = {"wrong-durability": ("WrongDurability",
+                                             "self.storage key soroban_env_common.storage_type.StorageType.Persistent",
+                                             "self.storage key soroban_env_common.storage_type.StorageType.Temporary",
+                                             ["load_absent", "load_present"]),
+                        "wrong-option": ("WrongOption", "match v with\n  | none =>\n    let v1 ← Calls.voidConstant",
                                          "match (none : Option T) with\n  | none =>\n    let v1 ← Calls.voidConstant",
                                          ["publish_some"]),
                         "wrong-key": ("WrongKey", "p DataKey.Accounts", "p DataKey.TotalSupply",

@@ -20,7 +20,7 @@ It does not establish that the rlib and deployed Wasm are equivalent.
 ## Evidence
 
 Aeneas translates all six local TryFromVal methods for Position and DataKey
-(decode, encode and borrowed encode). [Proof.lean](Proof.lean) checks 26 statements. The encoder and decoder
+(decode, encode and borrowed encode). [Proof.lean](Proof.lean) checks 43 statements. The encoder and decoder
 theorems connect the four field positions to the generated Position codec.
 The decoder admits sorted maps with extra fields when the sparse scan agrees
 with the SDK buffer. Separate statements cover conversion errors, failed
@@ -33,18 +33,19 @@ It distinguishes missing storage, a missing entry and a returned position.
 It assumes SDK callback behavior for this invocation. The storage and wire
 relations are hypotheses. No proof of production state transitions follows.
 
-Three controls independently modify the translated implementation. One
+Four controls independently modify the translated implementation. One
 exchanges balance and rewards in the outgoing array. Another changes the
 storage read from Accounts to TotalSupply. The third forces the Option encoder
-to take the None branch for all inputs. Lean must compile each modified
+to take the None branch for all inputs. The fourth switches the read to temporary storage. Lean must compile each modified
 module and reject the unchanged claims against it.
 
 ## Extracted adapters and optional returns
 
 The runner verifies the declaration, source path, line and structured body
-of nine adapters. These cover Rust Option branching and residual propagation,
+of 28 adapters. These cover Rust Option branching and residual propagation,
 SDK argument and result dispatch, TryIntoVal, IntoVal, FromVal and both
-directions of the Option codec. The receipt records the list under
+directions of the Option codec. They also include persistent storage access,
+map lookup, cloning and infallible unwrapping. The receipt records the list under
 `extracted_adapters`. Only the Option encoding direction has dedicated
 return-value theorems here.
 
@@ -56,7 +57,14 @@ return-value theorems here.
 * `publish_none` resolves the SDK's Void constant and converts it to a word
   before unwrapping. The actual Void word and successful unwrap remain
   explicit per-call requirements in `read_abi`.
-* The 283 signatures cover the entire module, including unused methods.
+* Generic storage laws cover presence, absence, failed host calls and
+  write outcomes for arbitrary conversion dictionaries. The registry laws
+  specialize reads to Accounts and distinguish missing keys, failed map
+  access and invalid record conversion. `read_abi_from_host` assumes raw
+  host responses, environment, conversion and unwrap facts. It checks the
+  returned word under compatible frame extension. No ledger update,
+  rollback, metering or production object representation is proved here.
+* The 279 signatures cover the entire module, including unused methods.
   A lower count alone does not measure production equivalence.
 
 ## Trusted transformations and remaining obligations
@@ -68,8 +76,8 @@ return-value theorems here.
   It assumes read-only use with no observable pointer identity or escaping
   references. The transformation itself has no Rust refinement theorem.
   Blanket anonymous constant inlining is disabled.
-* [bind.py](bind.py) gives each of 35 external types a distinct one-word
-  carrier. It turns 283 external operations into explicit parameters.
+* [bind.py](bind.py) gives each of 32 external types a distinct one-word
+  carrier. It turns 279 external operations into explicit parameters.
   `callbacks.json` maps original names to those parameters. Lean checks the
   module with an explicit error type on the DataKey residual and parentheses
   on the FnOnce receiver. None of the parameters supplies a host proof.

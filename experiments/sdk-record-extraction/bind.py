@@ -4,6 +4,14 @@ from lower import require
 
 
 NAMES = {
+    "soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever.map_get": "mapGetRaw",
+    "soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever.map_has": "mapHas",
+    "soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever.has_contract_data": "hasData",
+    "soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever.get_contract_data": "getData",
+    "soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever.put_contract_data": "putData",
+    "Bool.Insts.CoreConvertFromBool.from": "asBool",
+    "soroban_env_common.val.MapObject.Insts.Soroban_env_commonConvertTryFromValEValConversionErrorClause0_Clause0_Error.try_from_val": "mapObject",
+    "soroban_env_common.val.MapObject.to_val": "mapVal",
     "soroban_env_common.val.Val.is_void": "isVoid",
     "soroban_env_common.val.Val.VOID": "voidConstant",
     "soroban_env_common.val.Val.Insts.CoreConvertFromVoid.from": "fromVoid",
@@ -15,9 +23,6 @@ NAMES = {
     "core.result.Result.Insts.Soroban_sdkUnwrapUnwrapOptimized.unwrap_optimized": "unwrapResult",
     "soroban_sdk.env.Env.Insts.CoreDefaultDefault.default": "currentEnv",
     "soroban_sdk.env.Env.storage": "storage",
-    "soroban_sdk.map.Map.get": "mapGet",
-    "soroban_sdk.storage.Storage.persistent": "persistent",
-    "soroban_sdk.storage.Persistent.get": "persistentGet",
     "soroban_sdk.symbol.Symbol.Insts.Soroban_env_commonConvertTryFromValEnvShared0StrConversionErrorNever.try_from_val": "makeSymbol",
     "soroban_sdk.symbol.Symbol.to_val": "symbolVal",
 }
@@ -26,13 +31,13 @@ NAMES = {
 def parameterize(directory):
     types = (directory / "TypesExternal_Template.lean").read_text()
     types, count = re.subn(r"(?m)^axiom (.+?) : Type$", r"structure \1 where\n  reprWord : Std.U64", types)
-    require(count == 35, "different external carriers")
+    require(count == 32, "different external carriers")
     types = re.sub(r"@\[rust_type[^\]]*\]", "", types)
     (directory / "TypesExternal.lean").write_text(types)
     fun = (directory / "Funs.lean").read_text().replace("import Checked.FunsExternal", "")
     ext = (directory / "FunsExternal_Template.lean").read_text()
     entries = re.findall(r"^axiom\s+(\S+)(.*?)(?:\n\n|\Z)", ext, re.S | re.M)
-    require(len(entries) == len(set(name for name, _ in entries)) == 283, "different external functions")
+    require(len(entries) == len(set(name for name, _ in entries)) == 279, "different external functions")
     require(NAMES.keys() <= {name for name, _ in entries}, "missing callback")
     names = {}
     fields = []

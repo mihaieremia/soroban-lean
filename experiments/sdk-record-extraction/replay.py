@@ -39,24 +39,49 @@ INCLUDE = (
     "soroban_sdk::env::{soroban_sdk::env::IntoVal}::into_val",
     "soroban_sdk::env::{soroban_sdk::env::FromVal}::from_val",
     "soroban_env_common::option",
+    "soroban_sdk::storage",
+    "soroban_sdk::map",
+    "soroban_sdk::unwrap::{soroban_sdk::unwrap::UnwrapInfallible}::unwrap_infallible",
 )
 
 ADAPTERS = {
     47: ("soroban-sdk-30.0.0/src/into_val_for_contract_fn.rs", 24, "into_val_for_contract_fn"),
     49: ("soroban-sdk-30.0.0/src/try_from_val_for_contract_fn.rs", 39, "try_from_val_for_contract_fn"),
     268: ("soroban-env-common-30.0.1/src/convert.rs", 55, "try_into_val"),
+    282: ("soroban-sdk-30.0.0/src/map.rs", 330, "new"),
+    284: ("soroban-sdk-30.0.0/src/storage.rs", 88, "persistent"),
+    285: ("soroban-sdk-30.0.0/src/storage.rs", 352, "set"),
+    286: ("soroban-sdk-30.0.0/src/storage.rs", 343, "get"),
     287: ("rustc/library/core/src/option.rs", 2875, "branch"),
+    288: ("soroban-sdk-30.0.0/src/map.rs", 360, "get"),
     289: ("rustc/library/core/src/option.rs", 2889, "from_residual"),
     299: ("soroban-sdk-30.0.0/src/env.rs", 109, "into_val"),
     300: ("soroban-sdk-30.0.0/src/env.rs", 100, "from_val"),
     304: ("soroban-env-common-30.0.1/src/option.rs", 24, "try_from_val"),
-    458: ("soroban-env-common-30.0.1/src/option.rs", 9, "try_from_val"),
+    446: ("soroban-sdk-30.0.0/src/unwrap.rs", 69, "unwrap_infallible"),
+    447: ("soroban-sdk-30.0.0/src/map.rs", 286, "unchecked_new"),
+    448: ("soroban-sdk-30.0.0/src/storage.rs", 62, "clone"),
+    450: ("soroban-sdk-30.0.0/src/storage.rs", 196, "set"),
+    451: ("soroban-sdk-30.0.0/src/map.rs", 215, "try_from_val"),
+    455: ("soroban-sdk-30.0.0/src/storage.rs", 178, "get"),
+    456: ("soroban-sdk-30.0.0/src/map.rs", 201, "try_from_val"),
+    458: ("soroban-sdk-30.0.0/src/map.rs", 371, "try_get"),
+    464: ("soroban-env-common-30.0.1/src/option.rs", 9, "try_from_val"),
+    505: ("soroban-sdk-30.0.0/src/map.rs", 306, "to_val"),
+    506: ("soroban-sdk-30.0.0/src/storage.rs", 320, "has_internal"),
+    507: ("soroban-sdk-30.0.0/src/storage.rs", 326, "get_internal"),
+    509: ("soroban-sdk-30.0.0/src/map.rs", 296, "env"),
+    527: ("soroban-sdk-30.0.0/src/map.rs", 184, "try_from_val"),
+    528: ("soroban-sdk-30.0.0/src/map.rs", 377, "call_once"),
 }
 
 
 def adapters(doc):
     data = doc["translated"]
     require(data["options"]["include"] == list(INCLUDE), "different extraction scope")
+    extracted = {fn["def_id"] for fn in data["fun_decls"] if fn and not fn["item_meta"]["is_local"]
+                 and isinstance(fn["body"], dict)}
+    require(extracted == ADAPTERS.keys(), "missing or changed adapter inventory")
     result = []
     for fid, (path, line, name) in ADAPTERS.items():
         fn = data["fun_decls"][fid]
@@ -102,7 +127,8 @@ def check(directory, cache, pins):
         log.write_bytes(result.stdout)
         text = result.stdout.decode()
         if negative:
-            require(result.returncode == 1 and ("error: unsolved goals" in text or "Tactic `rfl` failed" in text) and
+            require(result.returncode == 1 and ("error: unsolved goals" in text or "Tactic `rfl` failed" in text
+                                             or "error: Type mismatch" in text) and
                     all(f"RecordProof.{n} uses [sorryAx]" in text for n in negative),
                     "unexpected control result " + str(log))
         else:
@@ -149,9 +175,13 @@ def check(directory, cache, pins):
         require(not re.search(r"\b(axiom|sorry|admit)\b", path.read_text()), "unchecked module")
         run(module, [*lean, "-o", path.with_suffix(".olean"), path], BRIDGE)
     actual = statements(run("proof", [*lean, proof], BRIDGE))
-    require(actual == pins["statements"] and len(actual) == 26, "theorem inventory changed")
+    require(actual == pins["statements"] and len(actual) == 43, "theorem inventory changed")
     controls = {}
     for module, label, old, new, rejected in (
+            ("WrongDurability", "wrong-durability",
+             "self.storage key soroban_env_common.storage_type.StorageType.Persistent",
+             "self.storage key soroban_env_common.storage_type.StorageType.Temporary",
+             ["load_absent", "load_present"]),
             ("WrongOption", "wrong-option", "match v with\n  | none =>\n    let v1 ← Calls.voidConstant",
              "match (none : Option T) with\n  | none =>\n    let v1 ← Calls.voidConstant", ["publish_some"]),
             ("WrongOrder", "wrong-order", "[ val1, val2, val3, val4 ]", "[ val3, val2, val1, val4 ]",
@@ -178,9 +208,9 @@ def check(directory, cache, pins):
                                    "DataKey": ["decode", "encode", "borrow"]},
                 assumptions=["Pinned compiler, Charon and Aeneas, rlib-only build of the fixture.",
                              "Descriptor initializers expanded locally, assuming read-only contents and no escaping references.",
-                             "35 external types have distinct one-word carriers; 283 callback signatures are parameters.",
+                             "32 external types have distinct one-word carriers; 279 callback signatures are parameters.",
                              "FnOnce receiver parentheses and explicit DataKey error type in generated Lean."],
-                read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
+                storage_dispatch="conditional", read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
                 endpoint_correspondence="open")
 
 
@@ -191,7 +221,7 @@ def main(out, cache):
     first, second = [check(out / stage, cache or out / "cargo-cache", pins) for stage in ("initial", "replay")]
     require(first == second and json.loads(pin.read_bytes()) == pins, "evidence drift")
     (out / "report.json").write_text(json.dumps(dict(first, replay="passed"), indent=2, sort_keys=True) + "\n")
-    print("26 conditional statements replayed; production correspondence open")
+    print("43 conditional statements replayed; production correspondence open")
 
 
 if __name__ == "__main__":
