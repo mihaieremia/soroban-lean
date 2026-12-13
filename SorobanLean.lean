@@ -1,4 +1,11 @@
 import SorobanLean.ProofAudit
+import SorobanLean.Wasm.CheckedArithmetic
+import SorobanLean.Host.CollectionAbi
+import SorobanLean.Host.GuestAbi
+import SorobanLean.Host.Dispatch
+import SorobanLean.Host.PointAbi
+import SorobanLean.Host.MemoryAbi
+import SorobanLean.Host.Meter
 import SorobanLean.Host.AddressExecutable
 import SorobanLean.Host.Auth
 import SorobanLean.Host.AuthNonce

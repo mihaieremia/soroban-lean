@@ -21,19 +21,14 @@ LIMITATIONS = {
     "diagnostics_disabled": "Only the consensus path with logging disabled is modeled.",
     "event_buffer": "The model appends a decoded event. Final visibility depends on transaction commit.",
     "authorization": "The authorization state, grants and current frame must match the invocation.",
-    "dispatch": "The caller must supply the implementation of the invoked contract body.",
+    "dispatch": "The caller supplies a registry of handlers corresponding to the invoked contract bodies.",
     "ledger": "The caller supplies a consistent, restored ledger and execution context.",
     "rollback": "The enclosing frame must roll back tentative effects on error.",
     "wasm_validation": "The caller must supply validation of the uploaded bytes and derived metadata.",
-    "memory": "The model assumes an active VM and omits partial memory effects after a trap.",
-    "handles": "The caller supplies object handle translation or word encoding.",
-    "symbol_keys": "Only symbol keys are modeled. Error order for multiple malformed fields is open.",
-    "comparison": "The caller supplies a comparator consistent with host ordering.",
-    "search_result": "The decoded search result still needs packing into a guest word.",
+    "symbol_keys": "Map entries use admitted, strictly ordered symbol keys.",
     "scval": "Only modeled ScVal variants are covered. Host XDR limits and error translation remain open.",
     "frame_seed": "The embedding supplies the initial random state of the frame.",
     "sampling_fuel": "The model bounds rejection sampling. Exhaustion is inconclusive.",
-    "point_encoding": "The reference uses decoded coordinates and omits point codecs.",
     "pairing": "Equivalence of the reduced Tate and optimized Ate identity tests remains open.",
     "permutation": "Only admitted field elements, valid shapes and a degree-five S-box are covered.",
 }
@@ -59,17 +54,8 @@ def projections(name, model):
     if model.startswith(("Host.Storage.", "Host.LedgerState.", "Host.LedgerContext.",
                          "SDK.LedgerBindings.extend")) or name == "get_address_executable":
         return ["ledger"]
-    if name.endswith("_linear_memory"):
-        limits = ["memory"]
-        if name.startswith(("vec_", "map_", "sparse_map_")):
-            limits.append("handles")
-        if name.startswith(("map_", "sparse_map_")):
-            limits.append("symbol_keys")
-        return limits
-    if name in ("map_put", "map_get", "map_del", "map_has", "vec_first_index_of", "vec_last_index_of"):
-        return ["comparison"]
-    if name == "vec_binary_search":
-        return ["comparison", "search_result"]
+    if model.startswith("Host.MemoryAbi."):
+        return ["symbol_keys"] if name.startswith(("map_", "sparse_map_")) else []
     if model.startswith(("Host.ScValEncode.", "Host.ScValDecode.")):
         return ["scval"]
     if model.startswith("Host.Prng."):
@@ -77,10 +63,8 @@ def projections(name, model):
             "prng_u64_in_inclusive_range", "prng_vec_shuffle") else [])
     if model.startswith("Host.MlDsa."):
         return ["sampling_fuel"]
-    if model.startswith("Host.Pairing."):
-        return ["point_encoding", "pairing"]
-    if model.startswith(("Host.CurveGroup.", "Host.HashToCurve.")):
-        return ["point_encoding"]
+    if name.endswith("_multi_pairing_check"):
+        return ["pairing"]
     if model.startswith("Host.Poseidon."):
         return ["permutation"]
     return []
@@ -190,4 +174,10 @@ def bindings(data):
     names = {r["name"]: r["lean"] for r in data["imports"] if "lean" in r}
     for name, ref in sorted(names.items()):
         lines.append(f"abbrev {name} := @{ref}")
+    for name, row in sorted({r["name"]: r for r in data["imports"] if "lean" in r}.items()):
+        # The catalog supplies trusted type strings. The decoded implementation
+        # and the typed guest boundary remain separate obligations.
+        abi = "SorobanLean.Host.GuestAbi"
+        lines.extend([f"def {name}_admit (f : {abi}.Frame) := {abi}.admitArgs f {json.dumps(row['args'])}",
+                      f"def {name}_export (f : {abi}.Frame) := {abi}.exportResult f {json.dumps(row['returns'])}"])
     return "\n".join([*lines, "end CandidateHost", "#assert_module_standard_axioms", ""])

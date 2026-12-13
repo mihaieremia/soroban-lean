@@ -1400,3 +1400,143 @@ pub mod token {
         }
     }
 }
+
+// Collection externals. Keep these after the original declarations so existing
+// extracted projects retain stable line references. See CollectionExternals.lean.
+impl<T> Vec<T> {
+    pub fn get_unchecked(&self, _i: u32) -> T {
+        unimplemented!("host function")
+    }
+    pub fn first(&self) -> Option<T> {
+        unimplemented!("host function")
+    }
+    pub fn first_unchecked(&self) -> T {
+        unimplemented!("host function")
+    }
+    pub fn last(&self) -> Option<T> {
+        unimplemented!("host function")
+    }
+    pub fn last_unchecked(&self) -> T {
+        unimplemented!("host function")
+    }
+    pub fn remove_unchecked(&mut self, _i: u32) {
+        unimplemented!("host function")
+    }
+    pub fn pop_back(&mut self) -> Option<T> {
+        unimplemented!("host function")
+    }
+    pub fn pop_back_unchecked(&mut self) -> T {
+        unimplemented!("host function")
+    }
+    pub fn insert(&mut self, _i: u32, _value: T) {
+        unimplemented!("host function")
+    }
+    pub fn extend_from_slice(&mut self, _items: &[T]) {
+        unimplemented!("host function")
+    }
+    pub fn from_array<const N: usize>(_env: &Env, _items: [T; N]) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn from_slice(_env: &Env, _items: &[T]) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn extend_from_array<const N: usize>(&mut self, _items: [T; N]) {
+        unimplemented!("host function")
+    }
+    pub fn push_front(&mut self, _value: T) {
+        unimplemented!("host function")
+    }
+    pub fn pop_front(&mut self) -> Option<T> {
+        unimplemented!("host function")
+    }
+    pub fn pop_front_unchecked(&mut self) -> T {
+        unimplemented!("host function")
+    }
+}
+impl Bytes {
+    pub fn get_unchecked(&self, _i: u32) -> u8 {
+        unimplemented!("host function")
+    }
+    pub fn first(&self) -> Option<u8> {
+        unimplemented!("host function")
+    }
+    pub fn first_unchecked(&self) -> u8 {
+        unimplemented!("host function")
+    }
+    pub fn last(&self) -> Option<u8> {
+        unimplemented!("host function")
+    }
+    pub fn last_unchecked(&self) -> u8 {
+        unimplemented!("host function")
+    }
+    pub fn remove_unchecked(&mut self, _i: u32) {
+        unimplemented!("host function")
+    }
+    pub fn pop_back(&mut self) -> Option<u8> {
+        unimplemented!("host function")
+    }
+    pub fn pop_back_unchecked(&mut self) -> u8 {
+        unimplemented!("host function")
+    }
+    pub fn insert(&mut self, _i: u32, _value: u8) {
+        unimplemented!("host function")
+    }
+    pub fn extend_from_slice(&mut self, _items: &[u8]) {
+        unimplemented!("host function")
+    }
+    pub fn from_array<const N: usize>(_env: &Env, _items: &[u8; N]) -> Self {
+        unimplemented!("host function")
+    }
+    pub fn remove(&mut self, _i: u32) -> Option<()> {
+        unimplemented!("host function")
+    }
+    pub fn insert_from_bytes(&mut self, _i: u32, _bytes: Bytes) {
+        unimplemented!("host function")
+    }
+    pub fn insert_from_array<const N: usize>(&mut self, _i: u32, _array: &[u8; N]) {
+        unimplemented!("host function")
+    }
+    pub fn insert_from_slice(&mut self, _i: u32, _slice: &[u8]) {
+        unimplemented!("host function")
+    }
+}
+impl<const N: usize> BytesN<N> {
+    pub fn get_unchecked(&self, _i: u32) -> u8 {
+        unimplemented!("host function")
+    }
+    pub fn first(&self) -> Option<u8> {
+        unimplemented!("host function")
+    }
+    pub fn first_unchecked(&self) -> u8 {
+        unimplemented!("host function")
+    }
+    pub fn last(&self) -> Option<u8> {
+        unimplemented!("host function")
+    }
+    pub fn last_unchecked(&self) -> u8 {
+        unimplemented!("host function")
+    }
+    pub fn get(&self, _i: u32) -> Option<u8> {
+        unimplemented!("host function")
+    }
+    pub fn len(&self) -> u32 {
+        unimplemented!("host function")
+    }
+    pub fn is_empty(&self) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn as_bytes(&self) -> &Bytes {
+        unimplemented!("host function")
+    }
+    pub fn to_bytes(&self) -> Bytes {
+        unimplemented!("host function")
+    }
+    pub fn into_bytes(self) -> Bytes {
+        unimplemented!("host function")
+    }
+}
+impl<K, V> Map<K, V> {
+    pub fn values(&self) -> Vec<V> {
+        unimplemented!("host function")
+    }
+}

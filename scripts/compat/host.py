@@ -10,25 +10,25 @@ INDEX = Path(__file__).resolve().parents[2] / "cli/srbl_core/host30.json"
 # These are references to decoded operations, never an ABI equivalence claim.
 SPECIAL = {
     "log_from_linear_memory": "Host.Guest.logDisabled",
-    "bytes_copy_from_linear_memory": "Host.Guest.copyFrom",
-    "bytes_copy_to_linear_memory": "Host.Guest.copyTo",
-    "string_copy_to_linear_memory": "Host.Guest.copyTo",
-    "symbol_copy_to_linear_memory": "Host.Guest.copyTo",
-    "bytes_new_from_linear_memory": "Host.Guest.bytesNew",
-    "string_new_from_linear_memory": "Host.Guest.stringNew",
-    "symbol_new_from_linear_memory": "Host.Guest.symbolNew",
-    "symbol_index_in_linear_memory": "Host.Guest.symbolIndex",
+    "bytes_copy_from_linear_memory": "Host.MemoryAbi.copyFrom",
+    "bytes_copy_to_linear_memory": "Host.MemoryAbi.copyTo",
+    "string_copy_to_linear_memory": "Host.MemoryAbi.copyTo",
+    "symbol_copy_to_linear_memory": "Host.MemoryAbi.copyTo",
+    "bytes_new_from_linear_memory": "Host.MemoryAbi.bytesNew",
+    "string_new_from_linear_memory": "Host.MemoryAbi.stringNew",
+    "symbol_new_from_linear_memory": "Host.MemoryAbi.symbolNew",
+    "symbol_index_in_linear_memory": "Host.MemoryAbi.symbolIndex",
     "symbol_len": "Host.SymbolCodec.symbolLen",
-    "map_new_from_linear_memory": "Host.Guest.denseNew",
-    "map_unpack_to_linear_memory": "Host.Guest.denseUnpack",
-    "sparse_map_new_from_linear_memory": "Host.Guest.sparseNew",
-    "sparse_map_unpack_to_linear_memory": "Host.Guest.sparseUnpack",
-    "vec_unpack_to_linear_memory": "Host.Guest.vecUnpack",
-    "vec_new_from_linear_memory": "Host.LinearMemory.vecNew",
+    "map_new_from_linear_memory": "Host.MemoryAbi.denseNew",
+    "map_unpack_to_linear_memory": "Host.MemoryAbi.denseUnpack",
+    "sparse_map_new_from_linear_memory": "Host.MemoryAbi.sparseNew",
+    "sparse_map_unpack_to_linear_memory": "Host.MemoryAbi.sparseUnpack",
+    "vec_unpack_to_linear_memory": "Host.MemoryAbi.vecUnpack",
+    "vec_new_from_linear_memory": "Host.MemoryAbi.vecNew",
     "contract_event": "SDK.Invocation.publish",
     "require_auth": "SDK.Invocation.requireAuth",
-    "call": "SDK.Invocation.invoke",
-    "try_call": "SDK.Invocation.tryInvoke",
+    "call": "Host.Dispatch.invoke",
+    "try_call": "Host.Dispatch.tryInvoke",
     "put_contract_data": "Host.LedgerState.putContractData",
     "del_contract_data": "Host.LedgerState.delContractData",
     "get_contract_data": "Host.Storage.getContractData",
@@ -74,18 +74,21 @@ def crypto_reference(name):
         if op.startswith("fr_"):
             return "SDK.Crypto." + name
         if op.startswith(("hash_", "map_")):
-            return "Host.HashToCurve." + camel(op)
+            return "Host.PointAbi." + camel(op)
         if op == "multi_pairing_check":
-            return "Host.Pairing." + curve
+            return "Host.PointAbi." + curve
         if op.startswith("check_"):
             op = op.split("_")[1] + "_check"
-        return "Host.CurveGroup." + camel(curve + "_" + op.replace("_is_on_curve", "_on_curve"))
+        return "Host.PointAbi." + camel(curve + "_" + op.replace("_is_on_curve", "_on_curve"))
     return None
 
 
 def reference(module, name):
     if name in SPECIAL:
         return SPECIAL[name]
+    if name in ("map_put", "map_get", "map_del", "map_has", "vec_first_index_of",
+                "vec_last_index_of", "vec_binary_search"):
+        return "Host.CollectionAbi." + camel(name)
     if module == "crypto":
         return crypto_reference(name)
     if module == "int":

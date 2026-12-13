@@ -48,9 +48,7 @@ class HostTests(unittest.TestCase):
             "log_from_linear_memory": "diagnostics_disabled",
             "create_contract": "dispatch",
             "upload_wasm": "wasm_validation",
-            "vec_new_from_linear_memory": "handles",
             "sparse_map_unpack_to_linear_memory": "symbol_keys",
-            "vec_binary_search": "search_result",
             "prng_vec_shuffle": "sampling_fuel",
             "verify_sig_ml_dsa_87": "sampling_fuel",
             "bn254_multi_pairing_check": "pairing",
@@ -59,6 +57,10 @@ class HostTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(rows[name]["scope"], "projection")
                 self.assertIn(limitation, rows[name]["limitations"])
+        for name in ("vec_binary_search", "vec_new_from_linear_memory", "bn254_g1_is_on_curve"):
+            self.assertEqual(rows[name]["scope"], "decoded_operation")
+        self.assertEqual(bindings(data).count("_admit (f :"), 200)
+        self.assertEqual(bindings(data).count("_export (f :"), 200)
         self.assertNotIn("sampling_fuel", rows["prng_bytes_new"]["limitations"])
         self.assertNotIn("dispatch", rows["update_current_contract_wasm"]["limitations"])
         self.assertNotIn("memory", rows["log_from_linear_memory"]["limitations"])
@@ -72,14 +74,14 @@ class HostTests(unittest.TestCase):
             "require_auth_for_args": "SDK.AddressBindings.requireAuthForArgs",
             "obj_to_i64": "Host.ScalarObjects.obj_to_i64",
             "timepoint_obj_to_u64": "Host.ScalarCodec.timepoint_obj_to_u64",
-            "sparse_map_new_from_linear_memory": "Host.Guest.sparseNew",
+            "sparse_map_new_from_linear_memory": "Host.MemoryAbi.sparseNew",
             "deserialize_from_bytes": "Host.ScValDecode.decode",
             "prng_vec_shuffle": "Host.Prng.shuffle",
             "verify_sig_ml_dsa_65": "Host.MlDsa.verify65",
-            "bls12_381_check_g2_is_in_subgroup": "Host.CurveGroup.blsG2Check",
-            "bls12_381_map_fp2_to_g2": "Host.HashToCurve.mapFp2ToG2",
-            "bn254_g1_is_on_curve": "Host.CurveGroup.bnG1OnCurve",
-            "bn254_multi_pairing_check": "Host.Pairing.bn",
+            "bls12_381_check_g2_is_in_subgroup": "Host.PointAbi.blsG2Check",
+            "bls12_381_map_fp2_to_g2": "Host.PointAbi.mapFp2ToG2",
+            "bn254_g1_is_on_curve": "Host.PointAbi.bnG1OnCurve",
+            "bn254_multi_pairing_check": "Host.PointAbi.bn",
             "poseidon2_permutation": "Host.Poseidon.permutation2",
         }.items():
             with self.subTest(name=name):

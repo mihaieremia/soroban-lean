@@ -35,6 +35,13 @@ def rustdoc(package, doc):
                                    r'(.*?)</(?:pre|h[34])>', page.read_text(), re.S):
             text = html.unescape(re.sub(r"<[^>]*>", "", fragment))
             rows.append(f"{page.relative_to(folder)} {' '.join(text.split())}")
+    if package["name"] == "soroban-sdk-aeneas-shim":
+        # Verify every additive signature, then check the exact historical
+        # multiset, including duplicate impl headers, against the v1 digest.
+        for header in (BRIDGE.parent / "collection-headers.txt").read_text().splitlines():
+            if header not in rows:
+                raise ValueError(f"Missing collection SDK declaration: {header}")
+            rows.remove(header)
     if not rows:
         raise ValueError(f"No rustdoc declarations under {folder}")
     return {"source": str(Path(package["manifest_path"]).parent.relative_to(ROOT) / "src/lib.rs"),

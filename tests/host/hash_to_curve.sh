@@ -9,5 +9,6 @@ cp experiments/wasm/host30/Cargo.toml "$work/"
 cp experiments/wasm/host30/host.lock "$work/Cargo.lock"
 cp tests/host/hash_to_curve.rs "$work/main.rs"
 cargo run --frozen --quiet --manifest-path "$work/Cargo.toml" > "$work/points.bin"
-lake build SorobanLean.Host.HashToCurve
+lake build SorobanLean.Host.PointAbi
 lake env lean --run tests/host/HashToCurve.lean "$work/points.bin"
+lake env lean --run tests/host/PointAbi.lean "$work/points.bin"
