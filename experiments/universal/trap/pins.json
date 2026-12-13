@@ -1,0 +1,27 @@
+{
+  "caller": "38bf7e4e7f5a223220b7e7cf09c4c42a6417c2196276ce0e95963aa9fd6da00f",
+  "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+  "features": "7f4a8538f5e4c64f9a0ee62c3997600b86f23ddbd66013fd85e39d674836659a",
+  "generated": "a315b38f382d9a7e08384b39582b14bc39ec91f366196d895ec4ab9808d1e853",
+  "mir": "8f914ddae9c58807a63095a706547dc5b16f32c2da998734abe6f668c8e4b114",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+  "sources": {
+    "experiments/universal/BOUNDARY.md": "f539d451720935baa770e1d7568aa4209b19d525f052f3ea69c77297c1c243ca",
+    "experiments/universal/trap/TrapModel.lean": "535b2a3f8c6906bbe239f8705c58607e423b0b30c4a2f73d5fa9f1920696aefe",
+    "experiments/universal/trap/TrapProof.lean": "e0b44e0d84d3660bcb2508e1991e0039a64daf93a08fc01265d41587e4e33829",
+    "experiments/universal/trap/capture.sh": "ab7f4c4a07c660e2a9db1fc1202aadd6dd606129695e636e2d2c88f6c52746d1",
+    "experiments/universal/trap/host.rs": "41c5dd7649225bc27000c285a69a6282a8d4cb89972687312cdd93549c95e3cc",
+    "experiments/universal/trap/probe.rs": "4171abcbb3bc0cb8f4740cd68c870833b8699ba8fa33cee53a56df7ad3bbae41",
+    "experiments/universal/trap/project.py": "d04c1ff28b63df79cbf0e4542965cce03c25b05670efd86680182547aa897ea0",
+    "experiments/wasm/host30/Cargo.toml": "badd2e6df7ee599fddf4275384f43787aac052f6b46e2f22afad618e75a069e7",
+    "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987"
+  },
+  "statements": {
+    "TrapTransport.caller": "93aee7e29be11d18268018b2158f6476e64eddfadf7dc3ca90f590d40237b635",
+    "TrapTransport.exact_payload": "6b030d9e0af1c7d1831a2e94c2475886bf649a687dbbd97567228a3122813266",
+    "TrapTransport.no_panic": "55af11c8f1a947ee7e1fc8fdd6ed003aff9385fa285ac9160b55c257c4a5322c",
+    "TrapTransport.recovered": "3fab94380b3c4ec48455b0fc81463109c246ae8e001d98ecd64ab959d1196b7a",
+    "TrapTransport.routed": "845100c1849a4d66b5fa9f0fa410daf0e8f4fa4f76297ed7cc256df4f4ef79db",
+    "TrapTransport.wrong_type": "51a66f041c22e8df174fb718ab4b1375dcabb2de656ea5802692157017e82d10"
+  }
+}

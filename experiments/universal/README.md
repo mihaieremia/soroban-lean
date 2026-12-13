@@ -16,7 +16,7 @@ python3 -B experiments/universal/replay/test_check.py
 
 Exit 3 means the checks completed and production obligations remain open.
 Exit 0 requires closed coverage. A failed component prevents publication
-of a fresh aggregate. Inspect `report.json` for component assumptions and
+of a fresh aggregate. Read `summary.md` for the duty-by-duty status and blockers. Inspect `report.json` for component assumptions and
 `replay/report.json` for all 200 import rows, the registry and proof duties.
 The [independent replay](replay/README.md) alone computes coverage. The
 additional reports supply component evidence without changing those rows.
@@ -32,8 +32,9 @@ additional reports supply component evidence without changing those rows.
   Entry hooks can affect the ledger. The general result theorem uses the
   ledger at read time. A stronger initial-state theorem requires preservation.
 - [Metering](meter/README.md) and [fuel transfer](meter/flow/README.md) cover
-  extracted primitives and projected cost tracking. Shared writeback and
-  caller/store access remain separate from value computation.
+  extracted primitives and projected cost tracking. The [combined proof](delivery/README.md)
+  tracks shared budget writes and fuel even on failure. [Store access](store/README.md)
+  and [host field effects](frame/README.md) have separate proof obligations.
 - [Failure](failure/README.md) covers projected diagnostic, escalation and
   event rollback paths. A trap alone does not establish restored state.
 - The [simulation](refinement/README.md) retains remaining phase obligations.
@@ -48,3 +49,17 @@ axiom audit checks Lean terms, not the correctness of a translation pass.
 Each production result requires the representation, callback binding,
 resource and observation proofs specified in the frozen boundary. Sampling
 and projected normal execution cannot supply missing cases.
+
+## Branch classification
+
+[Outcome.agrees](outcome/Outcome.lean) checks both directions of the
+success classification. The observations come from the projected schedule.
+The [selection proof](selection/README.md) supplies the dispatch program
+and the [delivery proof](delivery/README.md) supplies the caller, meter,
+trace and return semantics. The final check uses only the delivery modules
+just built by the parent run. It rejects a reversed refill condition.
+
+The report counts distinct pinned Lean statement names across the registry
+components and the additional component replays. The count excludes repeated
+checks of upstream statements and includes conditional theorems. It measures
+proof artifacts. It gives no percentage of production coverage.

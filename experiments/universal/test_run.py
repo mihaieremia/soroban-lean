@@ -4,11 +4,15 @@ import json
 from pathlib import Path
 import tempfile
 
-from run import COMPONENTS, assemble, read
+from run import COMPONENTS, assemble, read, render
 
 
 def controls(source):
     baseline = assemble(source)
+    summary = render(baseline)
+    assert len(baseline["component_statement_hashes"]) == baseline["component_statement_count"]
+    assert summary.count("### ") == len(baseline["target"]["duties"])
+    assert all(f'**{value}**' in summary for value in baseline["target"]["duties"].values())
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         for key in ["replay", *COMPONENTS]:
@@ -37,6 +41,13 @@ def controls(source):
             data["coverage"].update(proved=1, open=199)
 
         reject("replay", forged)
+        reject("replay", lambda d: d.update(protocol=29))
+        reject("replay", lambda d: d["graph"].update(graph="unverified"))
+        reject("replay", lambda d: d["evidence"].pop("body"))
+        reject("replay", lambda d: d["evidence"]["state"].update(assumptions=[]))
+        reject("replay", lambda d: d["imports"][0]["duties"].update(rollback="proved"))
+        reject("replay", lambda d: d["imports"][0].update(certificate="body"))
+        reject("replay", lambda d: d["imports"][0]["evidence"].append("body"))
         reject("replay", lambda d: d["imports"][0]["duties"].pop("rollback"))
         reject("replay", lambda d: d["imports"][0].update(name="other"))
         reject("replay", lambda d: d["imports"].pop())
@@ -45,6 +56,11 @@ def controls(source):
         for key in COMPONENTS:
             reject(key, lambda d: d.update(production_import_equivalence="proved"))
             reject(key, lambda d: d.update(pins={}))
+            if key != "family":
+                reject(key, lambda d: d.pop("assumptions"))
+                reject(key, lambda d: d.update(assumptions=[" "]))
+            if baseline["components"][key]["open"]:
+                reject(key, lambda d: d.update(open=[]))
     print("Registry, scope, coverage, component promotion and source-pin controls passed")
 
 

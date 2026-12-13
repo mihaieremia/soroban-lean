@@ -8,13 +8,26 @@ from pathlib import Path
 import subprocess
 import sys
 
+from reporting import render
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 # A component's status never changes the independently computed certificate count.
 COMPONENTS = {
+    "outcome": ("srbl-x3-outcome-v1", "conditional_segment"),
+    "disabled": ("srbl-x3-disabled-v1", "conditional_segment"),
+    "selection": ("srbl-x3-selection-v1", "conditional_segment"),
+    "trap": ("srbl-x3-trap-v1", "conditional"),
+    "store": ("srbl-x3-store-v1", "conditional_segment"),
+    "writeback": ("srbl-x3-live-writeback-v1", "conditional_segment"),
+    "delivery": ("srbl-x3-delivery-v1", "conditional_composition"),
     "arg": ("srbl-x3-validation-v1", "component_proved"),
     "dispatch": ("srbl-x3-dispatch-v1", "component_proved"),
     "failure": ("srbl-x3-failure-v1", "conditional"),
+    "frame": ("srbl-x3-frame-v1", "conditional_composition"),
+    "access": ("srbl-x3-field-access-v1", "conditional_segment"),
+    "caller": ("srbl-x3-caller-v1", "conditional_segment"),
+    "schedule": ("srbl-x3-metered-schedule-v1", "conditional_composition"),
     "flow": ("srbl-x3-fuel-flow-v1", "conditional_segment"),
     "meter": ("srbl-x3-meter-v1", "proved_under_extraction_assumptions"),
     "family": ("srbl-ledger-family-v1", "dependency_inventory_only"),
@@ -26,6 +39,7 @@ COMPONENTS = {
 
 
 PIN_PATH = {
+    "access": "frame/access-pins.json",
     "flow": "meter/flow/pins.json",
     "journal": "failure/journal-pins.json",
     "diagnostics": "failure/diagnostic-pins.json",
@@ -54,6 +68,28 @@ def assemble(out):
     require(len({row["id"] for row in rows}) == len(rows) == 200, "bad import inventory")
     duties = {"body", "core", "state", "dispatch_abi", "metering", "errors", "rollback"}
     require(registry["registry"] == read(HERE / "replay/pins.json"), "registry drift")
+    plans = registry["registry"]["components"]
+    linked = registry["registry"]["linked"]
+    require(registry["host"] == "30.0.1" and registry["protocol"] == 30
+            and registry["graph"]["graph"] == registry["registry"]["graph"], "wrong production build")
+    require(set(registry["evidence"]) == set(plans) | set(linked), "missing registry evidence")
+    statements = {}
+
+    def record(key, pins):
+        claims = dict(pins.get("statements", {}))
+        if key == "selection":
+            require(not claims.keys() & pins["prefix"].keys(), "duplicate selection statement")
+            claims.update(pins["prefix"])
+        require(not statements.keys() & claims.keys(), "duplicate statement across components")
+        statements.update(claims)
+        return sorted(claims)
+
+    for name, plan in plans.items():
+        evidence = registry["evidence"][name]
+        require(evidence["status"] == plan["status"] and
+                evidence.get("open" if name == "refinement" else "assumptions") and
+                evidence["production_import_equivalence"] == "open", "changed registry evidence")
+        record(name, plan)
     index = read(ROOT / "cli/srbl_core/host30.json")
     require(set(index) == {row["id"] for row in rows}, "changed import keys")
     for row in rows:
@@ -61,6 +97,14 @@ def assemble(out):
         require(signature == index[row["id"]], "changed signature")
         require(set(row["duties"]) == duties, "incomplete duties")
         require(row["status"] in ("proved", "open"), "unknown disposition")
+        relevant = [k for k, plan in plans.items() if plan["import"] == row["id"]]
+        require(row["evidence"] == relevant, "changed evidence list")
+        if row["status"] == "open":
+            expected = dict.fromkeys(duties, "open")
+            for key in relevant:
+                for duty in plans[key]["duties"]:
+                    expected[duty] = plans[key]["kind"]
+            require(row["certificate"] is None and row["duties"] == expected, "changed open duty")
         if row["status"] == "proved":
             require(row["certificate"] and row["certificate"] in registry["registry"]["linked"]
                     and registry["registry"]["linked"][row["certificate"]]["import"] == row["id"]
@@ -77,13 +121,32 @@ def assemble(out):
                 report["production_import_equivalence"] == "open", f"unexpected {key} evidence")
         pins = read(HERE / PIN_PATH.get(key, key + "/pins.json"))
         require(report["pins"] == pins, f"stale {key} evidence")
-        evidence[key] = dict(status=status, sha256=digest(path), statements=sorted(pins.get("statements", {})),
+        if key != "family":
+            assumptions = report.get("assumptions")
+            require(isinstance(assumptions, list) and assumptions and
+                    all(isinstance(item, str) and item.strip() for item in assumptions),
+                    f"missing {key} assumptions")
+        if key in {"dispatch", "caller", "selection", "outcome", "composition", "schedule", "delivery"}:
+            obligations = report.get("open")
+            require(isinstance(obligations, list) and obligations and
+                    all(isinstance(item, str) and item.strip() for item in obligations),
+                    f"missing {key} obligations")
+        evidence[key] = dict(status=status, sha256=digest(path),
+                             statements=record(key, pins),
                              assumptions=report.get("assumptions", []), open=report.get("open", []))
     row, = [r for r in rows if r["id"] == "x.3"]
     return dict(format="srbl-x3-integrated-v1", status=registry["status"],
                 coverage=registry["coverage"], target=row, components=evidence,
+                component_statement_count=len(statements),
+                component_statement_hashes=statements,
                 registry_sha256=digest(out / "replay/report.json"),
                 boundary_sha256=digest(HERE / "BOUNDARY.md"))
+
+
+def publish(report, out):
+    summary = render(report)
+    (out / "summary.md").write_text(summary)
+    (out / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
 def run(out):
@@ -111,26 +174,41 @@ def run(out):
                     "registry disposition disagrees with exit code")
             for child in ("body", "state", "refinement"):
                 invoke(child + "-controls", child + "/controls.py", [out / name / child])
-        elif name in ("dispatch", "failure", "family", "meter"):
+            invoke("frame", "frame/check.py", ["--replay", out / "replay", "--out", out / "frame"])
+            invoke("frame-controls", "frame/controls.py", [out / "frame"])
+        elif name in ("trap", "caller", "dispatch", "failure", "family", "meter"):
             invoke(name + "-controls", name + "/controls.py", [out / name])
+        if name == "caller":
+            invoke("selection", "selection/check.py", ["--caller", out / "caller", "--out", out / "selection"])
         if name == "meter":
             invoke("flow", "meter/flow/check.py", ["--meter", out / "meter", "--out", out / "flow"])
             invoke("flow-controls", "meter/flow/controls.py", [out / "flow"])
+            for child in ("store", "writeback"):
+                invoke(child, child + "/check.py", ["--flow", out / "flow", "--out", out / child])
+                invoke(child + "-controls", child + "/controls.py", [out / child])
+            invoke("disabled", "disabled/check.py", ["--store", out / "store", "--out", out / "disabled"])
+            invoke("disabled-controls", "disabled/controls.py", [out / "disabled"])
         print(name, "replayed", flush=True)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         jobs = [pool.submit(component, name) for name in ("replay", "arg", "dispatch",
                                                           "meter", "failure", "family",
-                                                          "diagnostics", "journal")]
+                                                          "diagnostics", "journal", "caller", "trap")]
         for job in as_completed(jobs):
             job.result()
     invoke("effect-controls", "failure/effect_controls.py", [out / "diagnostics", out / "journal"])
+    invoke("access", "frame/access.py", ["--replay", out / "replay",
+            "--diagnostics", out / "diagnostics", "--out", out / "access"])
     invoke("joint", "arg/joint.py", ["--arg", out / "arg", "--body", out / "replay/body",
         "--state", out / "replay/state", "--dispatch", out / "dispatch", "--out", out / "joint"])
     invoke("composition", "arg/compose.py", ["--replay", out / "replay", "--failure", out / "failure",
             "--joint", out / "joint", "--out", out / "composition"])
+    invoke("schedule", "schedule/check.py", ["--composition", out / "composition",
+            "--flow", out / "flow", "--out", out / "schedule"])
+    invoke("delivery", "delivery/check.py", ["--bundle", out, "--out", out / "delivery"])
+    invoke("outcome", "outcome/check.py", ["--delivery", out / "delivery", "--out", out / "outcome"])
     report = assemble(out)
-    (out / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    publish(report, out)
     return report["coverage"]
 
 

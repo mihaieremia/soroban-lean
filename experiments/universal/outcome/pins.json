@@ -1,0 +1,10 @@
+{
+  "parent": "97d23a14c7d59c60158b34c03d446570f9abcf40bae63ca93ad7546c2f4b3249",
+  "source": "28b216f21e26dbc606e0a661c449bb74c4ba78ce05c3112e82ecc56d0cc52e4d",
+  "statements": {
+    "SorobanUniversal.Sequence.Observed.agrees": "9a6429b2caa70ca81ceca1fb2b6a8401ac076a09ea386688e147b3abf97ead89",
+    "SorobanUniversal.Sequence.Observed.next": "1ba256c21daf4ca7cd3ba65bbaa02efc2fc823acc95f6e73b0be7e3df2c9b133",
+    "SorobanUniversal.Sequence.Observed.pending": "ab83b38691d79db5c2559a386ebfd0eca637c536b8fa6aa60d5cb4fd3ae837d1",
+    "SorobanUniversal.Sequence.Observed.success_path": "2a81228491bba3e0ed425cbd189be52895a0a3a22b9edb73b15261657bb14124"
+  }
+}

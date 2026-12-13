@@ -1,0 +1,36 @@
+{
+  "adapted": "f84abb0c95901a5ce20d2835795f06e88e6824402cd483a23cc3dabe104b5a93",
+  "crates": {
+    "soroban-env-common-30.0.1/src/error.rs": "efd9f516f411d55dd01a22e33f3418068d82c715290382e98a5cba4f58bdc46e",
+    "soroban-env-common-30.0.1/src/val.rs": "c236111a028b7dcde91dfc1e816ed22f5eabe94b95499d03fccf089a73b6ef8e",
+    "soroban-env-host-30.0.1/src/host/error.rs": "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
+    "soroban-wasmi-29.0.0/src/error.rs": "658586b2f3fe95978b0058f8e3fdc1988061b8ebc0c07f6f43c4f266e2a1d990",
+    "stellar-xdr-30.0.0/src/generated/sc_error_code.rs": "18c4a7e43d080464a9c2f87726af3a466a1e43f92fc3bf9a1a2027bc76ed4e0e",
+    "stellar-xdr-30.0.0/src/generated/sc_error_type.rs": "91693bd388dcb8647f7c15b2005f4b002e918b2401869c44f3ca7dc4a7c03588"
+  },
+  "original": "740f774c319c9db38ea952cb7aa1dfc41bc8490f8c4872c9538a3eb409622f4e",
+  "raw": "b37aaeb1a788061ee9ed5ebf1cd324749b5e85a0d5ab16e9b71f48705d3b80c1",
+  "restricted": "b5a7df2fa1bf8cd08277199e7302fec7eff050ae6ee332b7273ba4ec1aff40ec",
+  "sources": {
+    "SorobanLean/Host/GuestAbi.lean": "2227cf55b32856bb63e49ecbb151e39d4dee55674dfdc7a904db76f821befd0c",
+    "experiments/universal/disabled/Conversion.lean": "3718e2fbc488315f3fcc0b1b61b5ac700a2ef07cf4669afde6b20d668c13a103",
+    "experiments/universal/disabled/check.py": "72f29140c6b7e1117b8f9bed37bcedfb01f35cd943c92829577f5156c4c680fa",
+    "experiments/universal/disabled/disabled_lower.py": "06d66dccaa86bf612a9a3111ddc7cc0d96371cd081912a0fcc887cc7d716e8c6",
+    "experiments/universal/meter/flow/pins.json": "8a0b6bd29324088dc0689d632dc3fc2bf39eb6339e2172174be2051a49222d03",
+    "experiments/universal/meter/pins.json": "694c03062d427dab54908487b46c4be7e0d47eb425e76e1ff3f002e1b40abcc0",
+    "experiments/universal/store/pins.json": "6f98dbdf1440feda67eb76cb7aace39d481ebfb7b3c2ef76c32e560598589eb8"
+  },
+  "statements": {
+    "DisabledMeter.clean_eq": "06cc8ef0ac9189db78d00e4716d94d1536d320b686192ffdf6b7af62f2bf3dbc",
+    "DisabledMeter.excluded": "a27d81edd3f4f6214eed01aa92eca1e5e37043317ca4f554e90bbb64922617b9",
+    "DisabledMeter.host": "b50930471ba95cef0cc0f5458dd49fe1a017c4e7af75264584992709f57580a4",
+    "DisabledMeter.packed": "e5d4910bc885ac42f99f8c9e0d4692130106ad1deaae38a16788423827e9b623",
+    "DisabledMeter.projected": "d08ee513da29bbe5e46545fcefc69e2f3f1a3fd776720a33bf8bccd3d47a452e",
+    "DisabledMeter.read_total": "d7710dba531594863598a7de45cbcfa325e278a713a12dc576636d68657a44c6",
+    "DisabledMeter.read_used": "12f45b90c40ee595e6b0a1aee21e167d5af4b21d0f639459120df299e7cb0031",
+    "DisabledMeter.replenish_eq": "dff71314ab92a50905083abae439f6c864e2f7c0951e763470e1ad62de32bce3",
+    "DisabledMeter.settle_eq": "f7ac385825658f220c2036dc81b05c3cad9f266ebb1671a56692f6c4984c4221",
+    "DisabledMeter.write_add": "c808ce6c2c803a5821208ace16980e52f8bc7c2ad1d81919fb81aeeeb6173f80",
+    "DisabledMeter.write_reset": "c4d423ed65033c2cfd6e65e1836b99831e3ae720696762de73eb2a08840f3c8c"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "adapted": {
+    "HostMethods.lean": "56a3da070e5729fba6312bb4ed47734cb43f550ea8b7a87cbc840abf67cb5b40",
+    "StoreCore.lean": "cb05f9fad677338d90d74a778c343e5d1f54b9176c45b05e0b29c89f0b4c8cc8"
+  },
+  "crates": {
+    "soroban-env-host-30.0.1/src/vm/fuel_refillable.rs": "b8e65b7971534028a2e4f2e865653cee23252a4b750ba5c9da35071b7b1cb110",
+    "soroban-wasmi-29.0.0/src/engine/config.rs": "eb16cecefa228044764d5c7a2506194d5ee9db02f3a1688aa1ea282f9ed6e9fd",
+    "soroban-wasmi-29.0.0/src/engine/mod.rs": "22156714c5fba9a7e41f0991e0ab5b832c930c31e05c8e5b325fbcd1bdf828fe",
+    "soroban-wasmi-29.0.0/src/func/caller.rs": "e3b2cbbd9f83ce2436752f50e6a56254bce832c2e7fc5c6b19fa8cda0e0889f5",
+    "soroban-wasmi-29.0.0/src/store.rs": "b9016f901590b02d276b99e6c8de3f49ccc5c35b8b151e8c761bac3d673a8051"
+  },
+  "refill": {
+    "localized": "dc472a7d9343b1c9c929e32cc660976e071cb93f35cb1b8ae34634cbb80419d0",
+    "original": "55492ce37861e6202ad9e2262b7a82c9b60fca1d9ee85f0625d129c90e7a82be",
+    "raw": "592c69da491a633d4912cbc76e597f70ef411a6e93abcf44e5fd8bf975cc214b"
+  },
+  "sources": {
+    "experiments/universal/meter/check.py": "6043ee605d642b656876f5fab9f460df94c74429b3e812799bf0b6b915cea262",
+    "experiments/universal/meter/flow/pins.json": "8a0b6bd29324088dc0689d632dc3fc2bf39eb6339e2172174be2051a49222d03",
+    "experiments/universal/meter/pins.json": "694c03062d427dab54908487b46c4be7e0d47eb425e76e1ff3f002e1b40abcc0",
+    "experiments/universal/store/Alignment.lean": "10b477bbb5319c95ff23239e88113d17a088960797d8e59a939d98a64f41d0ca",
+    "experiments/universal/store/Caller.lean": "40144e088bfa9b426cf5399bfc68a474f61b779320204d310f55be454f73cf10",
+    "experiments/universal/store/Defaults.lean": "c6981d4db32787c1c63d51e7dc3ccdf4708f15f861830dfc9025922f8534db72",
+    "experiments/universal/store/Projection.lean": "f0ce594f993df04789f50167d17dc8875c3b1ff2032fcb49fa24b56136a99177",
+    "experiments/universal/store/StoreAdapters.lean": "cd4d5ac3830d65c1d4a1d4aab78de1b775ce7d5b08aa5a731ee4e497c7c9857b",
+    "experiments/universal/store/lower.py": "cf32be5df76f21ed68e5529bd6ada32f98b95190d72746d762d540fff42006cd"
+  },
+  "statements": {
+    "CallerFuel.add": "9d3cdf9bcc09e15532b37bef202b5606da0ea22e52b37f7479c1c05ab6126b33",
+    "CallerFuel.clean_eq": "ea7a5b542abba558f5d836410a2b146ba636598fb2b4fb29d0ddaf86f502f36a",
+    "CallerFuel.consumed": "6277b63c8fd508f644fe429d9611102cd9ca81bfd6bb9ec6c6d5930437ca0183",
+    "CallerFuel.enabled": "57015927e7bccdcbeed4d62c6b172d2739009e8be5211e26cd9a0e879b894b7b",
+    "CallerFuel.read_total": "21702ed160a080f58d26f40b130d0287b72f6ed70509af4e9db0c4a194d85473",
+    "CallerFuel.read_used": "7609084e9264ff3b1ec81f357454062e3c0e93d07330deea528b077f9e895534",
+    "CallerFuel.replenish_eq": "f5c44d1474d51626cc5b432d337d9dae965c4940d0cba89b0f71288a7d4b1ff0",
+    "CallerFuel.reset": "4a8fb484ac9ab07a0292e14087bf90a4e4b28935029a046c70c97a3aed3f69e3",
+    "CallerFuel.settle_eq": "62d81c51cec9b584eec64c6c1269b6bf8b01452491e7b84f01971147bb8ffaea",
+    "CallerFuel.total": "eeed8ea90c8e27b1955afb5f1f99fdd561112f411e6796fd99b552315a08125b",
+    "CallerFuel.write_add": "bc330f3f5e24e661ce0a94a99141fa5444e7d6194ec7ce8c0e7e5a45a0a579bc",
+    "CallerFuel.write_reset": "3ba45b918da1ab3a9a262356f6eb5f5497183bb7213f26147028f985f2ed19f4"
+  },
+  "store": {
+    "localized": "9cc783abc000c4e6a25e90e3e718a5c4792381f3a42903935360047fbf33a08d",
+    "original": "931cbbdae87564c43804c6795ccba4315186174c9ae8e2a6d83dfce555c4f354",
+    "raw": "c4d6ee03c89a14eff1df62d201cf73707a3fda6598266de4a2c88f7cbe10c2a5"
+  }
+}
