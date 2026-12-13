@@ -143,7 +143,12 @@ class StrictEvidence(unittest.TestCase):
                           "p::read": dict(storage_status="checked_under_model", open=["production host"],
                                          dependencies=dict(unresolved=2))}))
         with tempfile.TemporaryDirectory() as work:
+            report["strict"]["packages"]["p"] = dict(native_codec=dict(status="conditional", slots={
+                "read::input:0": dict(status="conditional", dependency="SDKVal.sdk_bool"),
+                "read::output:0": dict(status="open", reason="missing dictionary")}))
             _, md, xml = repository_report.render(Path(work), report)
+            self.assertIn("read::input:0 · conditional · SDKVal.sdk_bool", md.read_text())
+            self.assertIn("read::output:0 · open · missing dictionary", md.read_text())
             self.assertIn("Model replay **passed**", md.read_text())
             self.assertIn("1 open obligation", md.read_text())
             case = ET.parse(xml).find("testcase[@classname='srbl.correspondence']/failure")

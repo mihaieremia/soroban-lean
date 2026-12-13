@@ -173,6 +173,12 @@ def _markdown(data):
                          f"({_cell(package.get('trait_status', 'open'))}) · "
                          f"{len(package.get('imports', []))} module imports "
                          f"({_cell(package.get('import_inventory', 'open'))})")
+            native = package.get("native_codec", {})
+            if native:
+                lines.append(f"  - Native SDK dictionary checks · {_cell(native['status'])}")
+                for slot, binding in native.get("slots", {}).items():
+                    detail = binding.get("dependency") or binding.get("reason")
+                    lines.append(f"    - {_cell(slot)} · {_cell(binding['status'])} · {_cell(detail)}")
             lines.extend(f"  - {_cell(d)}" for d in package.get("diagnostics", []))
         lines.extend(["", "| Endpoint | Storage model | Unresolved dependency records | Open verification work |",
                       "|---|---|---:|---|"])

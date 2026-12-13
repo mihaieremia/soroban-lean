@@ -100,6 +100,8 @@ def _package(name, project, workspace, library, directory):
     if traits.get("statements"):
         require(traits["model_statements"] == codecs.get("statements"), "different concrete codec statements")
     sdk = project["project"]["sdk"]
+    from . import native_codec
+    native = _attempt(lambda: native_codec.replay(library, directory, sdk, codecs))
     registry = {}
     if len(sdk) == 1 and capture.get("sha256") and codecs.get("statements"):
         registry = _attempt(lambda: theorem_registry.register_codec(
@@ -108,7 +110,7 @@ def _package(name, project, workspace, library, directory):
     require(digest(wasm) == pin, "Wasm changed during strict verification")
     if expanded:
         require(digest(expanded) == capture["expanded_sha256"], "changed expansion during replay")
-    return dict(wasm=pin, sdk=sdk, expansion=capture.get("sha256"), schema=fingerprint(schema),
+    return dict(wasm=pin, sdk=sdk, native_codec=native, expansion=capture.get("sha256"), schema=fingerprint(schema),
                 imports=[dict(symbol=r["module"] + "." + r["export"], name=r.get("name"),
                               status=r["status"], limitations=r["limitations"], correspondence="open")
                          for r in imports.get("imports", [])],
@@ -119,8 +121,9 @@ def _package(name, project, workspace, library, directory):
                 trait_obligations=traits.get("unresolved", []),
                 registry_status=registry.get("status", "open"), registry_reason=registry.get("reason"),
                 codec_status=codecs.get("status", "open"), statements=codecs.get("statements", {}),
-                assumptions=[*codecs.get("assumptions", []), *traits.get("assumptions", [])], registry=registry.get("entries", {}),
-                diagnostics=[d for stage in (imports, schema, capture, codecs, registry, traits)
+                assumptions=[*codecs.get("assumptions", []), *traits.get("assumptions", []),
+                             *native.get("assumptions", [])], registry=registry.get("entries", {}),
+                diagnostics=[d for stage in (imports, schema, capture, codecs, registry, traits, native)
                              for d in stage.get("diagnostics", [])])
 
 
@@ -358,6 +361,26 @@ def inspect(folder, report):
             require(capture["package"] == name, "different macro subject")
             for path, pin in capture["inputs"].items():
                 check(workspace, path, pin)
+        native = row.get("native_codec", {})
+        if native.get("sha256"):
+            from .native_codec import validate
+            directory = base / "native"
+            def load_native(file, pin):
+                path = directory / file
+                require(report["artifacts"].get(str(path.relative_to(folder))) == pin and digest(path) == pin,
+                        "changed native SDK evidence")
+                return read(path)
+            binding = load_native("bindings.json", native["sha256"])
+            extraction = load_native("report.json", binding["sdk_report_sha256"])
+            require(binding["slots"] == native["slots"] and binding["statements"] == native["statements"]
+                    and binding["status"] == native["status"], "changed native SDK summary")
+            validate(binding, base / "schema.json", read(base / "codecs/report.json"), extraction["pins"])
+            for file, pin in native["checker"].items():
+                check(library / "experiments/sdk-val-extraction", file, pin)
+            for src, pin in extraction["pins"]["sources"].items():
+                check(library, src, pin)
+            for module, pin in binding["imports"].items():
+                check(library, module.replace(".", "/") + ".lean", pin)
         for stage in ("codecs", "traits"):
             path = base / stage / "report.json"
             if str(path.relative_to(folder)) in report["artifacts"]:

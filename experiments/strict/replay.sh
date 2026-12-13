@@ -30,6 +30,9 @@ jq -e '
   all(.strict.endpoints[]; .storage_status == "checked_under_model" and
     (.storage_statements | length) > 0 and (.open | index("production host") != null)) and
   (.strict.packages["strict-registry"] |
+     .native_codec.status == "conditional" and
+     .native_codec.slots["initialize::output:0"].dependency == "SDKVal.sdk_unit" and
+     .native_codec.slots["read::output:0"].status == "open" and
      .codec_status == "replayed" and .trait_status == "conditional" and
      .registry_status == "indexed" and (.statements | length) > 0 and
      (.registry | keys) == (.statements | keys))' "$out/result.json"
