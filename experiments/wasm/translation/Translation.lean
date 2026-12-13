@@ -41,7 +41,7 @@ def prefixCode : Bytes :=
 
 inductive Program where
   | total (bytes : Bytes)
-  | add | sub | mul
+  | add | sub | mul | div | rem
 
 inductive Outcome where
   | returned (word : Word)
@@ -65,7 +65,7 @@ def panicChain (fs code tail : Bytes) : Option Unit := do
   let 0 :: 0x41 :: a :: b :: 192 :: 128 :: 0 :: 0x41 :: rest ← nthBody handler code | none
   guard (a ≥ 128 ∧ b ≥ 128)
   let rest ← match rest with
-    | 57 :: xs | 195 :: 0 :: xs => some xs
+    | 51 :: xs | 57 :: xs | 195 :: 0 :: xs | 243 :: 0 :: xs => some xs
     | _ => none
   let 32 :: 0 :: rest := rest | none
   let fmt ← callTarget rest
@@ -80,7 +80,7 @@ def panicChain (fs code tail : Bytes) : Option Unit := do
   guard (fs[unwind]? = some 1)
   guard ((← nthBody unwind code) = [0,0,11])
 
-/-- Exact checked fragments. The branch depth one reaches the overflow
+/-- Exact checked fragments. The branch depth one reaches the panic
 handler after both blocks. The two tag failures branch to unreachable.
 Only addition needs two extra i32 locals. -/
 def checkedBody (op : Program) : Bytes :=
@@ -90,11 +90,14 @@ def checkedBody (op : Program) : Bytes :=
     | .add => [32,1,66,32,136,167,34,2,32,0,66,32,136,167,106,34,3,32,2,73,13,1,32,3,173]
     | .sub => [32,0,66,32,136,34,0,32,1,66,32,136,34,1,84,13,1,32,0,32,1,125]
     | .mul => [32,0,66,32,136,32,1,66,32,136,126,34,0,66,32,136,167,13,1,32,0,167,173]
+    | .div | .rem =>
+        let opcode := match op with | .div => 0x6e | _ => 0x70
+        [32,1,66,32,136,34,1,66,0,81,13,1,32,0,66,32,136,167,32,1,167,opcode,173]
     | .total _ => []
   locals ++ beginBlocks ++ instructions ++ pack ++ [15,11,0,11]
 
 /-- Import-free, validated modules. Exported methods must use type zero.
-The additional signatures cover the three checked panic handlers. No
+The additional signatures cover the checked panic handlers. No
 start function or control transfer outside the accepted paths. -/
 def resolve (module : Bytes) (name : String) : Option Program := do
   guard (module.take 8 = [0,97,115,109,1,0,0,0])
@@ -125,7 +128,7 @@ def resolve (module : Bytes) (name : String) : Option Program := do
     guard (after.drop k = [0x0f,0x0b,0,0x0b])
     return .total (after.take k)
   else
-    let op ← [Program.add, .sub, .mul].find? (fun o =>
+    let op ← [Program.add, .sub, .mul, .div, .rem].find? (fun o =>
       body.take (checkedBody o).length == checkedBody o)
     panicChain fs code (body.drop (checkedBody op).length)
     return op
@@ -163,7 +166,9 @@ def compute (a b : Word) (stack : List Value) : Bytes → Option Word
 
 /-- Execute the checked blocks in their actual instruction order.
 Unsigned shifts unpack both canonical words. Add checks i32 carry,
-sub checks the widened operands, and mul tests the upper product. -/
+sub checks the widened operands, and mul tests the upper product.
+Division and remainder test the shifted divisor before narrowing both
+operands for i32.div_u or i32.rem_u. The shift leaves at most 32 bits. -/
 def execute (x y : Word) (op : Program) : Option Outcome :=
   let a := x >>> 32
   let b := y >>> 32
@@ -177,6 +182,10 @@ def execute (x y : Word) (op : Program) : Option Outcome :=
   | .mul =>
       let product := a * b
       some (if (product >>> 32).setWidth 32 = 0 then .returned (encode (product.setWidth 32)) else .trap)
+  | .div =>
+      some (if b = 0 then .trap else .returned (encode (a.setWidth 32 / b.setWidth 32)))
+  | .rem =>
+      some (if b = 0 then .trap else .returned (encode (a.setWidth 32 % b.setWidth 32)))
 
 def invoke (module : Bytes) (name : String) (x y : Word) : Option Outcome := do
   let code ← resolve module name

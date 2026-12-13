@@ -8,19 +8,23 @@ python3 experiments/wasm/translation/test_check.py
 python3 experiments/wasm/translation/check.py --controls --out .srbl/translation-first
 ```
 
-The default run builds [eight functions](Fixture.rs) in the quota fixture with its
+The default run builds [ten functions](Fixture.rs) in the quota fixture with its
 protocol 28 lock. It invokes Stellar CLI, validates the Wasm with wasm-tools,
 enumerates all function exports using Node's module reader, and extracts
 the same Rust source with SRBL, Charon and Aeneas. Lean checks the named
 function indices and body bytes against the loaded artifact by definitional
 equality. For every canonical U32 input pair each theorem proves either
-a matching return or an Aeneas integer overflow paired with a Wasm trap.
-The generated `admitted` and `trap_iff_overflow` lemmas rule out unsupported
-execution as a successful proof and establish the exact trap condition.
+a matching return or a Wasm trap paired with the specific Aeneas arithmetic
+error for that instruction. The generated `admitted` and `trap_iff_failure`
+lemmas rule out unsupported execution as a successful proof and establish
+the exact trap condition.
 
 The five original functions exercise selection and bitwise operations. The
-additional functions use ordinary Rust addition, subtraction and multiplication
-with overflow checks enabled in the release profile. The decoder accepts exact
+remaining functions use ordinary Rust addition, subtraction, multiplication,
+division and remainder with overflow checks enabled in the release profile.
+Division and remainder compare the widened divisor with zero before the
+unsigned 32-bit operation. Their only possible trap on canonical inputs
+corresponds to `divisionByZero`. The decoder accepts exact
 checked instruction sequences and checks their branch depths, local types,
 function indices, panic helpers, formatter and terminal `unreachable`. The
 interpreter summarizes these recognized instruction blocks with bit-vector
@@ -30,8 +34,10 @@ and panic diagnostics. A different panic layout requires new decoder rules.
 The optional controls run the built module on Node.js for 81 boundary pairs
 per arithmetic export, with a fresh instance per call. They independently
 check exact return words and arithmetic traps. They also require rejection
-of two validated module changes. One replaces AND with OR, breaking the mask
-theorem. The second replaces the terminal unwind instruction with a no-op,
+of three validated module changes. One replaces AND with OR, breaking the mask
+theorem. The second replaces `i32.div_u` with `i32.rem_u`, retaining the same
+trap condition while changing the result of successful calls. The third
+replaces the terminal unwind instruction with a no-op,
 putting the call graph outside the accepted fragment.
 
 Use a separate trusted standalone project with a locked Cargo manifest, sources

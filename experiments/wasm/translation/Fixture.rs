@@ -13,6 +13,12 @@ impl Quota {
     pub fn scale(_env: Env, a: u32, b: u32) -> u32 {
         a * b
     }
+    pub fn quotient(_env: Env, a: u32, b: u32) -> u32 {
+        a / b
+    }
+    pub fn remainder(_env: Env, a: u32, b: u32) -> u32 {
+        a % b
+    }
     pub fn larger(_env: Env, a: u32, b: u32) -> u32 {
         if a < b {
             b

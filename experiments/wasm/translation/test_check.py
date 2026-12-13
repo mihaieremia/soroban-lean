@@ -21,9 +21,14 @@ class TranslationTest(unittest.TestCase):
         proof, _ = generate(["adjust"], [self.row])
         self.assertIn("agrees (example.Contract.adjust env x y)", proof)
         self.assertIn("outcome ≠ none", proof)
-        self.assertIn("outcome = some .trap ↔ r = .fail .integerOverflow", proof)
-        for op in ("addition", "subtraction", "multiplication"):
-            self.assertIn(f"exact {op} x y", proof)
+        self.assertIn("outcome = some .trap ↔ r = .fail reason", proof)
+        self.assertIn("(trapReason code0)", proof)
+        self.assertIn(".div | .rem => .divisionByZero", proof)
+        self.assertIn("_ => .integerOverflow", proof)
+        cases = {"add": "addition", "sub": "subtraction", "mul": "multiplication",
+                 "div": "division", "rem": "remainder"}
+        for opcode, lemma in cases.items():
+            self.assertIn(f"have : code0 = .{opcode} := by rfl\n      exact {lemma} x y", proof)
 
     def test_missing_export_evidence(self):
         for names in [[], ["adjust", "another"], ["adjust", "adjust"], ["invalid.name"]]:

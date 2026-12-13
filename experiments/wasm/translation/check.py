@@ -122,6 +122,18 @@ def check(project, out, controls):
         failure = run("lean", "-R", out, out / "Proof.lean", reject=True)
         if "unsolved goals" not in failure or f"{claims['mask']['theorem']} uses [sorryAx]" not in failure:
             raise ValueError("control failed for an unexpected reason")
+        # Both opcodes are admitted, and have identical zero-divisor behavior.
+        # The quotient proof must reject the wrong successful return value.
+        code = bytes.fromhex("a7 20 01 a7 6e ad 42 20 86")
+        if wasm.read_bytes().count(code) != 1:
+            raise ValueError("division control does not match fixture")
+        changed = out / "changed-quotient.wasm"
+        changed.write_bytes(wasm.read_bytes().replace(code, code[:4] + b"\x70" + code[5:]))
+        run("wasm-tools", "validate", changed)
+        env["SRBL_WASM"] = str(changed)
+        failure = run("lean", "-R", out, out / "Proof.lean", reject=True)
+        if "unsupported layout" in failure or f"{claims['quotient']['theorem']} uses [sorryAx]" not in failure:
+            raise ValueError("division control failed for an unexpected reason")
         # A returning panic handler leaves the final unreachable intact. This
         # deliberately falls outside the accepted call graph and must fail closed.
         handler = bytes.fromhex("03 00 00 0b 47 01 01 7f 23")
@@ -134,7 +146,7 @@ def check(project, out, controls):
         failure = run("lean", "-R", out, out / "Proof.lean", reject=True)
         if "unsupported layout or missing function" not in failure or any(
                 f"{claims[name]['theorem']} uses [sorryAx]" not in failure
-                for name in ("credit", "debit", "scale")):
+                for name in ("credit", "debit", "scale", "quotient", "remainder")):
             raise ValueError("unwind control failed for an unexpected reason")
     if digest(wasm) != pin or before != inventory(work):
         raise ValueError("artifact or source changed")

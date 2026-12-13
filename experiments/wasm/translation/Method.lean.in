@@ -2,12 +2,19 @@
 def code@IDX@ : Program := loadBody "@NAME@"
 theorem found@IDX@ : resolve artifact "@NAME@" = some code@IDX@ := by rfl
 theorem check@IDX@ (env : soroban_sdk_aeneas_shim.Env) (x y : Std.U32) :
-    agrees (@METHOD@ env x y) (invoke artifact "@NAME@" (encode x.bv) (encode y.bv)) := by
+    agrees (@METHOD@ env x y) (invoke artifact "@NAME@" (encode x.bv) (encode y.bv)) (trapReason code@IDX@) := by
   rw [dispatch found@IDX@]
   first
-    | exact addition x y
-    | exact subtraction x y
-    | exact multiplication x y
+    | have : code@IDX@ = .add := by rfl
+      exact addition x y
+    | have : code@IDX@ = .sub := by rfl
+      exact subtraction x y
+    | have : code@IDX@ = .mul := by rfl
+      exact multiplication x y
+    | have : code@IDX@ = .div := by rfl
+      exact division x y
+    | have : code@IDX@ = .rem := by rfl
+      exact remainder x y
     | left
   all_goals unfold @METHOD@
   all_goals simp only [code@IDX@, execute, Option.map_some, Outcome.returned.injEq, compute, WP.spec_ok, UScalar.bv_and, UScalar.bv_or, UScalar.bv_xor,

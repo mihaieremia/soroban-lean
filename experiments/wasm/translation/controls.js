@@ -11,12 +11,14 @@ for (const [name, op] of Object.entries({
   credit: (a, b) => a + b,
   debit: (a, b) => a - b,
   scale: (a, b) => a * b,
+  quotient: (a, b) => b === 0n ? null : a / b,
+  remainder: (a, b) => b === 0n ? null : a % b,
 })) {
   const count = {returned: 0, trapped: 0};
   for (const a of inputs) for (const b of inputs) {
     const run = new WebAssembly.Instance(guest).exports[name];
     const expected = op(a, b);
-    if (expected < 0n || expected > max) {
+    if (expected === null || expected < 0n || expected > max) {
       assert.throws(() => run(encode(a), encode(b)), WebAssembly.RuntimeError);
       count.trapped++;
     } else {

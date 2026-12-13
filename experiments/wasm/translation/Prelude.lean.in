@@ -24,19 +24,25 @@ elab "loadBody" key:str : term => do
   | .add => return mkConst ``Program.add
   | .sub => return mkConst ``Program.sub
   | .mul => return mkConst ``Program.mul
+  | .div => return mkConst ``Program.div
+  | .rem => return mkConst ``Program.rem
 
 def artifact : List Nat := loadModule
 
+def trapReason : Program → Aeneas.Std.Error
+  | .div | .rem => .divisionByZero
+  | _ => .integerOverflow
+
 /-- The first alternative proves Rust succeeds and returns the decoded
-word. The second requires exact Aeneas integer overflow and a Wasm trap.
+word. The second requires the precise Aeneas error for the opcode and a Wasm trap.
 An unsupported module or an unknown outcome satisfies neither branch. -/
-def agrees (source : Result Std.U32) (wasm : Option Outcome) : Prop :=
+def agrees (source : Result Std.U32) (wasm : Option Outcome) (reason : Aeneas.Std.Error) : Prop :=
   (source ⦃ r => wasm = some (.returned (encode r.bv)) ⦄) ∨
-    (source = .fail .integerOverflow ∧ wasm = some .trap)
+    (source = .fail reason ∧ wasm = some .trap)
 
 theorem tryMk_agrees (n : Nat) :
     agrees (UScalar.tryMk .U32 n)
-      (some (if n < 2^32 then .returned (encode (BitVec.ofNat 32 n)) else .trap)) := by
+      (some (if n < 2^32 then .returned (encode (BitVec.ofNat 32 n)) else .trap)) .integerOverflow := by
   by_cases h : n < 2^32
   · have hb : UScalar.check_bounds .U32 n = true := decide_eq_true h
     left
@@ -53,7 +59,7 @@ theorem tryMk_agrees (n : Nat) :
     exact ⟨rfl, rfl⟩
 
 theorem addition (x y : Std.U32) :
-    agrees (UScalar.add x y) (execute (encode x.bv) (encode y.bv) .add) := by
+    agrees (UScalar.add x y) (execute (encode x.bv) (encode y.bv) .add) .integerOverflow := by
   have eq : y.bv + x.bv = BitVec.ofNat 32 (x.val + y.val) := by
     apply BitVec.eq_of_toNat_eq
     simp only [BitVec.toNat_add, BitVec.toNat_ofNat, UScalar.val, Nat.add_comm y.bv.toNat]
@@ -64,7 +70,7 @@ theorem addition (x y : Std.U32) :
   exact tryMk_agrees (x.val + y.val)
 
 theorem subtraction (x y : Std.U32) :
-    agrees (UScalar.sub x y) (execute (encode x.bv) (encode y.bv) .sub) := by
+    agrees (UScalar.sub x y) (execute (encode x.bv) (encode y.bv) .sub) .integerOverflow := by
   have lt : x.bv.setWidth 64 < y.bv.setWidth 64 ↔ x.val < y.val :=
     BitVec.setWidth_lt_setWidth_iff_of_le (by decide)
   simp only [execute, unpack, lt, UScalar.sub]
@@ -85,7 +91,7 @@ theorem subtraction (x y : Std.U32) :
     rfl
 
 theorem multiplication (x y : Std.U32) :
-    agrees (UScalar.mul x y) (execute (encode x.bv) (encode y.bv) .mul) := by
+    agrees (UScalar.mul x y) (execute (encode x.bv) (encode y.bv) .mul) .integerOverflow := by
   let p := x.bv.setWidth 64 * y.bv.setWidth 64
   have bound : x.val * y.val < 2^64 := by
     change x.bv.toNat * y.bv.toNat < 2^32 * 2^32
@@ -101,19 +107,51 @@ theorem multiplication (x y : Std.U32) :
     apply BitVec.eq_of_toNat_eq
     rw [BitVec.toNat_setWidth, prod, BitVec.toNat_ofNat]
   simp only [execute, unpack]
-  change agrees _ (some (if (p >>> 32).setWidth 32 = 0 then .returned (encode (p.setWidth 32)) else .trap))
+  change agrees _ (some (if (p >>> 32).setWidth 32 = 0 then .returned (encode (p.setWidth 32)) else .trap)) .integerOverflow
   simp only [high, lo]
   exact tryMk_agrees (x.val * y.val)
 
+theorem divisor_zero (y : Std.U32) : y.bv.setWidth 64 = 0 ↔ y.bv = 0 := by
+  rw [← BitVec.toNat_inj, ← BitVec.toNat_inj (x := y.bv),
+      BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64)]
+  rfl
+
+theorem division (x y : Std.U32) :
+    agrees (UScalar.div x y) (execute (encode x.bv) (encode y.bv) .div) .divisionByZero := by
+  simp only [execute, unpack, BitVec.setWidth_setWidth_of_le _ (by decide : 32 ≤ 64),
+    BitVec.setWidth_eq, divisor_zero, UScalar.div, bne_iff_ne]
+  by_cases h : y.bv = 0
+  · rw [ite_eq_right (not_not.mpr h), ite_eq_left h]
+    exact Or.inr ⟨rfl, rfl⟩
+  · rw [ite_eq_left h, ite_eq_right h]
+    left
+    rw [WP.spec_ok]
+    rfl
+
+theorem remainder (x y : Std.U32) :
+    agrees (UScalar.rem x y) (execute (encode x.bv) (encode y.bv) .rem) .divisionByZero := by
+  have zero : y.val = 0 ↔ y.bv = 0 := by
+    rw [← BitVec.toNat_inj]
+    rfl
+  simp only [execute, unpack, BitVec.setWidth_setWidth_of_le _ (by decide : 32 ≤ 64),
+    BitVec.setWidth_eq, divisor_zero, UScalar.rem, bne_iff_ne, ne_eq, zero]
+  by_cases h : y.bv = 0
+  · rw [ite_eq_right (not_not.mpr h), ite_eq_left h]
+    exact Or.inr ⟨rfl, rfl⟩
+  · rw [ite_eq_left h, ite_eq_right h]
+    left
+    rw [WP.spec_ok]
+    rfl
+
 theorem admitted {r : Result Std.U32} {outcome : Option Outcome}
-    (h : agrees r outcome) : outcome ≠ none := by
+    {reason : Aeneas.Std.Error} (h : agrees r outcome reason) : outcome ≠ none := by
   rcases h with success | ⟨_, trap⟩
   · obtain ⟨_, returned⟩ := WP.spec_exists success
     simp [returned]
   · simp [trap]
 
-theorem trap_iff_overflow {r : Result Std.U32} {outcome : Option Outcome}
-    (h : agrees r outcome) : outcome = some .trap ↔ r = .fail .integerOverflow := by
+theorem trap_iff_failure {r : Result Std.U32} {outcome : Option Outcome}
+    {reason : Aeneas.Std.Error} (h : agrees r outcome reason) : outcome = some .trap ↔ r = .fail reason := by
   rcases h with success | ⟨failed, trap⟩
   · obtain ⟨_, returned⟩ := WP.spec_exists success
     constructor
