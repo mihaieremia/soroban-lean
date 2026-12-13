@@ -106,6 +106,7 @@ import SorobanLean.SDK.RecordAccounting
 import SorobanLean.SDK.KeyReasoning
 import SorobanLean.SDK.Math
 import SorobanLean.SDK.Storage
+import SorobanLean.SDK.EffectfulStorage
 import SorobanLean.SDK.StorageCodecs
 import SorobanLean.SDK.Vector
 import SorobanLean.SDK.VecLaws
