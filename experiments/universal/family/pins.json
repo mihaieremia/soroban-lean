@@ -1,0 +1,20 @@
+{
+  "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+  "getters": {
+    "x.2": "5806ca6cf4c42f5c5cf3c7524b7dc19c9bcdd2ea63588bd59eb4875787fb75b2",
+    "x.3": "e72c2e8a53c6c361360652ba4ce248ceec7617b8ca0252c70be5dc20b3fba2ec",
+    "x.4": "d0c8e9539437db561824f540127c64288e8e648cef18519b79fc63d25f17fe61",
+    "x.6": "0948b42b43d05f013a990e292f52177c5f2e7bd3837315d62c75530ffa58ca8e",
+    "x.8": "f33d3a69ca4f6e210339a28b106c387026eab90e562a2aaeddd5e245343c1fb4"
+  },
+  "graph": "81de0ebb186b656b7563628bb1ca350860295837978e5468c25a988baaef2d9e",
+  "interface": "1d923c53304031a6d77a5f1a555f6aca75f91a123eb1f82e53f8dbf0d2efe534",
+  "sources": {
+    "cli/srbl_core/host30.json": "6323451db8e8e98a6f3cd9af6c7382eea6a70181d2d2ff89b6aeb2d2dfd58b73",
+    "experiments/universal/BOUNDARY.md": "f539d451720935baa770e1d7568aa4209b19d525f052f3ea69c77297c1c243ca",
+    "experiments/universal/replay/inventory.py": "b6ec2b9abd055f3f661e549cea8670621b4ca8c7512a0edc903c06ee17a8d1bd",
+    "experiments/wasm/host30/Cargo.toml": "badd2e6df7ee599fddf4275384f43787aac052f6b46e2f22afad618e75a069e7",
+    "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987"
+  },
+  "wrapper": "00f816963bba74530446be9d55b6ae0e5e7175a23512cf5b01bfffedbb727868"
+}

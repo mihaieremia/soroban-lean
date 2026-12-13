@@ -1,0 +1,20 @@
+{
+  "generated": "9276311f079c99aeaefac4470723fd6fdfe54321ef43eeb0df718347cd221c11",
+  "mir": "71a8084ea63fb3da29d3f44acd08f22168cd43f30c17b95cf41598d416c542fd",
+  "sources": {
+    "DiagnosticFacts.lean": "1e3b949a7bb615157b1e97c70e79ceac85f01d70d25db71bdcd26b5013b3c91f",
+    "Diagnostics.lean": "4e7fef9fe0597ef3e0e7fdc92cbf50b3699768645509de104ac32dd4f58d3d64",
+    "check.py": "f729b00e817a194e7d2588edf5b54dba647e712b0e9ce254631a63ed43d607cc",
+    "diagnostics.py": "9601e463fcb63f2ab3b72a4ba7ee588c5f8ef3207e9ea153593678c261a2d31f",
+    "escalation.rs": "b36323536f8affbabe76fd0180d51760343d67924a3cf57fd895f41e86f69c9f",
+    "pins.json": "ddf0607a96402b07c8c8979abf5d583d7484e22f390d6d68f3c48194c9ea85e5"
+  },
+  "statements": {
+    "Failure.Diagnostic.build_order": "6c0489e04b61d63a44e9f358fe1d4392c9f690d582b722e4b40bcd25f3665ac7",
+    "Failure.Diagnostic.busy": "37753b047da76fdbd70c0d2092171978b9eca49ab246b81f8c49b22ec6e8c422",
+    "Failure.Diagnostic.charged_attempt": "c3a5d235830f96f3d5d3692ea7b10adbea35ca5e0b54a9b16b77812840081151",
+    "Failure.Diagnostic.failed_build": "e76dfca8e359791a7a19c18800d5f53f68962c1383eeb1bd3ad8a7fe021f48e3",
+    "Failure.Diagnostic.preserve": "fb0927f004750fcd10f8b2c5d7a66542ce12edcbe11eb9b5222fe5dc907bf0d4",
+    "Failure.Diagnostic.skipped": "86ee4b7f88b4c21834512cfc0613b0e60d7868d20dfdc0e53ed5d9ec2a5d45ab"
+  }
+}

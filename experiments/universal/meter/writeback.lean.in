@@ -1,0 +1,10 @@
+let ok_or_else_back := fun (r' : core.result.Result soroban_env_host.budget.CostTracker soroban_env_host.host.error.HostError) =>
+    match r' with
+    | .Ok x => some x
+    | .Err _ => none
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  let branch_back := fun (cf' : core.ops.control_flow.ControlFlow (core.result.Result Never soroban_env_host.host.error.HostError) soroban_env_host.budget.CostTracker) =>
+    match cf' with
+    | .Continue x => (core.result.Result.Ok x : core.result.Result soroban_env_host.budget.CostTracker soroban_env_host.host.error.HostError)
+    | .Break (.Err e) => .Err e
+    | .Break (.Ok x) => x.casesOn

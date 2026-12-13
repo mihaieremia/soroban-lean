@@ -1,0 +1,149 @@
+import Simulation
+import SorobanLean.Host.LedgerContext
+
+/-! Generated conditional composition for a zero-argument U32 ledger getter.
+    No production implementation is supplied by the template. -/
+namespace SorobanUniversal.@NAMESPACE@
+open SorobanLean.Host
+
+def signature : Signature := ⟨"@MODULE@", "@EXPORT@", "@METHOD@", [], "U32Val"⟩
+
+def fixed : Field → Prop
+  | .ledger | .storage | .objects | .authorization | .frames | .borrows | .rollback => True
+  | .budget | .tracker | .fuel | .events | .diagnostics | .extension => False
+
+abbrev Bits := BitVec 32
+abbrev Getter (M E H : Type) := Phases M E H Unit Unit Bits
+
+/-- Borrow failure and missing data are distinct. Error construction can
+change diagnostics and other modeled state. The snapshot is accessed only
+on the successful borrow path. -/
+structure Context (M E H : Type) where
+  ledger : M → Option LedgerContext.Info
+  borrow : M → Except H Unit × M
+  internal : M → H × M
+  enter : Step M E Unit
+  returnFuel : Step M E Unit
+  charge : Step M E Unit
+  traceReturn : Except H Bits → Step M E Unit
+  augmentError : H → M → H × M
+  checkReturn : Bits → Step M E Unit
+  escalate : H → Step M E E
+  accessCaller : Step M E Unit
+  refill : Step M E Unit
+  cleanup : Except E Word → M → M
+
+variable {P M E H : Type}
+
+def Context.body (c : Context M E H) : Step M E (Except H Bits) := fun s =>
+  match c.borrow s with
+  | (.error e, t) => (.ok (.error e), t)
+  | (.ok (), t) =>
+    match LedgerContext.@GETTER@ (c.ledger s) with
+    | .error .internalError =>
+      let (e, u) := c.internal t
+      (.ok (.error e), u)
+    | .ok n => (.ok (.ok n), t)
+
+def Context.phases (c : Context M E H) : Getter M E H where
+  enter := fun _ => c.enter
+  returnFuel := c.returnFuel
+  charge := c.charge
+  admit := fun _ => stop (.ok ())
+  body := fun _ => c.body
+  traceReturn := c.traceReturn
+  augment := fun r s =>
+    match r with
+    | .ok n => (.ok (.ok n), s)
+    | .error h =>
+      let (e, t) := c.augmentError h s
+      (.ok (.error e), t)
+  checkReturn := c.checkReturn
+  marshal := fun n => stop (.ok (.ok (Value.fromU32 n)))
+  escalate := c.escalate
+  accessCaller := c.accessCaller
+  refill := c.refill
+  cleanup := c.cleanup
+
+theorem body_success (c : Context M E H) (s : M) (n : Bits) :
+    (c.body s).1 = .ok (.ok n) ↔
+      (c.borrow s).1 = .ok () ∧ LedgerContext.@GETTER@ (c.ledger s) = .ok n := by
+  unfold Context.body
+  cases c.borrow s with
+  | mk r t =>
+    cases r with
+    | error => simp
+    | ok =>
+      cases LedgerContext.@GETTER@ (c.ledger s) with
+      | error e => cases e; simp
+      | ok => simp
+
+theorem returned (c : Context M E H) (s : M) (word : Word) (r : Except H Bits)
+    (h : (bindStep (c.phases.augment r) c.phases.deliver s).1 = .ok word) :
+    ∃ n, r = .ok n ∧ word = Value.fromU32 n := by
+  obtain ⟨r', haug, hd⟩ := bind_success h
+  cases r' with
+  | error e =>
+    obtain ⟨_, _, h⟩ := bind_success hd
+    exact absurd (Phases.settle_success h) (by simp)
+  | ok n =>
+    obtain ⟨_, _, h⟩ := bind_success hd
+    obtain ⟨pending, out, h⟩ := bind_success h
+    have eq := Phases.settle_success h
+    have enc : Except.ok (ε := E) (.ok (Value.fromU32 n) : Except E Word) = .ok pending := out
+    have bits := Except.ok.inj ((Except.ok.inj enc).trans eq)
+    cases r with
+    | error => simp [Context.phases] at haug
+    | ok k =>
+      simp [Context.phases] at haug
+      exact ⟨n, by rw [haug], bits.symm⟩
+
+/-- No favorable borrow, fuel, budget or ledger assumption. The successful
+word is the encoding of the getter applied to the entry ledger. -/
+theorem success (c : Context M E H)
+    (enter : Preserves c.ledger c.enter)
+    (fuel : Preserves c.ledger c.returnFuel)
+    (charge : Preserves c.ledger c.charge)
+    (s : M) (word : Word) (ok : (c.phases.invoke () s).1 = .ok word) :
+    ∃ n, LedgerContext.@GETTER@ (c.ledger s) = .ok n ∧ word = Value.fromU32 n := by
+  unfold Phases.invoke release at ok
+  obtain ⟨_, _, h⟩ := bind_success ok
+  obtain ⟨_, _, h⟩ := bind_success h
+  obtain ⟨_, _, h⟩ := bind_success h
+  obtain ⟨_, _, h⟩ := bind_success h
+  obtain ⟨r, hr, h⟩ := bind_success h
+  obtain ⟨_, _, h⟩ := bind_success h
+  obtain ⟨n, rfl, eq⟩ := returned c _ word r h
+  let t := (c.charge (c.returnFuel (c.enter s).2).2).2
+  have body : (c.body t).1 = .ok (.ok n) := hr
+  have got := ((body_success c t n).mp body).2
+  unfold t at got
+  rw [charge, fuel, enter] at got
+  exact ⟨n, got, eq⟩
+
+/-- Both branches need a live witness. All production obligations below must
+be closed by a concrete instantiation before counting a single import. -/
+theorem compose (v : Representation P M)
+    (lookup : Signature → Option (Callback P E Unit))
+    (actual : Callback P E Unit) (p : Getter P E H) (c : Context M E H)
+    (registered : lookup signature = some actual) (extracted : actual = p.invoke)
+    (d : Duties v.project p c.phases)
+    (frame : ∀ f, fixed f → FrameDuties (fun s => v.model s f) c.phases)
+    (enter : Preserves c.ledger c.enter)
+    (fuel : Preserves c.ledger c.returnFuel)
+    (charge : Preserves c.ledger c.charge)
+    (ok : ∃ s word, (actual () s).1 = .ok word)
+    (trap : ∃ s e, (actual () s).1 = .error e) :
+    Agreement v fixed signature lookup actual c.phases.invoke ∧
+    (∀ s word, (actual () s).1 = .ok word →
+      ∃ n, LedgerContext.@GETTER@ (c.ledger (v.project s)) = .ok n ∧ word = Value.fromU32 n) ∧
+    (∃ s word, (actual () s).1 = .ok word) ∧ (∃ s e, (actual () s).1 = .error e) := by
+  have a := assemble v fixed signature lookup actual p c.phases registered extracted d frame
+  exact ⟨a, fun s word h => success c enter fuel charge _ word ((a.result () s).symm.trans h), ok, trap⟩
+
+end SorobanUniversal.@NAMESPACE@
+#assert_module_standard_axioms
+#emit_soroban_theorem_type SorobanUniversal.@NAMESPACE@.body_success
+#emit_soroban_theorem_type SorobanUniversal.@NAMESPACE@.returned
+#emit_soroban_theorem_type SorobanUniversal.@NAMESPACE@.success
+#emit_soroban_theorem_type SorobanUniversal.@NAMESPACE@.compose

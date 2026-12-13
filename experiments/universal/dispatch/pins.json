@@ -1,0 +1,45 @@
+{
+  "aeneas": "aeneas nightly-2026.11.12-0d21a9e",
+  "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+  "crates": {
+    "soroban-env-common-30.0.1/env.json": "1d923c53304031a6d77a5f1a555f6aca75f91a123eb1f82e53f8dbf0d2efe534",
+    "soroban-env-common-30.0.1/src/num.rs": "9242b8a3eeb918cbc602ecbb6e185b3d8bc6cacf27bb50d35c7aad767de5ff0c",
+    "soroban-env-common-30.0.1/src/val.rs": "c236111a028b7dcde91dfc1e816ed22f5eabe94b95499d03fccf089a73b6ef8e",
+    "soroban-env-common-30.0.1/src/wrapper_macros.rs": "0228b5e35382d4dbca4b760f3f6a57d0a7ecbb9ffa897f16d445c82ce6e63e93",
+    "soroban-env-host-30.0.1/src/vm/dispatch.rs": "6814aed8a87857b728a4a0dcffd959df516bad781875fe874ecc035e232e0eae",
+    "soroban-env-host-30.0.1/src/vm/func_info.rs": "80fa97bf3e4b23155b0d52e9694d3f3351f2109f61b7a2bdf1df591f4df0d579",
+    "soroban-wasmi-29.0.0/src/value.rs": "db85ba62950c44f802228673a4f2c876dddfe5cc9386db1f55cc216767d009e3"
+  },
+  "generated": {
+    "Callback": "d4552f4a25a3657790532cba0c5776811a0b6d6732cc25abe3aee35504a703ce",
+    "Marshal": "2b17bbe6e936cdcd6cd611faefd2933d1b4ced407f08529f0f81c4070b1ea3bf",
+    "Relative": "ef5a997548b6a7bb0dfb053b6bbda3539271e7fa5ec12de7ba48dd802ade28b7"
+  },
+  "mir": {
+    "dispatch": "4382aa84b406be8a1e9c4919eb72a788119f18b5af2c55ec2da7a35fb36212df",
+    "marshal": "500f86099d86b53c3b4edb843ec07864a90f7dba73b6320de418cb692869c56e",
+    "registration": "d656cec7b94c52e5b65c45bfeddcd1d0e5ae57e0fb5f9bc72d9d3b6497e24443",
+    "relative": "725445cd977a6fa694463e14775049f0842de72055fe4627bc19ec899597363e",
+    "rely": "aa8aec7ed2352f4696db469e9672b45ff491fa21207f0364ee7b6365d596b3ea"
+  },
+  "raw": "bec1f807fc8c89e287179c06bb409b8aaea190ded7fe46c53d66b5ff82dfd571",
+  "relative": "60028580aca2bf2b4ff05ced6860de414ed0a5186102e580a3d1b979de10af01",
+  "sources": {
+    "SorobanLean/Host/Value.lean": "476bf8bf1e6f2106bceda996f3fd3414b04640932757992ea27ddb2da990604c",
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "experiments/universal/BOUNDARY.md": "f539d451720935baa770e1d7568aa4209b19d525f052f3ea69c77297c1c243ca",
+    "experiments/universal/dispatch/Order.lean": "528bfc6305274ceac05af9180930643910ae418561124394ef5d606214601b5c",
+    "experiments/universal/dispatch/Word.lean": "3d3d9b888a375997f0349909d2f80d0212db470fdcd2bea9a85b3471db85301c",
+    "experiments/universal/dispatch/host.rs": "cc40501c5c1c56244b9ceff6a0c2924f273b2750ed28797da38720cef318764c",
+    "experiments/universal/dispatch/project.py": "b4397d8fa6cb54d5c184a7a66bfd1b11aa18e59c806c13790fd911c82be53c33",
+    "experiments/wasm/host30/Cargo.toml": "badd2e6df7ee599fddf4275384f43787aac052f6b46e2f22afad618e75a069e7",
+    "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987"
+  },
+  "statements": {
+    "DispatchOrder.order": "78e08d82266ae33aa22512effc08be13483c95e21c4b56ac1f722b0bfbfd274d",
+    "DispatchOrder.registration": "e0252cea47f9a38d86bbef3f069c0eeb98591b98e769f494e96141eff9802844",
+    "DispatchWord.absolute_identity": "c4a71fd57b508fe64ec0ac3247729455c2cf8c87d214253765790e55aa68fdea",
+    "DispatchWord.dispatch_return": "5369ffa2b4c31158ed68adbc1b907efea30ecf9ce05ec5d5869f8f6233481aef",
+    "DispatchWord.packed": "38a67a818107e03363fa3d14bfa83248a86bccf4aedca10748c38c3de973665e"
+  }
+}
