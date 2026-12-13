@@ -31,6 +31,10 @@ exercises initialization and reads. It cannot certify contracts with additional
 state transitions. The script requires the strict check and an offline replay
 to agree on an incomplete verdict, and checks for positive evidence at each
 supported layer. Allow several minutes for two isolated Lean builds per run.
+The fixture first builds dependencies with one unscored Charon extraction.
+It saves this as `preflight.llbc` outside the evidence directories. Both scored
+extractions use the warm dependency cache. Any differing dependency pins
+still fail comparison, including changes in compiler-assigned declaration IDs.
 
 ## Read the evidence
 

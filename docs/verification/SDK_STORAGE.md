@@ -31,3 +31,32 @@ Run inventory and extraction alongside library proofs. Advance one complete depe
 The [semantic inventory](SEMANTIC_INVENTORY.md) identifies candidate implementations. Matching a location or observing a Wasm import does not discharge correspondence. The [setter extraction](../../experiments/sdk-storage-extraction/README.md) checks native dispatch under conversion and host assumptions. Track these assumptions independently of the [storage model tests](../../tests/host/SupplyLedger.lean).
 
 Report distinct counts for discovered declarations, extracted bodies, checked model laws, conditional refinements and complete production import certificates. The production baseline is 0 of 200 universal import certificates. Count an endpoint only after its entire required chain replays. Preserve the previous result on a replay mismatch and report the changed evidence.
+
+## Replaying conditional SDK components
+
+Use a primed checkout with the pinned Rust dependencies, Aeneas bridge and
+`AENEAS_HOME` set. Give the runner a fresh directory.
+
+```bash
+python3 -B experiments/strict/test_components.py
+python3 -B experiments/strict/components.py .srbl/sdk-component-review
+```
+
+The runner uses a shared Cargo dependency cache. It repeats extraction, Lean
+checking and mutation controls in separate directories. It writes
+`index.json` only after both reports for each family are byte-identical,
+the source and theorem pins agree with the checkout, and shared source
+files agree across families. The index is a local summary of those runs.
+Rebuild it before relying on its contents. It does not import proof terms
+into an endpoint theorem or authorize a strict pass.
+
+| Checked component | Distinct statements | Remaining boundary |
+| --- | ---: | --- |
+| [Primitive traits](../../experiments/sdk-val-extraction/README.md) | 28 | Native Rust, selected primitives and optional values. General user-defined types still need concrete dictionary proofs. |
+| [Map access](../../experiments/sdk-map-extraction/README.md) | 16 | Both Rust targets check the same statements. The Wasm target assumes one unwrap helper. Host callbacks and compiled Wasm remain open. |
+| [Storage setters](../../experiments/sdk-storage-extraction/README.md) | 10 | Native Rust dispatch for all three classes assumes conversion dictionaries and the host write callback. |
+
+The [object lookup projection](../../experiments/handle-extraction/lookup/README.md)
+and [ledger comparator](../../experiments/universal/ledger_compare/README.md)
+have separate host replay instructions. Their projections and cost inputs
+do not establish full state and budget transitions.
