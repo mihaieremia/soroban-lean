@@ -96,3 +96,37 @@ were frozen. The CLI revision was not fixed across trials. These results are
 development measurements. The subsequent repository workflow, redrafting,
 protocol inference and strategy index were developed in an isolated checkout
 and are excluded. Future comparisons need a fixed binary and fresh unseen cases.
+
+## Post-benchmark regression
+
+The ten follow-up workstreams used a separate checkout while the original
+trials finished. Revision `becaefc` integrated their changes. A reproducible
+wheel built from that revision had SHA-256
+`496a058b322f215fa401bff102db20b37218dd1f052a77c9d3e575b4c55b0a31`.
+The installed suite passed 449 checks with the optional generic live-provider
+test skipped. The portable subset passed all 438 checks.
+
+One further offline run of all 12 projects used the installed wheel, six
+workers and two jobs. All 60 dispositions agreed with offline trial 1.
+The matched set had ten proofs, five refutations and 15 open cases. The
+platform set had four proofs, one refutation and 25 open cases. No missing,
+invalid or contradictory observations were recorded. The runner returned
+3 because cases were open. The live comparison above was not repeated
+after the extensions.
+
+Separate synthetic controls exercised the [repository command](../../docs/tutorials/repository.md).
+
+- The installed quota example checked the design requirement and reproduced
+  JSON, Markdown and JUnit reports byte for byte with zero provider requests.
+- A recorded proposal with an unknown argument was rejected. The corrected
+  proposal passed independent review. The installed mixed example checked
+  all three claims and replayed the saved queue offline.
+- Two synthetic contracts used the [square witness](../../docs/tutorials/proof_repair.md)
+  with different contract and method names. The second checked the indexed
+  strategy from the first against its own theorem and replayed successfully.
+  A separate Lean control rejected reuse on a changed computation.
+- An inferred slot relationship produced ten checked declarations under the
+  model. Three source claims stayed open and replay preserved exit 3.
+  A separate extracted two-account [transfer](../../tests/transfer/README.md)
+  check covered committed balances and success under explicit frame assumptions.
+  Production host and compiled execution equivalence remain open.
