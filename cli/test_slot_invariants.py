@@ -126,7 +126,11 @@ example : Policy (requests.foldl attempt ⟨10, 20⟩) :=
             with tempfile.TemporaryDirectory() as work:
                 positive = verify(SPEC, Path(work) / "ok", EFFECTS, ROOT)
                 self.assertEqual(positive["status"], "checked_under_model")
-                self.assertEqual(len(positive["theorem_types"]), 12)
+                self.assertEqual(len(positive["theorem_types"]), 14)
+                for method in ("increase", "decrease"):
+                    witness = positive["successful_calls"][method]
+                    self.assertIn(witness["theorem"], positive["theorem_types"])
+                    self.assertEqual(witness["trace"][-1]["arguments"], {"amount": 1})
                 doc = read(SPEC)
                 doc["predicate"]["and"][1]["le"][0]["add"][1] = 11
                 path = Path(work) / "false.json"

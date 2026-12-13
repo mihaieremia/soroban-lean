@@ -48,3 +48,21 @@ lake env lean tests/host/StructCodec.lean
 ```
 
 The Rust check exercises 24 combinations against the SDK macro and native host. The Lean examples check representative conversions and the general round trip. This does not verify macro expansion, host admission, guest memory or metering.
+
+## Production source and artifact evidence
+
+- [Production ledger extraction](../experiments/host-extraction/README.md) checks two actual host deadline functions against Lean.
+- [Compiled ledger guest](../experiments/ledger-reference/README.md) composes that extraction with the decoded SDK model, modeled charges and a checked fixed Wasm body.
+- [Export translation](../experiments/wasm/translation/README.md) compares extracted Rust and compiled function bodies for import-free U32 contracts within its supported fragment.
+
+## Interpreting inferred slot claims
+
+When the existing accounting patterns do not match, SRBL can infer linear equalities by computing the affine span of numeric initial states and updates. It uses exact rational coefficients and drops arithmetic guards during inference. The Lean proof checks the proposed equalities together against the guarded transitions. This can miss relationships that hold only under the guards. The hypotheses describe inferred behavior and do not establish user intent.
+
+The generated postconditions describe all modeled fields after a successful call and each returned component. A separate bounded search tries up to 64 histories per transition, using zero and one as argument seeds and at most one intervening successful transition. The final Lean file must prove a selected trace succeeds, including initialization and the returned value when present. A missing witness remains open. Success of one trace does not imply progress from every reachable state.
+
+```sh
+python3 cli/test_slot_relations.py
+python3 cli/test_slot_witness.py
+python3 cli/test_slot_invariants.py
+```

@@ -1,0 +1,24 @@
+import ContractAeneas.Funs
+import Translation
+open Aeneas Aeneas.Std Result Translation
+open SorobanLean.Wasm.CheckedArithmetic (encode unpack)
+set_option maxHeartbeats 4000000
+set_option maxRecDepth 8192
+set_option linter.unusedSimpArgs false
+set_option linter.unreachableTactic false
+set_option linter.unusedTactic false
+open Lean Elab Term in
+elab "loadModule" : term => do
+  let some file ← IO.getEnv "SRBL_WASM" | throwError "expected module"
+  let bytes ← IO.FS.readBinFile file
+  return toExpr (bytes.data.toList.map UInt8.toNat)
+
+open Lean Elab Term in
+elab "loadBody" key:str : term => do
+  let some file ← IO.getEnv "SRBL_WASM" | throwError "expected module"
+  let bytes ← IO.FS.readBinFile file
+  let some code := resolve (bytes.data.toList.map UInt8.toNat) key.getString |
+    throwError "unsupported layout or missing function"
+  return toExpr code
+
+def artifact : List Nat := loadModule

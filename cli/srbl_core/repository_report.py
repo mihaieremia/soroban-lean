@@ -37,6 +37,9 @@ def _entry(row, judge):
     result = {k: row[k] for k in ("id", "entrypoints", "source", "intent", "status", "replay",
               "citation", "correspondence", "description", "kind", "model_report",
               "source_report", "sha256", "dependencies_sha256", "ai_review", "hypothesis") if k in row}
+    for evidence in (row, *row.get("checks", [])):
+        if "successful_calls" in evidence:
+            result["successful_calls"] = evidence["successful_calls"]
     result["disposition"] = _disposition(row, judge)
     result["diagnostics"] = issues
     result["assumptions"] = assumptions
@@ -138,6 +141,19 @@ def _markdown(data):
         for item in section["obligations"]:
             cells = (item["id"], ", ".join(item["endpoints"]), item["group"], item["outcome"])
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
+    calls = [(row["id"], method, check) for row in data["requirements"] + data["advisory"]
+             for method, check in sorted(row.get("successful_calls", {}).items())]
+    if calls:
+        lines.extend(["### Successful calls in the slot model", "",
+                      "A witness shows one successful execution after initialization. "
+                      "Open means the bounded search found no witness.", "",
+                      "| Claim | Method | Status | Checked trace |", "|---|---|---|---|"])
+        for claim, method, check in calls:
+            trace = " → ".join(step["endpoint"] + "(" +
+                               ", ".join(f"{k}={v}" for k, v in step["arguments"].items()) + ")"
+                               for step in check.get("trace", []))
+            lines.append("| " + " | ".join(map(_cell, (claim, method, check["status"], trace or "—"))) + " |")
         lines.append("")
     if "packages" in data:
         lines.extend(["Selected packages — " + _cell(", ".join(data["packages"])),

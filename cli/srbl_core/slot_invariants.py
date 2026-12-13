@@ -1,7 +1,7 @@
 """Generate inductive proofs of linear relations between typed storage slots."""
 from pathlib import Path
 
-from . import slot_model, storage_effects
+from . import slot_model, slot_witness, storage_effects
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
@@ -112,7 +112,7 @@ def check_effects(doc, effects):
     predicate(doc["predicate"], fields)
 
 
-def compile_invariant(doc, effects, refute=None):
+def compile_invariant(doc, effects, refute=None, *, witnesses=None):
     check_effects(doc, effects)
     model = slot_model.generate(effects)
     formula = predicate(doc["predicate"], effects["fields"])
@@ -144,7 +144,7 @@ def compile_invariant(doc, effects, refute=None):
   unfold step_{name} at h
   split at h
   · cases h
-    simp only [Policy] at * <;> omega
+    simp only [Policy, true_and, and_true] at * <;> omega
   · contradiction""")
         # Histories begin after initialization. Failed transitions retain
         # the previous committed state and execution continues.
@@ -181,7 +181,7 @@ def compile_invariant(doc, effects, refute=None):
                  f"""  intro {intro_obs} {introductions}
   unfold {function} at h
   split at h
-  · cases h <;> simp only{"" if initial else " [Policy]"} at * <;> omega
+  · cases h <;> simp only [{"" if initial else "Policy, "}true_and, and_true] at * <;> omega
   · contradiction""")
             observations.append(post)
             evidence.append(f"post_{name} {intro_obs} before h")
@@ -235,6 +235,9 @@ def compile_invariant(doc, effects, refute=None):
   | cons r rs ih => exact ih _ (attempt_preserves s before r)""")
     for history in histories:
         emit(*history)
+    for name, path in (witnesses or {}).items():
+        require(path in slot_witness.candidates(doc, effects, name), "unexpected slot witness")
+        emit("success_" + name, slot_witness.expression(path, effects), "  decide")
     if refute is not None:
         require(refute in doc["initializers"], "expected an initializer")
         proofs.clear()
@@ -259,7 +262,9 @@ def _attempt(spec: Path, out: Path, effects: dict, library: Path, refute=None):
     offline()
     out = new_run(out)
     doc = read(spec)
-    source, signatures, names = compile_invariant(doc, effects, refute)
+    check_effects(doc, effects)
+    witnesses = {} if refute else slot_witness.search(doc, effects, library, out)
+    source, signatures, names = compile_invariant(doc, effects, refute, witnesses=witnesses)
     audit = slot_model.theorems(effects) + names
     sig = out / "Signatures.lean"
     sig.write_text(signatures)
@@ -282,6 +287,12 @@ def _attempt(spec: Path, out: Path, effects: dict, library: Path, refute=None):
     for key in ("returns", "postconditions"):
         if key in doc:
             report[key] = doc[key]
+    if refute is None:
+        report["successful_calls"] = {
+            name: dict(status="witnessed_under_model", trace=witnesses[name],
+                       theorem="SlotModel.success_" + name) if name in witnesses else
+            dict(status="open", reason="No success found in the bounded model search.")
+            for name in sorted(doc["transitions"])}
     if refute is not None:
         report.update(status="refuted_under_model", exit_code=1, counterexample=dict(
             initializer=refute, inputs={k: 0 for k in effects["endpoints"][refute]["inputs"]},

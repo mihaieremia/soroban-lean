@@ -95,6 +95,8 @@ import SorobanLean.SDK.Map
 import SorobanLean.SDK.MapLaws
 import SorobanLean.SDK.EnumCodec
 import SorobanLean.SDK.StructCodec
+import SorobanLean.SDK.ScalarCodec
+import SorobanLean.Host.LedgerImport
 import SorobanLean.Host.BytesRefinement
 import SorobanLean.Wasm.Composition
 import SorobanLean.SDK.NestedMap

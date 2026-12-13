@@ -7,7 +7,7 @@ from hashlib import sha256
 from itertools import combinations
 import re
 
-from . import slot_invariants, slot_model, storage_effects, storage_invariants, transfer
+from . import slot_invariants, slot_model, slot_relations, storage_effects, storage_invariants, transfer
 from .evidence import fingerprint
 from .execution import CheckError, require
 from .infer import _spans, method_parser
@@ -17,7 +17,7 @@ UNSIGNED = {"u32", "u64", "u128"}
 ASSUMPTIONS = [
     "The selected ABI exhausts transitions and storage keys have distinct, faithful encodings.",
     "Slots remain live after initialization with no external writes or expiration.",
-    "Unsigned arithmetic is checked and failed calls roll back atomically.",
+    "Integer arithmetic is checked and failed calls roll back atomically.",
     "Source, SDK and host correspondence remain open.",
 ]
 
@@ -175,8 +175,13 @@ def _storage(abi, text, key):
         args = [(k, "address" if v == "Address" else v) for k, v in row["inputs"].items()]
         require(storage_effects.matches_output(row, abi[name]["outputs"]) and
                 [(a["name"], a["type"]) for a in abi[name]["inputs"]] == args, "ABI drift")
-    if all(v["type"] in UNSIGNED for v in effects["fields"].values()):
-        spec = dict(_slot_spec(effects), id=key)
+    kinds = {v["type"] for v in effects["fields"].values()}
+    if kinds <= UNSIGNED or kinds <= {"i32", "i64", "i128"}:
+        try:
+            proposal = _slot_spec(effects)
+        except (CheckError, KeyError):
+            proposal = slot_relations.infer(effects)
+        spec = dict(proposal, id=key, postconditions=slot_relations.observations(effects))
         slot_invariants.check_effects(spec, effects)
     else:
         spec = dict(_map_spec(effects), id=key)
@@ -243,6 +248,8 @@ def infer(scan, sources, selected=None):
                        "Keep the stored total equal to the sum of all address balances.")
         if spec.get("returns"):
             description += " Check inferred return observations for " + ", ".join(spec["returns"]) + "."
+        if spec.get("postconditions"):
+            description += " Check the inferred state changes and returned values of each successful call."
         assumptions = list(ASSUMPTIONS)
         if spec["format"] != slot_invariants.FORMAT:
             assumptions.append("The map starts empty. Missing balances read as zero and addresses preserve equality.")

@@ -1,0 +1,31 @@
+def code@IDX@ : List Nat := loadBody "@NAME@"
+theorem found@IDX@ : resolve artifact "@NAME@" = some code@IDX@ := by rfl
+theorem check@IDX@ (env : soroban_sdk_aeneas_shim.Env) (x y : Std.U32) :
+    @METHOD@ env x y ⦃ r =>
+      invoke artifact "@NAME@" (encode x.bv) (encode y.bv) = some (encode r.bv) ⦄ := by
+  rw [dispatch found@IDX@]
+  unfold @METHOD@
+  simp only [code@IDX@, compute, WP.spec_ok, UScalar.bv_and, UScalar.bv_or, UScalar.bv_xor,
+    Option.some.injEq, show (32 : BitVec 64).toNat % 64 = 32 by rfl, unpack]
+  first
+    | have xy : x < y ↔ x.bv < y.bv := by rfl
+      have yx : x > y ↔ y.bv < x.bv := by rfl
+      have lt (a b : BitVec 32) : a.setWidth 64 < b.setWidth 64 ↔ a < b :=
+        BitVec.setWidth_lt_setWidth_iff_of_le (by decide)
+      simp only [xy, yx, lt]
+      rcases Std.lt_trichotomy x.bv y.bv with h | h | h
+      · have rev : ¬ y.bv < x.bv := by rw [BitVec.lt_def] at *; omega
+        simp [h, rev, encode, WP.spec_ok]
+      · simp [h, encode, WP.spec_ok]
+      · have rev : ¬ x.bv < y.bv := by rw [BitVec.lt_def] at *; omega
+        simp [h, rev, encode, WP.spec_ok]
+    | unfold encode
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      by_cases h : i < 32
+      · simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_xor,
+          BitVec.getLsbD_shiftLeft, h]
+        simp
+      · simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_xor,
+          BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes, h, four_high h]
+        simp [hi, show i - 32 < 64 by omega, Bool.or_comm, Bool.xor_comm, Bool.and_comm]
