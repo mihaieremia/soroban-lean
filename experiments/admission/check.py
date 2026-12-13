@@ -21,7 +21,7 @@ VERSIONS = ("30.0.0", "30.0.1")
 INCLUDES = ("soroban_env_common::val", "soroban_env_common::symbol", "soroban_env_common::error",
             "stellar_xdr::generated::sc_error_code", "stellar_xdr::generated::sc_error_type",
             "core::str::error::Utf8Error")
-MODULES = ("Admission", "Native", "Fields", "Symbol", "Error", "Format", "Check")
+MODULES = ("Admission", "Native", "Fields", "Symbol", "Error", "Format", "Check", "Decoded", "Handles", "Returns")
 
 
 def require(ok, message):
@@ -116,7 +116,8 @@ def check_version(base, version, pins):
     with patch.dict(os.environ, env, clear=True):
         native.generate(out)
     require(digest(out / "Native.lean") == lock["native"], "native observations changed")
-    run("build", ["lake", "build", "SorobanLean.Host.GuestAbi", "SorobanLean.ProofAudit"], ROOT)
+    run("build", ["lake", "build", "SorobanLean.Host.GuestAbi", "SorobanLean.ProofAudit",
+                  "SorobanLean.Wasm.Composition"], ROOT)
     env["LEAN_PATH"] = str(out)
     logs = []
     for module in MODULES:
@@ -140,7 +141,7 @@ def check(out):
                   pins=pins, production_import_equivalence="open",
                   assumptions=["Trusted Charon, Aeneas and scalar semantics, default Linux build.",
                                "Guarded enum transmute lowered by table, checked against 256 native observations.",
-                               "Word format only. Object handle resolution and host execution remain open."])
+                               "Frame lookup and U32 execution are modeled. Production correspondence remains open."])
     (out / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     return report["status"]
 

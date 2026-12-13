@@ -31,3 +31,24 @@ and Aeneas scalar semantics. A changed target or feature set requires new
 evidence. The result does not prove decoded payload equality, exact error
 selection, production frame resolution, Wasm compilation or any whole host
 import. It adds zero to the count of universally proved imports.
+
+## What the modeled consumers establish
+
+* `Adm.decoded` relates extracted validation to the immediate payload for
+  every non-object input. The payload describes mathematical integer values,
+  error fields and symbol bytes. It uses the SDK model's symbol alphabet.
+* `Adm.extracted_object_lookup` gives necessary and sufficient conditions
+  for a specified object to be returned, including both indices, parity,
+  minor fields and agreement of the three tags. It assumes no frame invariant.
+* `Adm.Returns.compiled` connects the pure U32 expression compiler to the
+  validator for both inputs and every successful output. The result decodes
+  to the evaluated value. Overflow produces a trap. This covers the expression
+  grammar in `SorobanLean/Wasm/Composition.lean`, without implying that rustc
+  emits this instruction sequence for arbitrary programs.
+
+After a successful run, use the same output directory to test rejection of
+changed evidence and a deliberately incorrect native tag observation.
+
+```sh
+python3 -B experiments/admission/controls.py .srbl/admission-replay
+```
