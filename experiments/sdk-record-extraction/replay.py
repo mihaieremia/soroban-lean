@@ -55,7 +55,7 @@ def check(directory, cache, pins):
     require(manifest.count('"cdylib", ') == 1, "unexpected manifest")
     (crate / "Cargo.toml").write_text(manifest.replace('"cdylib", ', ""))
 
-    def run(label, cmd, cwd=crate, negative=False):
+    def run(label, cmd, cwd=crate, negative=None):
         result = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=600)
         log = directory / (label + ".log")
@@ -63,7 +63,8 @@ def check(directory, cache, pins):
         text = result.stdout.decode()
         if negative:
             require(result.returncode == 1 and "error: unsolved goals" in text and
-                    "RecordProof.encode_fields uses [sorryAx]" in text, "unexpected control result " + str(log))
+                    all(f"RecordProof.{n} uses [sorryAx]" in text for n in negative),
+                    "unexpected control result " + str(log))
         else:
             require(result.returncode == 0, "failed: " + str(log))
         return text.strip()
@@ -106,26 +107,36 @@ def check(directory, cache, pins):
         require(not re.search(r"\b(axiom|sorry|admit)\b", path.read_text()), "unchecked module")
         run(module, [*lean, "-o", path.with_suffix(".olean"), path], BRIDGE)
     actual = statements(run("proof", [*lean, proof], BRIDGE))
-    require(actual == pins["statements"] and len(actual) == 8, "theorem inventory changed")
-    bad = directory / "WrongOrder.lean"
-    text = proof.read_text()
-    require(text.count("[b, o, r, t]") >= 1, "missing field buffer")
-    bad.write_text(text.replace("[b, o, r, t]", "[r, o, b, t]", 1))
-    run("wrong-order", [*lean, bad], BRIDGE, negative=True)
+    require(actual == pins["statements"] and len(actual) == 22, "theorem inventory changed")
+    controls = {}
+    for module, label, old, new, rejected in (
+            ("WrongOrder", "wrong-order", "[ val1, val2, val3, val4 ]", "[ val3, val2, val1, val4 ]",
+             ["encode_fields", "encode_map_failure"]),
+            ("WrongKey", "wrong-key", "p DataKey.Accounts", "p DataKey.TotalSupply",
+             ["read_present", "read_missing", "read_storage_failure"])):
+        text = (checked / "Bound.lean").read_text()
+        require(text.count(old) == 1, "changed mutation site")
+        changed = checked / (module + ".lean")
+        changed.write_text(text.replace(old, new))
+        run(module, [*lean, "-o", changed.with_suffix(".olean"), changed], BRIDGE)
+        bad = directory / (module + "Proof.lean")
+        bad.write_text(proof.read_text().replace("import Checked.Bound", "import Checked." + module))
+        run(label, [*lean, bad], BRIDGE, negative=rejected)
+        controls[label] = dict(status="rejected", changed=digest(changed), rejected=rejected)
     require(sources() == pins["sources"] and hashes(checked) == pins["lean"] and
             digest(proof) == digest(HERE / "Proof.lean"), "inputs changed during proof")
     require(all(digest(ROOT / path) == pin for path, pin in pins["dependencies"].items()),
             "Lean model dependencies changed during replay")
     return dict(format="srbl-record-extraction-v1", status="conditional", target="wasm32v1-none",
                 sdk="30.0.0", pins=pins, callbacks=digest(directory / "callbacks.json"),
-                descriptor_expansions=trace, negative_control="rejected",
+                descriptor_expansions=trace, negative_control="rejected", controls=controls,
                 extracted_methods={"Position": ["decode", "encode", "borrow"],
                                    "DataKey": ["decode", "encode", "borrow"]},
                 assumptions=["Pinned compiler, Charon and Aeneas, rlib-only build of the fixture.",
                              "Descriptor initializers expanded locally, assuming read-only contents and no escaping references.",
                              "35 external types have distinct one-word carriers; 290 callback signatures are parameters.",
                              "FnOnce receiver parentheses and explicit DataKey error type in generated Lean."],
-                sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
+                read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
                 endpoint_correspondence="open")
 
 
@@ -136,7 +147,7 @@ def main(out, cache):
     first, second = [check(out / stage, cache or out / "cargo-cache", pins) for stage in ("initial", "replay")]
     require(first == second and json.loads(pin.read_bytes()) == pins, "evidence drift")
     (out / "report.json").write_text(json.dumps(dict(first, replay="passed"), indent=2, sort_keys=True) + "\n")
-    print("8 conditional statements replayed; production correspondence open")
+    print("22 conditional statements replayed; production correspondence open")
 
 
 if __name__ == "__main__":

@@ -20,15 +20,23 @@ It does not establish that the rlib and deployed Wasm are equivalent.
 ## Evidence
 
 Aeneas translates all six local TryFromVal methods for Position and DataKey
-(decode, encode and borrowed encode). [Proof.lean](Proof.lean) checks eight
-statements. One proves that the external interface has an inhabitant. Two
-prove borrowed forwarding. Four prove the encoder and decoder field plumbing,
-propagation of a failed balance conversion and propagation of a failed map
-construction. The final theorem relates the extracted encoder to the generated
-Position codec under per-call assumptions. It proves that the resulting word
-continues to decode after the guest tables grow. The negative control swaps
-the balance and rewards arguments to the map assumption and requires Lean
-to reject the encoder theorem.
+(decode, encode and borrowed encode). [Proof.lean](Proof.lean) checks 22 statements. The encoder and decoder
+theorems connect the four field positions to the generated Position codec.
+The decoder admits sorted maps with extra fields when the sparse scan agrees
+with the SDK buffer. Separate statements cover conversion errors, failed
+unpacking and map creation. Both key encodings are related to the generated
+DataKey codec. Their admitted words remain distinct when the frame grows.
+
+The read theorem follows the extracted external wrapper through argument
+conversion, persistent storage access, map lookup and the optional result.
+It distinguishes missing storage, a missing entry and a returned position.
+It assumes SDK callback behavior for this invocation. The storage and wire
+relations are hypotheses. No proof of production state transitions follows.
+
+Two controls independently modify the translated implementation. One
+exchanges balance and rewards in the outgoing array. The other changes the
+storage read from Accounts to TotalSupply. Lean must compile each modified
+module and reject the unchanged claims against it.
 
 ## Trusted transformations and remaining obligations
 

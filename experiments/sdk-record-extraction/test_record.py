@@ -71,7 +71,24 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(digest(work / "CodecProof.lean"), self.pins["codec"])
             self.assertEqual(statements((work / "proof.log").read_text()), self.pins["statements"])
             self.assertEqual(statements((work / "codec.log").read_text()), self.pins["codec_statements"])
-            self.assertIn("RecordProof.encode_fields uses [sorryAx]", (work / "wrong-order.log").read_text())
+            self.assertEqual(report["read_dispatch"], "conditional")
+            expected = {"wrong-key": ("WrongKey", "p DataKey.Accounts", "p DataKey.TotalSupply",
+                                      ["read_present", "read_missing", "read_storage_failure"]),
+                        "wrong-order": ("WrongOrder", "[ val1, val2, val3, val4 ]", "[ val3, val2, val1, val4 ]",
+                                        ["encode_fields", "encode_map_failure"])}
+            self.assertEqual(set(report["controls"]), set(expected))
+            for label, (module, old, new, laws) in expected.items():
+                changed = work / "Checked" / (module + ".lean")
+                clean = (work / "Checked/Bound.lean").read_text()
+                self.assertEqual(clean.count(old), 1)
+                self.assertEqual(changed.read_text(), clean.replace(old, new))
+                self.assertEqual(report["controls"][label],
+                                 dict(changed=digest(changed), rejected=laws, status="rejected"))
+                self.assertEqual((work / (module + "Proof.lean")).read_text(),
+                                 (HERE / "Proof.lean").read_text().replace("import Checked.Bound", "import Checked." + module))
+                log = (work / (label + ".log")).read_text()
+                for law in laws:
+                    self.assertIn(f"RecordProof.{law} uses [sorryAx]", log)
 
 
 if __name__ == "__main__":
