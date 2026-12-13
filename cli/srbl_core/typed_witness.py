@@ -7,6 +7,7 @@ from itertools import islice, product
 import re
 import subprocess
 
+from . import lean_env
 from .execution import CheckError, digest, lean_inputs, require, run
 from .lean import PROOF_FILE, compare_statements, signature_hashes, theorem_commands
 from .manifest import IDENT
@@ -106,7 +107,7 @@ def _search(signature, cases):
     return "\n".join(lines) + "\n"
 
 
-def counterexample(rule, abi, root, path, expected, lean, out):
+def counterexample(rule, abi, root, path, expected, lean, out, *, context=None):
     """Return a checked witness record or None if no sample proves a violation."""
     require(isinstance(root, str) and IDENT.fullmatch(root), "invalid typed witness root")
     claim = compile_rule(rule, abi)["proposition"].replace("{root}", root)
@@ -125,7 +126,7 @@ def counterexample(rule, abi, root, path, expected, lean, out):
     log = work / "probe.log"
     probe.write_text(_search(signature, cases))
     try:
-        run(["lake", "env", "lean", "--root", work, probe], lean, log, timeout=90)
+        lean_env.check(run, lean, ["--root", work, probe], log, 90, context)
     except (CheckError, subprocess.TimeoutExpired):
         return None
     marks = re.findall(r"^SRBL_TYPED_WITNESS (\d+)$", log.read_text(), re.M)
@@ -135,7 +136,7 @@ def counterexample(rule, abi, root, path, expected, lean, out):
     # reference to a constant whose definition could change across projects.
     definitions = work / "Signatures.lean"
     definitions.write_text(signature + f"\ndef {_NEGATION} : Prop := ¬ ({claim})\n")
-    types = signature_hashes(definitions, [_TARGET, _NEGATION], lean, work)
+    types = signature_hashes(definitions, [_TARGET, _NEGATION], lean, work, context=context)
     require(types[_TARGET] == expected[_TARGET], "original typed rule changed")
     proof = out / "Counterexample.lean"
     text = signature + f"""
@@ -155,7 +156,7 @@ theorem {_NEGATION} : ¬ ({claim}) := by
     scratch = work / PROOF_FILE
     scratch.write_text(text)
     final = out / "counterexample.log"
-    run(["lake", "env", "lean", "--root", work, scratch], lean, final, timeout=90)
+    lean_env.check(run, lean, ["--root", work, scratch], final, 90, context)
     compare_statements(final, [_NEGATION], types)
     require(pins == (digest(path), lean_inputs(lean)) and proof.read_text() == scratch.read_text() == text,
             "typed witness inputs changed during verification")

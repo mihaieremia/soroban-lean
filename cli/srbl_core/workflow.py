@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 
+from . import parallelism
 from .execution import require
 from .pipeline import read
 
@@ -39,7 +40,7 @@ def configure(name, sub):
         sub.add_argument("--extended", action="store_true", help="Also check conditional projections and functional specs")
         sub.add_argument("--baseline", type=Path, help="Require every prior frozen claim to replay unchanged")
         sub.add_argument("--supplement", type=Path, help="Optional supplemental discovery directory with offline journal")
-        sub.add_argument("--jobs", type=int, choices=range(1, 9), default=1)
+        sub.add_argument("--jobs", type=int, choices=range(1, 9), help=parallelism.HELP)
         sub.add_argument("--out", type=Path, required=True)
         return
     if name == "transfer":
@@ -50,7 +51,7 @@ def configure(name, sub):
         sub.add_argument("--evidence", type=Path, required=True)
         sub.add_argument("--out", type=Path)
         sub.add_argument("--offline", action="store_true", help="Replay always runs offline")
-        sub.add_argument("--jobs", type=int, choices=range(1, 25), default=1)
+        sub.add_argument("--jobs", type=int, choices=range(1, 25), help=parallelism.HELP)
         return
     if name in ("storage-invariant", "design"):
         sub.add_argument("--out", type=Path, required=True)
@@ -106,7 +107,8 @@ def configure(name, sub):
                          help="Total seconds per stage")
         sub.add_argument("--timeout", type=int, default=3600 if name == "run" else None,
                          help="Maximum seconds per attempt")
-        sub.add_argument("--jobs", type=int, choices=range(1, 25), default=1 if name == "run" else None)
+        sub.add_argument("--jobs", type=int, choices=range(1, 25),
+                         help=parallelism.HELP if name == "run" else "Override saved proof workers")
 
 
 def source_dir(directory):
@@ -120,6 +122,8 @@ def source_dir(directory):
 
 
 def execute(args):
+    if args.command in ("run", "repo", "prove-reviewed"):
+        args.jobs = parallelism.proof_jobs(args)
     if args.command == "prove-reviewed":
         from .reviewed_workflow import execute as prove_reviewed
         return prove_reviewed(args)

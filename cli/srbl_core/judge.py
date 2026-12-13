@@ -11,6 +11,7 @@ import re
 import subprocess
 from string import Template
 
+from . import lean_env
 from .execution import CheckError, run
 from .lean import SIGNATURE_VALUE, statement_hashes
 from .manifest import IDENT
@@ -351,7 +352,7 @@ _AUDIT_MODULE = """
 
 
 def challenge(signature: str, name: str, lean: Path, out: Path, root: str, *,
-              expected: str | None = None, module: str | None = None) -> list[str]:
+              expected: str | None = None, module: str | None = None, context=None) -> list[str]:
     """Challenge a local Prop definition in a primed Lean project, after building imports."""
     names = (name, root, module) if module is not None else (name, root)
     if not all(IDENT.fullmatch(s) for s in names):
@@ -361,7 +362,7 @@ def challenge(signature: str, name: str, lean: Path, out: Path, root: str, *,
     source = _CHALLENGE.substitute(name=name, root=root, audit=audit, normalize=SIGNATURE_VALUE)
     try:
         path.write_text(signature + "\n" + source)
-        run(["lake", "env", "lean", "--root", path.parent, path], lean, log, timeout=90)
+        lean_env.check(run, lean, ["--root", path.parent, path], log, 90, context)
         if expected is not None and statement_hashes(log, [name])[name] != expected:
             return ["probe_failed: challenge elaborated a different statement"]
         tags = re.findall(r"^(?:.*: info: )?SRBL_CHALLENGE (.+)$", log.read_text(), re.M)

@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 import os
 
-from . import address_slot, automatic, obligations
+from . import address_slot, automatic, obligations, parallelism
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, write_json
@@ -403,6 +403,7 @@ def replay(args):
                        mode=old["mode"], independent_judge=old["independent_judge"],
                        require_coverage=old["require_coverage"], auto_repair=old["auto_repair"],
                        jobs=args.jobs, previous=None, previous_attempt=base, timeout=600, attempts=old["provider"]["limits"]["attempts"])
+    config.jobs = parallelism.proof_jobs(config)
     out = new_run(args.out)
     require(_inputs(config, out) == old["inputs"], "original inputs changed, use a fresh run")
     current = _execute(config, out, replay_from=base)

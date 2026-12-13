@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from . import lean_env
 from .execution import require, run, write_json
 from .manifest import load, project_path, proof_names, shape, string, suite_manifest
 
@@ -110,7 +111,7 @@ SIGNATURE_VALUE = """
 """
 
 
-def signature_hashes(path, names, lean, out):
+def signature_hashes(path, names, lean, out, *, context=None):
     """Elaborate trusted propositions independently of any attempted proof."""
     source = path.read_text() + "\n#assert_module_standard_axioms\n"
     for name in names:
@@ -130,7 +131,7 @@ run_cmd do
         check = Path(scratch) / PROOF_FILE
         check.write_text(source)
         run(["lake", "setup-file", check], lean, out / "signature-imports.log", timeout=600)
-        run(["lake", "env", "lean", "--root", scratch, check], lean, log, timeout=90)
+        lean_env.check(run, lean, ["--root", scratch, check], log, 90, context)
     return statement_hashes(log, names)
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import fee_rule, formula
+from . import fee_rule, formula, lean_env
 from .execution import require, run, write_json
 from .lean import statement_hashes, theorem_commands
 from .manifest import load
@@ -113,7 +113,7 @@ def recognize(manifest, goals, signatures, provenance, *, require_lock=True):
         return dict(shape=f"u32_{op}_v1", computation=entry["root"], name=prop["theorem"])
 
 
-def counterexample(module, audit, goal, lean, out, *, native=False):
+def counterexample(module, audit, goal, lean, out, *, native=False, context=None):
     """Prove a separating pair against the original generated definition."""
     root = audit["computation"]
     operation = goal["id"].removeprefix("u32-")
@@ -130,7 +130,7 @@ def counterexample(module, audit, goal, lean, out, *, native=False):
             with tempfile.TemporaryDirectory(prefix="srbl-probes-") as work:
                 path = Path(work) / "Probes.lean"
                 path.write_text(formula.probes(module, root))
-                run(["lake", "env", "lean", "--root", work, path], lean, probe_log, timeout=90)
+                lean_env.check(run, lean, ["--root", work, path], probe_log, 90, context)
             sample = formula.candidate(root, operation, probe_log.read_text(), native=native)
         if sample is None:
             return None
@@ -166,6 +166,6 @@ theorem {name} : ¬ ScalarRule.exact := by
     with tempfile.TemporaryDirectory(prefix="srbl-counterexample-") as work:
         path = Path(work) / "Counterexample.lean"
         path.write_text(proof)
-        run(["lake", "env", "lean", "--root", work, path], lean, log, timeout=90)
+        lean_env.check(run, lean, ["--root", work, path], log, 90, context)
     return dict(inputs=inputs, expected=expected, observed=opposite, theorem=name,
                 negation_sha256=statement_hashes(log, [name])[name], proof="Counterexample.lean")

@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 
+from . import lean_env
 from .execution import CheckError, digest, lean_inputs, require, run, write_json
 from .lean import PROOF_FILE, compare_statements, reviewed_statements, signature_hashes, theorem_commands
 from .manifest import IDENT, load, project_path, proof_names, string_list
@@ -186,7 +187,7 @@ def next_strategy(strategies, attempted, diagnostics, unfold, baseline=""):
                 if tactics not in attempted)
 
 
-def prove(args):
+def prove(args, *, context=None):
     auto = getattr(args, "auto", False)
     require(sum(map(bool, (args.provider, args.candidate, auto))) == 1,
             "select --provider or local --candidate files or --auto (exactly one)")
@@ -253,7 +254,7 @@ def prove(args):
     try:
         run(["lake", "build", manifest["module"]], lean, out / "lake-build.log", timeout=600)
         if signatures:
-            approved = signature_hashes(signatures, names, lean, out)
+            approved = signature_hashes(signatures, names, lean, out, context=context)
             if expected_statements is not None:
                 require(all(expected_statements[n] == approved[n] for n in names),
                         "signature differs from the statement lock")
@@ -267,12 +268,12 @@ def prove(args):
         before = inputs()
         with tempfile.TemporaryDirectory(prefix="srbl-proof-") as scratch:
             check = Path(scratch) / PROOF_FILE
-            command = ["lake", "env", "lean", "--root", scratch, check]
+            command = ["--root", scratch, check]
             check.write_text(content(['fail "srbl proof hole"'], include_audit=False))
             run(["lake", "setup-file", check], lean, out / "lean-imports.log", timeout=600)
             baseline = out / "goal.log"
             try:
-                run(command, lean, baseline, timeout=90)
+                lean_env.check(run, lean, command, baseline, 90, context)
             except CheckError:
                 pass
             baseline_text = baseline.read_text()
@@ -313,7 +314,7 @@ def prove(args):
                     check.write_text(content(tactics))
                     log = out / f"attempt-{attempt}.log"
                     try:
-                        run(command, lean, log, timeout=90)
+                        lean_env.check(run, lean, command, log, 90, context)
                         if expected_statements is not None:
                             compare_statements(log, names, expected_statements)
                     except CheckError:

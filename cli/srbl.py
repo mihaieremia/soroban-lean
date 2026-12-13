@@ -233,7 +233,8 @@ def main():
                 from srbl_core.automatic import automatic
                 require(not any((args.audit_check, args.all_features_test, args.review, args.manifest)),
                         "--auto uses a Cargo workspace. Manifest and regression options require regular verify")
-                args.jobs = args.jobs or 1
+                from srbl_core.parallelism import proof_jobs
+                args.jobs = proof_jobs(args)
                 data = automatic(args)
                 print(json.dumps(data, indent=2))
                 return data["exit_code"]

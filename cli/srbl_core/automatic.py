@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from . import agents, formula, judge, scalar
+from . import agents, formula, judge, lean_env, scalar
 from .demo import new_run, offline
 from .evidence import fingerprint, model_inputs
 from .execution import CheckError, digest, doctor, require, run, write_json
@@ -84,7 +84,7 @@ def propose(source, abi, root, supplied):
         "soroban_sdk_aeneas_shim.Env", ENV)
 
 
-def repair(lean, folder, prop, signature):
+def repair(lean, folder, prop, signature, *, context=None):
     # The proof engine only needs a local project description. No Cargo commands use this file.
     manifest = folder / "search.json"
     write_json(manifest, dict(version=1, contract="Cargo.toml", audit="audit/Cargo.toml",
@@ -92,7 +92,7 @@ def repair(lean, folder, prop, signature):
         lean_modules=False, wasm_test="unused", assumptions=["Source model only"], properties=[prop]))
     result = agents.prove(Namespace(manifest=manifest, property=prop["id"], out=folder / "repair",
         inventory=lean / "rust-inventory.json", signatures=signature, auto=True, attempts=5,
-        provider=None, candidate=[], template=None, frozen=None))
+        provider=None, candidate=[], template=None, frozen=None), context=context)
     require(result["status"] == "candidate_checked", "proof search exhausted, inspect repair/attempts.json")
     return Path(result["candidate"]).read_text()
 
@@ -136,13 +136,21 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
         return 3
     if not collection:
         prepare(lean, library)
-    run(["lake", "build", MODULE], lean, folder / "build.log", timeout=600)
-    expected = signature_hashes(path, [name], lean, folder)
-    imports = model_inputs(folder / "signature-imports.log")
+    # setup-file builds the signature's complete import graph, including
+    # EndpointScan. The independent replay still builds from fresh sources.
+    context = lean_env.resolve(lean)
+    setup = folder / "signature-imports.log"
+    try:
+        expected = signature_hashes(path, [name], lean, folder, context=context)
+    finally:
+        if setup.is_file():
+            with setup.open("rb") as src, (folder / "build.log").open("wb") as dest:
+                dest.writelines(line for line in src if not line.startswith(b'{"'))
+    imports = model_inputs(setup)
     require(imports and all(imports.values()), "missing imported model sources")
     row["imported_models"] = imports
     issues.extend(judge.challenge(signature, name, lean, folder, root,
-                                  expected=expected[name], module=MODULE + ".Funs"))
+                                  expected=expected[name], module=MODULE + ".Funs", context=context))
     if issues:
         row["status"] = "specification_blocked"
         return 3
@@ -162,7 +170,7 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
     def check(text):
         (lean / PROOF_FILE).write_text(text + audit)
         log = folder / "proof.log"
-        run(["lake", "env", "lean", PROOF_FILE], lean, log, timeout=120)
+        lean_env.check(run, lean, [PROOF_FILE], log, 120, context)
         compare_statements(log, [name], expected)
 
     def refute(witness):
@@ -187,17 +195,17 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
             (folder / "proof.log").rename(folder / "initial.log")
         if supplied and "operation" in supplied:
             try:
-                witness = scalar.counterexample(MODULE, {"computation": root}, goal, lean, folder, native=True)
+                witness = scalar.counterexample(MODULE, {"computation": root}, goal, lean, folder, native=True, context=context)
             except CheckError:
                 witness = None
             if witness:
                 return refute(witness)
         try:
-            check(repair(lean, folder, prop, path))
+            check(repair(lean, folder, prop, path, context=context))
         except (CheckError, subprocess.TimeoutExpired):
             if supplied and "typed" in supplied and not collection:
                 from .typed_witness import counterexample
-                witness = counterexample(supplied["typed"], ep["abi"], root, path, expected, lean, folder)
+                witness = counterexample(supplied["typed"], ep["abi"], root, path, expected, lean, folder, context=context)
                 if witness:
                     return refute(witness)
             if not orchestration or not orchestration.auto_repair:

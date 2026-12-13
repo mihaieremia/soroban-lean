@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from . import lean_env
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
 from .lean import PROOF_FILE, SIGNATURE_VALUE, statement_hashes, theorem_commands
@@ -149,6 +150,7 @@ def check(library, out, *, prelude, statements, proofs):
     require(not out.exists(), "use a fresh reviewed proof directory")
     out.mkdir(parents=True)
     write_json(out / "inputs.json", inputs)
+    command, env = lean_env.resolve(cwd, env)
     frozen = None
     for stage in _STAGES:
         scratch = out / stage
@@ -156,7 +158,7 @@ def check(library, out, *, prelude, statements, proofs):
         source, log = scratch / PROOF_FILE, scratch / "lean.log"
         source.write_text(signatures if stage == "freeze" else proof)
         try:
-            run(["lake", "env", "lean", "--root", scratch, source], cwd, log, env=env, timeout=180)
+            run([*command, "--root", scratch, source], cwd, log, env=env, timeout=180)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise CheckError(f"unable to run Lean during {stage}. See {log}") from error
         hashes = _audit(log, sorted(statements))

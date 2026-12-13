@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-from . import hybrid_models
+from . import hybrid_models, parallelism
 from .evidence import fingerprint
 from .execution import require
 
@@ -19,7 +19,7 @@ def configure(sub):
     sub.add_argument("--attempts", type=int, default=2)
     sub.add_argument("--budget", type=int, default=600, help="Cumulative provider seconds")
     sub.add_argument("--timeout", type=int, default=120, help="Provider seconds per attempt")
-    sub.add_argument("--jobs", type=int, choices=range(1, 25), default=1)
+    sub.add_argument("--jobs", type=int, choices=range(1, 25), help=parallelism.HELP)
     sub.set_defaults(stop_after=None, storage_manifest=[], expect=None, rules=None)
 
 
