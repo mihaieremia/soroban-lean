@@ -33,7 +33,22 @@ Separate Lean proofs establish the counterexamples.
 
 ## Use it on your contract
 
-Start in a trusted Cargo workspace with its lockfile committed.
+With the [toolchain primed](docs/tutorials/quickstart.md) and `SRBL_HOME`
+set to the Soroban Lean checkout, start in a trusted Cargo workspace with
+its lockfile committed.
+
+```bash
+srbl verify --auto --workspace . --jobs 2 --json
+```
+
+[Automatic source verification](docs/tutorials/automatic.md) extracts supported
+native Rust methods, proposes exact behavior, challenges the statements and
+replays Lean proofs in fresh projects. Read `README.md` and `source.json`
+in the output directory. Inferred properties describe the implementation.
+Use `--rules` to check independent requirements, or `--storage-manifest`
+for a [prepared persistent storage project](docs/tutorials/storage-auto.md).
+
+For an inventory and a package-specific qualification plan, run
 
 ```bash
 srbl pipeline --workspace . --json

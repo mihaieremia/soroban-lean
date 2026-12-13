@@ -1,5 +1,11 @@
 # srbl command guide
 
+Run [automatic source verification](../docs/tutorials/automatic.md) with
+`srbl verify --auto --workspace . --jobs 2 --json` on a primed workspace.
+Use [generated storage proofs](../docs/tutorials/storage-auto.md) for a
+supported locked project. Existing `srbl verify --manifest` workflows retain
+their native tests, Wasm regressions and explicit theorem locks.
+
 [Install and run a proof](../docs/tutorials/quickstart.md) · [Your contract](#bring-your-own-contract) · [Requirements](#plan-and-check-a-requirement) · [CI review](#require-a-reviewed-evidence-record)
 
 `srbl` builds Stellar contracts, translates supported Rust into Lean and checks

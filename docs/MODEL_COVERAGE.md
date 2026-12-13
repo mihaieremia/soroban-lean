@@ -58,7 +58,13 @@ The storage and fee examples exercise selected behaviors on SDK 28. Their result
 `srbl host` targets the production interface in `soroban-env-common 30.0.0`.
 The [generator](../scripts/compat/host.py) pins the input digest and excludes
 the two test declarations. All 200 production imports have candidate Lean
-references. The generated aliases elaborate under the standard axiom policy.
+references. Under the current catalog, 149 select decoded operations
+and 51 carry additional projection limitations. The generated aliases and
+400 typed argument and result helpers elaborate under the standard axiom
+policy. The helpers check signature wrappers using
+[GuestAbi](../SorobanLean/Host/GuestAbi.lean). Connecting each decoded
+implementation to those wrappers and faithfully accounting for all calls
+remains open.
 A reference can cover just a decoded operation within a larger host call.
 For example, the logging model assumes diagnostics are disabled. The
 lifecycle bindings accept supplied validation and dispatch functions.
@@ -101,10 +107,19 @@ types, and `signature_status` is `matched`, `mismatched` or `unknown`.
 The top-level `limitation_details` explains each code used in the report.
 For example, the pinned fee module imports `v.g`, or
 `vec_new_from_linear_memory`. Its two i64 arguments and single i64 result
-match the catalog. The [Lean projection](../SorobanLean/Host/LinearMemory.lean)
-still requires the caller to translate handles and check words against a
-stable object table. These annotations identify selected obligations and
-cannot establish that all assumptions are satisfied.
+match the catalog. [MemoryAbi](../SorobanLean/Host/MemoryAbi.lean)
+reads the words and translates handles using an explicit frame. Its
+round-trip theorems assume valid memory, admitted objects and sufficient
+resources. A trap can leave partial effects before enclosing VM rollback.
+
+| Additional boundary | Model and remaining assumptions |
+|---|---|
+| Map and vector operations | [CollectionAbi](../SorobanLean/Host/CollectionAbi.lean) supplies value ordering and packed search results on admitted inputs. |
+| Encoded curve points | [PointAbi](../SorobanLean/Host/PointAbi.lean) covers 20 operations. Pairing identity equivalence remains open. |
+| Calls and rollback | [Dispatch](../SorobanLean/Host/Dispatch.lean) resolves ledger entries and restores state on failure. The handler registry must correspond to deployed code. |
+| Metering | [Meter](../SorobanLean/Host/Meter.lean) covers 95 default cost rows and 16 decoded operations. It assumes supplied traces and fuel. |
+| Pure SDK collections | [Collection externals](../aeneas-bridge/COLLECTIONS.md) cover selected shim signatures and a separate Lean model. |
+| Compiled arithmetic | [Checked arithmetic](../experiments/wasm/checked/README.md) connects two restricted exports to their extracted source under explicit calling conventions. |
 
 To reproduce the index and check the focused models with local caches, run
 
@@ -117,6 +132,9 @@ jq -e '.model_references == 200 and .catalog_size == 200' "$work/host.json"
 lake env lean "$work/All.lean"
 lake env lean tests/host/Bindings.lean
 lake env lean tests/host/Guest.lean
+for module in GuestAbi MemoryAbi CollectionAbi Dispatch Meter PointAbi; do
+  lake env lean "tests/host/$module.lean"
+done
 lake env lean tests/host/CurveGroup.lean
 lake env lean tests/host/Invocation.lean
 lake env lean tests/host/Budget.lean

@@ -83,13 +83,18 @@ def propose(source, abi, root, supplied):
         "soroban_sdk_aeneas_shim.Env", ENV)
 
 
-def isolate(workspace, package, ep, lean):
+def native_origin(ep):
     origins = [e for e in ep["evidence"] if e["mode"] == "native" and e["origin"] == "crate"
-               and len(e["lean"]) == 1 and e["dispatchers"]]
+               and len(e["lean"]) == 1 and len(e["dispatchers"]) == 1]
     require(len(origins) == 1, "need one native dispatcher and local method")
     origin = origins[0]
     root, = origin["lean"]
     require(IDENT.fullmatch(root) and root.endswith("." + ep["name"]), "unexpected root")
+    return root, origin
+
+
+def isolate(workspace, package, ep, lean):
+    root, origin = native_origin(ep)
     attempt, _ = scan_extract("native", workspace, lean, 300, ["--locked", "--package", package, "--lib"],
                               start_from=root.replace(".", "::"))
     write_json(lean / "extraction.json", attempt)
@@ -126,12 +131,29 @@ def repair(lean, folder, prop, signature):
     return Path(result["candidate"]).read_text()
 
 
-def verify_method(workspace, package, ep, source, supplied, folder, library, row):
+def verify_method(workspace, package, ep, source, supplied, folder, library, row, features):
     from .source_replay import prepare, replay
     lean = folder / "lean"
-    root, origin = isolate(workspace, package, ep, lean)
+    _, origin = native_origin(ep)
+    callees = origin["opaque_callees"]
+    supported = ("soroban_sdk::bytes::", "soroban_sdk::vec::", "soroban_sdk::map::")
+    collection = bool(callees) and all(c.startswith(supported) for c in callees)
+    if collection:
+        require(not origin["missing_function_ids"] and not origin["unresolved_calls"],
+                "incomplete native collection closure")
+        from .collection_bridge import extract_collection
+        from .collection_rules import collection_rule
+        require(not features, "collection extraction does not reproduce active Cargo features")
+        root, row["adapter"] = extract_collection(workspace, package, ep, origin, folder, library)
+        if supplied:
+            require("proposition" in supplied, "use a Lean rule for collection methods")
+            candidate = propose(source, ep["abi"], root, supplied)
+        else:
+            candidate = collection_rule(source, ep["abi"], root)
+    else:
+        root, origin = isolate(workspace, package, ep, lean)
+        candidate = propose(source, ep["abi"], root, supplied)
     row.update(root=root, file=origin["file"], span=origin["span"])
-    candidate = propose(source, ep["abi"], root, supplied)
     if not candidate:
         row["status"] = "no_rule"
         row["diagnostics"].append("provide an independent rule with --rules")
@@ -145,7 +167,8 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
     if issues:
         row["status"] = "specification_blocked"
         return 3
-    prepare(lean, library)
+    if not collection:
+        prepare(lean, library)
     run(["lake", "build", MODULE], lean, folder / "build.log", timeout=600)
     expected = signature_hashes(path, [name], lean, folder)
     imports = model_inputs(folder / "signature-imports.log")
@@ -158,11 +181,13 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
         return 3
     write_json(folder / "types.json", expected)
     audit = "\n" + theorem_commands([name], True) + "\n#assert_module_standard_axioms\n"
+
     def check(text):
         (lean / PROOF_FILE).write_text(text + audit)
         log = folder / "proof.log"
         run(["lake", "env", "lean", PROOF_FILE], lean, log, timeout=120)
         compare_statements(log, [name], expected)
+
     try:
         if proof is None:
             raise CheckError("needs proof search")
@@ -185,14 +210,15 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
         check(repair(lean, folder, prop, path))
     replay(lean, library, folder / "replay", name, expected)
     require(path.read_text() == signature, "signature changed during proof")
-    row.update(status="proved_under_assumptions", statement_sha256=expected[name],
+    row.update(status="checked_under_adapter" if collection else "proved_under_assumptions",
+               statement_sha256=expected[name],
                proof_sha256=digest(lean / PROOF_FILE), replay="passed",
                model={p.name: digest(p) for p in sorted((lean / MODULE).glob("*.lean"))})
     return 0
 
 
 def attempt_method(job):
-    row = job[-1]
+    row = job[-2]
     try:
         return verify_method(*job)
     except ERRORS as error:
@@ -236,15 +262,15 @@ def summarize(out, report, codes, expected):
         if "properties" in row:
             states = {p["status"] for p in row["properties"]}
             row["status"] = next(s for s in ("refuted", "translation_blocked", "specification_blocked",
-                                               "no_rule", "open", "proved_under_assumptions") if s in states)
+                                               "no_rule", "open", "checked_under_adapter", "proved_under_assumptions") if s in states)
             properties.extend(row["properties"])
         elif "origin" in row:
             properties.append(row)
     report["coverage"] = dict(known_endpoints=len(endpoints), verdicts=dict(Counter(r["status"] for r in endpoints)),
         source_attempts=dict(Counter(r["status"] for r in properties)),
         unknown_packages=sum(p["inventory"] != "discovered" for p in report["packages"].values()))
-    if not endpoints or report["coverage"]["unknown_packages"] or any(r["status"] not in ("proved_under_assumptions", "checked_under_adapter")
-                            for r in endpoints):
+    accepted = {"proved_under_assumptions", "checked_under_adapter"}
+    if not endpoints or report["coverage"]["unknown_packages"] or any(r["status"] not in accepted for r in endpoints):
         codes.add(3)
     code = next(c for c in PRIORITY if c in codes)
     if not code:
@@ -301,7 +327,7 @@ def automatic(args):
     codes = {0}
     report = dict(format="srbl-source-v1", directory=str(out), packages={}, diagnostics=[],
         assumptions=["Trusted Rust workspace, local toolchain, Charon and Aeneas translation.",
-                     "The modeled Env is Unit for pure methods. Only selected native method bodies are proved."],
+                     "Pure methods use Unit for Env. Adapter results depend on the indicated models."],
         correspondence="open", intent="unconfirmed")
     try:
         require(args.expect is None or re.fullmatch("[0-9a-f]{64}", args.expect), "invalid receipt SHA-256")
@@ -359,7 +385,7 @@ def automatic(args):
                                        directory=str(target.relative_to(out)))
                         row["properties"].append(attempt)
                     attempt["origin"] = "supplied" if supplied else "inferred"
-                    jobs.append((root, package, ep, source.read_text(), supplied, target, library, attempt))
+                    jobs.append((root, package, ep, source.read_text(), supplied, target, library, attempt, cfg["features"]))
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             codes.update(pool.map(attempt_method, jobs))
         if storage:

@@ -153,3 +153,15 @@ if lake env lean WrongType.lean >wrong-type.log 2>&1; then
   exit 1
 fi
 grep -qi 'type mismatch' wrong-type.log
+
+# Check the unmodified Cargo source through the public automatic workflow.
+cd ..
+invoke_srbl verify --auto --workspace . --soroban-lean "$home" --out automatic --jobs 2 --json > automatic.json
+python3 - <<'PY'
+import json
+from pathlib import Path
+report = json.loads(Path("automatic.json").read_text())
+assert report["coverage"]["verdicts"] == {"checked_under_adapter": 4}
+assert all(item["adapter"]["kind"] == "collection" and item["replay"] == "passed"
+           for item in report["packages"]["collection-policy"]["endpoints"].values())
+PY

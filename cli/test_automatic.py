@@ -73,6 +73,13 @@ class SourceDriver(unittest.TestCase):
         self.assertEqual(self.summary([success], expected=pin)["exit_code"], 0)
         self.assertEqual(self.summary([success, success], expected=pin)["exit_code"], 4)
 
+    def test_adapter_credit_cannot_be_promoted(self):
+        report = self.summary(["checked_under_adapter", "proved_under_assumptions"])
+        self.assertEqual(report["coverage"]["verdicts"], {"checked_under_adapter": 1})
+        self.assertEqual(report["coverage"]["source_attempts"],
+                         {"checked_under_adapter": 1, "proved_under_assumptions": 1})
+        self.assertEqual(report["exit_code"], 0)
+
     def test_unknown_inventory(self):
         report = dict(packages={"p": dict(inventory="build_failed", endpoints={})}, diagnostics=[])
         result = auto.summarize(self.out, report, {0}, None)

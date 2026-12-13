@@ -6,6 +6,11 @@ on:
     paths:
       - ".github/workflows/qualify.yml"
       - "cli/**"
+      - "SorobanLean.lean"
+      - "SorobanLean/**"
+      - "aeneas-bridge/**"
+      - "tests/host/**"
+      - "docs/tutorials/automatic.md"
       - "scripts/compat/**"
       - "scripts/consumer.py"
       - "benchmarks/external/**"
@@ -139,7 +144,7 @@ jobs:
           "$SRBL_BIN" host --lean "$RUNNER_TEMP/All.lean" --json |
             jq -e '.model_references == 200 and .catalog_size == 200'
           lake env lean "$RUNNER_TEMP/All.lean"
-          for fixture in Bindings Guest CurveGroup PointCodec AdvancedCrypto Environment; do
+          for fixture in Bindings Guest CurveGroup PointCodec AdvancedCrypto Environment GuestAbi MemoryAbi CollectionAbi Dispatch Meter PointAbi; do
             lake env lean "tests/host/$fixture.lean"
           done
 
@@ -225,6 +230,8 @@ jobs:
           "$SRBL_BIN" stateful --manifest examples/storage-contract/srbl.json \
             --bridge "$RUNNER_TEMP/storage-bridge.json" --out "$RUNNER_TEMP/stateful" --json |
             jq -e '.status == "checked" and (.drafts | length == 3)'
+          bash scripts/compat/automatic.sh "$RUNNER_TEMP/auto"
+          rm -rf -- "$RUNNER_TEMP/auto/project/target"
           bash scripts/compat/formula.sh "$RUNNER_TEMP/formula"
           rm -rf -- "$RUNNER_TEMP/formula/target"
           bash scripts/compat/formal_spec.sh "$RUNNER_TEMP/formal-spec"

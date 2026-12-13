@@ -7,6 +7,10 @@ methods for the benefit of Charon. The actual verification semantics live in
 The module defines names in the generated SDK namespace, so import it only
 when those names have no other definitions in the project.
 
+[Automatic verification](../docs/tutorials/automatic.md) selects this bridge for
+eligible collection-only SDK dependencies and reports adapter-based results.
+Manual staging below can also be used for additional explicit proofs.
+
 ## Run the regression
 
 From a primed checkout with the offline toolchain available, run

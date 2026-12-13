@@ -59,7 +59,8 @@ srbl prove --auto --manifest unlocked.json --property quota-stability \
 This form uses a final standalone `def Name : Prop := …` in a trusted
 signature file. Each covered endpoint needs one public definition in the
 extraction inventory. The command unfolds those definitions and tries up
-to `--attempts` fixed tactic sequences (default two, maximum five).
+to `--attempts` tactic sequences (default two, maximum five). Subsequent
+attempts can use [Lean diagnostics](repair-search.md) to choose tactics.
 Lean elaborates the signature independently and compares its type with
 the generated theorem. An unsuccessful attempt leaves the rule open.
 A successful candidate remains a separate file until the subsequent
