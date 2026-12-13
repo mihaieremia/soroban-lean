@@ -1,0 +1,147 @@
+"""Re-extract the registry conversion methods, prove and replay with fixed inputs."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from bind import parameterize
+from lower import expand, require
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "sdk-val-extraction"))
+from check import ROOT, BRIDGE, digest, mir_digest, statements
+
+sys.path.insert(0, str(ROOT / "cli"))
+from srbl_core.codec_generator import plan
+
+FIXTURE = HERE.parent / "strict"
+SOURCES = [HERE / p for p in ("Proof.lean", "bind.py", "lower.py", "replay.py", "schema.json")]
+SOURCES += [FIXTURE / p for p in ("Contract.toml", "contract.lock", "Fixture.rs")]
+SOURCES += [HERE.parent / "sdk-val-extraction/check.py", ROOT / "SorobanLean/ProofAudit.lean",
+            ROOT / "lean-toolchain", BRIDGE / "lake-manifest.json"]
+MODULES = ("TypesExternal", "Types", "Bound")
+FILES = (*MODULES, "Funs", "TypesExternal_Template", "FunsExternal_Template")
+
+
+SOURCES += [ROOT / "cli/srbl_core/codec_generator.py"]
+
+
+def sources():
+    return {str(p.relative_to(ROOT)): digest(p) for p in SOURCES}
+
+
+def hashes(directory):
+    return {n: digest(directory / (n + ".lean")) for n in FILES}
+
+
+def check(directory, cache, pins):
+    require(sources() == pins["sources"], "inputs changed")
+    require(all(digest(ROOT / path) == pin for path, pin in pins["dependencies"].items()),
+            "Lean model dependencies changed")
+    tools = Path(os.environ["AENEAS_HOME"]).resolve()
+    env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(cache),
+               GIT_ALLOW_PROTOCOL="file", MATHLIB_NO_CACHE_ON_UPDATE="1", LEAN_NUM_THREADS="2",
+               CARGO_BUILD_JOBS="2", LEAN_PATH=os.pathsep.join([str(directory), str(ROOT / ".lake/build/lib/lean")]))
+    directory.mkdir()
+    crate = directory / "contract"
+    (crate / "src").mkdir(parents=True)
+    shutil.copyfile(FIXTURE / "contract.lock", crate / "Cargo.lock")
+    shutil.copyfile(FIXTURE / "Fixture.rs", crate / "src/lib.rs")
+    manifest = (FIXTURE / "Contract.toml").read_text()
+    require(manifest.count('"cdylib", ') == 1, "unexpected manifest")
+    (crate / "Cargo.toml").write_text(manifest.replace('"cdylib", ', ""))
+
+    def run(label, cmd, cwd=crate, negative=False):
+        result = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=600)
+        log = directory / (label + ".log")
+        log.write_bytes(result.stdout)
+        text = result.stdout.decode()
+        if negative:
+            require(result.returncode == 1 and "error: unsolved goals" in text and
+                    "RecordProof.encode_fields uses [sorryAx]" in text, "unexpected control result " + str(log))
+        else:
+            require(result.returncode == 0, "failed: " + str(log))
+        return text.strip()
+
+    for name, flag in (("charon", "version"), ("aeneas", "-version")):
+        require(run(name, [tools / name, flag]) == pins[name], "tool changed")
+    env["STELLAR_CLI_VERSION"] = run("stellar", ["stellar", "--version"]).split()[1]
+    require(env["STELLAR_CLI_VERSION"] == pins["stellar"], "different Stellar CLI")
+    raw = directory / "contract.llbc"
+    run("extract", [tools / "charon", "cargo", "--preset=aeneas", "--duplicate-defaulted-methods",
+                    "--no-dedup-serialized-ast", "--dest-file", raw, "--", "--locked",
+                    "--target", "wasm32v1-none", "--lib"])
+    doc = json.loads(raw.read_bytes())
+    require(mir_digest(doc) == pins["mir"], "different original MIR")
+    lowered, trace = expand(doc)
+    require(mir_digest(lowered) == pins["lowered"], "different lowered MIR")
+    (directory / "checked.llbc").write_text(json.dumps(lowered))
+    run("translate", [tools / "aeneas", "-backend", "lean", "-abort-on-error", "-use-lean-modules",
+                      "false", "-dest", ".", "-subdir", "Checked", "-split-files", "checked.llbc"], directory)
+    checked = directory / "Checked"
+    names = parameterize(checked)
+    require(hashes(checked) == pins["lean"], "different translation")
+    (directory / "callbacks.json").write_text(json.dumps(names, indent=2) + "\n")
+    proof = directory / "Proof.lean"
+    shutil.copyfile(HERE / "Proof.lean", proof)
+    schema = json.loads((HERE / "schema.json").read_bytes())
+    model = plan(schema)
+    require(not model["diagnostics"], "schema changed")
+    codec = directory / "CodecProof.lean"
+    codec.write_text(model["source"])
+    require(digest(codec) == pins["codec"], "different generated codec")
+    modules = [line.split()[1] for line in model["source"].splitlines() if line.startswith("import ")]
+    run("audit", ["lake", "build", *modules], ROOT)
+    lean = ["lake", "env", "lean", "--root=" + str(directory)]
+    model_types = statements(run("codec", [*lean, "-o", codec.with_suffix(".olean"), codec], BRIDGE))
+    require(model_types == pins["codec_statements"] and set(model_types) == set(model["theorems"]),
+            "codec theorem changed")
+    for module in MODULES:
+        path = checked / (module + ".lean")
+        require(not re.search(r"\b(axiom|sorry|admit)\b", path.read_text()), "unchecked module")
+        run(module, [*lean, "-o", path.with_suffix(".olean"), path], BRIDGE)
+    actual = statements(run("proof", [*lean, proof], BRIDGE))
+    require(actual == pins["statements"] and len(actual) == 8, "theorem inventory changed")
+    bad = directory / "WrongOrder.lean"
+    text = proof.read_text()
+    require(text.count("[b, o, r, t]") >= 1, "missing field buffer")
+    bad.write_text(text.replace("[b, o, r, t]", "[r, o, b, t]", 1))
+    run("wrong-order", [*lean, bad], BRIDGE, negative=True)
+    require(sources() == pins["sources"] and hashes(checked) == pins["lean"] and
+            digest(proof) == digest(HERE / "Proof.lean"), "inputs changed during proof")
+    require(all(digest(ROOT / path) == pin for path, pin in pins["dependencies"].items()),
+            "Lean model dependencies changed during replay")
+    return dict(format="srbl-record-extraction-v1", status="conditional", target="wasm32v1-none",
+                sdk="30.0.0", pins=pins, callbacks=digest(directory / "callbacks.json"),
+                descriptor_expansions=trace, negative_control="rejected",
+                extracted_methods={"Position": ["decode", "encode", "borrow"],
+                                   "DataKey": ["decode", "encode", "borrow"]},
+                assumptions=["Pinned compiler, Charon and Aeneas, rlib-only build of the fixture.",
+                             "Descriptor initializers expanded locally, assuming read-only contents and no escaping references.",
+                             "35 external types have distinct one-word carriers; 290 callback signatures are parameters.",
+                             "FnOnce receiver parentheses and explicit DataKey error type in generated Lean."],
+                sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
+                endpoint_correspondence="open")
+
+
+def main(out, cache):
+    out.mkdir(parents=True, exist_ok=False)
+    pin = HERE / "pins.json"
+    pins = json.loads(pin.read_bytes())
+    first, second = [check(out / stage, cache or out / "cargo-cache", pins) for stage in ("initial", "replay")]
+    require(first == second and json.loads(pin.read_bytes()) == pins, "evidence drift")
+    (out / "report.json").write_text(json.dumps(dict(first, replay="passed"), indent=2, sort_keys=True) + "\n")
+    print("8 conditional statements replayed; production correspondence open")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--cargo-target", type=Path)
+    args = parser.parse_args()
+    main(args.out.resolve(), args.cargo_target.resolve() if args.cargo_target else None)
