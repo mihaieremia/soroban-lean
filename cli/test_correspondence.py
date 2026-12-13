@@ -10,6 +10,31 @@ from srbl_core import correspondence, workflow, repository_report
 
 
 class StrictEvidence(unittest.TestCase):
+    def test_strict_preflight_keeps_separate_inputs(self):
+        from unittest.mock import patch
+        from srbl_core import scan
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            out = root / "preflight"
+            native = root / "native"
+            native.mkdir()
+            (native / "contract.llbc").write_text("scored")
+            args = ["--locked", "--package", "fixture", "--lib", "--features", "a"]
+            def stage(name, argv, cwd, dest, timeout):
+                self.assertEqual((name, cwd, dest, timeout), ("preflight", root, out, 60))
+                self.assertEqual(argv, ["charon", "cargo", "--preset=aeneas", "--dest-file",
+                                        out / "contract.llbc", "--", *args])
+                (out / "contract.llbc").write_text("unscored")
+                return dict(status="passed")
+            with patch("srbl_core.extraction.binaries", return_value=("charon", "aeneas")), \
+                    patch.object(scan, "scan_stage", side_effect=stage) as call:
+                result = scan.dependency_preflight(root, out, 60, args)
+                self.assertEqual(result["sha256"], digest(out / "contract.llbc"))
+                self.assertEqual((native / "contract.llbc").read_text(), "scored")
+                with self.assertRaises(FileExistsError):
+                    scan.dependency_preflight(root, out, 60, args)
+                call.assert_called_once()
+
     def test_strict_cli(self):
         parser = argparse.ArgumentParser()
         workflow.configure("repo", parser)

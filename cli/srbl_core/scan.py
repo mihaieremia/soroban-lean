@@ -60,6 +60,22 @@ def scan_stage(stage, argv, cwd, out, timeout):
     return {"status": "passed", "stage": stage, "log": str(log)}
 
 
+def dependency_preflight(root, directory, timeout, cargo_args):
+    """Keep cold dependency compilation separate from strict extraction.
+
+    A warm Charon invocation can number declarations differently. Always run
+    exactly one preflight and keep its diagnostic separate from scored attempts.
+    """
+    directory.mkdir(parents=True, exist_ok=False)
+    stage, argv = extract_commands({"module": "EndpointScan", "lean_modules": False}, directory)[0]
+    require(stage == "charon", "expected Charon before translation")
+    result = scan_stage("preflight", [*argv, "--", *cargo_args], root, directory, timeout)
+    path = directory / "contract.llbc"
+    if path.is_file():
+        result["sha256"] = digest(path)
+    return result
+
+
 def scan_ethnum_error(attempt):
     last = attempt["stages"][-1]
     if last["stage"] != "charon" or last["status"] != "failed":
@@ -380,6 +396,9 @@ def scan_workspace(args):
             continue
         directory = out / name
         cargo_args = ["--locked", "--package", name, "--lib", *flags[name]]
+        if getattr(args, "strict_preflight", False):
+            report["dependency_preflight"] = dependency_preflight(
+                root, directory / "preflight", args.timeout, cargo_args)
         attempt, functions = scan_extract("native", root, directory / "native", args.timeout, cargo_args)
         apply(report, attempt, functions)
         if scan_ethnum_error(attempt):

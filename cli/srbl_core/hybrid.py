@@ -98,7 +98,8 @@ class Orchestration(Knowledge):
 def _scan(args, out, router):
     def attempt(root, dest):
         return scan_workspace(Namespace(workspace=root, package=getattr(args, "repo_packages", []), adapter=[],
-                                        soroban_lean=args.soroban_lean, timeout=600, out=dest))
+                                        soroban_lean=args.soroban_lean, timeout=600, out=dest,
+                                        strict_preflight=getattr(args, "strict", False)))
     workspace = args.workspace
     try:
         scan = attempt(args.workspace, out / "scan")

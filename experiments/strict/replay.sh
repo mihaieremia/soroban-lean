@@ -12,12 +12,6 @@ mkdir -p "$out/contract/src"
 cp experiments/strict/Fixture.rs "$out/contract/src/lib.rs"
 cp experiments/strict/Contract.toml "$out/contract/Cargo.toml"
 cp experiments/strict/contract.lock "$out/contract/Cargo.lock"
-# Pin the cache condition before collecting evidence. Charon may assign
-# different declaration IDs when it also builds the dependencies. Retain
-# the unscored preflight separately and never choose between extractions.
-charon=$(PYTHONPATH=cli python3 -B -c 'from srbl_core.execution import binaries; print(binaries()[0])')
-(cd "$out/contract" && "$charon" cargo --preset=aeneas --dest-file "$out/preflight.llbc" \
-  -- --locked --package strict-registry --lib) >"$out/preflight.log" 2>&1
 expect_incomplete() {
     local rc=0
     python3 -B cli/srbl.py "$@" --json || rc=$?
@@ -28,6 +22,8 @@ expect_incomplete() {
 }
 expect_incomplete repo --workspace "$out/contract" --spec experiments/strict/invariants.json \
   --jobs 2 --strict --out "$out/run" > "$out/result.json"
+jq -e '.packages["strict-registry"].dependency_preflight |
+  .status == "passed" and (.sha256 | length == 64)' "$out/run/scan/report.json"
 jq -e '
   .status == "incomplete" and .strict.status == "incomplete" and
   (.strict.endpoints | length) == 2 and
