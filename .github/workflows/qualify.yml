@@ -144,7 +144,7 @@ jobs:
           "$SRBL_BIN" host --lean "$RUNNER_TEMP/All.lean" --json |
             jq -e '.model_references == 200 and .catalog_size == 200'
           lake env lean "$RUNNER_TEMP/All.lean"
-          for fixture in Bindings Guest CurveGroup PointCodec AdvancedCrypto Environment GuestAbi MemoryAbi CollectionAbi Dispatch Meter PointAbi MapLaws VecLaws KeyReasoning TransactionLaws TransactionHistory RecordAccounting EnumCodec NestedMap SettlementEvents MeterRefinement ArithmeticRefinement StructCodec BytesRefinement Composition ScalarCodec; do
+          for fixture in Bindings Guest CurveGroup PointCodec AdvancedCrypto Environment GuestAbi MemoryAbi CollectionAbi Dispatch Meter PointAbi MapLaws VecLaws KeyReasoning TransactionLaws TransactionHistory RecordAccounting EnumCodec NestedMap SettlementEvents MeterRefinement ArithmeticRefinement StructCodec BytesRefinement Composition ScalarCodec StoredMap; do
             lake env lean "tests/host/$fixture.lean"
           done
 

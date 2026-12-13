@@ -1,13 +1,18 @@
-def code@IDX@ : List Nat := loadBody "@NAME@"
+
+def code@IDX@ : Program := loadBody "@NAME@"
 theorem found@IDX@ : resolve artifact "@NAME@" = some code@IDX@ := by rfl
 theorem check@IDX@ (env : soroban_sdk_aeneas_shim.Env) (x y : Std.U32) :
-    @METHOD@ env x y ⦃ r =>
-      invoke artifact "@NAME@" (encode x.bv) (encode y.bv) = some (encode r.bv) ⦄ := by
+    agrees (@METHOD@ env x y) (invoke artifact "@NAME@" (encode x.bv) (encode y.bv)) := by
   rw [dispatch found@IDX@]
-  unfold @METHOD@
-  simp only [code@IDX@, compute, WP.spec_ok, UScalar.bv_and, UScalar.bv_or, UScalar.bv_xor,
-    Option.some.injEq, show (32 : BitVec 64).toNat % 64 = 32 by rfl, unpack]
   first
+    | exact addition x y
+    | exact subtraction x y
+    | exact multiplication x y
+    | left
+  all_goals unfold @METHOD@
+  all_goals simp only [code@IDX@, execute, Option.map_some, Outcome.returned.injEq, compute, WP.spec_ok, UScalar.bv_and, UScalar.bv_or, UScalar.bv_xor,
+    Option.some.injEq, show (32 : BitVec 64).toNat % 64 = 32 by rfl, unpack]
+  all_goals first
     | have xy : x < y ↔ x.bv < y.bv := by rfl
       have yx : x > y ↔ y.bv < x.bv := by rfl
       have lt (a b : BitVec 32) : a.setWidth 64 < b.setWidth 64 ↔ a < b :=

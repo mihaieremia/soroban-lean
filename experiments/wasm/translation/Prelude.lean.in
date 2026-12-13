@@ -19,6 +19,106 @@ elab "loadBody" key:str : term => do
   let bytes ← IO.FS.readBinFile file
   let some code := resolve (bytes.data.toList.map UInt8.toNat) key.getString |
     throwError "unsupported layout or missing function"
-  return toExpr code
+  match code with
+  | .total bs => return mkApp (mkConst ``Program.total) (toExpr bs)
+  | .add => return mkConst ``Program.add
+  | .sub => return mkConst ``Program.sub
+  | .mul => return mkConst ``Program.mul
 
 def artifact : List Nat := loadModule
+
+/-- The first alternative proves Rust succeeds and returns the decoded
+word. The second requires exact Aeneas integer overflow and a Wasm trap.
+An unsupported module or an unknown outcome satisfies neither branch. -/
+def agrees (source : Result Std.U32) (wasm : Option Outcome) : Prop :=
+  (source ⦃ r => wasm = some (.returned (encode r.bv)) ⦄) ∨
+    (source = .fail .integerOverflow ∧ wasm = some .trap)
+
+theorem tryMk_agrees (n : Nat) :
+    agrees (UScalar.tryMk .U32 n)
+      (some (if n < 2^32 then .returned (encode (BitVec.ofNat 32 n)) else .trap)) := by
+  by_cases h : n < 2^32
+  · have hb : UScalar.check_bounds .U32 n = true := decide_eq_true h
+    left
+    rw [UScalar.tryMk, UScalar.tryMkOpt, dite_eq_left hb, ite_eq_left h]
+    apply WP.spec_ok _ |>.mpr
+    have eq : BitVec.ofNat 32 n = (UScalar.ofNatCore (ty := .U32) n h).bv := by
+      apply BitVec.eq_of_toNat_eq
+      exact Nat.mod_eq_of_lt h
+    rw [eq]
+  · have hb : ¬ UScalar.check_bounds .U32 n = true := by
+      exact fun he => h (of_decide_eq_true he)
+    right
+    rw [UScalar.tryMk, UScalar.tryMkOpt, dite_eq_right hb, ite_eq_right h]
+    exact ⟨rfl, rfl⟩
+
+theorem addition (x y : Std.U32) :
+    agrees (UScalar.add x y) (execute (encode x.bv) (encode y.bv) .add) := by
+  have eq : y.bv + x.bv = BitVec.ofNat 32 (x.val + y.val) := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat, UScalar.val, Nat.add_comm y.bv.toNat]
+  simp only [execute, unpack, BitVec.setWidth_setWidth_of_le _ (by decide : 32 ≤ 64),
+    BitVec.setWidth_eq, SorobanLean.Wasm.CheckedArithmetic.carry_iff, Nat.add_comm y.bv.toNat]
+  rw [eq]
+  simp only [← Nat.not_lt, ite_not]
+  exact tryMk_agrees (x.val + y.val)
+
+theorem subtraction (x y : Std.U32) :
+    agrees (UScalar.sub x y) (execute (encode x.bv) (encode y.bv) .sub) := by
+  have lt : x.bv.setWidth 64 < y.bv.setWidth 64 ↔ x.val < y.val :=
+    BitVec.setWidth_lt_setWidth_iff_of_le (by decide)
+  simp only [execute, unpack, lt, UScalar.sub]
+  by_cases h : x.val < y.val
+  · rw [ite_eq_left h, ite_eq_left h]
+    exact Or.inr ⟨rfl, rfl⟩
+  · rw [ite_eq_right h, ite_eq_right h]
+    left
+    rw [WP.spec_ok]
+    have eq : x.bv.setWidth 64 - y.bv.setWidth 64 =
+        (BitVec.ofNat 32 (x.val - y.val)).setWidth 64 := by
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_sub_of_le (by simp only [BitVec.le_def, BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64)]; exact Nat.le_of_not_gt h)]
+      simp only [BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64), BitVec.toNat_ofNat, UScalar.val]
+      have hx : x.bv.toNat < 2 ^ 32 := x.bv.isLt
+      exact (Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) hx)).symm
+    rw [eq]
+    rfl
+
+theorem multiplication (x y : Std.U32) :
+    agrees (UScalar.mul x y) (execute (encode x.bv) (encode y.bv) .mul) := by
+  let p := x.bv.setWidth 64 * y.bv.setWidth 64
+  have bound : x.val * y.val < 2^64 := by
+    change x.bv.toNat * y.bv.toNat < 2^32 * 2^32
+    exact Nat.mul_lt_mul_of_lt_of_lt x.bv.isLt y.bv.isLt
+  have prod : p.toNat = x.val * y.val := by
+    simp only [p, BitVec.toNat_mul, BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64)]
+    exact Nat.mod_eq_of_lt bound
+  have high : (p >>> 32).setWidth 32 = 0 ↔ x.val * y.val < 2^32 := by
+    rw [← BitVec.toNat_inj, BitVec.toNat_setWidth, BitVec.toNat_ushiftRight,
+        Nat.shiftRight_eq_div_pow, prod, show (0 : BitVec 32).toNat = 0 by rfl]
+    omega
+  have lo : p.setWidth 32 = BitVec.ofNat 32 (x.val * y.val) := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_setWidth, prod, BitVec.toNat_ofNat]
+  simp only [execute, unpack]
+  change agrees _ (some (if (p >>> 32).setWidth 32 = 0 then .returned (encode (p.setWidth 32)) else .trap))
+  simp only [high, lo]
+  exact tryMk_agrees (x.val * y.val)
+
+theorem admitted {r : Result Std.U32} {outcome : Option Outcome}
+    (h : agrees r outcome) : outcome ≠ none := by
+  rcases h with success | ⟨_, trap⟩
+  · obtain ⟨_, returned⟩ := WP.spec_exists success
+    simp [returned]
+  · simp [trap]
+
+theorem trap_iff_overflow {r : Result Std.U32} {outcome : Option Outcome}
+    (h : agrees r outcome) : outcome = some .trap ↔ r = .fail .integerOverflow := by
+  rcases h with success | ⟨failed, trap⟩
+  · obtain ⟨_, returned⟩ := WP.spec_exists success
+    constructor
+    · simp [returned]
+    · intro failed
+      rw [failed] at success
+      exact False.elim ((WP.spec_fail _).mp success)
+  · exact ⟨fun _ => failed, fun _ => trap⟩

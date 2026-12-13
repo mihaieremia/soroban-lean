@@ -124,3 +124,38 @@ class StorageReviewTests(unittest.TestCase):
         item["value"] = "lower.checked_add(amount).unwrap()"
         with self.assertRaisesRegex(CheckError, "calls or keys"):
             self.check()
+
+    def test_numeric_dataflow_and_return_order(self):
+        from srbl_core import slot_operands
+
+        def copy(i):
+            return dict(Copy=[local(i), {}])
+
+        body = self.funcs[0]["body"]["Structured"]
+        body["locals"] = dict(arg_count=3, locals=[dict(index=i, name=n)
+                                                  for i, n in enumerate([None, "env", "x", "y"])])
+        self.statements.insert(0, dict(kind=dict(Assign=[local(12), dict(
+            BinaryOp=[{"Sub": "Panic"}, copy(2), copy(3)])])))
+        self.setter["Call"]["call"]["args"][2] = copy(12)
+        pair = dict(Aggregate=[dict(Adt=[dict(builtin="Tuple"), None, None]), [copy(12), copy(3)]])
+        self.statements.insert(-1, dict(kind=dict(Assign=[local(0), pair])))
+        self.method.update(env="env", inputs={"x": "u32", "y": "u32"}, output="(u32,u32)",
+                           effects=[dict(op="let", bind="z", value="x-y"),
+                                    dict(op="set", field="lower", value="z")],
+                           result_expressions=["z", "y"])
+        self.check()
+        def verify():
+            return slot_operands.review(self.llbc, self.origin, self.method, self.fields)
+
+        self.assertEqual(verify()["returns"], [("site", 1), ("arg", "y")])
+        self.method["result_expressions"].reverse()
+        with self.assertRaisesRegex(CheckError, "operands differ"):
+            verify()
+        self.method["result_expressions"].reverse()
+        self.method["effects"][0]["value"] = "y-x"
+        with self.assertRaisesRegex(CheckError, "operands differ"):
+            verify()
+        self.method["effects"][0]["value"] = "x-y"
+        self.method["effects"][1]["value"] = "x"
+        with self.assertRaisesRegex(CheckError, "operands differ"):
+            verify()

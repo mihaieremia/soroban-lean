@@ -17,6 +17,14 @@ class TranslationTest(unittest.TestCase):
         self.assertIn("#assert_module_standard_axioms", proof)
         self.assertEqual(list(claims), ["adjust"])
 
+    def test_checked_outcome(self):
+        proof, _ = generate(["adjust"], [self.row])
+        self.assertIn("agrees (example.Contract.adjust env x y)", proof)
+        self.assertIn("outcome ≠ none", proof)
+        self.assertIn("outcome = some .trap ↔ r = .fail .integerOverflow", proof)
+        for op in ("addition", "subtraction", "multiplication"):
+            self.assertIn(f"exact {op} x y", proof)
+
     def test_missing_export_evidence(self):
         for names in [[], ["adjust", "another"], ["adjust", "adjust"], ["invalid.name"]]:
             with self.subTest(names=names), self.assertRaises(ValueError):

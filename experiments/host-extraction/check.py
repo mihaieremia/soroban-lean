@@ -86,8 +86,10 @@ def check(out):
 
     def run(label, args, cwd=out):
         log = out / (label + ".log")
-        with log.open("w") as stream:
-            result = subprocess.run(args, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT,
+        # Cargo can print cache-lock progress on stderr during parallel replays.
+        with log.open("w") as stream, log.with_suffix(".stderr").open("w") as diagnostics:
+            result = subprocess.run(args, cwd=cwd, env=env, stdout=stream,
+                                    stderr=diagnostics if label == "metadata" else subprocess.STDOUT,
                                     timeout=900)
         require(result.returncode == 0, f"{label} failed, see {log}")
         return log.read_text()

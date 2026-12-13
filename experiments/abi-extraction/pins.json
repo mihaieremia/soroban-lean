@@ -1,0 +1,54 @@
+{
+  "aeneas": "aeneas nightly-2026.11.12-0d21a9e",
+  "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+  "crate": {
+    "lib.rs": "57665754a7a74c76b2f6c90a6f846e45d917eec2b48427f7c606fb8049cf74d2",
+    "num.rs": "9242b8a3eeb918cbc602ecbb6e185b3d8bc6cacf27bb50d35c7aad767de5ff0c",
+    "val.rs": "c236111a028b7dcde91dfc1e816ed22f5eabe94b95499d03fccf089a73b6ef8e",
+    "wrapper_macros.rs": "0228b5e35382d4dbca4b760f3f6a57d0a7ecbb9ffa897f16d445c82ce6e63e93"
+  },
+  "sources": {
+    "SorobanLean/Host/GuestAbi.lean": "2227cf55b32856bb63e49ecbb151e39d4dee55674dfdc7a904db76f821befd0c",
+    "SorobanLean/Host/LedgerImport.lean": "641152f8093ad6a4ef9982bb4a174158b073da060ac7cf15d2c242dd05296bcd",
+    "SorobanLean/Host/Value.lean": "476bf8bf1e6f2106bceda996f3fd3414b04640932757992ea27ddb2da990604c",
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "SorobanLean/SDK/ScalarCodec.lean": "da74ef1f2d4cf4d9c75ba15363fd1c38a555b406273bf5ae651db2240f8041ad",
+    "SorobanLean/SDK/StorageCodecs.lean": "6c572b1b70f0722e7a3ce7e5c22ffbcf37fb4baa9eda0ac04a493bec1b3c0baf",
+    "experiments/abi-extraction/30.0.0.lock": "06bed602bd89ef1b070d9ff31ccd74d01a3373e814bc21da9a1758414c52f1cc",
+    "experiments/abi-extraction/30.0.1.lock": "be6dd05ad975f24ef3952810fea5683b44aa4404df4aa6817fc62ed6cd779574",
+    "experiments/abi-extraction/Conversion.lean": "74f440cdde91b587dc8ffb966645b42c58027de2c9df0cd6908e05c7757af2c8",
+    "experiments/abi-extraction/abi.rs": "572c9b8c1c21b9f688f8bdf2b6088dece7aefec0ca676cfbf0ab001a8327b202",
+    "experiments/abi-extraction/abi.toml": "d46f1886116ced8550d7b89eaf660a1191339b0e0036c88a9263d36ee9d332c3"
+  },
+  "statements": {
+    "AbiCheck.deadline_word": "5729f3e4d57a5d690222903b84b2cd882b29e6f095d7eef4f72080724c129d04",
+    "AbiCheck.get_major": "3505a8d5d2c30cc0e75a3787a1e9d015fa7707749a257432c31a15bfe88d366f",
+    "AbiCheck.get_tag": "7bc915583f04c907b2d57d0a216bcb1b571861cbfe825370d4cefb007a5188cb",
+    "AbiCheck.is_void_iff": "57e31beb67a5fef1cafa46b3518a04bdec100829f167b2a33bdc4a75e783e2a8",
+    "AbiCheck.mask": "07dfad1cf2b88e096695d1dcf7e15bd20f27dbc973c59530ebaa8a2b27f69473",
+    "AbiCheck.matches_tag": "d8a25812b3123bb16a8aa72a8fb606df99aea270ed67cb10b3127443525ee735",
+    "AbiCheck.packed_bool": "0a0e296a17c94a8401c2b5953edf35ba518bdc4cba3136f532a483480a9084ac",
+    "AbiCheck.packed_i": "b69a9476556c3257acc095ec21c81f81a5617a263d93eec2d5e1f88529975353",
+    "AbiCheck.packed_u": "4ae813e6877b3dbb7039c050c614ba1eba4067af3d322483b9538dce12087087",
+    "AbiCheck.packed_void": "75d532aeecc1d7bfd3cfc51543eb4100656dd0837fff5b92457461643883e9c8",
+    "AbiCheck.sdk_bool": "db8db6dba316d5ad05c6faec9493608893dc0c968970872bf90e2eee60406914",
+    "AbiCheck.sdk_i32": "56ebf6a36701ce1fd57264ba54f32a3433af5781a2d3238b724a3f6b01bc90d1",
+    "AbiCheck.sdk_u32": "857e01d8c700d37e1c677c1e5440cd1f111047dc394f70f73d754a1b1df547e5",
+    "AbiCheck.sdk_void": "0f07ca849051e3a79d1b5aa3e73582eaa227ccb349f9abcecde291058ff7f0e1",
+    "AbiCheck.unpacked_bool": "2dc378601c485921c98da8148973110cf6de323ad8b528072f6d89dc857382e6",
+    "AbiCheck.unpacked_i": "667fa52492232e16974cce50b1a44e1662aba347238e5f33b2b2b3902f12d440",
+    "AbiCheck.unpacked_u": "8cc2bd9bfae9ea7a975477fb97528e09fe3c96be56bf1da3ea6f242086a54dd6"
+  },
+  "versions": {
+    "30.0.0": {
+      "generated": "72e73d1e902e85d334df15e20323f34a997861e6cdbd79c95557d59bf9139d5f",
+      "mir": "dd5c7b86e7b5520d2856c923c6a301bbc2eb03607838b8ecea7fa737d4f1665c",
+      "raw": "bdfe1d6eae140850d5a79789bd03a93d4c45f078add4f0664d129b69fc308483"
+    },
+    "30.0.1": {
+      "generated": "2a8be8e0a32e7de026ec7518588b3319e511046f26ac5c2321b1d5579a99f1d7",
+      "mir": "46e28d7791bcb9bf9738c19355a76c71802b374b20e4391237343b31c9505986",
+      "raw": "fa0ffb1aa090c6484c3715c9f9387f1e19fd88fc72cf30afc48c21b770e80e9d"
+    }
+  }
+}

@@ -33,3 +33,18 @@ that the runtime takes the modeled charge trace, or that the Rust compiler
 preserves arbitrary programs. The SDK call is related by its decoded semantics.
 The extracted methods belong to the host dependency. Production state access,
 VM dispatch and full import correspondence remain open.
+
+## Compose ABI and charge proofs
+
+```sh
+python3 experiments/ledger-reference/integrated.py --out .srbl/ledger-integrated
+```
+
+This command also requires the cached dependencies for [ABI extraction](../abi-extraction/README.md)
+and [budget extraction](../budget-extraction/README.md). It rebuilds all three proof
+chains in parallel. [Integrated.lean](Integrated.lean) uses production-derived
+`soroban-env-common` 30.0.1 packing and unpacking for the two input words and final
+return, and composes successful ordinary CPU and memory debits for both imports.
+It checks the resulting budget state after each import. The input charge lists must
+map to the modeled traces for the supplied cost schedule and fuel. This leaves VM
+trace selection, tracker availability, dispatch and host integrity checks open.

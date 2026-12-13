@@ -24,18 +24,28 @@ class WorkflowTests(unittest.TestCase):
                            dict(name="user", type="address"), dict(name="amount", type="u128")]))
         self.method = dict(inputs=dict(user="Address", amount="u128"))
 
-    def bind(self, op="Add", mode="Panic"):
+    def bind(self, op="Add", mode="Panic", role="credit", slots=False):
         stmts = [dict(BinaryOp=[{op: mode}]), dict(BinaryOp=[{"Add": "Panic"}])]
         write_json(self.root / "contract.llbc", dict(translated=dict(fun_decls=[
             None, dict(def_id=9, body=dict(Structured=stmts))])))
-        with patch("srbl_core.storage_review.review", return_value={"status": "matched"}):
-            return _binding(self.ep, self.method, "credit", self.root / "src/lib.rs", self.root, {})
+        with patch("srbl_core.storage_review.review", return_value={"status": "matched"}), \
+                patch("srbl_core.slot_operands.review", return_value={"status": "matched"}):
+            return _binding(self.ep, self.method, role, self.root / "src/lib.rs", self.root, {}, slots=slots)
 
     def test_operator_and_overflow_policy(self):
         self.assertEqual(self.bind()["arithmetic"], [{"Add": "Panic"}]*2)
         for args in [("Sub",), ("Add", "Wrap")]:
             with self.assertRaisesRegex(CheckError, "arithmetic"):
                 self.bind(*args)
+
+    def test_computed_initializer(self):
+        self.method["effects"] = [dict(op="let", value="amount+amount"), dict(op="set", value="(a+7)")]
+        self.assertEqual(self.bind(role="init", slots=True)["arithmetic"], [{"Add": "Panic"}]*2)
+        for args in [("Sub",), ("Add", "Wrap")]:
+            with self.assertRaisesRegex(CheckError, "arithmetic"):
+                self.bind(*args, role="init", slots=True)
+        with self.assertRaisesRegex(CheckError, "arithmetic"):
+            self.bind(role="init")
 
     def test_abi_order(self):
         self.ep["abi"]["inputs"].reverse()

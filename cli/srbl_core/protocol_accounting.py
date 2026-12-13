@@ -7,7 +7,8 @@ from hashlib import sha256
 from itertools import combinations
 import re
 
-from . import slot_invariants, slot_model, slot_relations, storage_effects, storage_invariants, transfer
+from . import slot_inequalities, slot_invariants, slot_model, slot_relations
+from . import storage_effects, storage_invariants, transfer
 from .evidence import fingerprint
 from .execution import CheckError, require
 from .infer import _spans, method_parser
@@ -180,7 +181,10 @@ def _storage(abi, text, key):
         try:
             proposal = _slot_spec(effects)
         except (CheckError, KeyError):
-            proposal = slot_relations.infer(effects)
+            try:
+                proposal = slot_relations.infer(effects)
+            except CheckError:
+                proposal = slot_inequalities.infer(effects)
         spec = dict(proposal, id=key, postconditions=slot_relations.observations(effects))
         slot_invariants.check_effects(spec, effects)
     else:

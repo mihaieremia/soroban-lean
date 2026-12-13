@@ -66,3 +66,26 @@ python3 cli/test_slot_relations.py
 python3 cli/test_slot_witness.py
 python3 cli/test_slot_invariants.py
 ```
+
+## Additional inference and replay
+
+If pattern inference and affine equality inference find no candidate, the repository
+workflow searches for weighted linear bounds that hold after initialization and
+never decrease on any modeled transition. It can infer upper bounds by reversing
+the coefficients. The search uses exact integers, supports at most 32 fields and
+limits intermediate enumeration to 256 rays. It cannot infer every guard-dependent
+invariant. Run `python3 cli/test_slot_inequalities.py` for Lean replay.
+
+[Stored map replay](../experiments/stored-map/README.md) compares complete map
+writes and returned records over mixed calls. [Ledger integration](../experiments/ledger-reference/README.md#compose-abi-and-charge-proofs)
+checks the ABI and metering portions of the compiled ledger fixture under explicit
+trace assumptions. Neither path grants universal host correspondence.
+
+For reviewed numeric slots the workflow also checks the order of arithmetic
+operands, writes and returned values against Charon. Matching inferred frame
+and reconciliation claims receive separate Lean statements and replay receipts.
+The model assigns distinct indices to named keys and reuses an unchanged
+fallback for all other entries. It assumes successful calls and makes no
+independent observation of external token balances. These proofs remain
+conditional and fail the strict accounting gate. Run
+`python3 cli/test_slot_drafts.py` for tuple replay and rejection controls.

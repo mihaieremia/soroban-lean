@@ -108,7 +108,9 @@ def check(project, out, controls):
     result = run("lean", "-R", out, out / "Proof.lean")
     if "declarations audited" not in result:
         raise ValueError("missing Lean audit")
+    observations = {}
     if controls:
+        observations = json.loads(run("node", HERE / "controls.js", wasm))
         # Change only the mask operation from AND to OR. The module remains valid.
         code = bytes.fromhex("20 00 20 01 83 42 84 80 80 80 70 83")
         if wasm.read_bytes().count(code) != 1:
@@ -120,10 +122,25 @@ def check(project, out, controls):
         failure = run("lean", "-R", out, out / "Proof.lean", reject=True)
         if "unsolved goals" not in failure or f"{claims['mask']['theorem']} uses [sorryAx]" not in failure:
             raise ValueError("control failed for an unexpected reason")
+        # A returning panic handler leaves the final unreachable intact. This
+        # deliberately falls outside the accepted call graph and must fail closed.
+        handler = bytes.fromhex("03 00 00 0b 47 01 01 7f 23")
+        if wasm.read_bytes().count(handler) != 1:
+            raise ValueError("unwind control does not match fixture")
+        changed = out / "changed-unwind.wasm"
+        changed.write_bytes(wasm.read_bytes().replace(handler, handler[:2] + b"\x01" + handler[3:]))
+        run("wasm-tools", "validate", changed)
+        env["SRBL_WASM"] = str(changed)
+        failure = run("lean", "-R", out, out / "Proof.lean", reject=True)
+        if "unsupported layout or missing function" not in failure or any(
+                f"{claims[name]['theorem']} uses [sorryAx]" not in failure
+                for name in ("credit", "debit", "scale")):
+            raise ValueError("unwind control failed for an unexpected reason")
     if digest(wasm) != pin or before != inventory(work):
         raise ValueError("artifact or source changed")
     return dict(status="proved_under_assumptions", scope=KINDS, sources=before, wasm_sha256=pin,
-                exports=claims, controls=controls, extracted_sha256=digest(directory / "Funs.lean"),
+                exports=claims, controls=controls, runtime_observations=observations,
+                extracted_sha256=digest(directory / "Funs.lean"),
                 proof_sha256=digest(out / "Proof.lean"), interpreter_sha256=digest(HERE / "Translation.lean"))
 
 

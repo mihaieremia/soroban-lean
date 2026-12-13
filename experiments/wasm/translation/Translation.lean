@@ -39,33 +39,96 @@ def nthBody : Nat → Bytes → Option Bytes
 def prefixCode : Bytes :=
   [0,2,64] ++ tagTest 0 ++ [0x0d,0] ++ tagTest 1 ++ [0x0d,0]
 
-/-- Import-free modules with only (i64,i64) -> i64 functions, no start,
-and a fixed inactive table, memory and immutable global. Validation checks
-section uniqueness and counts. Remaining sections cannot change the straight
-line body when successful instantiation is assumed. -/
-def resolve (module : Bytes) (name : String) : Option Bytes := do
+inductive Program where
+  | total (bytes : Bytes)
+  | add | sub | mul
+
+inductive Outcome where
+  | returned (word : Word)
+  | trap
+
+/-- Only padded direct calls to single-byte function indices. Every
+handler must end in unreachable and the entire call chain must be
+straight-line and acyclic. The formatter's stores may themselves trap.
+Neither case allows a normal return. We observe no diagnostic or memory
+effects from panic processing. -/
+def callTarget (code : Bytes) : Option Nat := do
+  let [0x10, i, 128, 128, 128, 0, 0, 11] := code | none
+  guard (128 ≤ i ∧ i < 256)
+  pure (i - 128)
+
+def panicChain (fs code tail : Bytes) : Option Unit := do
+  let 0x41 :: p :: 128 :: 192 :: 128 :: 0 :: rest := tail | none
+  guard (p ≥ 128)
+  let handler ← callTarget rest
+  guard (fs[handler]? = some 1)
+  let 0 :: 0x41 :: a :: b :: 192 :: 128 :: 0 :: 0x41 :: rest ← nthBody handler code | none
+  guard (a ≥ 128 ∧ b ≥ 128)
+  let rest ← match rest with
+    | 57 :: xs | 195 :: 0 :: xs => some xs
+    | _ => none
+  let 32 :: 0 :: rest := rest | none
+  let fmt ← callTarget rest
+  guard (fs[fmt]? = some 2)
+  let body ← nthBody fmt code
+  let stores : Bytes := [
+    1,1,127,35,128,128,128,128,0,65,32,107,34,3,36,128,128,128,128,0,
+    32,3,32,1,54,2,16,32,3,32,0,54,2,12,32,3,65,1,59,1,28,32,3,32,2,
+    54,2,24,32,3,32,3,65,12,106,54,2,20,32,3,65,20,106]
+  guard (body.take stores.length = stores)
+  let unwind ← callTarget (body.drop stores.length)
+  guard (fs[unwind]? = some 1)
+  guard ((← nthBody unwind code) = [0,0,11])
+
+/-- Exact checked fragments. The branch depth one reaches the overflow
+handler after both blocks. The two tag failures branch to unreachable.
+Only addition needs two extra i32 locals. -/
+def checkedBody (op : Program) : Bytes :=
+  let locals := match op with | .add => [1,2,127] | _ => [0]
+  let beginBlocks := [2,64,2,64] ++ prefixCode.drop 3
+  let instructions := match op with
+    | .add => [32,1,66,32,136,167,34,2,32,0,66,32,136,167,106,34,3,32,2,73,13,1,32,3,173]
+    | .sub => [32,0,66,32,136,34,0,32,1,66,32,136,34,1,84,13,1,32,0,32,1,125]
+    | .mul => [32,0,66,32,136,32,1,66,32,136,126,34,0,66,32,136,167,13,1,32,0,167,173]
+    | .total _ => []
+  locals ++ beginBlocks ++ instructions ++ pack ++ [15,11,0,11]
+
+/-- Import-free, validated modules. Exported methods must use type zero.
+The additional signatures cover the three checked panic handlers. No
+start function or control transfer outside the accepted paths. -/
+def resolve (module : Bytes) (name : String) : Option Program := do
   guard (module.take 8 = [0,97,115,109,1,0,0,0])
   let (types, rest) ← sectionOf 1 (module.drop 8)
-  guard (types = [1,0x60,2,0x7e,0x7e,1,0x7e])
+  let total := types == [1,0x60,2,0x7e,0x7e,1,0x7e]
+  guard (total ∨ types = [3,0x60,2,0x7e,0x7e,1,0x7e,0x60,1,127,0,0x60,3,127,127,127,0])
   let (n :: fs, rest) ← sectionOf 3 rest | none
-  guard (n < 128 ∧ fs = List.replicate n 0)
+  guard (n < 128 ∧ fs.length = n ∧ fs.all (· < 128))
   let (table, rest) ← sectionOf 4 rest
   guard (table = [1,0x70,1,1,1])
   let (memory, rest) ← sectionOf 5 rest
-  guard (memory = [1,0,16])
   let (globals, rest) ← sectionOf 6 rest
-  guard (globals = [1,0x7f,0,0x41,0x80,0x80,0xc0,0,0x0b])
+  if total then
+    guard (memory = [1,0,16] ∧ globals = [1,127,0,65,128,128,192,0,11])
+  else
+    guard (memory = [1,0,17])
+    let [2,127,1,65,128,128,192,0,11,127,0,65,off,128,192,0,11] := globals | none
+    guard (off ≥ 128)
   let (count :: exports, rest) ← sectionOf 7 rest | none
   guard (count < 128)
   let i ← entry (name.toUTF8.data.toList.map UInt8.toNat) count exports
   let (num :: code, _) ← sectionOf 10 rest | none
-  guard (num = n ∧ i < n)
+  guard (num = n ∧ i < n ∧ fs[i]? = some 0)
   let body ← nthBody i code
-  guard (body.take prefixCode.length = prefixCode)
-  let after := body.drop prefixCode.length
-  let k := after.length - 4
-  guard (after.drop k = [0x0f,0x0b,0,0x0b])
-  pure (after.take k)
+  if body.take prefixCode.length = prefixCode then
+    let after := body.drop prefixCode.length
+    let k := after.length - 4
+    guard (after.drop k = [0x0f,0x0b,0,0x0b])
+    return .total (after.take k)
+  else
+    let op ← [Program.add, .sub, .mul].find? (fun o =>
+      body.take (checkedBody o).length == checkedBody o)
+    panicChain fs code (body.drop (checkedBody op).length)
+    return op
 
 /-- Symbolic i64 execution for canonical inputs after the two wrapper tag
 checks. The two five-byte signed immediates are -4294967292 and -4294967296.
@@ -98,14 +161,31 @@ def compute (a b : Word) (stack : List Value) : Bytes → Option Word
     | 0x88, i64 y :: i64 x :: xs => compute a b (i64 (x >>> (y.toNat % 64)) :: xs) bs
     | _, _ => none
 
-def invoke (module : Bytes) (name : String) (x y : Word) : Option Word := do
+/-- Execute the checked blocks in their actual instruction order.
+Unsigned shifts unpack both canonical words. Add checks i32 carry,
+sub checks the widened operands, and mul tests the upper product. -/
+def execute (x y : Word) (op : Program) : Option Outcome :=
+  let a := x >>> 32
+  let b := y >>> 32
+  match op with
+  | .total bs => Option.map Outcome.returned (compute x y [] bs)
+  | .add =>
+      let sum := b.setWidth 32 + a.setWidth 32
+      some (if sum < b.setWidth 32 then .trap else .returned (encode sum))
+  | .sub =>
+      some (if a < b then .trap else .returned (((a - b) <<< 32) ||| 4))
+  | .mul =>
+      let product := a * b
+      some (if (product >>> 32).setWidth 32 = 0 then .returned (encode (product.setWidth 32)) else .trap)
+
+def invoke (module : Bytes) (name : String) (x y : Word) : Option Outcome := do
   let code ← resolve module name
   guard (x &&& 255 = 4 ∧ y &&& 255 = 4)
-  compute x y [] code
+  execute x y code
 
-theorem dispatch {module : Bytes} {name : String} {code : Bytes}
+theorem dispatch {module : Bytes} {name : String} {code : Program}
     (found : resolve module name = some code) (x y : U32) :
-    invoke module name (encode x) (encode y) = compute (encode x) (encode y) [] code := by
+    invoke module name (encode x) (encode y) = execute (encode x) (encode y) code := by
   unfold invoke
   rw [found, tag_ok, tag_ok]
   rfl

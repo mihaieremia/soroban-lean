@@ -27,7 +27,7 @@ def _operators(node):
             yield from _operators(value)
 
 
-def _binding(ep, method, role, source, root, fields):
+def _binding(ep, method, role, source, root, fields, *, slots=False):
     name = ep["name"]
     inputs = [(k, "address" if v == "Address" else v) for k, v in method["inputs"].items()]
     abi = ep["abi"]
@@ -44,7 +44,7 @@ def _binding(ep, method, role, source, root, fields):
     functions = [f for f in decls if f and f["def_id"] == origin["llbc_id"]]
     require(len(functions) == 1 and functions[0]["body"], f"{name}: missing native body")
     ops = list(_operators(functions[0]["body"]))
-    if role == "update":
+    if role == "update" or (slots and role == "init"):
         expressions = [item.get("value", "") for item in method["effects"]]
         expressions.extend(method.get("result_expressions", []))
         expected = ["Add" if char == "+" else "Sub" for expr in expressions for char in expr if char in "+-"]
@@ -54,6 +54,9 @@ def _binding(ep, method, role, source, root, fields):
             f"{name}: expected the checked arithmetic of {role}")
     from .storage_review import review
     checked = review(llbc, origin, method, fields)
+    if slots:
+        from . import slot_operands
+        checked["operands"] = slot_operands.review(llbc, origin, method, fields)
     return dict(review=checked, abi=abi, rust=origin["rust"], lean=lean, span=origin["span"], role=role,
                 dispatchers=origin["dispatchers"], opaque_callees=origin["opaque_callees"],
                 arithmetic=ops, generated_sha256=digest(artifact))
@@ -108,7 +111,7 @@ def verify(args, *, inventory=None):
             roles.update(doc["transitions"])
         result["bindings"] = {
             ep["name"]: _binding(ep, effects["endpoints"][ep["name"]], roles[ep["name"]],
-                                 locations[ep["name"]], root, effects["fields"])
+                                 locations[ep["name"]], root, effects["fields"], slots=slots)
             for ep in project["endpoints"]}
         receipts = []
         for attempt in ("proof", "replay"):

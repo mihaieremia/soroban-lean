@@ -137,4 +137,6 @@ def collect(scan, plan, models, library, out, *, index=None):
             row.pop("sha256", None)
             row["sha256"] = fingerprint(row)
         inferences.append(row)
+    from . import slot_drafts
+    slot_drafts.discharge(inferences, out, library)
     return dict(inventory=inventory, selected=sorted(selected), inferences=inferences, **extra)

@@ -4,6 +4,15 @@ use soroban_sdk::{contract, contractimpl, Env};
 pub struct Quota;
 #[contractimpl]
 impl Quota {
+    pub fn credit(_env: Env, a: u32, b: u32) -> u32 {
+        a + b
+    }
+    pub fn debit(_env: Env, a: u32, b: u32) -> u32 {
+        a - b
+    }
+    pub fn scale(_env: Env, a: u32, b: u32) -> u32 {
+        a * b
+    }
     pub fn larger(_env: Env, a: u32, b: u32) -> u32 {
         if a < b {
             b

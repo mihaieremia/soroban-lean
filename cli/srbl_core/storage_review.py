@@ -2,7 +2,8 @@
 
 Accept one env.storage() binding with one durability, local fieldless enum
 keys, explicit calls and promoted integer initializers. The caller checks
-arithmetic operators separately. Operand equality for computed values,
+arithmetic operators separately and compares numeric slot operands via
+slot_operands. Other operand flows,
 destructors, key serialization and host behavior remain assumptions.
 """
 import json
