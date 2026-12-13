@@ -176,3 +176,84 @@ work=$(mktemp -d)
 bash scripts/compat/address-slot.sh "$work/berth"
 cat "$work/berth/run/repository.md"
 ```
+
+## Prove a reviewed projection offline
+
+The experimental `prove-reviewed` command checks a supported functional
+property against pinned repository evidence. The current source templates
+target specific Blend and Comet method and helper definitions. A new
+implementation or previously unseen hypothesis can require a new mapping.
+The command does not translate arbitrary natural language into a theorem.
+
+Use trusted evidence from the current CLI. For an older run, first regenerate
+the extraction artifacts with `srbl replay --offline` and check for a matched
+replay. A matched replay preserves the original verdict, including exit 3
+for incomplete verification. Set `run` to the directory holding the refreshed
+`hybrid.json` and `scan/report.json`.
+
+```bash
+srbl prove-reviewed --evidence "$run" --jobs 3 --out "$work/projections" \
+  --json > "$work/projections.json"
+```
+
+If a separate discovery retry was recorded, pass its directory with
+`--supplement`. The command checks the proposed `plan.json` against the
+original plan and the supplemental `queue/router.json` offline. It sends
+no requests. The parent verdict is unchanged.
+
+Read `reviewed.md` for the strongest result per ABI method and
+`coverage.json` for counts and remaining blockers. Each successful claim
+has a frozen statement with source citations, assumptions, a proof and a
+clean replay. Only trusted local templates supply Lean terms. An exact
+reviewed hypothesis mapping allows credit for a specific projection of
+the proposal. A separate source projection can have a proof even when
+the proposed text remains open.
+
+* A **source proof** checks the extracted method and the relevant local
+  definitions under an explicit interpretation of their dependencies.
+  Inspect the interpretation, including SDK types, state and error handling,
+  before using the result. Proving a TTL request does not prove a particular
+  expiry ledger.
+* A **conditional check** depends on an incomplete implementation binding.
+* A **model check** proves a statement about a separate mathematical model.
+* **Open** means there is no successful replay for a supported projection.
+
+The command returns 3 when any endpoint lacks a source proof. Even complete
+projection coverage leaves the business specification, translation correctness,
+Wasm execution and production host correspondence to separate checks.
+
+### Blend and Comet trial
+
+The 13 December 2026 trial used the production packages `pool`, `pool-factory`
+and `backstop` from Blend revision `620c5c3024937e79131684685953cfb29ceaa657`
+and both packages from Comet revision `ef4cbfad0a35202ad267c14d163d2f362995a8d3`.
+The mappings were developed on these same revisions after discovery. These
+are regression results. New inputs and new proposal wording need separate
+evaluation.
+
+| Repository | ABI methods located | Source proofs | Reviewed subset of source proofs | Model only | Open |
+|---|---:|---:|---:|---:|---:|
+| Blend | 47/47 | 7 | 4 | 13 | 27 |
+| Comet | 33/33 | 10 | 4 | 7 | 16 |
+
+Each source proof checks a specific property. For example, the Comet
+`get_total_supply` theorem checks the default on a missing entry and the
+request to extend TTL on a present entry. The Comet bindings use extracted
+function bodies with a custom stateful SDK interpretation. Blend uses
+Aeneas result types and quantifies over SDK operations. The `is_pool`
+binding corrects parentheses in an external callback type. The extraction
+used an ethnum compatibility adjustment recorded by the scanner.
+
+The first Claude discovery runs produced 57 hypotheses. A separate bounded
+retry on the remaining 23 produced hypotheses for all of them. Source review
+supported 28. Eight have a reviewed source projection and the other 20 have
+a model projection. The nine independent source projections have no review
+credit. No external provider took part in Lean checking or offline replay.
+
+Of the 63 methods without source proofs, 22 have only conditional SDK
+conversion translations, 37 have conditional helper translations and one
+has only a shim. The remaining three lack successful translation. Aeneas
+reported an unexpected unit result for the Blend backstop constructor and
+Comet factory initialization, and an enumeration expansion failure for
+Blend pool admin acceptance. These categories use the strongest translation
+available for each method and include the model-only endpoints.

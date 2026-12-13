@@ -6,6 +6,7 @@ from .execution import require
 from .pipeline import read
 
 COMMANDS = {
+    "prove-reviewed": "Freeze and check supported source and model projections from repository evidence offline",
     "transfer": "Verify a two-account transfer with a nested authorization hook",
     "replay": "Recheck a hybrid evidence directory offline",
     "design": "Draft cited source requirements from a local design document",
@@ -33,6 +34,12 @@ def source_options(sub, *, mixed=False):
 
 
 def configure(name, sub):
+    if name == "prove-reviewed":
+        sub.add_argument("--evidence", type=Path, required=True, help="Trusted repository evidence with pinned extraction")
+        sub.add_argument("--supplement", type=Path, help="Optional supplemental discovery directory with offline journal")
+        sub.add_argument("--jobs", type=int, choices=range(1, 9), default=1)
+        sub.add_argument("--out", type=Path, required=True)
+        return
     if name == "transfer":
         from .transfer import configure as configure_transfer
         configure_transfer(sub)
@@ -109,6 +116,9 @@ def source_dir(directory):
 
 
 def execute(args):
+    if args.command == "prove-reviewed":
+        from .reviewed_workflow import execute as prove_reviewed
+        return prove_reviewed(args)
     if args.command == "transfer":
         from .transfer import verify
         return verify(args)
