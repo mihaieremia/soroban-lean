@@ -113,11 +113,13 @@ def recognize(manifest, goals, signatures, provenance, *, require_lock=True):
         return dict(shape=f"u32_{op}_v1", computation=entry["root"], name=prop["theorem"])
 
 
-def counterexample(module, audit, goal, lean, out):
+def counterexample(module, audit, goal, lean, out, *, native=False):
     """Prove a separating pair against the original generated definition."""
     root = audit["computation"]
     operation = goal["id"].removeprefix("u32-")
     _, _, signature, _ = template(module, root, goal["endpoints"][0], operation, goal["source"])
+    if native:
+        signature = signature.replace("soroban_sdk_aeneas_shim.Env", "soroban_sdk.env.Env")
     if fee_rule.parameters(operation):
         inputs, expected, opposite, body = fee_rule.witness(root, operation)
     elif operation not in OPERATIONS:

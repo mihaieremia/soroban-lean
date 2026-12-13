@@ -67,7 +67,7 @@ def main():
         sub = subs.add_parser(name, help=description)
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
-            sub.add_argument("--manifest", type=Path, default=None if name == "doctor" else Path(MANIFEST))
+            sub.add_argument("--manifest", type=Path, default=None if name in ("doctor", "verify") else Path(MANIFEST))
         if name == "pipeline":
             from srbl_core import pipeline
             pipeline.configure(sub)
@@ -178,6 +178,14 @@ def main():
             sub.add_argument("--formal-goals", type=Path, help="Bind formal goals alongside the candidate lock")
             sub.add_argument("--inventory", type=Path, help="Use rust-inventory.json to select extracted methods")
         if name == "verify":
+            sub.add_argument("--auto", action="store_true", help="Infer and prove supported source properties offline")
+            sub.add_argument("--workspace", type=Path, help="Cargo workspace for --auto")
+            sub.add_argument("--soroban-lean", type=Path, help="Primed checkout for --auto (default SRBL_HOME or cwd)")
+            sub.add_argument("--storage-manifest", type=Path, action="append", default=[],
+                             help="Use automatic storage adapters for this locked project with --auto")
+            sub.add_argument("--jobs", type=int, choices=range(1, 9), help="Parallel source checks for --auto")
+            sub.add_argument("--rules", type=Path, help="Independent source rules for --auto")
+            sub.add_argument("--expect", help="Require a matching --auto proof receipt")
             sub.add_argument("--out", type=Path, help="Artifact directory (default: a new directory under .srbl)")
             sub.add_argument("--review", type=Path, help="Require a matching, completed evidence review and full coverage")
             sub.add_argument("--audit-check", action="store_true", help="Check the audit Cargo crate before extraction")
@@ -216,6 +224,18 @@ def main():
     args = parser.parse_args()
     failed = False
     try:
+        if args.command == "verify":
+            if args.auto:
+                from srbl_core.automatic import automatic
+                require(not any((args.audit_check, args.all_features_test, args.review, args.manifest)),
+                        "--auto uses a Cargo workspace. Manifest and regression options require regular verify")
+                args.jobs = args.jobs or 1
+                data = automatic(args)
+                print(json.dumps(data, indent=2))
+                return data["exit_code"]
+            require(not any((args.workspace, args.soroban_lean, args.rules, args.expect, args.jobs, args.storage_manifest)),
+                    "use --auto for workspace verification")
+            args.manifest = args.manifest or Path(MANIFEST)
         if args.command == "bench":
             from srbl_core.bench import bench
             data = bench(args)

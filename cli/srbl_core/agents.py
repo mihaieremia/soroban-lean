@@ -85,11 +85,11 @@ def recheck_candidate(manifest, candidate, packet, signatures, out):
 
 # Only built-in strings can take this path. Provider and file input must
 # continue to pass the restricted proof_tactics grammar.
+REDUCE_RESULT = "repeat' first | split | simp only [bind_ok, WP.spec_ok, WP.uncurry'] | step"
 LOCAL_STRATEGIES = (
     ("first | rfl | assumption | contradiction | omega",),
     ("intros", "simp_all <;> omega"),
-    ("intros", "repeat' first | split | simp only [bind_ok, WP.spec_ok, WP.uncurry'] | step",
-     "all_goals scalar_tac"),
+    ("intros", REDUCE_RESULT, "all_goals scalar_tac"),
     ("intros", "grind"),
     ("intros", "simp_all <;> split_ifs <;> simp_all <;> omega"),
 )
@@ -110,12 +110,47 @@ def derive_template(prop, signatures, inventory):
     start = ("intros", unfold)
     tactics = (
         start + ("split <;> simp [WP.spec_ok, WP.uncurry'] <;> scalar_tac",),
-        start + LOCAL_STRATEGIES[2][1:],
+        start + (REDUCE_RESULT, "all_goals scalar_tac"),
         start + ("simp_all [WP.spec_ok, WP.uncurry'] <;> omega",),
         start + ("grind",),
         start + ("simp_all <;> split_ifs <;> simp_all <;> omega",),
     )
     return template, tactics
+
+
+def repair_choices(diagnostics, unfold):
+    """Choose from trusted tactics. Never paste names or suggestions from a diagnostic."""
+    goals = "\n".join(re.findall(r"^⊢ [^\n]*(?:\n +[^\n]*)*", diagnostics, re.MULTILINE))
+    if not goals:
+        return
+    # Replay introductions and the validated public roots from the original
+    # template. Branches may need different tactics after a partial proof.
+    start = ("intros",)
+    if unfold:
+        start += (unfold, REDUCE_RESULT)
+    else:
+        start += ("try simp_all",)
+    start += ("repeat' apply And.intro",)
+    linear = "scalar_tac" if unfold else "omega"
+    if "∃" in goals and "+" in goals:
+        yield "additive-witness", start + (
+            f"all_goals first | (apply Nat.exists_eq_add_of_le; {linear}) | {linear}",)
+    if "*" in goals or "^" in goals:
+        if any(op in goals for op in ("≤", "≥", "<", ">")):
+            yield "monotonicity", start + (f"all_goals first | (gcongr <;> {linear}) | {linear}",)
+        yield "polynomial", start + (f"all_goals first | (solve | ring) | {linear}",)
+        yield "nonlinear", start + (f"all_goals first | {linear} | nlinarith",)
+    if "if " in goals or "match " in goals or "∨" in goals or "↔" in goals:
+        yield "cases", start + ("all_goals grind",)
+
+
+def next_strategy(strategies, attempted, diagnostics, unfold):
+    if attempted:
+        for label, tactics in repair_choices(diagnostics, unfold):
+            if tactics not in attempted:
+                return label, tactics
+    return next((f"builtin-{i}", tactics) for i, tactics in enumerate(strategies, 1)
+                if tactics not in attempted)
 
 
 def prove(args):
@@ -146,6 +181,7 @@ def prove(args):
     expected_statements = reviewed_statements(root, manifest)
     names = sorted(set(proof_names(prop)))
     if auto:
+        require(1 <= args.attempts <= len(strategies), "invalid automatic proof attempt budget")
         require(expected_statements or getattr(args, "signatures", None),
                 "--auto needs a statement lock or --signatures to fix the target")
     signatures = getattr(args, "signatures", None)
@@ -212,12 +248,17 @@ def prove(args):
             diagnostics = baseline_text[-6000:]
             previous = ""
             count = args.attempts if args.provider or auto else len(args.candidate)
+            attempted = set()
             for attempt in range(1, count + 1):
                 entry = {"number": attempt, "status": "rejected"}
                 result["attempts"].append(entry)
                 try:
                     if auto:
-                        draft = json.dumps(strategies[attempt - 1])
+                        unfold = strategies[0][1] if inventory else None
+                        label, tactics = next_strategy(strategies, attempted, diagnostics, unfold)
+                        attempted.add(tactics)
+                        entry["strategy"] = label
+                        draft = json.dumps(tactics)
                     elif args.provider:
                         prompt = (
                             "Fill srbl_hole in this trusted Lean 4 proof template. "
@@ -233,8 +274,8 @@ def prove(args):
                     require(len(draft.encode()) <= 8192, "draft is too large")
                     previous = draft
                     (out / f"attempt-{attempt}.json.txt").write_text(draft)
-                    tactics = (strategies[attempt - 1] if auto else
-                               [render_tactic(t) for t in proof_tactics(draft)])
+                    if not auto:
+                        tactics = [render_tactic(t) for t in proof_tactics(draft)]
                     check.write_text(content(tactics))
                     log = out / f"attempt-{attempt}.log"
                     try:

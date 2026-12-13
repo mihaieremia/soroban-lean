@@ -1,0 +1,220 @@
+import SrblStorageDrafts
+
+open Aeneas Aeneas.Std Result
+open SorobanLean.Host SorobanLean.SDK SorobanLeanAeneas
+
+namespace SrblStorage
+
+-- Reconstruct the expected codec independently of the external SDK definitions.
+def codec : Storage.Codec Unit RuntimeVal Std.U32 RuntimeVal HostError where
+  encodeKey := fun _ => .symbol "$symbol".toUTF8
+  encodeValue := fun v => .u32 v.bv
+  decodeValue := fun
+    | .u32 bits => .ok ⟨bits⟩
+    | _ => .error .unexpectedType
+
+theorem readModel (s : EnvState) :
+    $read s = HostBridge.storageGet s .persistent codec () := by
+  simp [$readDefs, soroban_sdk_aeneas_shim.Symbol.short]
+  rfl
+
+theorem writeModel (s : EnvState) (v : Std.U32) :
+    $writeCore s v = HostBridge.storageSet s .persistent codec () v := by
+  simp [$writeDefs, soroban_sdk_aeneas_shim.Symbol.short]
+  rfl
+
+theorem writeStatus (s : EnvState) (v : Std.U32) :
+    $write s v = (do let _ ← $writeCore s v; ok ()) := by rfl
+
+def pack (v : UInt32) : Std.U32 := ⟨v.toBitVec⟩
+
+def cell (s : EnvState) : Option (Option UInt32) :=
+  match Storage.valueAt s.state.store (s.ctx.storage.slot .persistent (codec.encodeKey ())) with
+  | none => some none
+  | some (.u32 bits) => some (some ⟨bits⟩)
+  | _ => none
+
+noncomputable def read (s : EnvState) : EnvState × Except Unit (Option UInt32) :=
+  (s, match Result.match ($read s) with
+    | .ok value => .ok (value.map fun v => ⟨v.bv⟩)
+    | _ => .error ())
+
+def runSet (s : EnvState) (v : Std.U32) : Result (Unit × EnvState) := do
+  let next ← $writeCore s v
+  ok ((), next)
+
+noncomputable def write (s : EnvState) (v : UInt32) : EnvState × Except Unit Unit :=
+  let next := (HostBridge.runAtomic runSet s (pack v)).2
+  let status := match Result.match ($write s (pack v)) with
+    | .ok _ => Except.ok ()
+    | _ => Except.error ()
+  (next, status)
+
+theorem committed {s t : EnvState} {v : UInt32} (h : write s v = (t, .ok ())) :
+    HostBridge.storageSet s .persistent codec () (pack v) = ok t := by
+  unfold write HostBridge.runAtomic runSet at h
+  rw [writeStatus, writeModel] at h
+  cases hc : HostBridge.storageSet s .persistent codec () (pack v) using Result.cases <;>
+    simp [hc] at h
+  rw [h]
+
+theorem restored {s t : EnvState} {v : UInt32} {e : Unit}
+    (h : write s v = (t, .error e)) : t = s := by
+  unfold write HostBridge.runAtomic runSet at h
+  rw [writeStatus] at h
+  cases hc : $writeCore s (pack v) using Result.cases <;> simp [hc] at h
+  all_goals exact h.symm
+
+theorem failed (s : EnvState) (v : UInt32) (err : Unit)
+    (h : (write s v).2 = .error err) : cell (write s v).1 = cell s := by
+  have eq : write s v = ((write s v).1, .error err) := by rw [← h]
+  exact congrArg cell (restored eq)
+
+theorem endpoints {s t : EnvState} {v : UInt32} (h : write s v = (t, .ok ())) :
+    $write s (pack v) = ok () ∧ $read t = ok (some (pack v)) := by
+  rw [writeStatus, writeModel, readModel]
+  exact ⟨by simp [committed h], HostBridge.storageGet_after_set (committed h) rfl⟩
+
+theorem stored {s t : EnvState} {v : UInt32} (h : write s v = (t, .ok ())) :
+    cell t = some (some v) ∧ (read t).2 = .ok (some v) := by
+  constructor
+  · obtain ⟨store, hset, rfl⟩ := HostBridge.liftStorageError_env_ok (committed h)
+    unfold cell
+    dsimp only
+    rw [(Storage.put_contract_data_effect _ _ _ _ _ _ hset).1]
+    rfl
+  · simp [read, (endpoints h).2, pack]
+
+theorem frame {s t : EnvState} {v : UInt32} (h : write s v = (t, .ok ()))
+    (k : Storage.Slot Auth.ContractId RuntimeVal)
+    (other : k ≠ s.ctx.storage.slot .persistent (codec.encodeKey ())) :
+    t.state.store k = s.state.store k :=
+  HostBridge.storageSet_preserves_other_slots (committed h) k other
+
+-- Each step updates a different slot while preserving the invocation context.
+inductive Stable : EnvState → EnvState → Prop
+  | refl (s) : Stable s s
+  | edit {s t} (prev : Stable s t) (k : Storage.Slot Auth.ContractId RuntimeVal)
+      (entry : Option (Storage.Entry RuntimeVal))
+      (other : k ≠ s.ctx.storage.slot .persistent (codec.encodeKey ())) :
+      Stable s { t with state := { t.state with store := Storage.updateSlot t.state.store k entry } }
+
+theorem laterRead {s t later : EnvState} {v : UInt32}
+    (h : write s v = (t, .ok ())) (st : Stable t later) :
+    $read later = ok (some (pack v)) := by
+  have ctx : later.ctx.storage = t.ctx.storage := by
+    induction st with
+    | refl => rfl
+    | edit _ _ _ _ ih => exact ih
+  rw [← (endpoints h).2, readModel, readModel]
+  apply HostBridge.storageGet_congr_slot ctx
+  clear ctx
+  induction st with
+  | refl => rfl
+  | edit _ _ _ other ih => simp [Storage.updateSlot, Ne.symm other, ih]
+
+def empty (id : Auth.ContractId) (access : Storage.Access) : EnvState :=
+  { ctx := { storage := ⟨id, fun _ => some access, 0, 100⟩, source := 2#256 }
+    state := {
+      store := fun _ => none
+      events := #[]
+      contractTtl := fun _ => none
+      auth := SourceAccountAuth.State.start 2#256 ⟨id, "$setter", []⟩ [] } }
+
+theorem succeeds (id : Auth.ContractId) (v : UInt32) :
+    ∃ t, write (empty id .readWrite) v = (t, .ok ()) := by
+  have hw := ConcreteWitness.storageSet_ok (empty id .readWrite) .persistent codec () (pack v) (fun _ => rfl)
+  dsimp at hw
+  obtain ⟨h, _⟩ := hw
+  simp [write, HostBridge.runAtomic, runSet, writeStatus, writeModel, h]
+
+theorem denied (id : Auth.ContractId) (v : UInt32) :
+    write (empty id .readOnly) v = (empty id .readOnly, .error ()) := by
+  have h : $writeCore (empty id .readOnly) (pack v) = fail .panic := by
+    rw [writeModel]
+    rfl
+  simp [write, HostBridge.runAtomic, runSet, writeStatus, h]
+
+theorem readBack : SrblReadBack EnvState Unit cell read write where
+  success _ _ _ h := stored h
+  failure := failed
+  witness := by
+    obtain ⟨t, h⟩ := succeeds 0#256 7
+    exact ⟨_, t, h, (stored h).2⟩
+
+-- BEGIN ANNOUNCEMENT
+theorem announceModel (s : EnvState) (a : Address) (v : Std.U32) :
+    $announceCore s a v = (do
+      let authed ← HostBridge.requireAuth s a
+      HostBridge.emitEvent authed [.symbol "$symbol".toUTF8] (.u32 v.bv)) := by
+  simp [$announceDefs, soroban_sdk_aeneas_shim.Symbol.short]
+  rfl
+
+theorem announceStatus (s : EnvState) (a : Address) (v : Std.U32) :
+    $announce s a v = (do let _ ← $announceCore s a v; ok ()) := by rfl
+
+def runAnnouncement (s : EnvState) (arg : Address × Std.U32) : Result (Unit × EnvState) := do
+  let next ← $announceCore s arg.1 arg.2
+  ok ((), next)
+
+theorem deniedAnnouncement (s : EnvState) (a : Address) (v : Std.U32) (err : Error)
+    (denied : HostBridge.requireAuth s a = fail err) :
+    HostBridge.runAtomic runAnnouncement s (a, v) = (fail err, s) ∧
+      $announce s a v = fail err := by
+  simp [HostBridge.runAtomic, runAnnouncement, announceStatus, announceModel, denied, bind_fail]
+
+theorem announced {s t : EnvState} {a : Address} {v : Std.U32}
+    (h : $announceCore s a v = ok t) :
+    $announce s a v = ok () ∧
+    t.state.events.toList = s.state.events.toList ++
+      [⟨s.ctx.contractId, [.symbol "$symbol".toUTF8], .u32 v.bv, false, true⟩] := by
+  refine ⟨by simp [announceStatus, h], ?_⟩
+  rw [announceModel] at h
+  cases ha : HostBridge.requireAuth s a using Result.cases <;> simp [ha, bind_ok] at h
+  rename_i authed
+  obtain ⟨published, hp, events⟩ :=
+    HostBridge.emitEvent_appends authed [.symbol "$symbol".toUTF8] (.u32 v.bv)
+  have same := hp.symm.trans h
+  simp only [ok.injEq] at same
+  subst t
+  simpa [(HostBridge.requireAuth_preserves_non_nonce_slots_and_events ha).1,
+    HostBridge.requireAuth_preserves_ctx ha] using events
+
+noncomputable def announce (s : EnvState) (a : Address) (v : UInt32) :
+    EnvState × Except Unit Unit :=
+  let next := (HostBridge.runAtomic runAnnouncement s (a, pack v)).2
+  let status := match Result.match ($announce s a (pack v)) with
+    | .ok _ => Except.ok ()
+    | _ => Except.error ()
+  (next, status)
+
+theorem announcementCell (s : EnvState) (a : Address) (v : UInt32) :
+    cell (announce s a v).1 = cell s := by
+  simp only [announce, HostBridge.runAtomic, runAnnouncement, announceModel]
+  cases ha : HostBridge.requireAuth s a using Result.cases <;> simp [bind_ok]
+  have keep := HostBridge.requireAuth_preserves_non_temp_slots ha
+    (s.ctx.storage.slot .persistent (codec.encodeKey ()))
+    (by change Storage.Durability.persistent ≠ .temporary; decide)
+  simp [HostBridge.emitEvent, bind_ok, cell, Storage.valueAt, HostBridge.requireAuth_preserves_ctx ha, keep]
+
+-- END ANNOUNCEMENT
+theorem typedSlot (id : Auth.ContractId) :
+    SrblTypedSlot EnvState Unit cell read write $extra(empty id .readWrite) where
+  initialization := rfl
+  witness := by
+    obtain ⟨t, h⟩ := succeeds id 7
+    exact ⟨t, h, (stored h).1⟩
+  preserve_read _ h := h
+  failure_read _ _ _ := rfl
+  preserve_write s v h := by
+    cases hw : write s v with
+    | mk t result =>
+      cases result with
+      | ok _ => simp [(stored hw).1]
+      | error err => simpa [restored hw] using h
+  failure_write := failed
+-- BEGIN ANNOUNCEMENT
+  preserve_announce _ _ _ h := by rw [announcementCell]; exact h
+  failure_announce _ _ _ _ _ := announcementCell _ _ _
+-- END ANNOUNCEMENT
+end SrblStorage
