@@ -225,7 +225,8 @@ def main():
         if args.command in workflow.COMMANDS:
             data = workflow.execute(args)
             print(json.dumps(data, indent=2))
-            if args.command in ("status", "report") and not getattr(args, "require_accounting", False):
+            if args.command in ("status", "report") and not any(
+                    getattr(args, key, False) for key in ("require_accounting", "require_source", "strict")):
                 return 0
             return data.get("exit_code", 0)
         if args.command == "verify":

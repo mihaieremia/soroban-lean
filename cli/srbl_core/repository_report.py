@@ -36,7 +36,7 @@ def _entry(row, judge):
         assumptions.extend(a for a in check.get("assumptions", []) if a not in assumptions)
     result = {k: row[k] for k in ("id", "entrypoints", "source", "intent", "status", "replay",
               "citation", "correspondence", "description", "kind", "model_report",
-              "source_report", "sha256", "dependencies_sha256", "ai_review", "hypothesis") if k in row}
+              "source_report", "model_status", "model_evidence", "sha256", "dependencies_sha256", "ai_review", "hypothesis") if k in row}
     for evidence in (row, *row.get("checks", [])):
         for key in ("successful_calls", "history_accounting"):
             if key in evidence:
@@ -135,6 +135,8 @@ def summary(report):
     inventory = sorted(repository["inventory"])
     covered = {target for goal in goals for target in goal["entrypoints"]}
     scope = {k: repository[k] for k in ("packages", "excluded_packages", "storage_inference") if k in repository}
+    if "strict" in report:
+        scope["strict"] = report["strict"]
     if "endpoint_index" in repository:
         index = repository["endpoint_index"]
         counts = Counter(t for r in advice for t in r["entrypoints"])
@@ -162,11 +164,39 @@ def _markdown(data):
              f"Requirements {len(data['requirements'])}", "",
              "Proof status concerns the stated model. Inferred rules describe code behavior. "
              "Production host and compiled execution correspondence remain open.", ""]
+    if "strict" in data:
+        strict = data["strict"]
+        lines.extend(["## Strict verification", "", f"**{strict['status']}**", ""])
+        for name, package in strict["packages"].items():
+            lines.append(f"- {_cell(name)} · {len(package.get('statements', {}))} replayed codec statements · "
+                         f"{len(package.get('trait_statements', {}))} conversion projection statements "
+                         f"({_cell(package.get('trait_status', 'open'))}) · "
+                         f"{len(package.get('imports', []))} module imports "
+                         f"({_cell(package.get('import_inventory', 'open'))})")
+            lines.extend(f"  - {_cell(d)}" for d in package.get("diagnostics", []))
+        lines.extend(["", "| Endpoint | Storage model | Unresolved dependency records | Open verification work |",
+                      "|---|---|---:|---|"])
+        for target, row in strict["endpoints"].items():
+            cells = (target, row["storage_status"], row["dependencies"]["unresolved"], ", ".join(row["open"]))
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.extend(["", "See `correspondence/report.json` for dependencies and assumptions.", ""])
+    for row in data["requirements"]:
+        model = row.get("model_evidence")
+        if not model:
+            continue
+        pending = [o for o in model["obligations"] if o["status"] != "proved"]
+        kinds = Counter(o["kind"] for o in pending)
+        lines.extend([f"### Contract invariant · {_cell(row['id'])}", "",
+                      f"Model replay **{_cell(model['replay'])}** · {len(model['statements'])} statements · "
+                      f"{len(pending)} open obligation{'s' if len(pending) != 1 else ''}", "",
+                      "The model checks are conditional. The requested implementation invariant remains open.", ""])
+        lines.extend(f"- {_cell(kind)} · {n}" for kind, n in sorted(kinds.items()))
+        lines.extend(["", f"See `{_cell(row['model_report'])}` for premises and theorem dependencies.", ""])
     evidence = data["assurance"]
     count = evidence["counts"]
     lines.extend(["## Replayed requirements by endpoint", "",
                   f"**{count['source']}/{evidence['total']}** endpoints have a replayed source claim under assumptions. "
-                  f"{count['adapter']} have adapter evidence and {count['model']} have model evidence. "
+                  f"{count['adapter']} have adapter evidence and {count['model']} have requirements settled by a model check. "
                   f"{count['unresolved']} have unresolved or refuted requirements.", "",
                   "Counts overlap. One proved claim does not settle other requirements. "
                   "This workflow does not assess production differential tests.", ""])
@@ -299,6 +329,10 @@ def _junit(data):
         disposition = row["disposition"]
         outcome = None if disposition in ("proved", "checked_under_model") else "failure"
         testcase("requirements", row["id"], outcome, disposition, row["diagnostics"])
+    if "strict" in data:
+        for name, entry in data["strict"]["endpoints"].items():
+            if entry["open"]:
+                testcase("correspondence", name, "failure", "incomplete", entry["open"])
     for row in data["advisory"]:
         testcase("advisory", row["id"], "skipped", row["disposition"], row["diagnostics"])
     for endpoint in data["uncovered"]:

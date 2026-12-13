@@ -86,13 +86,17 @@ def configure(name, sub):
         sub.add_argument("--provider-max-usd", type=float, help="Claude subscription usage estimate cap")
         sub.add_argument("--max-requests", type=int, default=32)
         sub.add_argument("--require-coverage", action="store_true", help="Reject excluded methods")
-        sub.add_argument("--out", type=Path, required=True)
+        sub.add_argument("--out", type=Path, required=name != "repo",
+                         help="Fresh evidence directory (repo defaults to .srbl/runs under cwd)")
     else:
         sub.add_argument("directory", type=Path)
     if name == "repo":
+        sub.add_argument("--strict", action="store_true",
+                         help="Require implementation, SDK, compiled and host evidence for every claim")
         sub.set_defaults(repository=True, mode="offline", auto_repair=True, require_coverage=True, max_requests=20)
         return
     if name == "report":
+        sub.add_argument("--strict", action="store_true", help="Check a strict repository receipt and current dependency pins")
         sub.add_argument("--previous", type=Path, help="Earlier source run to compare")
         sub.add_argument("--require-source", action="store_true",
                          help="Require replayed source claims for every selected endpoint and requirement")
@@ -144,6 +148,14 @@ def execute(args):
     if args.command == "setup":
         from .setup_source import setup
         return setup(args.workspace, args.soroban_lean, args.out or args.workspace / ".srbl/source")
+    if args.command == "report" and getattr(args, "strict", False):
+        from .correspondence import inspect
+        from .hybrid import _receipt
+        from .hybrid_session import current
+        require(not (args.previous or args.require_source or args.require_accounting),
+                "use --strict independently of other report selectors")
+        folder = current(args.directory)
+        return inspect(folder, _receipt(folder))
     if args.command in ("report", "status", "continue") and (args.directory / "hybrid-session.json").exists():
         from . import hybrid_session
         if args.command == "continue":
@@ -175,7 +187,9 @@ def execute(args):
             return dict(result, exit_code=code)
         if args.previous:
             old = _receipt(hybrid_session.current(args.previous))
-            return dict(report, comparison={"match": _comparison(report) == _comparison(old)})
+            matched = (_comparison(report, hybrid_session.current(args.directory)) ==
+                       _comparison(old, hybrid_session.current(args.previous)))
+            return dict(report, comparison={"match": matched})
         return report
     if args.command == "report":
         require(not getattr(args, "require_source", False), "source coverage requires repository evidence")

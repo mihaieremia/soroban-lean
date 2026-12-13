@@ -30,6 +30,10 @@ It cannot establish the developer's intent. The
 [qualification results](benchmarks/qualification/RESULTS.md) describe
 the initial hybrid benchmark and its limits.
 
+For a contract-wide invariant and explicit implementation dependency checks,
+see [strict verification](docs/tutorials/strict.md). The current strict gate
+keeps production SDK and host correspondence open.
+
 ## Try a proof
 
 With the [toolchain and caches prepared](docs/tutorials/quickstart.md), run

@@ -256,8 +256,15 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
             report["artifacts"][str(path.relative_to(out))] = digest(path)
         report["repository"] = repository
         report["accounting"] = accounting(report)
+        if getattr(args, "strict", False):
+            from .correspondence import attach
+            attach(report, out, args)
+            if inputs != _inputs(args, out):
+                report.update(exit_code=4, status=STATUS[4])
         for path in render(out, report):
             report["artifacts"][str(path.relative_to(out))] = digest(path)
+    if repository is not None and not getattr(args, "out", None):
+        report["directory"] = str(out)
     report["sha256"] = fingerprint(report)
     write_json(out / "hybrid.json", report)
     _markdown(out, report)
@@ -316,7 +323,14 @@ def _execute(args, out, replay_from=None):
     if getattr(args, "repository", False) and getattr(args, "indexed", True):
         from .repository import index_sources
         index = index_sources(scan)
-    document, targets = hybrid_models.split(read(args.spec) if args.spec else None, scan)
+    spec = read(args.spec) if args.spec else None
+    if isinstance(spec, dict) and spec.get("kind") == "invariant" and spec.get("scope") == "contract":
+        require(getattr(args, "repository", False), "use repo for contract invariants")
+        require(not args.design, "contract invariants require a standalone specification")
+        from .correspondence import contract_invariant
+        document, targets = None, [dict(id=spec["name"], kind="invariant", specification=spec)]
+    else:
+        document, targets = hybrid_models.split(spec, scan)
     if targets and not (document or args.design):
         plan, reviews = dict(obligations=[]), {}
     else:
@@ -330,7 +344,10 @@ def _execute(args, out, replay_from=None):
         plan["inventory"] = [pkg + "::" + ep["name"] for pkg, project in scan["packages"].items()
                              for ep in project["endpoints"]]
         for i, item in enumerate(targets):
-            models.append(hybrid_models.verify(item, scan, args.soroban_lean, out / "stateful" / str(i)))
+            if item["kind"] == "invariant":
+                models.append(contract_invariant(spec, scan, args.soroban_lean, out / "stateful" / str(i)))
+            else:
+                models.append(hybrid_models.verify(item, scan, args.soroban_lean, out / "stateful" / str(i)))
     direct = [item for item in plan["obligations"] if address_slot.candidate(item)]
     if direct:
         require(not targets or not any(item["id"] in {m["id"] for m in targets} for item in direct),
@@ -385,14 +402,21 @@ def start(args):
     return start_session(args)
 
 
-def _comparison(report):
+def _comparison(report, folder=None):
+    strict = report.get("strict")
+    rows = report["obligations"]
+    if folder and (strict or any("model_evidence" in row for row in rows)):
+        import copy
+        from .correspondence import replay_view
+        rows = copy.deepcopy(rows)
+        strict = replay_view(report, folder, rows)
     return {k: report[k] for k in ("inputs", "mode", "status", "exit_code", "coverage", "assumptions")} | {
-        "repository": report.get("repository"),
+        "repository": report.get("repository"), "strict": strict,
         "obligations": [{k: row.get(k) for k in ("id", "status", "intent", "sha256", "review",
-                          "dependencies_sha256", "predicate", "replay", "receipt", "theorem_types")} | {
+                          "dependencies_sha256", "predicate", "replay", "receipt", "theorem_types", "model_evidence")} | {
             "checks": [{k: c.get(k) for k in ("endpoint", "root", "theorem", "status",
                          "statement_sha256", "proof_sha256", "frozen_sha256", "replay", "scope")}
-                       for c in row["checks"]]} for row in report["obligations"]]}
+                       for c in row["checks"]]} for row in rows]}
 
 
 def replay(args):
@@ -400,6 +424,7 @@ def replay(args):
     base = current_dir(args.evidence)
     old = _receipt(base)
     config = Namespace(**{k: Path(v) if v else None for k, v in old["config"].items()},
+                       strict="strict" in old,
                        indexed="endpoint_index" in old.get("repository", {}),
                        repository="repository" in old, repo_packages=old.get("repository", {}).get("packages", []),
                        mode=old["mode"], independent_judge=old["independent_judge"],
@@ -409,7 +434,7 @@ def replay(args):
     out = new_run(args.out)
     require(_inputs(config, out) == old["inputs"], "original inputs changed, use a fresh run")
     current = _execute(config, out, replay_from=base)
-    matched = _comparison(current) == _comparison(old)
+    matched = _comparison(current, out) == _comparison(old, base)
     status = "matched" if matched else "changed"
     result = dict(status=status, exit_code=current["exit_code"] if matched else 4,
                   directory=str(out), original=old["sha256"], current=current["sha256"],
