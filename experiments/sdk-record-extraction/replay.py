@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "cli"))
 from srbl_core.codec_generator import plan
 
 FIXTURE = HERE.parent / "strict"
-SOURCES = [HERE / p for p in ("Proof.lean", "bind.py", "lower.py", "replay.py", "schema.json")]
+SOURCES = [HERE / p for p in ("Proof.lean", "StateProof.lean", "bind.py", "lower.py", "replay.py", "schema.json")]
 SOURCES += [FIXTURE / p for p in ("Contract.toml", "contract.lock", "Fixture.rs")]
 SOURCES += [HERE.parent / "sdk-val-extraction/check.py", ROOT / "SorobanLean/ProofAudit.lean",
             ROOT / "lean-toolchain", BRIDGE / "lake-manifest.json"]
@@ -105,7 +105,7 @@ def hashes(directory):
 
 def check(directory, cache, pins):
     require(sources() == pins["sources"], "inputs changed")
-    require(all(digest(ROOT / path) == pin for path, pin in pins["dependencies"].items()),
+    require(all(digest(ROOT / path) == pin for path, pin in (pins["dependencies"] | pins["state_dependencies"]).items()),
             "Lean model dependencies changed")
     tools = Path(os.environ["AENEAS_HOME"]).resolve()
     env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(cache),
@@ -127,7 +127,8 @@ def check(directory, cache, pins):
         log.write_bytes(result.stdout)
         text = result.stdout.decode()
         if negative:
-            require(result.returncode == 1 and ("error: unsolved goals" in text or "Tactic `rfl` failed" in text
+            require(result.returncode == 1 and ((label == "wrong-ledger" and "Tactic `rewrite` failed" in text)
+                                             or "error: unsolved goals" in text or "Tactic `rfl` failed" in text
                                              or "error: Type mismatch" in text) and
                     all(f"RecordProof.{n} uses [sorryAx]" in text for n in negative),
                     "unexpected control result " + str(log))
@@ -165,7 +166,7 @@ def check(directory, cache, pins):
     codec.write_text(model["source"])
     require(digest(codec) == pins["codec"], "different generated codec")
     modules = [line.split()[1] for line in model["source"].splitlines() if line.startswith("import ")]
-    run("audit", ["lake", "build", *modules], ROOT)
+    run("audit", ["lake", "build", *modules, "SorobanLean.SDK.OrderedWrites", "SorobanLean.SDK.CollectionCodecs"], ROOT)
     lean = ["lake", "env", "lean", "--root=" + str(directory)]
     model_types = statements(run("codec", [*lean, "-o", codec.with_suffix(".olean"), codec], BRIDGE))
     require(model_types == pins["codec_statements"] and set(model_types) == set(model["theorems"]),
@@ -174,8 +175,18 @@ def check(directory, cache, pins):
         path = checked / (module + ".lean")
         require(not re.search(r"\b(axiom|sorry|admit)\b", path.read_text()), "unchecked module")
         run(module, [*lean, "-o", path.with_suffix(".olean"), path], BRIDGE)
-    actual = statements(run("proof", [*lean, proof], BRIDGE))
+    actual = statements(run("proof", [*lean, "-o", proof.with_suffix(".olean"), proof], BRIDGE))
     require(actual == pins["statements"] and len(actual) == 48, "theorem inventory changed")
+    state = directory / "StateProof.lean"
+    shutil.copyfile(HERE / state.name, state)
+    state_types = statements(run("state", [*lean, state], BRIDGE))
+    require(state_types == pins["state_statements"] and len(state_types) == 2, "ledger claims changed")
+    old = "emptyAccounts (supply ctx) 0"
+    require(state.read_text().count(old) == 1, "changed ledger mutation site")
+    wrong = directory / "WrongLedger.lean"
+    wrong.write_text(state.read_text().replace(old, "emptyAccounts (supply ctx) 1"))
+    run("wrong-ledger", [*lean, wrong], BRIDGE, negative=["Ledger.initialize_refines"])
+    require(digest(state) == digest(HERE / state.name), "ledger proof changed during replay")
     controls = {}
     for module, label, old, new, rejected in (
             ("WrongSupply", "wrong-supply", "DataKey.TotalSupply 0#i128", "DataKey.TotalSupply 1#i128",
@@ -201,18 +212,23 @@ def check(directory, cache, pins):
         controls[label] = dict(status="rejected", changed=digest(changed), rejected=rejected)
     require(sources() == pins["sources"] and hashes(checked) == pins["lean"] and
             digest(proof) == digest(HERE / "Proof.lean"), "inputs changed during proof")
-    require(all(digest(ROOT / path) == pin for path, pin in pins["dependencies"].items()),
+    require(all(digest(ROOT / path) == pin for path, pin in (pins["dependencies"] | pins["state_dependencies"]).items()),
             "Lean model dependencies changed during replay")
     return dict(format="srbl-record-extraction-v1", status="conditional", target="wasm32v1-none",
                 sdk="30.0.0", pins=pins, callbacks=digest(directory / "callbacks.json"),
                 extracted_adapters=extracted, descriptor_expansions=trace, negative_control="rejected", controls=controls,
                 extracted_methods={"Position": ["decode", "encode", "borrow"],
                                    "DataKey": ["decode", "encode", "borrow"]},
-                assumptions=["Pinned compiler, Charon and Aeneas, rlib-only build of the fixture.",
+                assumptions=["Successful SDK setup and admitted guest words for the modeled ledger writes.",
+                             "Per-write callback agreement with decoded storage and a supplied host error mapping.",
+                             "Pinned compiler, Charon and Aeneas, rlib-only build of the fixture.",
                              "Descriptor initializers expanded locally, assuming read-only contents and no escaping references.",
                              "32 external types have distinct one-word carriers; 279 callback signatures are parameters.",
                              "FnOnce receiver parentheses and explicit DataKey error type in generated Lean."],
-                initialize_dispatch="conditional", storage_dispatch="conditional", read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
+                ledger_control=dict(status="rejected", changed=digest(wrong), rejected=["Ledger.initialize_refines"]),
+                ledger_projection="conditional", initialize_dispatch="conditional", storage_dispatch="conditional",
+                read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open",
+                compiled_wasm="open",
                 endpoint_correspondence="open")
 
 
@@ -223,7 +239,8 @@ def main(out, cache):
     first, second = [check(out / stage, cache or out / "cargo-cache", pins) for stage in ("initial", "replay")]
     require(first == second and json.loads(pin.read_bytes()) == pins, "evidence drift")
     (out / "report.json").write_text(json.dumps(dict(first, replay="passed"), indent=2, sort_keys=True) + "\n")
-    print("43 conditional statements replayed; production correspondence open")
+    print(f"Replayed {len(pins['statements'])} SDK claims and {len(pins['state_statements'])} ledger claims. "
+          "Both are conditional. Production correspondence remains open.")
 
 
 if __name__ == "__main__":

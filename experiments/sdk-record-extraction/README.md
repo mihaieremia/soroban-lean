@@ -74,6 +74,30 @@ return-value theorems here.
 * The 279 signatures cover the entire module, including unused methods.
   A lower count alone does not measure production equivalence.
 
+## Conditional ledger projection
+
+[StateProof.lean](StateProof.lean) adds two separately pinned statements.
+The first proves that the generated DataKey codec assigns different slots
+to Accounts and TotalSupply. The second combines the extracted initializer
+with [ordered writes](../../SorobanLean/SDK/OrderedWrites.lean). It covers
+all outcomes of the two modeled writes after successful setup.
+
+* The Accounts word must admit as the empty map. The supply word must
+  admit as signed 128-bit zero. Each key must admit as its generated
+  enum encoding. The second conversion is needed only after the first
+  write succeeds.
+* For each reached write, `RawPut` assumes that the extracted host callback
+  agrees with the modeled persistent put at that state and with a supplied
+  mapping from host errors to Aeneas failures. The second put uses the
+  intermediate state. The proof does not establish that production error
+  mapping, frame construction, metering or callback implementation.
+* Success gives both typed readbacks. Failure gives the mapped error and
+  restores the initial storage and contract TTL views. This is a result
+  about the decoded transaction model. The extracted function alone has
+  no state result.
+* An independent sixth control changes only the ledger projection to
+  write one unit of supply and requires the original refinement to fail.
+
 ## Trusted transformations and remaining obligations
 
 * [lower.py](lower.py) copies immutable KEYS and CASES initializer operations
@@ -112,7 +136,7 @@ python3 -B experiments/sdk-record-extraction/compare.py \
 
 This checks the source, macro expansion, schema, Wasm identity, statement
 inventory and model dependency hashes. It also checks the experiment's
-translation and theorem hashes against the checkout. It checks all five
+translation and theorem hashes against the checkout. It checks all six
 control receipts and lists open obligations for both endpoints. It inspects
 existing evidence. It leaves the strict verdict and registry unchanged.
 Run the paired proof checker and structural tests first.

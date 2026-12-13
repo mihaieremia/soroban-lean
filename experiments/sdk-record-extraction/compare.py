@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from replay import HERE, FIXTURE, digest, hashes, mir_digest, require, sources, statements
+from replay import HERE, FIXTURE, ROOT, digest, hashes, mir_digest, require, sources, statements
 from srbl_core.correspondence import inspect
 from srbl_core.evidence import fingerprint
 
@@ -29,7 +29,7 @@ def compare(run, experiment):
     pins = load(HERE / "pins.json")
     require(evidence["pins"] == pins and sources() == pins["sources"], "different extraction revision")
     require(evidence["status"] == "conditional" and evidence["replay"] == "passed" and
-            all(evidence[k] == "conditional" for k in ("initialize_dispatch", "read_dispatch", "storage_dispatch")) and
+            all(evidence[k] == "conditional" for k in ("ledger_projection", "initialize_dispatch", "read_dispatch", "storage_dispatch")) and
             all(evidence[k] == "open" for k in ("endpoint_correspondence", "compiled_wasm",
                                                "production_import_equivalence", "sdk_correspondence")),
             "invalid extraction level")
@@ -39,6 +39,8 @@ def compare(run, experiment):
     model = load(base / "codecs/report.json")
     require(model["proof"] == pins["codec"] and model["dependencies"] == pins["dependencies"],
             "different model dependencies")
+    require(all(digest(ROOT / path) == pin for path, pin in pins["state_dependencies"].items()),
+            "changed ledger dependencies")
     controls = {
         "wrong-supply": ("WrongSupply", ["initialize_writes"]),
         "wrong-durability": ("WrongDurability", ["load_absent", "load_present"]),
@@ -58,6 +60,18 @@ def compare(run, experiment):
         require(statements((work / "codec.log").read_text()) == row["statements"] and
                 statements((work / "proof.log").read_text()) == pins["statements"], "different proof inventory")
         require(digest(work / "callbacks.json") == evidence["callbacks"], "different callback inventory")
+        state = work / "StateProof.lean"
+        require(digest(state) == digest(HERE / state.name) and
+                statements((work / "state.log").read_text()) == pins["state_statements"],
+                "different ledger proof")
+        wrong = work / "WrongLedger.lean"
+        old = "emptyAccounts (supply ctx) 0"
+        require(state.read_text().count(old) == 1 and
+                wrong.read_text() == state.read_text().replace(old, "emptyAccounts (supply ctx) 1") and
+                evidence["ledger_control"] == dict(status="rejected", changed=digest(wrong),
+                                                   rejected=["Ledger.initialize_refines"]) and
+                "RecordProof.Ledger.initialize_refines uses [sorryAx]" in (work / "wrong-ledger.log").read_text(),
+                "changed ledger control")
         for label, (module, laws) in controls.items():
             changed = work / "Checked" / (module + ".lean")
             proof = (work / "Proof.lean").read_text().replace("import Checked.Bound", "import Checked." + module)
@@ -73,6 +87,7 @@ def compare(run, experiment):
                 endpoints={name: dict(open=item["open"], experiment_status="conditional")
                            for name, item in endpoints.items()},
                 open=endpoint["open"], schema=row["schema"], model_statements=len(row["statements"]),
+                ledger_projection="conditional", ledger_statements=len(pins["state_statements"]),
                 experiment_statements=len(pins["statements"]), experiment_status="conditional",
                 production_import_equivalence="open", endpoint_correspondence="open")
 

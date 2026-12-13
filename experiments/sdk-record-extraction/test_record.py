@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from lower import expand, USES
-from replay import HERE, adapters, digest, hashes, mir_digest, sources, statements
+from replay import HERE, ROOT, adapters, digest, hashes, mir_digest, sources, statements
 
 
 class RecordTests(unittest.TestCase):
@@ -85,6 +85,30 @@ class RecordTests(unittest.TestCase):
         for callback in ("mapGetRaw", "mapHas", "getData", "hasData", "putData", "unwrapResult"):
             self.assertIn("Calls." + callback, names.values())
         self.assertIn("Calls.fromVoid", names.values())
+
+    def test_ledger(self):
+        report = json.loads((out / "report.json").read_bytes())
+        self.assertEqual(report["ledger_projection"], "conditional")
+        self.assertEqual(set(self.pins["state_statements"]),
+                         {"RecordProof.Ledger.distinct", "RecordProof.Ledger.initialize_refines"})
+        deps = self.pins["state_dependencies"]
+        for name in ("SDK/OrderedWrites", "SDK/TypedStorage", "SDK/CollectionCodecs", "Host/LedgerState"):
+            self.assertIn("SorobanLean/" + name + ".lean", deps)
+        self.assertEqual({name: digest(ROOT / name) for name in deps}, deps)
+        for stage in ("initial", "replay"):
+            work = out / stage
+            self.assertEqual(statements((work / "state.log").read_text()), self.pins["state_statements"])
+            clean = (HERE / "StateProof.lean").read_text()
+            self.assertEqual((work / "StateProof.lean").read_text(), clean)
+            wrong = work / "WrongLedger.lean"
+            old = "emptyAccounts (supply ctx) 0"
+            self.assertEqual(clean.count(old), 1)
+            self.assertEqual(wrong.read_text(), clean.replace(old, "emptyAccounts (supply ctx) 1"))
+            self.assertEqual(report["ledger_control"], dict(status="rejected", changed=digest(wrong),
+                                                            rejected=["Ledger.initialize_refines"]))
+            log = (work / "wrong-ledger.log").read_text()
+            self.assertIn("RecordProof.Ledger.initialize_refines uses [sorryAx]", log)
+            self.assertIn("Tactic `rewrite` failed", log)
 
     def test_receipt(self):
         report = json.loads((out / "report.json").read_bytes())

@@ -130,3 +130,13 @@ map lookup. A durability mutation must fail the original claims.
 The SDK callback assumptions
 and descriptor transformation still require justification. Keep these
 results separate from the strict CLI's endpoint and host coverage.
+
+The [initializer projection](../../experiments/sdk-record-extraction/StateProof.lean)
+uses the generated enum and record codecs with two persistent cells. Lean
+checks slot separation, readback of an empty Accounts map and zero supply,
+and restoration of storage and contract TTLs on either write failure.
+The [two-write laws](../../SorobanLean/SDK/OrderedWrites.lean) also frame
+reads at unrelated slots. The bridge assumes successful setup, guest word
+admission, and agreement between each raw callback and the decoded ledger
+at that program point. Automatic transition extraction, production host
+agreement, budget and compiled execution remain open.
