@@ -45,6 +45,26 @@ and [budget extraction](../budget-extraction/README.md). It rebuilds all three p
 chains in parallel. [Integrated.lean](Integrated.lean) uses production-derived
 `soroban-env-common` 30.0.1 packing and unpacking for the two input words and final
 return, and composes successful ordinary CPU and memory debits for both imports.
-It checks the resulting budget state after each import. The input charge lists must
-map to the modeled traces for the supplied cost schedule and fuel. This leaves VM
-trace selection, tracker availability, dispatch and host integrity checks open.
+It checks the resulting budget state after each import.
+
+[Rates.lean](Rates.lean) reads coefficients from the two extracted cost arrays.
+The runner hashes the production budget module and translates the 95 tracker
+initialization arms by name. Lean checks the input shape and extracted XDR
+discriminant of every category. For every finite list of cost events it proves
+agreement on the result and both projected dimensions, including the first
+failure. The cost schedule is unchanged by a successful or failed charge.
+
+[FromTables.lean](FromTables.lean) derives both charge lists for the successful
+guest from the original tables and two fuel amounts. [Outcome.lean](Outcome.lean)
+separately proves the result and final budget of the deadline import for every
+matching ledger snapshot, including exhaustion and deadline overflow. The
+adapter specifies dispatch order and the conversion of a missing deadline to
+a host error. The VM's choice of trace and consumed fuel, tracker access,
+integrity checks and production dispatch remain open.
+
+Run these controls after the integrated command. They recompile a baseline
+and require Lean to reject a changed fuel input shape and a swapped cost index.
+
+```sh
+python3 experiments/ledger-reference/controls.py --evidence .srbl/ledger-integrated --out .srbl/ledger-controls
+```
