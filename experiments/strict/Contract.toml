@@ -1,0 +1,13 @@
+[package]
+name = "strict-registry"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib", "rlib"]
+[features]
+admin=[]
+[dependencies]
+soroban-sdk = "=30.0.0"
+[profile.release]
+overflow-checks = true

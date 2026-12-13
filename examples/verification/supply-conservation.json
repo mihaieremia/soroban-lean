@@ -1,0 +1,16 @@
+{
+  "name": "supply_conservation",
+  "kind": "invariant",
+  "scope": "contract",
+  "expression": {
+    "eq": [
+      { "storage": "total_supply" },
+      { "sum": { "collection": "accounts", "field": "balance" } }
+    ]
+  },
+  "preserve": {
+    "endpoints": "*",
+    "on_success": true,
+    "on_failure": true
+  }
+}
