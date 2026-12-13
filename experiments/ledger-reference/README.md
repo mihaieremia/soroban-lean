@@ -68,3 +68,30 @@ and require Lean to reject a changed fuel input shape and a swapped cost index.
 ```sh
 python3 experiments/ledger-reference/controls.py --evidence .srbl/ledger-integrated --out .srbl/ledger-controls
 ```
+
+## Whole guest outcomes
+
+[GuestOutcome.lean](GuestOutcome.lean) sequences the two calls and compares
+the compiled result to SDK `max_ttl` for every matching ledger snapshot,
+starting budget and supplied pair of fuel counts. It proves that an import
+failure retains the first failing state, that an unsupported result is
+unreachable, and that the pricing tables are unchanged.
+
+[Settlement.lean](Settlement.lean) models the final fuel return in
+`vm.rs` after the guest call. This charge also runs on an import error and
+can replace that error if settlement fails. A separate theorem relates the
+refill formula to extracted CPU availability and cost lookup. The runner
+checks hashes for VM dispatch, fuel management and the outer invocation.
+These hashes identify the reference code. The ordering is modeled by hand.
+Fuel observations are parameters, including the final amount to settle.
+VM execution, trap creation, matching these amounts to actual Wasmi counters,
+successful borrowing and fuel reset remain assumptions. The result concerns
+the invocation after setup and before any further host processing.
+
+Run the controls against a completed integrated run. They rebuild both
+baseline modules, then check rejection of a stale second budget, a replaced
+sequence word and an incorrect final fuel count.
+
+```sh
+python3 experiments/ledger-reference/guest_controls.py --evidence .srbl/ledger-integrated --out .srbl/guest-controls
+```

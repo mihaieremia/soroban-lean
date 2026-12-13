@@ -16,6 +16,9 @@ BUDGET = HERE.parent / "budget-extraction"
 STATEMENT = "578f13910244f538b096e3bbbb9199154306ae65dc456ecc4150d1f7892db056"
 
 TYPES = {
+    "LedgerIntegration.settled_agrees": "c9fa2b6391d1c85d3354c958177d6247f88fe179efcdeb7aec0923f35b8a9dba",
+    "LedgerIntegration.refill_agrees": "700bb014a3d56a7f67fee8039e815fafa31bf5ea15a43e2a55858029327ad3af",
+    "LedgerIntegration.guest_agrees": "f0aacfb2787b0cef35b38b5a4de7f5ed68e70598537099cdff5a46aa16a7ca75",
     "LedgerIntegration.outcome": "1df037821daa5be71e44e418fb7b968254732d0f15ea8b680027c999d98254dd",
     "LedgerRates.aligned": "313b9dab166145c1338e159e480009d82345c42f4079ac889948c13407d280d9",
     "LedgerRates.sequence": "f46b6ccf66da557a3cffcd6607f30c1d9e6c61bc796368a67651a5336bc93e29",
@@ -45,9 +48,12 @@ def integrated(out):
     env["LEAN_PATH"] = os.pathsep.join(map(str, [out, ledger, ledger / "extraction",
                                                  out / "abi/30.0.1", out / "budget/lean"]))
     generated = out / "Tracker.lean"
-    generated.write_text(tracker.generate(out / "budget/metadata.log"))
+    metadata = out / "budget/metadata.log"
+    generated.write_text(tracker.generate(metadata))
+    tracker.verify_vm_sources(metadata)
     sources = (ABI / "Conversion.lean", HERE / "Integrated.lean", generated,
-               HERE / "Rates.lean", HERE / "FromTables.lean", HERE / "Outcome.lean")
+               HERE / "Rates.lean", HERE / "FromTables.lean", HERE / "Outcome.lean",
+               HERE / "GuestOutcome.lean", HERE / "Settlement.lean")
     for src in sources:
         run(src.stem, "lake", "--dir", ROOT / "aeneas-bridge", "env", "lean",
             "--root=" + str(src.parent), "-o", out / (src.stem + ".olean"), src)
@@ -55,7 +61,7 @@ def integrated(out):
             if line.startswith("SRBL_THEOREM_TYPE ")]
     require(len(rows) == 1 and rows[0]["name"] == "LedgerIntegration.linked"
             and hashlib.sha256(rows[0]["type"].encode()).hexdigest() == STATEMENT, "statement changed")
-    rows = [json.loads(line.split(" ", 1)[1]) for module in ("Rates", "FromTables", "Outcome")
+    rows = [json.loads(line.split(" ", 1)[1]) for module in ("Rates", "FromTables", "Outcome", "GuestOutcome", "Settlement")
             for line in (out / (module + ".log")).read_text().splitlines()
             if line.startswith("SRBL_THEOREM_TYPE ")]
     require(len(rows) == len(TYPES) and
@@ -64,7 +70,7 @@ def integrated(out):
     result = dict(status="proved_under_assumptions", production_import_equivalence="open",
                   assumptions=[s for report in reports.values() for s in report["assumptions"]] +
                               ["Ordinary tracker initialization, consumed fuel and VM dispatch order are modeled."],
-                  tracker_source_sha256=tracker.PIN, cost_categories=95, table_statements=TYPES,
+                  vm_sources=tracker.VM, tracker_source_sha256=tracker.PIN, cost_categories=95, table_statements=TYPES,
                   sources={src.name: digest(src) for src in (*sources, HERE / "tracker.py")},
                   evidence={k: digest(out / k / "report.json") for k in jobs},
                   wasm_sha256=reports["ledger"]["wasm_sha256"], statement_sha256=STATEMENT,
