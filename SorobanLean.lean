@@ -95,6 +95,7 @@ import SorobanLean.SDK.LifecycleBindings
 import SorobanLean.SDK.Map
 import SorobanLean.SDK.MapLaws
 import SorobanLean.SDK.EnumCodec
+import SorobanLean.SDK.EnumBoundary
 import SorobanLean.SDK.StructCodec
 import SorobanLean.SDK.ScalarCodec
 import SorobanLean.SDK.StoredMap
@@ -122,5 +123,20 @@ import SorobanLean.OpenZeppelin.Pausable
 import SorobanLean.OpenZeppelin.RoleTransfer
 import SorobanLean.OpenZeppelin.Timelock
 import SorobanLean.OpenZeppelin.Upgradeable
+
+import SorobanLean.Host.MeteredTransaction
+import SorobanLean.Host.ObjectTable
+import SorobanLean.Host.RelativeTable
+import SorobanLean.SDK.CollectionCodecs
+import SorobanLean.SDK.CollectionProjection
+import SorobanLean.SDK.ConversionTheorems
+import SorobanLean.SDK.CrossContract
+import SorobanLean.SDK.InstanceTtl
+import SorobanLean.SDK.MapOperations
+import SorobanLean.SDK.NestedPreservation
+import SorobanLean.SDK.PrimitiveCodecs
+import SorobanLean.SDK.TypedStorage
+import SorobanLean.SDK.TypedStorageLaws
+import SorobanLean.SDK.VecConstruction
 
 #assert_standard_axioms SorobanLean
