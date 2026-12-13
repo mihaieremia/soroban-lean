@@ -124,3 +124,18 @@ jq '{status, binding, sampled: (.samples | length), out_of_domain}' "$OBS/observ
 ```
 
 This optional offline check supports pure arithmetic formulas over two U32 arguments with one U32 result. It checks the repository receipt, the selected source claim, and the digest of the scanned Wasm. Each invocation uses a fresh enforcing-mode host 30.0.1 with the read-only instance and code footprint. The harness checks unchanged ledger values and TTLs, no emitted contract events, and exact result XDR. CPU and memory consumption are measurements. Failures are recorded and make the comparison incomplete. Inputs outside the formula domain are listed separately. Matching finite observations do not establish compiler or host equivalence and leave the original repository receipt unchanged.
+
+## Transfer source claims to the scanned Wasm
+
+From a primed checkout, check every selected endpoint and requirement in a trusted local repository run. Use a fresh destination.
+
+```sh
+python3 scripts/compat/compiled_claim.py --run "$RUN" --out "$COMPILED" --all --observe
+jq '{status, inventory, endpoints_with_all_compiled_claims, claims}' "$COMPILED/report.json"
+```
+
+Omit `--observe` to skip finite production tests. To check a single claim use `--endpoint quota-policy::allowed --claim design-L1` instead of `--all --observe`.
+
+The command checks the receipt and Wasm digest and replays the pinned source theorem in a fresh Lean project. It uses that same extracted method to prove agreement with the decoded export and derives a theorem about the returned Wasm word from both proofs. The theorem preserves the formula's domain hypotheses. Each successful claim has a generated `replay/Compiled.lean` and an audited statement hash. A missing requirement, unsupported method, unresolved target or failed proof keeps the batch incomplete. The endpoint list counts an endpoint only when all its listed claims transfer. Optional host observations are reported separately and must also match for the requested batch to pass.
+
+The scope is the host-free two-U32 arithmetic fragment described in [the translation checker](../experiments/wasm/translation/README.md). The proof assumes faithful extraction and canonical arguments, successful instantiation and sufficient resources. It concerns a specific artifact and the checked interpreter. General compiler correctness, metering and production host correspondence remain open.

@@ -1,0 +1,150 @@
+"""Transfer one replayed repository arithmetic claim to its exact Wasm export."""
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from production_observations import ROOT, case
+from srbl_core import formula, hybrid, source_replay
+from srbl_core.execution import CheckError, digest, require, run, write_json
+from srbl_core.lean import statement_hashes
+
+HERE = ROOT / "experiments/wasm/translation"
+
+
+def generate(method, name, expr):
+    identifier = r"[A-Za-z_][A-Za-z0-9_]*"
+    require(re.fullmatch(identifier, name) and re.fullmatch(rf"(?:{identifier}\.)+{name}", method),
+            "unsupported or mismatched method")
+    prelude = (HERE / "Prelude.lean.in").read_text().replace("import ContractAeneas.Funs", "import SrblProof")
+    method_proof = (HERE / "Method.lean.in").read_text().replace("soroban_sdk_aeneas_shim.Env", "soroban_sdk.env.Env")
+    method_proof = method_proof.replace("@METHOD@", method).replace("@IDX@", "0").replace("@NAME@", name)
+    premises = "".join(f" (h{i} : {p})" for i, p in enumerate(expr.conditions))
+    args = "".join(f" h{i}" for i in range(len(expr.conditions)))
+    return prelude + method_proof + f"""
+theorem compiled_claim (x y : Std.U32){premises} :
+    ∃ r : Std.U32, r.val = {expr.term} ∧
+      invoke artifact "{name}" (encode x.bv) (encode y.bv) = some (.returned (encode r.bv)) := by
+  have required := ScalarRule.exact () x y{args}
+  rcases check0 () x y with ok | ⟨failed, _⟩
+  · exact WP.spec_exists (WP.spec_and required ok)
+  · rw [failed] at required
+    exact False.elim ((WP.spec_fail _).mp required)
+
+#audit_local_soroban_theorem compiled_claim
+#emit_soroban_theorem_type compiled_claim
+#assert_module_standard_axioms
+"""
+
+
+def verify(folder, out, target, claim):
+    wasm, _, binding = case(folder, target, claim)
+    receipt = hybrid._receipt(folder)
+    row, = [r for r in receipt["obligations"] if r["id"] == claim]
+    check, = [c for c in row["checks"] if c["endpoint"] == target]
+    require(check["theorem"] == "ScalarRule.exact", "requires a scalar theorem")
+    predicate = row["predicate"]
+    require(isinstance(predicate.get("operation"), str), "requires an arithmetic predicate")
+    expr = formula.parse(formula.operation(predicate["operation"], predicate.get("formula"), None), native=True)
+    source = (folder / "source" / check["directory"] / "lean").resolve()
+    require(source.is_relative_to(folder), "invalid source project")
+    for path in [source / "SrblProof.lean", *source_replay.module_sources(source)]:
+        require(receipt["artifacts"].get(str(path.relative_to(folder))) == digest(path), "unbound proof input")
+    project = out / "replay"
+    source_replay.replay(source, ROOT, project, check["theorem"], {check["theorem"]: check["statement_sha256"]})
+    require(digest(project / "SrblProof.lean") == binding["proof"], "different replayed proof")
+    run(["wasm-tools", "validate", str(wasm)], project, out / "validate.log")
+    proof = project / "Compiled.lean"
+    proof.write_text(generate(check["root"], target.split("::")[1], expr))
+    env = dict(os.environ, SRBL_WASM=str(wasm),
+               LEAN_PATH=os.pathsep.join([str(project), str(ROOT / ".lake/build/lib/lean")]))
+    for module, src in (("Translation", HERE / "Translation.lean"), ("SrblProof", project / "SrblProof.lean")):
+        run(["lake", "env", "lean", "-R", str(src.parent), "-o", module + ".olean", str(src)],
+            project, out / (module + ".log"), env=env, timeout=300)
+    log = out / "Compiled.log"
+    run(["lake", "env", "lean", proof.name], project, log, env=env, timeout=300)
+    pins = statement_hashes(log, ["compiled_claim"])
+    require(digest(wasm) == binding["wasm"] and hybrid._receipt(folder)["sha256"] == binding["receipt"],
+            "evidence changed during compilation")
+    return dict(status="proved_under_assumptions", binding=binding, statements=pins,
+                proof=digest(proof), interpreter=digest(HERE / "Translation.lean"),
+                conditions=expr.conditions, host_correspondence="open",
+                assumptions=["Faithful source extraction and unused Env shim.",
+                             "Canonical U32 inputs, validated module, sufficient resources and successful instantiation.",
+                             "Host-free export with supported instruction semantics."])
+
+
+def batch(folder, out, observations=False):
+    """Preserve every requirement and inventory gap, including missing targets."""
+    receipt = hybrid._receipt(folder)
+    inventory = sorted(set(receipt["repository"]["inventory"]))
+    rows = []
+    for row in receipt["obligations"]:
+        for target in sorted(set(row["entrypoints"])) or [None]:
+            rows.append(dict(endpoint=target, claim=row["id"], status="open"))
+    covered = {item["endpoint"] for item in rows}
+    rows.extend(dict(endpoint=name, claim=None, status="no_requirement")
+                for name in inventory if name not in covered)
+    for index, item in enumerate(rows):
+        if item["endpoint"] not in inventory or not item["claim"]:
+            item["reason"] = "missing requirement or target outside the selected inventory"
+            continue
+        destination = out / str(index)
+        destination.mkdir()
+        item["directory"] = destination.name
+        try:
+            proof = verify(folder, destination, item["endpoint"], item["claim"])
+            write_json(destination / "report.json", proof)
+            item.update(status=proof["status"], binding=proof["binding"], statements=proof["statements"])
+        except (ValueError, KeyError, OSError, CheckError, subprocess.SubprocessError) as error:
+            item["reason"] = str(error)
+        write_json(out / "progress.json", rows)
+    if observations:
+        from production_observations import build, observe
+        host = out / "host"
+        host.mkdir()
+        binary = build(host)
+        for item in rows:
+            if item["status"] != "proved_under_assumptions":
+                continue
+            subject = case(folder, item["endpoint"], item["claim"])
+            require(subject[2] == item["binding"], "sample and compiled proof subjects differ")
+            samples = observe(binary, *subject)
+            write_json(out / item["directory"] / "observations.json", samples)
+            item["observations"] = samples["status"]
+            item["sample_count"] = len(samples["samples"])
+    passed = {name for name in inventory if all(item["status"] == "proved_under_assumptions"
+              for item in rows if item["endpoint"] == name)}
+    complete = bool(inventory) and len(passed) == len(inventory) and receipt["exit_code"] == 0 and all(
+        item["status"] == "proved_under_assumptions" and
+        (not observations or item.get("observations") == "matched_samples") for item in rows)
+    require(hybrid._receipt(folder)["sha256"] == receipt["sha256"], "repository receipt changed")
+    return dict(status="proved_under_assumptions" if complete else "incomplete",
+                inventory=inventory, endpoints_with_all_compiled_claims=sorted(passed),
+                receipt=receipt["sha256"], host_correspondence="open", claims=rows)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("run", "out"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--endpoint")
+    parser.add_argument("--claim")
+    parser.add_argument("--all", action="store_true", help="check the entire selected inventory")
+    parser.add_argument("--observe", action="store_true", help="run production host samples after --all")
+    args = parser.parse_args()
+    if (args.all and (args.endpoint or args.claim)) or (not args.all and
+            (args.observe or not args.endpoint or not args.claim)):
+        parser.error("specify --all [--observe] or both --endpoint and --claim")
+    out = args.out.resolve()
+    out.mkdir(parents=True)
+    try:
+        result = (batch(args.run.resolve(), out, args.observe) if args.all else
+                  verify(args.run.resolve(), out, args.endpoint, args.claim))
+    except (ValueError, KeyError, OSError, CheckError, subprocess.SubprocessError) as error:
+        result = dict(status="incomplete", error=str(error))
+    write_json(out / "report.json", result)
+    print(result["status"], result.get("error", ""))
+    sys.exit(0 if result["status"] == "proved_under_assumptions" else 3)
