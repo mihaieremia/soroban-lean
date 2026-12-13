@@ -1,0 +1,16 @@
+{
+  "format": "srbl-slots-v1",
+  "id": "ordered-bounds",
+  "state": {
+    "lower": {"type": "u32", "storage": "persistent"},
+    "upper": {"type": "u64", "storage": "persistent"}
+  },
+  "initializers": ["__constructor"],
+  "transitions": ["decrease", "increase"],
+  "predicate": {
+    "and": [
+      {"le": [{"storage": "lower"}, {"storage": "upper"}]},
+      {"le": [{"add": [{"storage": "lower"}, 10]}, {"storage": "upper"}]}
+    ]
+  }
+}

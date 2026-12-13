@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from srbl_core.execution import CheckError, write_json
 from srbl_core.storage_workflow import _binding
@@ -27,7 +28,8 @@ class WorkflowTests(unittest.TestCase):
         stmts = [dict(BinaryOp=[{op: mode}]), dict(BinaryOp=[{"Add": "Panic"}])]
         write_json(self.root / "contract.llbc", dict(translated=dict(fun_decls=[
             None, dict(def_id=9, body=dict(Structured=stmts))])))
-        return _binding(self.ep, self.method, "credit", self.root / "src/lib.rs", self.root)
+        with patch("srbl_core.storage_review.review", return_value={"status": "matched"}):
+            return _binding(self.ep, self.method, "credit", self.root / "src/lib.rs", self.root, {})
 
     def test_operator_and_overflow_policy(self):
         self.assertEqual(self.bind()["arithmetic"], [{"Add": "Panic"}]*2)

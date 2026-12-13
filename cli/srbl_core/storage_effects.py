@@ -90,8 +90,8 @@ class _Method:
         word = p.take()
         if word in self.types:
             kind = self.types[word]
-            if p.accept("."):
-                p.expect("clone", "(", ")")
+            if p.tokens[p.i:p.i+2] == [".", "clone"]:
+                p.expect(".", "clone", "(", ")")
         elif word in ("true", "false"):
             kind = "bool"
         else:
@@ -109,7 +109,12 @@ class _Method:
         start = p.i
         parens = p.accept("(")
         kind = self.atom(expected)
-        if p.peek() in ("+", "-"):
+        if p.accept("."):
+            _check(kind in _INTS and p.take() in ("checked_add", "checked_sub"))
+            p.expect("(")
+            self.atom(kind)
+            p.expect(")", ".", "unwrap", "(", ")")
+        elif p.peek() in ("+", "-"):
             _check(kind in _INTS)
             p.take()
             self.atom(kind)

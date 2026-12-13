@@ -1,0 +1,27 @@
+{
+  "format": "srbl-storage-invariant-v1",
+  "id": "individual-bound",
+  "kind": "storage-invariant",
+  "description": "Each account holds at most the total shares.",
+  "state": {
+    "totalShares": "u128",
+    "balances": "Map<Address,u128>"
+  },
+  "predicate": {
+    "lean": "\u2200 owner : Address, balance s.field_balances owner \u2264 s.field_totalShares"
+  },
+  "initializers": [
+    "initialize"
+  ],
+  "transitions": {
+    "deposit": "credit",
+    "withdraw": "debit",
+    "transfer": "transfer"
+  },
+  "proofs": {
+    "initialize": "intro owner\nhave splitSum := separate after.field_balances owner\nrw [validAfter.1]\nomega",
+    "deposit": "intro owner\nhave splitSum := separate after.field_balances owner\nrw [validAfter.1]\nomega",
+    "withdraw": "intro owner\nhave splitSum := separate after.field_balances owner\nrw [validAfter.1]\nomega",
+    "transfer": "intro owner\nhave splitSum := separate after.field_balances owner\nrw [validAfter.1]\nomega"
+  }
+}

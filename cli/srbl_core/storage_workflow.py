@@ -1,9 +1,9 @@
-"""Bind a conditional accounting proof to a freshly inventoried Cargo package."""
+"""Bind a conditional storage proof to a freshly inventoried Cargo package."""
 from argparse import Namespace
 import json
 from pathlib import Path
 
-from . import storage_effects, storage_invariants
+from . import slot_invariants, storage_effects, storage_invariants
 from .automatic import workspace_inputs
 from .demo import new_run, offline
 from .evidence import fingerprint
@@ -27,7 +27,7 @@ def _operators(node):
             yield from _operators(value)
 
 
-def _binding(ep, method, role, source, root):
+def _binding(ep, method, role, source, root, fields):
     name = ep["name"]
     inputs = [(k, "address" if v == "Address" else v) for k, v in method["inputs"].items()]
     abi = ep["abi"]
@@ -44,9 +44,16 @@ def _binding(ep, method, role, source, root):
     functions = [f for f in decls if f and f["def_id"] == origin["llbc_id"]]
     require(len(functions) == 1 and functions[0]["body"], f"{name}: missing native body")
     ops = list(_operators(functions[0]["body"]))
-    require(ops == [{op: "Panic"} for op in ARITHMETIC[role]],
+    if role == "update":
+        expected = ["Add" if char == "+" else "Sub" for item in method["effects"]
+                    for char in item.get("value", "") if char in "+-"]
+    else:
+        expected = ARITHMETIC[role]
+    require(ops == [{op: "Panic"} for op in expected],
             f"{name}: expected the checked arithmetic of {role}")
-    return dict(abi=abi, rust=origin["rust"], lean=lean, span=origin["span"], role=role,
+    from .storage_review import review
+    checked = review(llbc, origin, method, fields)
+    return dict(review=checked, abi=abi, rust=origin["rust"], lean=lean, span=origin["span"], role=role,
                 dispatchers=origin["dispatchers"], opaque_callees=origin["opaque_callees"],
                 arithmetic=ops, generated_sha256=digest(artifact))
 
@@ -76,20 +83,30 @@ def verify(args):
         effects = storage_effects.extract(source.read_bytes().decode(), [ep["name"] for ep in project["endpoints"]])
         write_json(out / "effects.json", effects)
         require(not effects["diagnostics"], " | ".join(effects["diagnostics"]))
-        storage_invariants.check_effects(doc, effects)
-        roles = {**{k: "init" for k in doc["initializers"]}, **doc["transitions"]}
+        require(isinstance(doc, dict), "expected a storage specification")
+        slots = doc.get("format") == slot_invariants.FORMAT
+        compiler = slot_invariants if slots else storage_invariants
+        compiler.check_effects(doc, effects)
+        roles = {k: "init" for k in doc["initializers"]}
+        if slots:
+            result["scope"] = "typed slot transition model"
+            roles.update({name: "update" for name in doc["transitions"]})
+        else:
+            roles.update(doc["transitions"])
         result["bindings"] = {
-            ep["name"]: _binding(ep, effects["endpoints"][ep["name"]], roles[ep["name"]], source, root)
+            ep["name"]: _binding(ep, effects["endpoints"][ep["name"]], roles[ep["name"]], source, root, effects["fields"])
             for ep in project["endpoints"]}
         receipts = []
         for attempt in ("proof", "replay"):
-            proof = storage_invariants.verify(args.spec, out / attempt, effects, library)
-            require(proof["exit_code"] == 0, " | ".join(proof["diagnostics"]))
+            proof = compiler.verify(args.spec, out / attempt, effects, library)
+            require(proof["exit_code"] in (0, 1), " | ".join(proof["diagnostics"]))
             receipts.append(proof["sha256"])
         require(receipts[0] == receipts[1], "model replay changed")
         require(workspace_inputs(args.workspace, out) == result["sources"] and
                 all(digest(path) == pin for path, pin in pins.items()), "source or inputs changed")
-        result.update(status="checked_under_model", exit_code=0, replay="passed",
+        if proof["exit_code"] == 1:
+            result["counterexample"] = proof["counterexample"]
+        result.update(status=proof["status"], exit_code=proof["exit_code"], replay="passed",
                       model_receipt=receipts[0], assumptions=proof["assumptions"],
                       theorem_types=proof["theorem_types"], predicate=proof["predicate"])
         result["sha256"] = fingerprint({k: v for k, v in result.items() if k != "directory"})

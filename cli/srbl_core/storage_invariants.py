@@ -10,7 +10,7 @@ import re
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
-from .lean import statement_hashes, theorem_commands
+from .lean import signature_hashes, statement_hashes, theorem_commands
 from .manifest import string, string_list
 from .pipeline import ERRORS, read
 
@@ -114,9 +114,67 @@ def _identifier(name):
     return isinstance(name, str) and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", name)
 
 
+# Trusted inputs only. These shape checks catch misplaced declarations and proof
+# holes. They are not a sandbox for Lean metaprogramming.
+_COMMAND = re.compile(r"(--|/-|-/|#|\b(?:sorry|admit|sorryAx|axiom|theorem|lemma|def|namespace|"
+                      r"import|run_cmd|set_option|syntax|macro|elab|unsafe|end)\b)")
+
+
+def _check_custom(doc):
+    predicate = doc["predicate"]
+    require(isinstance(predicate, dict) and predicate.keys() == {"lean"} and string(predicate["lean"]),
+            "expected total equal to sum of balances or a Lean predicate")
+    claim = predicate["lean"]
+    require(len(claim.splitlines()) == 1 and not _COMMAND.search(claim)
+            and re.search(r"\bs\b", claim), "expected a single Lean expression over state s")
+    proofs = doc.get("proofs")
+    require(isinstance(proofs, dict) and proofs.keys() == set(doc["initializers"]) | doc["transitions"].keys()
+            and all(string(body) and not _COMMAND.search(body) for body in proofs.values()),
+            "expected a Lean tactic block per initializer and transition")
+
+
+def _custom(doc, signatures):
+    # Inline the predicate so its elaborated body is part of every type hash.
+    body = f"({doc['predicate']['lean']} : Prop)"
+    predicate = f"(fun (s : State) => {body})"
+    lines, names, cases = [], [], []
+
+    def emit(name, claim, proof):
+        names.append(f"StorageModel.{name}")
+        if signatures:
+            lines.append(f"def {name} : Prop := {claim}")
+        else:
+            lines.append(f"theorem {name} : {claim} := by")
+            lines.extend(f"  {line}" for line in proof)
+        lines.append("")
+
+    def tactics(name, target, valid):
+        if signatures:
+            return []
+        return [f"let after := {target}", f"have validAfter : Valid after := {valid}",
+                f"change {predicate} after", *doc["proofs"][name].splitlines()]
+
+    for name in sorted(doc["initializers"]):
+        emit(f"custom_init_{name}", f"{predicate} call_{name}",
+             tactics(name, f"call_{name}", f"init_{name}"))
+        cases.append(f"| start_{name} => exact custom_init_{name}")
+    for name, role in sorted(doc["transitions"].items()):
+        args = "a b" if role == "transfer" else "a"
+        target = f"call_{name} s {args} amount"
+        claim = (f"∀ (s : State), Valid s → {body} → "
+                 f"∀ ({args} : Address) (amount : Nat), {predicate} ({target})")
+        emit(f"custom_step_{name}", claim,
+             [f"intro s h ih {args} amount", *tactics(name, target, f"preserve_{name} s h {args} amount")])
+        cases.append(f"| next_{name} s prev {args} amount ih => "
+                     f"exact custom_step_{name} s (all_reachable prev) ih {args} amount")
+    emit("custom_reachable", f"∀ (s : State), Reachable s → {body}",
+         ["intro s h", "induction h with", *cases, "| rollback _ _ ih => exact ih"])
+    return lines, names
+
+
 def _schema(doc):
     required = {"format", "state", "predicate", "initializers", "transitions", "id"}
-    require(isinstance(doc, dict) and required <= doc.keys() <= required | {"kind", "description"}
+    require(isinstance(doc, dict) and required <= doc.keys() <= required | {"kind", "description", "proofs"}
             and doc["format"] == "srbl-storage-invariant-v1"
             and doc.get("kind", "storage-invariant") == "storage-invariant" and string(doc["id"])
             and ("description" not in doc or string(doc["description"])), "invalid storage invariant")
@@ -130,17 +188,20 @@ def _schema(doc):
     ty = state[total]
     require(state[balances] == f"Map<Address,{ty}>", "balance map must match the total width")
     expected = {"eq": [{"storage": total}, {"sum": {"storage": balances}}]}
-    require(doc["predicate"] == expected, "expected total equal to sum of balances")
     init, steps = doc["initializers"], doc["transitions"]
     require(string_list(init) and init and len(set(init)) == len(init)
             and isinstance(steps, dict) and steps and not set(init).intersection(steps)
             and all(_identifier(k) for k in [*init, *steps])
             and all(v in ("credit", "debit", "transfer") for v in steps.values()),
             "expected distinct initializers and credit, debit or transfer transitions")
+    if doc["predicate"] == expected:
+        require("proofs" not in doc, "built-in accounting predicate uses generated proofs")
+    else:
+        _check_custom(doc)
     return total, balances, ty
 
 
-def compile_invariant(doc):
+def compile_invariant(doc, *, signatures=False):
     """Return Lean source and the expected local theorem names for an audited run."""
     total, balances, ty = _schema(doc)
     source = _MODEL.replace("@WIDTH@", ty[1:]).replace("@TOTAL@", total).replace("@BALANCES@", balances)
@@ -170,8 +231,14 @@ theorem preserve_{name} (s : State) (h : Valid s) {binders} :
     names.append("StorageModel.all_reachable")
     lines = [source, *declarations, "inductive Reachable : State → Prop where", *constructors, "",
              "theorem all_reachable {s : State} (h : Reachable s) : Valid s := by",
-             "  induction h with", *cases, "", "end StorageModel", "",
-             theorem_commands(names, True), "#assert_module_standard_axioms", ""]
+             "  induction h with", *cases, ""]
+    if "proofs" in doc:
+        custom, targets = _custom(doc, signatures)
+        lines.extend(["set_option autoImplicit false", *custom])
+        names = targets if signatures else names + targets
+    lines.extend(["end StorageModel", ""])
+    if not signatures:
+        lines.extend([theorem_commands(names, True), "#assert_module_standard_axioms", ""])
     return "\n".join(lines), names
 
 
@@ -255,6 +322,14 @@ def verify(spec: Path, out: Path, effects: dict | None = None, library: Path | N
             write_json(out / "effects.json", effects)
             check_effects(doc, effects)
             report["effects_check"] = "matched_template"
+        expected = {}
+        if "proofs" in doc:
+            signatures, targets = compile_invariant(doc, signatures=True)
+            fixed = out / "Signatures.lean"
+            fixed.write_text(signatures)
+            expected = signature_hashes(fixed, targets, home, out)
+            report["signatures_sha256"] = digest(fixed)
+            report["expected_types"] = expected
         proof = out / "Accounting.lean"
         proof.write_text(source)
         report["model_sha256"] = digest(proof)
@@ -263,6 +338,10 @@ def verify(spec: Path, out: Path, effects: dict | None = None, library: Path | N
         require(proof.read_text() == source and digest(spec) == report["spec_sha256"],
                 "specification or generated model changed")
         report["theorem_types"] = statement_hashes(log, names)
+        if expected:
+            require(fixed.read_text() == signatures and all(
+                report["theorem_types"][name] == pin for name, pin in expected.items()),
+                "generated statement or independently elaborated custom theorem type changed")
         report["sha256"] = fingerprint({k: v for k, v in report.items()
                                        if k not in ("status", "exit_code", "directory")})
         report.update(status="checked_under_model", exit_code=0)
