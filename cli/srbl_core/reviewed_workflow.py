@@ -79,12 +79,23 @@ _REVIEWED = {
 }
 
 
-def mapped(record, candidate):
+def mapped(record, candidate, endpoint=None):
     if not record.get("hypothesis") or record.get("ai_review", {}).get("status") != "matched":
         return False
     if candidate["scope"] == "model":
         # The model builder verifies its own exact hypothesis and ABI mapping.
         return True
+    if candidate["scope"] == "conditional":
+        from . import reviewed_claims
+        model_pin = candidate["bindings"].get("frozen_model_sha256")
+        if model_pin is None or endpoint is None:
+            return False
+        for model in reviewed_claims.models(record, endpoint):
+            frozen = reviewed_claims.freeze(record, endpoint, **{k: model[k] for k in
+                ("statement", "scope", "assumptions", "coverage", "bindings")})
+            if model_pin == frozen["sha256"]:
+                return True
+        require(False, "conditional projection references a different frozen model")
     target, = record["entrypoints"]
     return _REVIEWED.get(target) == fingerprint(record["hypothesis"])
 
@@ -95,12 +106,12 @@ def _freeze(target, endpoint, record, candidate):
     bindings = dict(candidate["bindings"])
     prelude = sha256(candidate["prelude"].encode()).hexdigest()
     require(bindings.setdefault("prelude_sha256", prelude) == prelude, "different Lean prelude")
-    if mapped(record, candidate):
+    if mapped(record, candidate, endpoint):
         return reviewed_claims.freeze(record, endpoint, bindings=bindings, **fields)
     return reviewed_claims.freeze_source(endpoint, target, bindings=bindings, **fields)
 
 
-def _prepare(scan, index, plan, out, diagnostics):
+def _prepare(scan, index, plan, out, diagnostics, *, extended=False):
     from . import blend_proofs, comet_proofs, reviewed_claims
     records = defaultdict(list)
     for record in plan["obligations"]:
@@ -121,6 +132,10 @@ def _prepare(scan, index, plan, out, diagnostics):
             builders.append(comet_proofs.candidates)
         if record.get("ai_review", {}).get("status") == "matched" and record.get("hypothesis"):
             builders.append(lambda s, t, r, e: reviewed_claims.models(r, e))
+        if extended:
+            from . import reviewed_extensions
+            builders.append(lambda s, t, r, e: reviewed_extensions.candidates(
+                s, t, r, e, diagnostics=diagnostics[t]))
         for build in builders:
             try:
                 for candidate in build(scan, target, record, endpoint):
@@ -151,6 +166,28 @@ def _prove(library, job):
         return target, None, str(error)[:600]
 
 
+def _compare_baseline(directory, report, plan_pin, receipts):
+    old = read(directory / "reviewed.json")
+    require(old["format"] == "srbl-reviewed-projections-v1" and
+            old["sha256"] == fingerprint({k: v for k, v in old.items() if k != "sha256"}) and
+            old["source_run"] == report["sha256"] and old["plan_sha256"] == plan_pin,
+            "baseline does not match this run and plan")
+
+    def identities(rows):
+        result = set()
+        for row in rows:
+            check = row["check"]
+            require(check["status"] == check["replay"] == "passed", "missing proof replay")
+            name = row["name"]
+            result.add((row["frozen"]["sha256"], name, check["statement_sha256"][name],
+                        check["inputs_sha256"], fingerprint(check["dependencies"])))
+        return result
+
+    before, after = identities(old["receipts"]), identities(receipts)
+    require(before and before <= after, "a prior frozen proof was lost or changed")
+    return dict(sha256=old["sha256"], preserved=len(before), added=len(after - before))
+
+
 def execute(args):
     from . import reviewed_coverage
     offline()
@@ -160,7 +197,13 @@ def execute(args):
     pin = digest(path)
     diagnostics = defaultdict(list)
     index = report["repository"]["endpoint_index"]
-    jobs = _prepare(scan, index, plan, out, diagnostics)
+    extras = {}
+    if args.extended:
+        from . import reviewed_extensions
+        specs = reviewed_extensions.specifications(scan, index, plan)
+        write_json(out / "functional.json", specs)
+        extras["functional"] = specs
+    jobs = _prepare(scan, index, plan, out, diagnostics, extended=args.extended)
     receipts = []
     with ThreadPoolExecutor(max_workers=args.jobs) as executor:
         for target, receipt, error in executor.map(lambda job: _prove(config.soroban_lean, job), jobs):
@@ -171,6 +214,8 @@ def execute(args):
     require(hybrid._receipt(run) == report and digest(path) == pin and
             hybrid._inputs(config, out) == report["inputs"], "changed proof inputs")
     coverage = reviewed_coverage.check(run, path, receipts, expected_count=len(index), diagnostics=diagnostics)
+    if args.baseline:
+        extras["baseline"] = _compare_baseline(args.baseline, report, pin, receipts)
     write_json(out / "coverage.json", coverage)
     # This command measures projection coverage. Intent and host correspondence
     # remain separate even if every projection is proved.
@@ -178,7 +223,7 @@ def execute(args):
     result = dict(format="srbl-reviewed-projections-v1", status="covered" if complete else "incomplete",
                   exit_code=0 if complete else 3, source_run=report["sha256"], plan_sha256=pin,
                   coverage=coverage, attempts=len(jobs), receipts=receipts,
-                  correspondence="open", intent="inferred", provider="offline")
+                  correspondence="open", intent="inferred", provider="offline", **extras)
     result["sha256"] = fingerprint(result)
     write_json(out / "reviewed.json", result)
     _markdown(out, result)
@@ -191,8 +236,14 @@ def _markdown(out, result):
     lines = ["# Offline Lean projections", "",
              f"Source proofs cover {coverage['source_proved']} of {coverage['total']} endpoints. "
              f"{coverage['reviewed_source_proved']} cover a projection of a reviewed hypothesis. "
-             f"{coverage['conditional_checked']} have only conditional checks and "
-             f"{coverage['model_checked']} have only model checks. {coverage['open']} remain open.", "",
+             f"The strongest result is conditional for {coverage['conditional_checked']} and "
+             f"model-only for {coverage['model_checked']}. {coverage['open']} remain open.", "",
+             f"Model checks cover {coverage['any_scope']['model']} endpoints in total. "
+             f"{coverage['any_scope']['overlap']} endpoints have results in more than one category. "
+             "Each endpoint contributes once to the strongest-result counts.", "",
+             "Conditional proofs can assume opaque local helper results, conversion laws or a "
+             "modified translation of diverging calls. Check the premises of the linked theorem "
+             "before interpreting any of these results.", "",
              "A source proof covers the stated behavior of the extracted Lean definitions under "
              "the listed SDK assumptions. It does not certify the entire prose claim, business intent, "
              "the production host or the compiled Wasm. Review status concerns the proposal only.", "",
@@ -207,10 +258,21 @@ def _markdown(out, result):
             links.append(f"[{_cell(proof['name'])}]({directory}/receipt.json)")
         lines.append(f"| {_cell(target)} | {row['review']} | {row['status']} | "
                      f"{', '.join(links) or '—'} | {_cell(' '.join(row['reasons']))} |")
+    if "baseline" in result:
+        prior = result["baseline"]
+        lines.extend(["", f"Replayed {prior['preserved']} prior proofs with unchanged propositions, "
+                      f"proof inputs and dependencies. Added {prior['added']} proof receipts."])
+    if "functional" in result:
+        lines.extend(["", "## Independently checked functional specifications", "",
+                      "These [typed proposals](functional.json) are separate from the original Claude "
+                      "reviews and carry no proof or business intent credit.", "",
+                      "| Endpoint | Source support |", "|---|---|"])
+        for target, spec in sorted(result["functional"].items()):
+            lines.append(f"| {_cell(target)} | {spec['review']['status']} |")
     for receipt in result["receipts"]:
         frozen = receipt["frozen"]
         folder = directories[frozen["sha256"]]
-        lines.extend(["", f"## {_cell(frozen['target'])}", "",
+        lines.extend(["", f"## {_cell(frozen['target'])} · {frozen['scope']}", "",
                       f"{_cell(frozen['coverage'])} ({frozen['origin']})", "",
                       f"[Frozen proposition and citations]({folder}/frozen.json) · "
                       f"[Lean inputs]({folder}/lean/inputs.json) · [Replay log]({folder}/lean/replay/lean.log)", "",

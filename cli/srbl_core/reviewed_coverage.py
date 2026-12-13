@@ -2,7 +2,7 @@
 
 A replay receipt alone says nothing about the Rust method. Rebuild the source
 and helper receipts, rerun the trusted candidate generator, and require the
-same proof inputs. Endpoint counts are disjoint, strongest evidence first.
+same proof inputs. The primary counts use the strongest evidence. any_scope also retains overlaps.
 """
 from collections import Counter
 from hashlib import sha256
@@ -99,11 +99,88 @@ def _native(target, ep, endpoint, scan, bindings):
             "changed native extraction")
 
 
-def _match(candidate, frozen, name, inputs, record):
-    if (frozen["scope"] != "model" and frozen["origin"] == "reviewed_hypothesis"):
-        from .reviewed_workflow import mapped
-        if not mapped(record, candidate):
-            return False
+def _attempt(attempt, folder, pin, root, *, generated=None, funs_pin=None):
+    """Match the original LLBC to a specific local method, even inside a batch."""
+    flags = attempt["flags"]["charon"]
+    require(flags.count("--dest-file") == 1 and flags[-1] != "--dest-file", "ambiguous LLBC destination")
+    llbc = Path(flags[flags.index("--dest-file") + 1])
+    require(llbc.resolve(strict=True) == llbc and llbc.name == "contract.llbc" and llbc.parent.parent == folder and
+            digest(llbc) == attempt["artifacts"]["contract.llbc"] == pin,
+            "different conditional input LLBC")
+    if generated is None:
+        functions = extraction.source_inventory(llbc, scan_metadata=True)
+    else:
+        lean = llbc.parent / "EndpointScan/Funs.lean"
+        require(attempt["status"] == "generated" and attempt["lean"] == str(lean)
+                and lean.resolve(strict=True) == lean
+                and digest(lean) == attempt["artifacts"]["EndpointScan/Funs.lean"] == funs_pin,
+                "changed conditional Lean extraction")
+        functions = extraction.link_sources(llbc, lean, full_span=True)
+    methods = [fn for fn in functions if all(fn[k] == root[k] for k in
+               ("path", "file", "line", "local", "body_available"))]
+    require(len(methods) == 1 and root["local"] and root["body_available"],
+            "conditional extraction does not contain this method")
+    if generated is not None:
+        name = generated.get("lean", generated.get("root"))
+        require(generated["status"] == "conditional" and generated["proof"] == "open" and
+                generated["rust"] == root["path"] and generated["file"] == root["file"] and
+                generated["span"] == methods[0]["span"] and methods[0]["lean_candidates"] == [name] and
+                name.endswith("." + root["path"].split("::")[-1]), "changed conditional method span")
+
+
+def _conditional(target, ep, endpoint, scan, bindings, run, artifacts):
+    """Original attempts stay immutable. Derivative hashes must also regenerate."""
+    package, name = target.split("::")
+    project = scan["packages"][package]
+    folder = run / "scan" / package
+    boundary = run / "translation-repair" / package / "boundary"
+    graph_root = endpoint["closure"]["root"]
+    require(ep["generated_roots"] == [graph_root] and "funs_sha256" in bindings and "llbc_sha256" in bindings,
+            "conditional proof needs a pinned endpoint, LLBC and Lean artifact")
+    attempts = [(a, folder) for a in project["attempts"] if a.get("endpoint") == name]
+    report = {}
+    path = boundary / "report.json"
+    rel = str(path.relative_to(run))
+    if rel in artifacts:
+        require(digest(path) == artifacts[rel], "changed boundary report")
+        report = read(path)
+        attempts.extend((a, boundary) for a in report["attempts"])
+
+    def failed(pin, mode=None):
+        rows = [(a, base) for a, base in attempts if a["status"] == "failed"
+                and (mode is None or a["mode"] == mode) and a.get("artifacts", {}).get("contract.llbc") == pin]
+        require(len(rows) == 1, "ambiguous or missing failed LLBC input")
+        _attempt(*rows[0], pin, graph_root)
+
+    if "normalized_llbc_sha256" in bindings:
+        require("normalization_sha256" in bindings and "modules_sha256" in bindings and
+                bindings["normalized_llbc_sha256"] != bindings["llbc_sha256"],
+                "missing LLBC normalization receipt")
+        failed(bindings["llbc_sha256"])
+        return
+    if "codec_translation" in endpoint:
+        generated = endpoint["codec_translation"]
+        rows = [a for a, base in attempts if base == folder and a["mode"] == "codec" and a["status"] == "generated"]
+        require(ep.get("codec_translation") == generated and len(rows) == 1, "missing codec translation")
+        attempt, = rows
+    else:
+        generated = endpoint.get("boundary_translation")
+        require(generated and report.get("translations", {}).get(name) == generated,
+                "missing helper boundary translation")
+        batch = generated["batch"]
+        require(type(batch) is int and 1 <= batch <= len(report["attempts"]), "unknown boundary batch")
+        attempt = report["attempts"][batch - 1]
+        folder = boundary
+    _attempt(attempt, folder, bindings["llbc_sha256"], graph_root,
+             generated=generated, funs_pin=bindings["funs_sha256"])
+    if "codec_llbc_sha256" in bindings:
+        require({"recovered_llbc_sha256", "recovered_funs_sha256", "normalization_sha256"} <= bindings.keys()
+                and bindings["recovered_llbc_sha256"] != bindings["codec_llbc_sha256"],
+                "unbound derivative helper translation")
+        failed(bindings["codec_llbc_sha256"], "codec")
+
+
+def _match(candidate, frozen, name, inputs, record, endpoint=None):
     if (candidate["name"] != name or candidate["proof"] != inputs["proofs"][name] or
             candidate["prelude"] != inputs["prelude"] or
             any(candidate[k] != frozen[k] for k in ("statement", "scope", "assumptions", "coverage"))):
@@ -112,10 +189,15 @@ def _match(candidate, frozen, name, inputs, record):
     bindings.setdefault("prelude_sha256", sha256(inputs["prelude"].encode()).hexdigest())
     if "inputs_sha256" in frozen["bindings"]:
         bindings["inputs_sha256"] = fingerprint(inputs)
-    return bindings == frozen["bindings"]
+    if bindings != frozen["bindings"]:
+        return False
+    if frozen["scope"] != "model" and frozen["origin"] == "reviewed_hypothesis":
+        from .reviewed_workflow import mapped
+        return mapped(record, candidate, endpoint)
+    return True
 
 
-def _verify(receipt, ep, record, endpoint, scan, library):
+def _verify(receipt, ep, record, endpoint, scan, library, run, artifacts, extension_cache):
     from . import reviewed_claims, reviewed_replay
     frozen, check, name = receipt["frozen"], receipt["check"], receipt["name"]
     target, scope = frozen["target"], frozen["scope"]
@@ -137,10 +219,25 @@ def _verify(receipt, ep, record, endpoint, scan, library):
             sha256(inputs["prelude"].encode()).hexdigest() == frozen["bindings"]["prelude_sha256"],
             "different Lean statement or prelude")
     if scope == "source":
+        require(not {"normalized_llbc_sha256", "recovered_llbc_sha256", "normalization_sha256",
+                     "codec_llbc_sha256"}.intersection(frozen["bindings"]),
+                "derivative extraction cannot receive native source credit")
         _native(target, ep, endpoint, scan, frozen["bindings"])
+    elif scope == "conditional":
+        _conditional(target, ep, endpoint, scan, frozen["bindings"], run, artifacts)
+    def extensions():
+        # Scoped to this check only. Always regenerate independently of the
+        # proof stage, but share a target's translations across its claims.
+        if target not in extension_cache:
+            from . import reviewed_extensions
+            extension_cache[target] = tuple(reviewed_extensions.candidates(scan, target, record, endpoint))
+        return extension_cache[target]
+
     if scope == "model":
         require(frozen["origin"] == "reviewed_hypothesis", "model without reviewed hypothesis")
         candidates = reviewed_claims.models(record, endpoint)
+    elif scope == "conditional":
+        candidates = extensions()
     else:
         package = target.split("::")[0]
         if package in ("pool", "pool-factory", "backstop"):
@@ -151,7 +248,14 @@ def _verify(receipt, ep, record, endpoint, scan, library):
             candidates = comet_proofs.candidates(scan, target, record, endpoint)
         else:
             candidates = ()
-    require(any(_match(c, frozen, name, inputs, record) for c in candidates), "cannot regenerate exact functional projection")
+
+    def matches(rows):
+        return any(_match(c, frozen, name, inputs, record, endpoint) for c in rows)
+
+    found = matches(candidates)
+    if scope == "source" and not found:
+        found = matches(extensions())
+    require(found, "cannot regenerate exact functional projection")
     return dict(name=name, scope=scope, origin=frozen["origin"], coverage=frozen["coverage"],
                 assumptions=frozen["assumptions"], frozen_sha256=frozen["sha256"],
                 replay_sha256=check["sha256"], statement_sha256=frozen["statement_sha256"])
@@ -203,11 +307,12 @@ def check(run, plan_path, receipts, *, expected_count=None, diagnostics=None):
                 endpoint["closure"] == helper_closure.receipt(fresh["closures"][target]),
                 f"changed ABI, method or helper graph for {target}")
     seen = {}
+    extension_cache = {}
     for receipt in receipts:
         target = receipt["frozen"]["target"]
         require(target in targets, "receipt outside the Wasm ABI")
         proof = _verify(receipt, targets[target], records[target], endpoints[target], scan,
-                        report["config"]["soroban_lean"])
+                        report["config"]["soroban_lean"], run, report["artifacts"], extension_cache)
         key = proof["replay_sha256"], proof["name"]
         require(seen.setdefault(key, target) == target, "one theorem reused across endpoints")
         if proof not in proofs[target]:
@@ -216,8 +321,11 @@ def check(run, plan_path, receipts, *, expected_count=None, diagnostics=None):
     counts = Counter(r["status"] for r in rows.values())
     reviewed = sum(any(p["scope"] == "source" and p["origin"] == "reviewed_hypothesis"
                        for p in r["proofs"]) for r in rows.values())
+    scopes = [{p["scope"] for p in row["proofs"]} for row in rows.values()]
+    any_scope = {scope: sum(scope in s for s in scopes) for scope in _STATES}
+    any_scope.update(any=sum(bool(s) for s in scopes), overlap=sum(len(s) > 1 for s in scopes))
     result = dict(format="srbl-reviewed-coverage-v1", original_sha256=report["sha256"], plan_sha256=plan_pin,
                   total=len(rows), source_proved=counts["source_proved"], reviewed_source_proved=reviewed,
                   conditional_checked=counts["conditional_checked"], model_checked=counts["model_checked"],
-                  open=counts["open"], endpoints=rows)
+                  open=counts["open"], any_scope=any_scope, endpoints=rows)
     return dict(result, sha256=fingerprint(result))

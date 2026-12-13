@@ -257,3 +257,72 @@ reported an unexpected unit result for the Blend backstop constructor and
 Comet factory initialization, and an enumeration expansion failure for
 Blend pool admin acceptance. These categories use the strongest translation
 available for each method and include the model-only endpoints.
+
+### Check additional conditional projections
+
+To compare with an earlier `prove-reviewed` directory, use the same evidence
+and discovery plan for both runs. If the baseline used `--supplement`, pass
+that same directory again.
+
+```bash
+srbl prove-reviewed --evidence "$run" --extended \
+  --baseline "$work/projections" --jobs 4 --out "$work/extended" \
+  --json > "$work/extended.json"
+```
+
+The baseline option requires the same source run and discovery plan. Each
+previously checked theorem must pass fresh elaboration and replay with the
+same frozen statement, proof inputs and Lean dependency hashes. A missing
+or changed proof fails the comparison. The command keeps both directories
+and never rewrites the original review or its verdict.
+
+Extended mode includes additional conditional proof templates. Read each
+frozen claim before relying on its result.
+
+* Some templates prove how an extracted method uses the results of local
+  helper calls. The helper behavior is a premise when its body is opaque.
+* Generated SDK conversion dictionaries can be checked for matching types,
+  locations and signatures. Round-trip behavior remains a premise.
+* A conditional translation can add an unreachable panic terminator after
+  a diverging SDK call in a copy of the compiler representation. Its
+  receipt binds the original and the transformation. This requires a
+  separate justification of the transformation and the SDK semantics.
+
+The strongest result counts each endpoint once. `coverage.any_scope` reports
+overlapping results such as a model theorem and a conditional check on the
+same method. A model link pins the earlier frozen claim. It does not by
+itself establish equivalence of the model and the complete implementation.
+
+For recognized methods without a supported proposal, `functional.json`
+contains local typed specifications and separate evidence checks. These
+describe successful helper calls and result projections. The checker uses
+the compiled ABI, Rust declarations and call edges. These checks do not
+establish all branches, independent business intent or a Lean theorem.
+
+### Extended trial on the same revisions
+
+The extended runs preserved all 37 baseline proofs and replayed 77
+additional conditional theorems. Some endpoints have multiple theorems.
+The following counts use unique endpoints and prioritize source proofs.
+
+| Repository | ABI endpoints | Source proofs | Conditional checks | Prior model claims linked | Typed call checks |
+|---|---:|---:|---:|---:|---:|
+| Blend | 47 | 7 | 40 | 13 | 27 |
+| Comet | 33 | 10 | 23 | 7 | 16 |
+
+The last two columns overlap the conditional endpoints. The 43 typed
+checks compare successful call observations against a separately curated
+local mapping. They do not change the original AI reviews.
+
+The remaining 63 source gaps fall into three groups when a recovered
+helper translation takes priority over a wrapper.
+
+| Evidence available | Blend | Comet | Remaining obligation |
+|---|---:|---:|---|
+| Opaque local helpers | 21 | 0 | Discharge the premises about the called implementations |
+| SDK conversion bindings | 11 | 11 | Prove conversion behavior against the actual encoders and decoders |
+| Recovered control flow | 8 | 12 | Justify the inserted unreachable successor for diverging SDK calls and any additional interface or codec assumptions |
+
+The comparison includes 16 methods with recovered helper bodies and the
+four prior translation failures or shim cases. All 20 stay conditional.
+Both runs still return exit 3. No new native source proofs were awarded.

@@ -36,6 +36,8 @@ def source_options(sub, *, mixed=False):
 def configure(name, sub):
     if name == "prove-reviewed":
         sub.add_argument("--evidence", type=Path, required=True, help="Trusted repository evidence with pinned extraction")
+        sub.add_argument("--extended", action="store_true", help="Also check conditional projections and functional specs")
+        sub.add_argument("--baseline", type=Path, help="Require every prior frozen claim to replay unchanged")
         sub.add_argument("--supplement", type=Path, help="Optional supplemental discovery directory with offline journal")
         sub.add_argument("--jobs", type=int, choices=range(1, 9), default=1)
         sub.add_argument("--out", type=Path, required=True)
