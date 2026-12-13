@@ -1,0 +1,44 @@
+{
+  "aeneas": "aeneas nightly-2026.11.12-0d21a9e",
+  "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+  "sources": {
+    "SorobanLean/Host/GuestAbi.lean": "2227cf55b32856bb63e49ecbb151e39d4dee55674dfdc7a904db76f821befd0c",
+    "SorobanLean/Host/Value.lean": "476bf8bf1e6f2106bceda996f3fd3414b04640932757992ea27ddb2da990604c",
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "experiments/abi-extraction/30.0.0.lock": "06bed602bd89ef1b070d9ff31ccd74d01a3373e814bc21da9a1758414c52f1cc",
+    "experiments/abi-extraction/30.0.1.lock": "be6dd05ad975f24ef3952810fea5683b44aa4404df4aa6817fc62ed6cd779574",
+    "experiments/abi-extraction/abi.toml": "d46f1886116ced8550d7b89eaf660a1191339b0e0036c88a9263d36ee9d332c3",
+    "experiments/admission/Check.lean": "7309b084e0c37068906eaa85211427251cb9bffb6d226ce5829b9d81a81c0348",
+    "experiments/admission/Error.lean": "ff3563533e36ef089795bc76bd8bd08944427273c935ba0eedc44fa23b4fb780",
+    "experiments/admission/Fields.lean": "18e9aa8a23ecd920a8910874a07181ea6a7677a118700d3a445e28ef7f7663c2",
+    "experiments/admission/Format.lean": "1f616613da3ce6fa5825e722bcf05a22b391cd289dc9e28e5e3a8588117bafc7",
+    "experiments/admission/Symbol.lean": "afb33325252c8eddf219cfddec29720bdb80aeec1f34e009e9d43cb71e6c9488",
+    "experiments/admission/abi.rs": "e9d8f95a09934932fc230eafc5b786deae549468565da1bb9f513798e2ad6834",
+    "experiments/admission/lower.py": "2357a0fd42a3e5244b61b65c1a920b33a5632b4cb44bd0fe4d532fdf77c06a55",
+    "experiments/admission/native.py": "feb1ba8b64b0b7971a5502fdec3f529b64783382d7ad94ca00a94296f84c2d10",
+    "experiments/admission/probe.rs": "37dac61fa43d74d26751e3aae7492792c793a0eb3001a08d2cc5b6db7ed4483c"
+  },
+  "statements": {
+    "Adm.admission": "0ebebb36b4d1daade6e3f6eacecca2a7f693be5185c62bf31effc47060de232f",
+    "Adm.body_zero": "ece82e3bfe26c9dd117c97ff82dc80dd744d4536726b0d43f714c78883189980",
+    "Adm.correct": "193425bf095f12f430cd74dac54ed33f5081e355f58a9b3863970f1fad54fc16",
+    "Adm.minor_zero": "f68889e17832c988382194a8d78986e2d44a76687ad198a9494b6a379d070ce3",
+    "AdmissionError.correct": "3ae9ba4f8e38cb73868552ed394c57831ddca254e5ddf029a20597763a6618e0",
+    "AdmissionNative.correct": "df80208d616b11113ae1ca5c43082e6b861872020353659d10a893088ca55e03",
+    "AdmissionSymbol.correct": "da43da5cbda646b35234777ee68aab918c29784691022e1ec528d9bef5d08565"
+  },
+  "versions": {
+    "30.0.0": {
+      "generated": "fbfe3c7066cf49d0affa2406ac3d3ee784e144b1c4d7c6623bd08ea8f6f858ac",
+      "mir": "2a9443350fc0180e98e2762c581f76f1de2b2a1f57b73c3f2fbbacc32b204c2a",
+      "native": "11f0aefbeb40e678d10f98bb191b03edad9da504bc9349464e14eafee27379fa",
+      "raw": "8448e46459ab4032901da0a9e64e2c54752e67b8953ecd8028da83039940bb76"
+    },
+    "30.0.1": {
+      "generated": "341fa6fb354054393c616fcd1d131a58381a42d08921772b5ca11c9a29cff95b",
+      "mir": "1e1bddf22b682170f6b841b013ab5e6534cdac40612bf0408b6b046eb09677af",
+      "native": "11f0aefbeb40e678d10f98bb191b03edad9da504bc9349464e14eafee27379fa",
+      "raw": "3def44ce2805641a7da5a8282777acf5e5eafb2f2a6253748da89ea1eaf76207"
+    }
+  }
+}
