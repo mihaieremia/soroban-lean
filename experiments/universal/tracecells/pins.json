@@ -1,0 +1,12 @@
+{
+  "parent": "97d23a14c7d59c60158b34c03d446570f9abcf40bae63ca93ad7546c2f4b3249",
+  "source": "e1bcfe8617cc21306764a78c41ccc914ade999cfc2ea41ee4c7a74f7e3fb221b",
+  "statements": {
+    "SorobanUniversal.Sequence.TraceCells.borrow": "f6dbe14ed91d38965e5af010bc67393d3e03fcbdde56e92396ab04296a024d4c",
+    "SorobanUniversal.Sequence.TraceCells.compose": "5542ba805e77446504d32d02773148ec97deaada68635bcbb547c4bb8e9922e3",
+    "SorobanUniversal.Sequence.TraceCells.fold": "5300e47ee10ac2c8962803b1aa9421bf0928b883bba046a2676dcedef621ccf0",
+    "SorobanUniversal.Sequence.TraceCells.related": "2a2ed7850a3a447ee468425e482774e10c8dadc5542b75134f79c6a22770ee77",
+    "SorobanUniversal.Sequence.TraceCells.restored": "91d3f8d7c131285f357f04910e39216b24c43cfd7a5d5edc3243a7cab8412471",
+    "SorobanUniversal.Sequence.TraceCells.run": "0a2e6b4a739df8e2f5ed41bebe7db78a96628220002c19686f3d242cfe22b07f"
+  }
+}

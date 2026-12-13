@@ -10,8 +10,8 @@ SCOPE = {
         "On success the ABI word encodes the sequence at read time.",
         "Relate the projected phase schedule to every reachable production execution, including callbacks."),
     "state": (
-        "State", ["state", "trace", "frame", "access", "store"],
-        "The borrow and frame proofs track projected fields and distinguish both trace hooks.",
+        "State", ["state", "trace", "tracecells", "frame", "access", "store"],
+        "The projected gate restores both borrow counters before each hook. Hook state changes remain visible.",
         "Prove the initial and final representation relation, pointer identities and hook effects."),
     "dispatch_abi": (
         "Dispatch and ABI", ["dispatch", "arg", "selection", "caller", "delivery", "outcome"],

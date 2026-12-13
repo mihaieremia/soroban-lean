@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 # A component's status never changes the independently computed certificate count.
 COMPONENTS = {
+    "tracecells": ("srbl-x3-tracecells-v1", "conditional_segment"),
     "outcome": ("srbl-x3-outcome-v1", "conditional_segment"),
     "disabled": ("srbl-x3-disabled-v1", "conditional_segment"),
     "selection": ("srbl-x3-selection-v1", "conditional_segment"),
@@ -126,7 +127,7 @@ def assemble(out):
             require(isinstance(assumptions, list) and assumptions and
                     all(isinstance(item, str) and item.strip() for item in assumptions),
                     f"missing {key} assumptions")
-        if key in {"dispatch", "caller", "selection", "outcome", "composition", "schedule", "delivery"}:
+        if key in {"dispatch", "caller", "selection", "tracecells", "outcome", "composition", "schedule", "delivery"}:
             obligations = report.get("open")
             require(isinstance(obligations, list) and obligations and
                     all(isinstance(item, str) and item.strip() for item in obligations),
@@ -206,7 +207,8 @@ def run(out):
     invoke("schedule", "schedule/check.py", ["--composition", out / "composition",
             "--flow", out / "flow", "--out", out / "schedule"])
     invoke("delivery", "delivery/check.py", ["--bundle", out, "--out", out / "delivery"])
-    invoke("outcome", "outcome/check.py", ["--delivery", out / "delivery", "--out", out / "outcome"])
+    for extension in ("outcome", "tracecells"):
+        invoke(extension, extension + "/check.py", ["--delivery", out / "delivery", "--out", out / extension])
     report = assemble(out)
     publish(report, out)
     return report["coverage"]
