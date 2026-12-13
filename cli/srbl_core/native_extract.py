@@ -1,0 +1,81 @@
+"""Isolate a native method while preserving the original dispatcher binding."""
+from pathlib import Path
+import re
+
+from .execution import require, write_json
+from .extraction import call_graph, link_sources
+from .manifest import IDENT
+from .scan import scan_extract
+
+MODULE = "EndpointScan"
+ENV = "soroban_sdk.env.Env"
+
+
+def _matches(functions, name, origin):
+    return [f for f in functions if f["local"] and f["public"] and f["name"] == name
+            and f["path"] == origin["rust"] and f["file"] == origin["file"] and f["span"] == origin["span"]]
+
+
+def _original(name, origin):
+    require(origin.get("artifact") and "llbc_id" in origin, "missing native scan evidence")
+    funs = Path(origin["artifact"])
+    functions = link_sources(funs.parent.parent / "contract.llbc", funs, full_span=True)
+    matches = [f for f in _matches(functions, name, origin) if f["id"] == origin["llbc_id"]]
+    require(len(matches) == 1 and len(matches[0]["lean_candidates"]) == 1
+            and matches[0]["lean_candidates"][0] in origin["lean"],
+            "ambiguous native method at dispatcher source span")
+    return matches[0]
+
+
+def native_origin(ep):
+    origins = [e for e in ep["evidence"] if e["mode"] == "native" and e["origin"] == "crate"
+               and len(e["dispatchers"]) == 1]
+    require(len(origins) == 1, "need one native dispatcher and local method")
+    origin = origins[0]
+    if len(origin["lean"]) != 1:
+        # Workspace scans link by line. Recover columns for methods sharing a line.
+        origin = dict(origin, lean=_original(ep["name"], origin)["lean_candidates"])
+    root, = origin["lean"]
+    require(IDENT.fullmatch(root) and root.endswith("." + ep["name"]), "unexpected root")
+    return root, origin
+
+
+def isolate(workspace, package, ep, lean):
+    root, origin = native_origin(ep)
+    module = lean / MODULE
+    require(not lean.exists() or not any(lean.iterdir()), "need a fresh native extraction directory")
+
+    def extract(selector):
+        attempt, _ = scan_extract("native", workspace, lean, 300, ["--locked", "--package", package, "--lib"],
+                                  start_from=selector)
+        write_json(lean / "extraction.json", attempt)
+        if attempt["status"] != "generated":
+            return attempt, [], []
+        functions = link_sources(lean / "contract.llbc", module / "Funs.lean", full_span=True)
+        return attempt, functions, _matches(functions, ep["name"], origin)
+
+    direct = root.replace(".", "::")
+    attempt, functions, matches = extract(direct)
+    if (len(matches) != 1 or matches[0]["lean_candidates"] != [root]) and origin.get("artifact"):
+        # Aeneas names trait implementations differently from Charon. Only retry
+        # with a selector recovered from the original dispatcher target.
+        selector = _original(ep["name"], origin).get("selector")
+        if selector and selector != direct:
+            previous = lean.with_name(lean.name + "-direct")
+            require(not previous.exists(), "direct extraction archive already exists")
+            lean.rename(previous)
+            attempt, functions, matches = extract(selector)
+    require(attempt["status"] == "generated", "native method extraction blocked, inspect extraction.json")
+    require(len(matches) == 1 and matches[0]["lean_candidates"] == [root],
+            "scoped definition does not uniquely match the dispatcher source span")
+    graph = call_graph(functions, matches)
+    write_json(lean / "closure.json", graph)
+    require(not any(graph[k] for k in ("body_unavailable", "unresolved_calls", "missing_function_ids")),
+            "unresolved dependencies in method closure")
+    require(not (module / "FunsExternal_Template.lean").exists(), "external function bindings required")
+    types = module / "TypesExternal_Template.lean"
+    if types.exists():
+        require(re.findall(r"^axiom (.*)$", types.read_text(), re.M) == [ENV + " : Type"],
+                "unsupported external types")
+        (module / "TypesExternal.lean").write_text(f"import Aeneas\nabbrev {ENV} := Unit\n")
+    return root, origin

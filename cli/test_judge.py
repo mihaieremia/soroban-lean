@@ -115,8 +115,17 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe("independent", "postcondition", "done"),
                          ["independent_claim", "trivial_postcondition"])
 
+    def test_empty_domains_and_components(self):
+        self.assertEqual(self.probe("domain", "done"), ["empty_domain"])
+        self.assertEqual(self.probe("domain", "independent", "postcondition", "done"), ["empty_domain"])
+        self.assertEqual(self.probe("first", "done"), ["ignored_result"])
+        self.assertEqual(self.probe("second", "done"), ["ignored_result"])
+        self.assertEqual(self.probe("first", "second", "done"), ["ignored_result", "ignored_result"])
+        self.assertEqual(self.probe("postcondition", "first", "second", "done"), ["trivial_postcondition"])
+
     def test_missing_or_unexpected_output(self):
-        for tags in ([], ["independent"], ["done", "done"], ["unknown", "done"]):
+        for tags in ([], ["independent"], ["done", "done"], ["unknown", "done"],
+                     ["second", "first", "done"], ["first", "first", "done"], ["domain"]):
             self.assertEqual(self.probe(*tags), ["probe_failed"])
         with patch("srbl_core.judge.run", side_effect=OSError):
             self.assertTrue(challenge("", "Claim", self.out, self.out, ROOT))
@@ -129,9 +138,53 @@ class ProbeTests(unittest.TestCase):
 # Invoke directly with python3 cli/test_judge.py in a primed checkout.
 # Imported test discovery stays portable on platforms without Lean.
 if __name__ == "__main__":
-    from srbl_core.lean import signature_hashes
+    from srbl_core.execution import run
+    from srbl_core.lean import PROOF_FILE, compare_statements, signature_hashes, theorem_commands
 
     class LeanChallengeTests(unittest.TestCase):
+        def test_scalar_literal_matches_proved_statement(self):
+            lean = Path(__file__).resolve().parents[1] / "examples/fee-split/lean"
+            names = ["Law.selected"]
+            imports = """import FeeSplitAeneas
+import SorobanLean.ProofAudit
+open Aeneas Aeneas.Std Result
+"""
+            claim = """∀ (env : soroban_sdk_aeneas_shim.Env) (x : Std.U32),
+  fee_split_aeneas.FeeSplitContract.split env x 0#u32 ⦃ net charged =>
+    net.val + charged.val = x.val ∧ charged.val ≤ x.val ∧ charged.val ≤ (0#u32).val ⦄"""
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                signature = out / "Signature.lean"
+                signature.write_text(imports + "def Law.selected : Prop := " + claim)
+                digest = signature_hashes(signature, names, lean, out)
+                proof = out / PROOF_FILE
+                checked = (lean / "FeeSplitProof.lean").read_text()
+                proof.write_text(checked + "\ntheorem Law.selected : " + claim + """ := by
+  intro env x
+  exact FeeSplitProof.split_conserves env x 0#u32
+""" + theorem_commands(names, True))
+                log = out / "proof.log"
+                run(["lake", "env", "lean", "--root", out, proof], lean, log, timeout=90)
+                self.assertEqual(compare_statements(log, names, digest), digest)
+                signature.write_text(signature.read_text().replace("0#u32", "1#u32"))
+                self.assertNotEqual(signature_hashes(signature, names, lean, out), digest)
+
+        def test_local_definition_still_rejected(self):
+            lean = Path(__file__).resolve().parents[1] / "examples/fee-split/lean"
+            root = "fee_split_aeneas.FeeSplitContract.split"
+            source = f"""import FeeSplitAeneas
+import SorobanLean.ProofAudit
+open Aeneas Aeneas.Std Result
+def localZero : Std.U32 := 0#u32
+def Law.selected : Prop := ∀ (env : soroban_sdk_aeneas_shim.Env) (x : Std.U32),
+  {root} env x localZero = ok (x, 0#u32)
+"""
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                issues = challenge(source, "Law.selected", lean, out, root, module="FeeSplitAeneas.Funs")
+                self.assertTrue(issues[0].startswith("probe_failed"))
+                self.assertIn("depends on a local declaration", (out / "challenge.log").read_text())
+
         def test_abstract_fee_method(self):
             lean = Path(__file__).resolve().parents[1] / "examples/fee-split/lean"
             root = "fee_split_aeneas.FeeSplitContract.split"
@@ -144,7 +197,10 @@ def Law.selected : Prop :=
                 (f"{root} env x y ⦃ a b => a.val + b.val = x.val ⦄", []),
                 (f"{root} env x y ⦃ a b => 0 ≤ a.val + b.val ⦄", ["trivial_postcondition"]),
                 (f"y.val = 0 → {root} env x y = ok (x, y)", []),
-                (f"x.val + 2 ≤ y.val → y.val ≤ x.val → {root} env x y = ok (x, y)", ["independent_claim"]),
+                (f"y.val = 0 → {root} env x y = ok (x, 0#u32)", []),
+                (f"x.val + 2 ≤ y.val → y.val ≤ x.val → {root} env x y = ok (x, y)", ["empty_domain"]),
+                (f"{root} env x y ⦃ a b => 0 ≤ a.val ∧ b.val ≤ x.val ⦄", ["ignored_result"]),
+                (f"{root} env x y ⦃ a b => a.val ≤ x.val ∧ b.val + a.val = a.val + b.val ⦄", ["ignored_result"]),
             ):
                 with self.subTest(claim=claim), tempfile.TemporaryDirectory() as tmp:
                     out = Path(tmp)

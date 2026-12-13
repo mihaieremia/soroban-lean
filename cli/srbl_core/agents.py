@@ -86,6 +86,22 @@ def recheck_candidate(manifest, candidate, packet, signatures, out):
 # Only built-in strings can take this path. Provider and file input must
 # continue to pass the restricted proof_tactics grammar.
 REDUCE_RESULT = "repeat' first | split | simp only [bind_ok, WP.spec_ok, WP.uncurry'] | step"
+# Keep the induction lemma local to the checked theorem. Lean infers the
+# transition, initial state and predicate from the original goal.
+ITERATE_PRESERVATION = (
+    "have srbl_preservation : ∀ {α : Type} {s : α} {f : α → Result α} {P : α → Prop} (n : Nat),",
+    "    P s → (∀ t, P t → f t ⦃ r => P r ⦄) →",
+    "    (fun a : Result α => a >>= f)^[n] (ok s) ⦃ r => P r ⦄ := by",
+    "  intro α s f P n init stepProof",
+    "  induction n with",
+    "  | zero => simpa only [Function.iterate_zero_apply, WP.spec_ok] using init",
+    "  | succ n ih =>",
+    "    rw [Function.iterate_succ_apply']",
+    "    exact WP.spec_bind ih stepProof",
+    "refine srbl_preservation _ ?_ ?_",
+    "· first | assumption | scalar_tac",
+    "intro t ht",
+)
 LOCAL_STRATEGIES = (
     ("first | rfl | assumption | contradiction | omega",),
     ("intros", "simp_all <;> omega"),
@@ -132,10 +148,25 @@ def repair_choices(diagnostics, unfold):
         start += ("try simp_all",)
     start += ("repeat' apply And.intro",)
     linear = "scalar_tac" if unfold else "omega"
+    if "^[" in goals or "Function.iterate" in goals:
+        if unfold and "⦃" in goals:
+            yield "iterate-preservation", ("intros",) + ITERATE_PRESERVATION + start[1:] + (
+                "all_goals scalar_tac",)
+        else:
+            reduce_bind = (
+                "have srbl_bind : ∀ {α : Type} (x : α) (f : α → Result α), (ok x >>= f) = f x := by intros; exact bind_ok _ _",
+                "try simp only [srbl_bind]",
+            ) if unfold else ()
+            yield "iterate-fixed", ("intros", "apply Function.iterate_fixed") + reduce_bind + start[1:] + (
+                f"all_goals first | rfl | {linear}",)
+    if "/" in goals or "%" in goals:
+        yield "division", start + (
+            "all_goals first | exact Nat.div_add_mod _ _ | exact Nat.mod_add_div _ _ "
+            f"| (apply Nat.mod_lt; {linear}) | (apply le_trans (Nat.div_le_self _ _); {linear}) | {linear}",)
     if "∃" in goals and "+" in goals:
         yield "additive-witness", start + (
             f"all_goals first | (apply Nat.exists_eq_add_of_le; {linear}) | {linear}",)
-    if "*" in goals or "^" in goals:
+    if "*" in goals or "^" in goals.replace("^[", ""):
         if any(op in goals for op in ("≤", "≥", "<", ">")):
             yield "monotonicity", start + (f"all_goals first | (gcongr <;> {linear}) | {linear}",)
         yield "polynomial", start + (f"all_goals first | (solve | ring) | {linear}",)
@@ -144,11 +175,13 @@ def repair_choices(diagnostics, unfold):
         yield "cases", start + ("all_goals grind",)
 
 
-def next_strategy(strategies, attempted, diagnostics, unfold):
+def next_strategy(strategies, attempted, diagnostics, unfold, baseline=""):
     if attempted:
-        for label, tactics in repair_choices(diagnostics, unfold):
-            if tactics not in attempted:
-                return label, tactics
+        # A partial tactic can hide the original goal or fail without printing one.
+        for source in (diagnostics, baseline):
+            for label, tactics in repair_choices(source, unfold):
+                if tactics not in attempted:
+                    return label, tactics
     return next((f"builtin-{i}", tactics) for i, tactics in enumerate(strategies, 1)
                 if tactics not in attempted)
 
@@ -255,7 +288,8 @@ def prove(args):
                 try:
                     if auto:
                         unfold = strategies[0][1] if inventory else None
-                        label, tactics = next_strategy(strategies, attempted, diagnostics, unfold)
+                        label, tactics = next_strategy(strategies, attempted, diagnostics, unfold,
+                                                      baseline_text[-6000:])
                         attempted.add(tactics)
                         entry["strategy"] = label
                         draft = json.dumps(tactics)

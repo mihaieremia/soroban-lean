@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from srbl_core import __version__, project, templates
+from srbl_core import __version__, project, templates, workflow
 from srbl_core.agents import assist, propose, prove
 from srbl_core.check import check, inspect_run, result as check_result
 from srbl_core.goals import SCOPES
@@ -24,7 +24,7 @@ from srbl_core.verify import verify
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        if "--json" in sys.argv and sys.argv[1] in ("pipeline", "stateful", "qualify", "prove", "statements"):
+        if "--json" in sys.argv and sys.argv[1] in (*workflow.COMMANDS, "verify", "pipeline", "stateful", "qualify", "prove", "statements"):
             print(json.dumps({"status": "error", "exit_code": 2, "diagnostics": [message]}))
             self.exit(2)
         if "--json" in sys.argv and sys.argv[1] in ("check", "start", "demo", "assist", "review", "explain", "bundle", "recheck"):
@@ -38,6 +38,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"srbl {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     for name, description in (
+        *workflow.COMMANDS.items(),
         ("bench", "Repeat the pinned property panel from a trusted checkout"),
         ("bundle", "Package a supported check for offline reproduction"),
         ("recheck", "Rebuild a supported bundle from trusted local inputs"),
@@ -68,6 +69,8 @@ def main():
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
         if name in ("init", "doctor", "extract", "verify", "propose", "prove", "statements"):
             sub.add_argument("--manifest", type=Path, default=None if name in ("doctor", "verify") else Path(MANIFEST))
+        if name in workflow.COMMANDS:
+            workflow.configure(name, sub)
         if name == "pipeline":
             from srbl_core import pipeline
             pipeline.configure(sub)
@@ -179,13 +182,8 @@ def main():
             sub.add_argument("--inventory", type=Path, help="Use rust-inventory.json to select extracted methods")
         if name == "verify":
             sub.add_argument("--auto", action="store_true", help="Infer and prove supported source properties offline")
-            sub.add_argument("--workspace", type=Path, help="Cargo workspace for --auto")
-            sub.add_argument("--soroban-lean", type=Path, help="Primed checkout for --auto (default SRBL_HOME or cwd)")
-            sub.add_argument("--storage-manifest", type=Path, action="append", default=[],
-                             help="Use automatic storage adapters for this locked project with --auto")
+            workflow.source_options(sub)
             sub.add_argument("--jobs", type=int, choices=range(1, 9), help="Parallel source checks for --auto")
-            sub.add_argument("--rules", type=Path, help="Independent source rules for --auto")
-            sub.add_argument("--expect", help="Require a matching --auto proof receipt")
             sub.add_argument("--out", type=Path, help="Artifact directory (default: a new directory under .srbl)")
             sub.add_argument("--review", type=Path, help="Require a matching, completed evidence review and full coverage")
             sub.add_argument("--audit-check", action="store_true", help="Check the audit Cargo crate before extraction")
@@ -224,6 +222,10 @@ def main():
     args = parser.parse_args()
     failed = False
     try:
+        if args.command in workflow.COMMANDS:
+            data = workflow.execute(args)
+            print(json.dumps(data, indent=2))
+            return 0 if args.command in ("status", "report") else data.get("exit_code", 0)
         if args.command == "verify":
             if args.auto:
                 from srbl_core.automatic import automatic
@@ -233,7 +235,7 @@ def main():
                 data = automatic(args)
                 print(json.dumps(data, indent=2))
                 return data["exit_code"]
-            require(not any((args.workspace, args.soroban_lean, args.rules, args.expect, args.jobs, args.storage_manifest)),
+            require(not any((args.workspace, args.soroban_lean, args.rules, args.spec, args.expect, args.jobs, args.storage_manifest)),
                     "use --auto for workspace verification")
             args.manifest = args.manifest or Path(MANIFEST)
         if args.command == "bench":
@@ -343,7 +345,7 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, CheckError, subprocess.TimeoutExpired) as e:
         if args.json and args.command in ("check", "start", "demo", "assist", "review", "explain", "bundle", "recheck"):
             print(json.dumps(check_result(2, [], [str(e)])))
-        elif args.json and args.command in ("pipeline", "stateful", "qualify"):
+        elif args.json and args.command in (*workflow.COMMANDS, "pipeline", "stateful", "qualify"):
             print(json.dumps({"status": "error", "exit_code": 2, "diagnostics": [str(e)], "error": str(e)}))
         elif args.json:
             print(json.dumps({"status": "error", "error": str(e)}))

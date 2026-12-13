@@ -12,7 +12,7 @@ import subprocess
 from string import Template
 
 from .execution import CheckError, run
-from .lean import statement_hashes
+from .lean import SIGNATURE_VALUE, statement_hashes
 from .manifest import IDENT
 
 
@@ -273,7 +273,8 @@ run_cmd do
     | throwError "expected a local proposition"
   unless decl.type == mkSort .zero && decl.value.getUsedConstants.contains `$root do
     throwError "expected the specified target in the proposition"
-  let payload := Json.mkObj [("name", toJson "$name"), ("type", toJson (reprStr decl.value))]
+  let info := decl
+$normalize  let payload := Json.mkObj [("name", toJson "$name"), ("type", toJson (reprStr statement))]
   logInfo m!"SRBL_THEOREM_TYPE {payload.compress}"
   let target ← getConstInfo `$root
   $audit
@@ -283,14 +284,32 @@ run_cmd do
     let general ← withLocalDeclD `arbitraryMethod target.type fun method => do
       let value := decl.value.replace fun e => if e.isConstOf target.name then some method else none
       mkForallFVars #[method] value
-    let post ← forallTelescope general fun xs body => do
-      unless body.isAppOfArity `Aeneas.Std.WP.spec 3 do return none
+    let challenges ← forallTelescope general fun xs body => do
+      -- A kernel proof of False under every binder identifies an empty domain
+      -- even if the statement's conclusion is too complex for the tactics.
+      let empty ← mkForallFVars xs (mkConst ``False)
+      let goals := [("domain", empty), ("independent", general)]
+      unless body.isAppOfArity `Aeneas.Std.WP.spec 3 do return goals
       let post := body.appArg!
       let ty := body.getAppArgs[0]!
-      withLocalDeclD `arbitraryResult ty fun r => do
-        return some (← mkForallFVars (xs.push r) (mkApp post r).headBeta)
-    for (tag, goal) in [("independent", some general), ("postcondition", post)] do
-      let some goal := goal | continue
+      let free ← withLocalDeclD `arbitraryResult ty fun r => do
+        mkForallFVars (xs.push r) (mkApp post r).headBeta
+      let goals := goals ++ [("postcondition", free)]
+      unless ty.isAppOfArity ``Prod 2 do return goals
+      -- Check whether either component can change arbitrarily while the
+      -- other remains fixed, even when both occur in the surface syntax.
+      let left := ty.getAppArgs[0]!
+      let right := ty.getAppArgs[1]!
+      withLocalDeclD `a left fun a => withLocalDeclD `b right fun b => do
+        let pair ← mkAppM ``Prod.mk #[a, b]
+        let holds := mkApp post pair
+        let swap (first : Bool) := withLocalDeclD `replacement (if first then left else right) fun r => do
+          let args := if first then #[r, b] else #[a, r]
+          let changed ← mkAppM ``Prod.mk args
+          let implication ← mkArrow holds (mkApp post changed)
+          mkForallFVars (xs ++ #[a, b, r]) implication
+        return goals ++ [("first", ← swap true), ("second", ← swap false)]
+    for (tag, goal) in challenges do
       let probe ← mkFreshExprMVar goal
       let rest ← Tactic.run probe.mvarId! do
         evalTactic (← `(tactic|
@@ -319,9 +338,15 @@ _AUDIT_MODULE = """
     throwError "unexpected target module"
   unless target.isDefinition do
     throwError "expected a generated definition"
-  for ref in decl.value.getUsedConstants do
+  -- The only references expanded in statement are local numeric bounds.
+  for ref in statement.getUsedConstants do
     if env.constants.map₂.contains ref then
       throwError "proposition depends on a local declaration"
+  for ref in decl.value.getUsedConstants do
+    if env.constants.map₂.contains ref then
+      for ax in ← collectAxioms ref do
+        unless #[``propext, ``Classical.choice, ``Quot.sound].contains ax do
+          throwError "unsupported axiom in numeric bound"
 """
 
 
@@ -333,7 +358,7 @@ def challenge(signature: str, name: str, lean: Path, out: Path, root: str, *,
         return ["probe_failed: invalid name"]
     path, log = out.resolve() / "challenge.lean", out.resolve() / "challenge.log"
     audit = _AUDIT_MODULE.replace("__MODULE__", module) if module else ""
-    source = _CHALLENGE.substitute(name=name, root=root, audit=audit)
+    source = _CHALLENGE.substitute(name=name, root=root, audit=audit, normalize=SIGNATURE_VALUE)
     try:
         path.write_text(signature + "\n" + source)
         run(["lake", "env", "lean", "--root", path.parent, path], lean, log, timeout=90)
@@ -342,12 +367,18 @@ def challenge(signature: str, name: str, lean: Path, out: Path, root: str, *,
         tags = re.findall(r"^(?:.*: info: )?SRBL_CHALLENGE (.+)$", log.read_text(), re.M)
     except (OSError, ValueError, CheckError, subprocess.TimeoutExpired):
         return ["probe_failed: Lean challenge failed or unavailable, inspect challenge.log"]
-    if tags not in (["done"], ["independent", "done"], ["postcondition", "done"],
-                    ["independent", "postcondition", "done"]):
+    order = ("domain", "independent", "postcondition", "first", "second", "done")
+    if not tags or tags[-1] != "done" or tags != [t for t in order if t in tags]:
         return ["probe_failed: unexpected Lean challenge output"]
     issues = []
+    if "domain" in tags:
+        return ["empty_domain: Lean proved the premises impossible for an arbitrary method"]
     if "independent" in tags:
         issues.append("independent_claim: Lean proved the statement for an arbitrary method")
     if "postcondition" in tags:
         issues.append("trivial_postcondition: Lean proved the postcondition for every return value")
+    else:
+        for component in ("first", "second"):
+            if component in tags:
+                issues.append(f"ignored_result: Lean proved the {component} component can vary freely")
     return issues

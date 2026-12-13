@@ -17,6 +17,10 @@ class RepairSearch(unittest.TestCase):
             ("x ^ 2 ≤ y ^ 2", "monotonicity"),
             ("(x + y) ^ 2 = x * x + 2 * x * y + y * y", "polynomial"),
             ("a ∨ b", "cases"),
+            ("(f^[n] (ok x)) ⦃ r => P r ⦄", "iterate-preservation"),
+            ("Function.iterate f n s = s", "iterate-fixed"),
+            ("↑r / ↑y ≤ ↑x", "division"),
+            ("a % b + b * (a / b) = a", "division"),
         ]:
             with self.subTest(goal=goal):
                 unfold = "unfold «Quota».«allowed»"
@@ -31,6 +35,21 @@ class RepairSearch(unittest.TestCase):
         self.assertEqual(list(agents.repair_choices("warning: ∃ d, x = y + d", None)), [])
         with self.assertRaises(CheckError):
             agents.proof_tactics(json.dumps(choices[0][1]))
+
+    def test_missing_goal_falls_back_to_original_iteration(self):
+        baseline = "⊢ ∀ n, (malicious^[n] (ok x))\n    ⦃ r => P r ⦄"
+        unfold = "unfold «Quota».«allowed»"
+        seen = {agents.LOCAL_STRATEGIES[0]}
+        label, tactics = agents.next_strategy(
+            agents.LOCAL_STRATEGIES, seen, "error: split made no progress", unfold, baseline)
+        self.assertEqual(label, "iterate-preservation")
+        self.assertIn("  induction n with", tactics)
+        self.assertNotIn("malicious", "\n".join(tactics))
+        with self.assertRaises(CheckError):
+            agents.proof_tactics(json.dumps(tactics))
+        seen.add(tactics)
+        self.assertEqual(agents.next_strategy(
+            agents.LOCAL_STRATEGIES, seen, baseline, unfold, baseline)[0], "builtin-2")
 
     def test_repeated_diagnostics_choose_distinct_attempts(self):
         seen = set()

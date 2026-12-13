@@ -10,15 +10,15 @@ from . import agents, formula, judge, scalar
 from .demo import new_run, offline
 from .evidence import fingerprint, model_inputs
 from .execution import CheckError, digest, doctor, require, run, write_json
-from .extraction import call_graph, link_sources
+from .native_extract import isolate, native_origin
 from .goals import PRIORITY, STATUS
 from .host import report as host_report
 from .infer import infer
 from .lean import PROOF_FILE, compare_statements, signature_hashes, theorem_commands
-from .manifest import IDENT, load, project_path, shape, string
+from .manifest import load, project_path, shape, string
 from .pipeline import ERRORS, check_bridge, read
 from .project import cargo_metadata
-from .scan import scan_extract, scan_workspace
+from .scan import scan_workspace
 
 MODULE = "EndpointScan"
 ENV = "soroban_sdk.env.Env"
@@ -81,41 +81,6 @@ def propose(source, abi, root, supplied):
     prop, goal, signature, proof = scalar.template(MODULE, root, ep, op, rule.get("source", "inferred from Rust"))
     return prop, goal, signature.replace("soroban_sdk_aeneas_shim.Env", ENV), proof.replace(
         "soroban_sdk_aeneas_shim.Env", ENV)
-
-
-def native_origin(ep):
-    origins = [e for e in ep["evidence"] if e["mode"] == "native" and e["origin"] == "crate"
-               and len(e["lean"]) == 1 and len(e["dispatchers"]) == 1]
-    require(len(origins) == 1, "need one native dispatcher and local method")
-    origin = origins[0]
-    root, = origin["lean"]
-    require(IDENT.fullmatch(root) and root.endswith("." + ep["name"]), "unexpected root")
-    return root, origin
-
-
-def isolate(workspace, package, ep, lean):
-    root, origin = native_origin(ep)
-    attempt, _ = scan_extract("native", workspace, lean, 300, ["--locked", "--package", package, "--lib"],
-                              start_from=root.replace(".", "::"))
-    write_json(lean / "extraction.json", attempt)
-    require(attempt["status"] == "generated", "native method extraction blocked, inspect extraction.json")
-    module = lean / MODULE
-    functions = link_sources(lean / "contract.llbc", module / "Funs.lean", full_span=True)
-    matches = [f for f in functions if f["local"] and f["public"] and f["name"] == ep["name"]
-               and f["path"] == origin["rust"] and f["file"] == origin["file"] and f["span"] == origin["span"]
-               and f["lean_candidates"] == [root]]
-    require(len(matches) == 1, "scoped definition does not uniquely match the dispatcher source span")
-    graph = call_graph(functions, matches)
-    write_json(lean / "closure.json", graph)
-    require(not any(graph[k] for k in ("body_unavailable", "unresolved_calls", "missing_function_ids")),
-            "unresolved dependencies in method closure")
-    require(not (module / "FunsExternal_Template.lean").exists(), "external function bindings required")
-    types = module / "TypesExternal_Template.lean"
-    if types.exists():
-        require(re.findall(r"^axiom (.*)$", types.read_text(), re.M) == [ENV + " : Type"],
-                "unsupported external types")
-        (module / "TypesExternal.lean").write_text(f"import Aeneas\nabbrev {ENV} := Unit\n")
-    return root, origin
 
 
 def repair(lean, folder, prop, signature):
@@ -251,7 +216,7 @@ def storage_package(out, scan, package, project, manifest, cargo, entry):
     runs = entry.pop("stateful")
     if not code:
         entry.update(scope=runs[0]["scope"], assumptions=runs[0]["assumptions"],
-                     automatic=runs[0]["automatic"], replay="passed")
+                     automatic=runs[0]["automatic"], drafts=runs[0]["drafts"], replay="passed")
     return code
 
 
@@ -270,7 +235,8 @@ def summarize(out, report, codes, expected):
         source_attempts=dict(Counter(r["status"] for r in properties)),
         unknown_packages=sum(p["inventory"] != "discovered" for p in report["packages"].values()))
     accepted = {"proved_under_assumptions", "checked_under_adapter"}
-    if not endpoints or report["coverage"]["unknown_packages"] or any(r["status"] not in accepted for r in endpoints):
+    selected = [r for r in endpoints if r["status"] != "out_of_scope"]
+    if not selected or report["coverage"]["unknown_packages"] or any(r["status"] not in accepted for r in selected):
         codes.add(3)
     code = next(c for c in PRIORITY if c in codes)
     if not code:
@@ -282,21 +248,8 @@ def summarize(out, report, codes, expected):
             report["sha256"] = pin
     report.update(exit_code=code, status=STATUS[code])
     write_json(out / "source.json", report)
-    lines = ["# Source verification", "", f"Result **{report['status']}**", "",
-             "Business intent and production correspondence remain open.", "",
-             "| Package | Method | Origin | Result | Evidence |", "|---|---|---|---|---|"]
-    for package, project in report["packages"].items():
-        if not project["endpoints"]:
-            lines.append(f"| {package} | unknown | inventory | {project['inventory']} | [scan](scan/report.json) |")
-        for ep, row in project["endpoints"].items():
-            for item in row.get("properties", [row]):
-                link = item.get("directory", f"stateful/{package}") + "/"
-                if not (out / link).exists():
-                    link = "scan/report.json"
-                lines.append(f"| {package} | {ep} | {item.get('origin', 'adapter')} | "
-                             f"{item['status']} | [files]({link}) |")
-    lines.extend(["", "See [source.json](source.json) for exact claims, assumptions and diagnostics."])
-    (out / "README.md").write_text("\n".join(lines) + "\n")
+    from .source_report import render
+    render(out, report)
     return report
 
 
@@ -335,6 +288,11 @@ def automatic(args):
         pins = {}
         if args.rules:
             pins[args.rules] = report["rules_sha256"] = digest(args.rules)
+        spec = getattr(args, "spec", None)
+        if spec:
+            require(not args.rules and not args.storage_manifest, "--spec cannot combine with --rules or --storage-manifest")
+            pins[spec] = report["spec_sha256"] = digest(spec)
+            document = read(spec)
         rules = rules_from(args.rules)
         storage = storage_bindings(args.storage_manifest)
         report["sources"] = workspace_inputs(workspace, out)
@@ -348,6 +306,12 @@ def automatic(args):
         if scan["status"] != "completed":
             report["diagnostics"].append(scan["status"])
             codes.add(3)
+        if spec:
+            from .spec_input import compile_spec
+            rules, report["spec"] = compile_spec(document, scan)
+            if getattr(args, "require_coverage", False) and report["spec"]["excluded"]:
+                report["diagnostics"].append("full coverage required but spec excludes endpoints")
+                codes.add(3)
         jobs = []
         for package, project in scan["packages"].items():
             entry = report["packages"][package] = dict(inventory=project["status"], endpoints={},
@@ -374,6 +338,9 @@ def automatic(args):
                 folder = out / "proofs" / package / str(index)
                 row = entry["endpoints"][name] = dict(abi=ep["abi"], status="translation_blocked",
                     directory=str(folder.relative_to(out)), diagnostics=[])
+                if spec and (package, name) not in rules:
+                    row["status"] = "out_of_scope"
+                    continue
                 choices = rules.pop((package, name), [None])
                 if len(choices) > 1:
                     row["properties"] = []
@@ -385,6 +352,16 @@ def automatic(args):
                                        directory=str(target.relative_to(out)))
                         row["properties"].append(attempt)
                     attempt["origin"] = "supplied" if supplied else "inferred"
+                    if spec and supplied:
+                        attempt["property"] = {k: supplied[k] for k in ("id", "kind", "description", "locked")
+                                               if k in supplied}
+                        if "invariant" in supplied:
+                            attempt["invariant"] = supplied["invariant"]
+                        if "unsupported" in supplied:
+                            attempt["status"] = "no_rule"
+                            attempt["diagnostics"].append(supplied["unsupported"])
+                            codes.add(3)
+                            continue
                     jobs.append((root, package, ep, source.read_text(), supplied, target, library, attempt, cfg["features"]))
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             codes.update(pool.map(attempt_method, jobs))

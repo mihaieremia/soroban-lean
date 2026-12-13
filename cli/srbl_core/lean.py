@@ -95,6 +95,21 @@ def suite_theorem_source(manifest, emit_types):
     return modules, names, "\n".join(lines) + "\n"
 
 
+# Lean abstracts numeric bound proofs in a Prop definition but leaves the
+# same proof term inline in a theorem type. Restore the exact term before
+# hashing. Do not erase proofs or unfold user definitions.
+SIGNATURE_VALUE = """
+  let statement := info.value.replace fun e => do
+    let .const ref [] := e | none
+    let .str parent suffix := ref | none
+    guard (parent == info.name && suffix.startsWith "_proof_")
+    let some (.thmInfo aux) := env.constants.map₂.find? ref | none
+    guard (aux.type.isAppOfArity `LE.le 4 &&
+      aux.type.getAppArgs[3]!.isAppOfArity `Aeneas.Std.UScalar.cMax 1)
+    return aux.value
+"""
+
+
 def signature_hashes(path, names, lean, out):
     """Elaborate trusted propositions independently of any attempted proof."""
     source = path.read_text() + "\n#assert_module_standard_axioms\n"
@@ -106,8 +121,8 @@ run_cmd do
     | throwError "expected local definition {name}"
   unless info.type == Lean.mkSort .zero do
     throwError "{name} must be a proposition"
-  let payload := Lean.Json.mkObj [("name", Lean.toJson "{name}"),
-    ("type", Lean.toJson (reprStr info.value))]
+{SIGNATURE_VALUE}  let payload := Lean.Json.mkObj [("name", Lean.toJson "{name}"),
+    ("type", Lean.toJson (reprStr statement))]
   Lean.logInfo m!"SRBL_THEOREM_TYPE {{payload.compress}}"
 """
     log = out / "signatures.log"

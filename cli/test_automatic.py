@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from srbl_core import automatic as auto
+from srbl_core import native_extract
 from srbl_core.execution import CheckError
 
 
@@ -47,8 +48,8 @@ class SourceDriver(unittest.TestCase):
         fn = dict(id=1, name="cap", local=True, public=True, path=root["rust"], file=root["file"],
                   span=root["span"], lean_candidates=root["lean"], body_available=True, calls=[2],
                   unresolved_calls=0)
-        with patch.object(auto, "scan_extract", return_value=({"status": "generated"}, [])), \
-             patch.object(auto, "link_sources", return_value=[fn]):
+        with patch.object(native_extract, "scan_extract", return_value=({"status": "generated"}, [])), \
+             patch.object(native_extract, "link_sources", return_value=[fn]):
             with self.assertRaisesRegex(CheckError, "unresolved"):
                 auto.isolate(self.out, "p", entry, self.out)
             entry["evidence"].append(root)
