@@ -187,10 +187,16 @@ def _markdown(data):
                         detail = binding.get("dependency") or binding.get("reason")
                         lines.append(f"    - {_cell(slot)} · {_cell(binding['status'])} · {_cell(detail)}")
             lines.extend(f"  - {_cell(d)}" for d in package.get("diagnostics", []))
-        lines.extend(["", "| Endpoint | Storage model | Unresolved dependency records | Open verification work |",
-                      "|---|---|---:|---|"])
+        lines.extend(["", "| Endpoint | Storage model | Wasm-target write projection | Unresolved dependency records | Open verification work |",
+                      "|---|---|---|---:|---|"])
         for target, row in strict["endpoints"].items():
-            cells = (target, row["storage_status"], row["dependencies"]["unresolved"], ", ".join(row["open"]))
+            projection = row.get("transition", {})
+            detail = projection.get("status", "open")
+            if "writes" in projection:
+                detail += f" ({projection['writes']} writes, {len(projection.get('statements', {}))} model claims)"
+            if projection.get("diagnostic"):
+                detail += " · " + projection["diagnostic"]
+            cells = (target, row["storage_status"], detail, row["dependencies"]["unresolved"], ", ".join(row["open"]))
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
         lines.extend(["", "See `correspondence/report.json` for dependencies and assumptions.", ""])
     for row in data["requirements"]:

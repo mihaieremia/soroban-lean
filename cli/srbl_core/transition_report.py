@@ -1,0 +1,240 @@
+"""Generate and independently replay typed ledger models from Wasm-target LLBC."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from . import codec_generator, codec_replay
+from .evidence import fingerprint
+from .execution import binaries, digest, require, run, write_json
+from .lean import theorem_commands
+from .pipeline import ERRORS, read
+from .storage_transition import Initializer, UnsupportedTransition, extract_initializer
+from .theorem_registry import dependency_commands
+
+
+def project(doc, source, method):
+    if source.get("status") != "resolved" or source.get("trait_impl"):
+        raise UnsupportedTransition("requires a resolved inherent method")
+    scope = Initializer(doc)
+    candidates = []
+    for fn in scope.data["fun_decls"]:
+        if not fn or not fn["item_meta"]["is_local"]:
+            continue
+        meta = fn["item_meta"]
+        parts = meta["name"]
+        if len(parts) < 3 or parts[-1].get("Ident", [None])[0] != method or "Ty" not in parts[-2].get("Impl", {}):
+            continue
+        span = meta["span"]["Untagged"]["data"]
+        if (span["beg"]["line"], span["end"]["line"]) != (source["line"], source["end_line"]):
+            continue
+        file = scope.data["files"][span["file_id"]]
+        if file["name"].get("Local") != source["file"] or file["crate_name"] != scope.data["crate_name"]:
+            continue
+        if sha256(file["contents"].encode()).hexdigest() != source["source_sha256"]:
+            raise UnsupportedTransition("different source bytes")
+        candidates.append(scope.method(fn))
+    if len(candidates) != 1:
+        raise UnsupportedTransition("missing or ambiguous Wasm-target source span")
+    return extract_initializer(doc, candidates[0])
+
+
+def capture(workspace, inputs, package, project, dest, library):
+    """Build only from the repository snapshot in a private, rlib-only tree."""
+    try:
+        import tomllib
+    except ImportError as exc:
+        raise UnsupportedTransition("rlib manifest validation requires Python 3.11 or later") from exc
+    dest.mkdir(parents=True)
+    artifact = (dest / "contract.llbc").resolve()
+    charon = binaries()[0]
+    with tempfile.TemporaryDirectory(prefix="srbl-transition-") as work:
+        root = Path(work)
+        for rel, pin in {**inputs["sources"], "Cargo.lock": inputs["lock"]}.items():
+            require(not Path(rel).is_absolute() and ".." not in Path(rel).parts, "invalid source path")
+            data = (workspace / rel).read_bytes()
+            require(sha256(data).hexdigest() == pin, "changed workspace source")
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+        manifest = root / project["contract"]
+        require(manifest.resolve().is_relative_to(root) and manifest.is_file(), "missing package manifest")
+        text = manifest.read_text()
+        original = tomllib.loads(text)
+        require(original["package"]["name"] == package, "different package")
+        revised = re.sub(r'(?m)^([ \t]*crate-type[ \t]*=[ \t]*)\[[^\]]*\]', r'\g<1>["rlib"]', text)
+        original.setdefault("lib", {})["crate-type"] = ["rlib"]
+        require(tomllib.loads(revised) == original, "cannot isolate library target")
+        manifest.write_text(revised)
+        flags = ["--no-default-features"] if "--no-default-features" in project["feature_flags"] else []
+        if project["features"]:
+            flags.extend(["--features", ",".join(project["features"])])
+        version = run(["stellar", "--version"], root, timeout=30).split()[1]
+        env = dict(os.environ, STELLAR_CLI_VERSION=version, CARGO_NET_OFFLINE="true",
+                   CARGO_TARGET_DIR=str(library / ".srbl/transition-build" / sha256(str(workspace).encode()).hexdigest()))
+        run([charon, "cargo", "--preset=aeneas", "--duplicate-defaulted-methods", "--no-dedup-serialized-ast",
+             "--dest-file", artifact, "--", "--locked", "--target", "wasm32v1-none", "--lib",
+             "--package", package, *flags], root, dest / "charon.log", env=env, timeout=600)
+        require(manifest.read_text() == revised and digest(root / "Cargo.lock") == inputs["lock"],
+                "changed extraction manifest or lock")
+        write_json(dest / "build.json", dict(manifest=project["contract"], rlib=digest(manifest),
+                   flags=flags, stellar=version, charon=run([charon, "version"], root, timeout=30).strip()))
+    return read(artifact)
+
+
+_LAWS = """
+namespace RecordProof.Ledger
+open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK.TypedStorage
+
+theorem rollback (ctx : Context) (s t : State) (e : HostError)
+    (failed : runTx (initializeLedger ctx) s = (.error e, t)) :
+    t.store = s.store ∧ t.contractTtl = s.contractTtl :=
+  failed_storage failed
+"""
+_PAIR = """
+theorem committed (ctx : Context) (s mid t : State)
+    (first : (cell0 ctx).put value0 s = .ok mid)
+    (second : (cell1 ctx).put value1 mid = .ok t) :
+    runTx (initializeLedger ctx) s = (.ok (), t) ∧
+    (cell1 ctx).read t = .ok (some value1) ∧
+    ((cell0 ctx).slot ≠ (cell1 ctx).slot → (cell0 ctx).read t = .ok (some value0)) := by
+  obtain ⟨run, last, prev, _⟩ := pair_commit (M := Unit) (U := Unit) _ _ _ _ first second
+  exact ⟨run, last, prev⟩
+
+theorem second_failure (ctx : Context) (s mid : State) (e : HostError)
+    (first : (cell0 ctx).put value0 s = .ok mid)
+    (second : (cell1 ctx).put value1 mid = .error e) :
+    runTx (initializeLedger ctx) s = (.error e, rollbackChild s mid) :=
+  (pair_second_failure _ _ _ _ first second).1
+"""
+
+
+def plan(subject):
+    from .storage_transition import render
+    schema, model = subject["schema"], subject["transition"]
+    result = codec_generator.plan(schema)
+    require(not result["diagnostics"], "incomplete codec schema")
+    writes = model["writes"]
+    generated = render(writes, model["endpoint"].split("::")[0])
+    names = ["rollback"]
+    if len(writes) == 2:
+        names += ["committed", "second_failure"]
+    result["theorems"] = ["RecordProof.Ledger." + name for name in names]
+    header, body = generated.split("namespace RecordProof.Ledger", 1)
+    result["source"] = "\n".join([header.replace("import CodecProof\n", ""),
+        result["source"].split("end SrblTypes\n", 1)[0], "end SrblTypes",
+        "namespace RecordProof.Ledger" + body, _LAWS, _PAIR if len(writes) == 2 else "",
+        "end RecordProof.Ledger", theorem_commands(result["theorems"], True),
+        dependency_commands(result["theorems"]), "#assert_module_standard_axioms", ""])
+    result["assumptions"].append("Ordered decoded writes projected from Wasm-target rlib LLBC. "
+                                 "Extraction, SDK, production host and linked Wasm correspondence remain open.")
+    return result
+
+
+def _reason(exc, out):
+    return str(exc).replace(str(out.resolve()), "<run>")[:500] or "unsupported projection"
+
+
+def attach(report, out, library, workspace, name, project_info, package):
+    """Emit one disposition for every discovered endpoint, with no assurance promotion."""
+    base = out / "correspondence" / package["directory"]
+    dest = base / "transitions"
+    index = report["repository"]["endpoint_index"]
+    keys = sorted(k for k in report["repository"]["inventory"] if k.startswith(name + "::"))
+    rows = {k: dict(status="open", correspondence="open") for k in keys}
+    if not keys:
+        return rows
+    try:
+        require(package.get("codec_status") == "replayed", "complete package codec replay unavailable")
+        schema = read(base / "schema.json")
+        doc = capture(workspace, report["inputs"], name, project_info["project"], dest, library)
+        require([t["key"] for t in doc["translated"]["target_information"]] == ["wasm32v1-none"],
+                "different extraction target")
+    except ERRORS + (IndexError, AttributeError) as exc:
+        for row in rows.values():
+            row["diagnostic"] = _reason(exc, out)
+        return rows
+    for i, key in enumerate(keys):
+        row = rows[key]
+        try:
+            model = project(doc, index[key]["source"], key.split("::")[-1])
+            folder = dest / str(i)
+            folder.mkdir()
+            source = model.pop("source")
+            (folder / "GeneratedLedger.lean").write_text(source)
+            write_json(folder / "trace.json", model)
+            row.update(status="projected", directory=str(i), writes=len(model["writes"]),
+                       trace=digest(folder / "trace.json"), generated=digest(folder / "GeneratedLedger.lean"))
+            proof = codec_replay._replay(dict(schema=schema, transition=model), library, folder / "proof",
+                                         generator=plan, scope="decoded_storage_projection")
+            require(proof["status"] == "replayed", "transition replay incomplete")
+            write_json(folder / "proof/report.json", proof)
+            row.update(status="checked_under_model", statements=proof["statements"],
+                       proof=proof["proof"], assumptions=proof["assumptions"])
+        except ERRORS + (IndexError, AttributeError, RecursionError) as exc:
+            row["diagnostic"] = _reason(exc, out)
+    return rows
+
+
+def inspect(folder, report, package, base, check):
+    """Regenerate from pinned compiler bytes. Do not execute saved Lean or scripts."""
+    from .theorem_registry import _audited
+    root = base / "transitions"
+    rows = {k: v.get("transition") for k, v in report["strict"]["endpoints"].items()
+            if k.startswith(package + "::")}
+    if not any(rows.values()) and not root.exists():
+        return  # Historical strict receipts without transition evidence.
+
+    def pinned(path):
+        pin = report["artifacts"].get(str(path.relative_to(folder)))
+        require(pin and path.resolve().is_relative_to(folder.resolve()) and digest(path) == pin,
+                f"changed transition artifact {path.name}")
+        return path
+
+    doc = None
+    for i, key in enumerate(sorted(rows)):
+        row = rows[key]
+        require(row and row["correspondence"] == "open" and
+                row["status"] in ("open", "projected", "checked_under_model"), "invalid transition level")
+        if row["status"] == "open":
+            require(row.get("diagnostic") and not row.get("statements"), "unexplained transition gap")
+            continue
+        if doc is None:
+            doc = read(pinned(root / "contract.llbc"))
+            require([t["key"] for t in doc["translated"]["target_information"]] == ["wasm32v1-none"],
+                    "wrong transition target")
+            pinned(root / "build.json")
+        require(row["directory"] == str(i), "different transition ordinal")
+        dest = root / str(i)
+        source = report["repository"]["endpoint_index"][key]["source"]
+        model = project(doc, source, key.split("::")[-1])
+        generated = pinned(dest / "GeneratedLedger.lean")
+        trace = pinned(dest / "trace.json")
+        require(model.pop("source") == generated.read_text() and row["generated"] == digest(generated)
+                and row["trace"] == digest(trace) and fingerprint(model) == fingerprint(read(trace))
+                and row["writes"] == len(model["writes"]), "different transition projection")
+        if row["status"] == "projected":
+            require(row.get("diagnostic") and not row.get("statements"), "unexplained proof gap")
+            continue
+        proof = dest / "proof"
+        receipt = read(pinned(proof / "report.json"))
+        subject = dict(schema=read(pinned(base / "schema.json")), transition=model)
+        expected = plan(subject)
+        require(receipt["schema_sha256"] == fingerprint(subject), "changed transition subject")
+        require(receipt["scope"] == "decoded_storage_projection" and receipt["status"] == "replayed"
+                and receipt["host_correspondence"] == receipt["sdk_correspondence"] == "open"
+                and receipt["assumptions"] == row["assumptions"] == expected["assumptions"]
+                and receipt["statements"] == row["statements"]
+                and sorted(row["statements"]) == sorted(expected["theorems"]), "different transition claims")
+        sources = [pinned(proof / stage / "CodecProof.lean") for stage in ("initial", "replay")]
+        logs = [pinned(proof / stage / "CodecProof.log") for stage in ("initial", "replay")]
+        require(sources[0].read_text() == expected["source"] and
+                digest(sources[0]) == row["proof"] == receipt["proof"], "different transition proof")
+        _, _, uses = _audited(*sources, *logs, row["statements"])
+        require(receipt["theorem_dependencies_sha256"] == fingerprint(uses), "changed transition theorem edges")
+        for stage in ("initial", "replay"):
+            checked = read(pinned(proof / stage / "checked.json"))
+            for field in ("statements", "dependencies", "theorem_dependencies_sha256", "proof", "lean_toolchain"):
+                require(checked[field] == receipt[field], f"different transition {field}")
+        for src, pin in receipt["dependencies"].items():
+            check(src, pin)

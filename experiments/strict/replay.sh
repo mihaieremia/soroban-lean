@@ -27,6 +27,13 @@ jq -e '.packages["strict-registry"].dependency_preflight |
 jq -e '
   .status == "incomplete" and .strict.status == "incomplete" and
   (.strict.endpoints | length) == 2 and
+  (.strict.endpoints["strict-registry::initialize"].transition |
+    .status == "checked_under_model" and .writes == 2 and
+    (.statements | keys) == ["RecordProof.Ledger.committed", "RecordProof.Ledger.rollback",
+                            "RecordProof.Ledger.second_failure"]) and
+  (.strict.endpoints["strict-registry::read"].transition |
+    .status == "open" and (.diagnostic | length) > 0) and
+  all(.strict.endpoints[]; .transition.correspondence == "open") and
   all(.strict.endpoints[]; .storage_status == "checked_under_model" and
     (.storage_statements | length) > 0 and (.open | index("production host") != null)) and
   (.strict.packages["strict-registry"] |

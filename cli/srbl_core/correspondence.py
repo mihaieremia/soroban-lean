@@ -197,12 +197,14 @@ def attach(report, out, args):
     library = args.soroban_lean.resolve()
     inventory = _attempt(lambda: inventories(workspace, root))
     packages = {}
-    from . import codec_replay
+    from . import codec_replay, transition_report
+    transitions = {}
     with codec_replay.session():
         for i, (name, project) in enumerate(sorted(scan["packages"].items())):
             dest = root / str(i)
             packages[name] = dict(_attempt(lambda: _package(name, project, workspace, library, dest)),
                                   directory=str(i))
+            transitions.update(transition_report.attach(report, out, library, workspace, name, project, packages[name]))
             wasm = Path(project["wasm"]["path"]).resolve()
             require(wasm.is_relative_to(out.resolve()) and digest(wasm) == project["wasm"]["sha256"],
                     "strict check requires original scanned Wasm")
@@ -216,13 +218,16 @@ def attach(report, out, args):
                 if assurance(report)["counts"]["source"] else
                 dict(status="open", diagnostics=["no source proof to transfer"]))
     endpoints = assessment(report, packages, storage, transfer)
+    for key, row in endpoints.items():
+        row["transition"] = transitions.get(key, dict(status="open", correspondence="open",
+                                                       diagnostic="unresolved package"))
     strict = dict(format="srbl-correspondence-v1", status="incomplete", inventory=inventory,
                   endpoints=endpoints, packages=packages, compiled=transfer, storage=storage.get("status", "open"),
                   storage_report=str(prior.relative_to(out)) if prior.is_file() else "correspondence/storage.json")
     write_json(root / "storage.json", storage)
     write_json(root / "report.json", strict)
     for path in sorted(root.rglob("*")):
-        if path.is_file() and path.suffix in (".lean", ".log", ".json", ".rs", ".mir", ".txt") and not (
+        if path.is_file() and path.suffix in (".lean", ".log", ".json", ".rs", ".mir", ".txt", ".llbc") and not (
                 {"target", ".lake"} & set(path.relative_to(root).parts)):
             require(path.resolve().is_relative_to(root.resolve()), "invalid correspondence artifact")
             report["artifacts"][str(path.relative_to(out))] = digest(path)
@@ -300,6 +305,19 @@ def replay_view(report, folder, obligations=()):
             normalized[pin] = fingerprint(artifact)
         return normalized[pin]
 
+    for key, row in (strict or {}).get("endpoints", {}).items():
+        transition = row.get("transition", {})
+        if transition.get("status") != "checked_under_model":
+            continue
+        package = strict["packages"][key.split("::")[0]]
+        base = folder / "correspondence" / package["directory"] / "transitions"
+        proof = base / transition["directory"] / "proof/report.json"
+        for path, field in ((base / "build.json", "build_sha256"), (proof, "replay_sha256")):
+            pin = report["artifacts"].get(str(path.relative_to(folder)))
+            require(pin and path.resolve().is_relative_to(folder.resolve()) and digest(path) == pin,
+                    "changed transition replay input")
+            transition[field] = pin
+
     for name, binding in bindings.get("endpoints", {}).items():
         graph = binding.get("dependency_graph")
         if not graph or not graph.get("llbc_sha256"):
@@ -357,6 +375,8 @@ def inspect(folder, report):
     for name, row in strict["packages"].items():
         base = folder / "correspondence" / row["directory"]
         require(base.resolve().is_relative_to(folder.resolve()), "invalid package artifact path")
+        from . import transition_report
+        transition_report.inspect(folder, report, name, base, lambda src, pin: check(library, src, pin))
         if row.get("expansion"):
             capture = validate_capture(base / "macro", row["expansion"])
             require(capture["package"] == name, "different macro subject")

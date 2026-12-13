@@ -141,6 +141,32 @@ admission, and agreement between each raw callback and the decoded ledger
 at that program point. The [initializer extractor](../../cli/srbl_core/storage_transition.py)
 now generates these cells and the ordered writes from structured LLBC.
 The registry replay checks both generated artifacts and the original
-refinement claims. General helper and branch extraction, integration
-into the strict CLI, production host agreement, budget and compiled
-execution remain open.
+refinement claims. General helper and branch extraction, production host
+agreement, budget and compiled execution remain open.
+
+## Strict write projection
+
+`srbl repo --strict` reports a `transition` disposition on every endpoint.
+The [transition checker](../../cli/srbl_core/transition_report.py) uses a
+private copy of the pinned Rust sources and lockfile, validates the library
+manifest change with Python 3.11 or later, and runs Charon for
+`wasm32v1-none` as an rlib. This avoids treating native cleanup code as
+Wasm behavior. Source bytes and line ranges must match the endpoint index.
+Projects requiring additional generated files or unsupported manifest
+layouts may remain open.
+
+| Disposition | Evidence |
+|---|---|
+| `open` | No supported transition. The diagnostic records the reason. |
+| `projected` | Ordered writes and Lean cells were generated. Proof replay is incomplete. |
+| `checked_under_model` | Two isolated Lean builds agreed on the generated model claims and their dependencies. |
+
+The checker derives a storage and TTL rollback theorem. For two writes it
+also checks the second failure and successful typed readbacks, requiring
+different slots to retain the first value. The proof assumes decoded
+storage operations. No disposition closes the source, SDK, production host
+or linked Wasm obligations. The package's `transitions` directory under
+`correspondence` contains the compiler output and build metadata. Each
+projected endpoint has a trace, generated Lean and separate proof evidence.
+Run `SRBL_TRANSITION_RUN="$out/run" python3 -B cli/test_transition_report.py`
+against the strict registry fixture to check source and receipt drift.
