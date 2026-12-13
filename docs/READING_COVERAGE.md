@@ -20,6 +20,13 @@ The denominator is the selected endpoint inventory. Each endpoint counts once pe
 
 Source claims require a locked or matched requirement and a replayed check with statement, proof and frozen claim hashes. They rely on the recorded extraction assumptions. Adapter claims use an explicit abstraction. Model claims require a replayed model receipt. Inferred suggestions alone never earn credit. The report leaves production differential testing unassessed and host and compiled execution correspondence open. Check those separately against the same revision and artifacts.
 
+For CI, require all selected endpoints and every listed requirement to have source evidence. Combine the two flags to enforce accounting separately. These checks read the pinned receipt. Use offline replay first to recheck the proofs.
+
+```sh
+srbl report "$RUN" --require-source --json
+srbl report "$RUN" --require-source --require-accounting --json
+```
+
 ## Reproduce the inventories
 
 ```sh

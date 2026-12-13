@@ -94,6 +94,8 @@ def configure(name, sub):
         return
     if name == "report":
         sub.add_argument("--previous", type=Path, help="Earlier source run to compare")
+        sub.add_argument("--require-source", action="store_true",
+                         help="Require replayed source claims for every selected endpoint and requirement")
         sub.add_argument("--require-accounting", action="store_true",
                          help="Fail CI for unassessed storage or unproved accounting claims")
     if name in ("run", "continue", "reset"):
@@ -150,18 +152,33 @@ def execute(args):
             return hybrid_session.load(args.directory.resolve())
         from .hybrid import _comparison, _receipt
         report = _receipt(hybrid_session.current(args.directory))
-        if getattr(args, "require_accounting", False):
-            from .repository_report import accounting
-            require("repository" in report and not args.previous, "accounting requires a single repository run")
-            result = accounting(report)
-            code = dict(listed_claims_proved=0, incomplete=3, refuted=1)[result["status"]]
-            return dict(accounting=result, requirement_status=report["status"],
-                        exit_code=report["exit_code"] or code, receipt=report["sha256"])
+        check_source = getattr(args, "require_source", False)
+        check_accounting = getattr(args, "require_accounting", False)
+        if check_source or check_accounting:
+            from .repository_report import accounting, assurance
+            require("repository" in report and not args.previous, "coverage checks require a single repository run")
+            result = dict(requirement_status=report["status"], receipt=report["sha256"])
+            code = report["exit_code"]
+            if check_accounting:
+                result["accounting"] = accounting(report)
+                code = code or dict(listed_claims_proved=0, incomplete=3, refuted=1)[result["accounting"]["status"]]
+            if check_source:
+                evidence = assurance(report)
+                result["assurance"] = evidence
+                targets = set(evidence["endpoints"])
+                complete = bool(targets) and not evidence["without_source"] and all(
+                    row["entrypoints"] and all(t in targets and row["id"] in evidence["endpoints"][t]["source"]
+                                               for t in row["entrypoints"]) for row in report["obligations"])
+                complete = complete and not any(evidence["counts"][k] for k in ("adapter", "model", "unresolved"))
+                result["source_status"] = "listed_claims_proved" if complete else "incomplete"
+                code = code or (0 if complete else 3)
+            return dict(result, exit_code=code)
         if args.previous:
             old = _receipt(hybrid_session.current(args.previous))
             return dict(report, comparison={"match": _comparison(report) == _comparison(old)})
         return report
     if args.command == "report":
+        require(not getattr(args, "require_source", False), "source coverage requires repository evidence")
         require(not getattr(args, "require_accounting", False), "accounting requires repository evidence")
         folder = source_dir(args.directory)
         report = read(folder / "report.json")

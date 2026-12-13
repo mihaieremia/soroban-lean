@@ -55,6 +55,29 @@ class RepositoryViews(unittest.TestCase):
         check["replay"] = "missing"
         self.assertEqual(views.assurance(self.report)["counts"]["source"], 0)
 
+    def test_source_gate_requires_every_selected_endpoint_and_claim(self):
+        pin = "b" * 64
+        self.row.update(source_report="source/source.json", checks=[
+            dict(endpoint="p::cap", root="cap", replay="passed", scope="source",
+                 statement_sha256=pin, proof_sha256=pin, frozen_sha256=pin,
+                 status="proved_under_assumptions")])
+        self.report["sha256"] = pin
+        (self.out / "hybrid-session.json").touch()
+        args = Namespace(command="report", directory=self.out, previous=None, require_source=True)
+        with patch.object(hybrid_session, "current", return_value=self.out), \
+                patch.object(hybrid, "_receipt", return_value=self.report):
+            self.assertEqual(workflow.execute(args)["exit_code"], 0)
+            args.require_accounting = True
+            self.assertEqual(workflow.execute(args)["exit_code"], 3)
+            args.require_accounting = False
+            self.report["repository"]["inventory"].append("p::uncovered")
+            self.assertEqual(workflow.execute(args)["exit_code"], 3)
+            self.report["repository"]["inventory"].pop()
+            self.report["obligations"].append(dict(self.row, id="weak", checks=[]))
+            self.assertEqual(workflow.execute(args)["source_status"], "incomplete")
+            self.report["exit_code"] = 1
+            self.assertEqual(workflow.execute(args)["exit_code"], 1)
+
     def test_interruption_preserves_repository_mode_and_new_receipt(self):
         workspace = self.out / "project"
         workspace.mkdir()
