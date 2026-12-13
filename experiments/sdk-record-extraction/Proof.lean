@@ -628,6 +628,68 @@ theorem read_abi_from_host (env cloned : soroban_sdk.env.Env) (arg out : Val)
 
 end AccountsRead
 
+section Initialization
+open soroban_sdk.storage soroban_env_common.storage_type
+local notation "intoMap" => soroban_sdk.env.IntoVal.Blanket dict (soroban_sdk.env.FromVal.Blanket dict
+    (Val.Insts.Soroban_env_commonConvertTryFromValEnvMapNeverNever intoAddr readAddress intoPos fromPos))
+local notation "intoSupply" => soroban_sdk.env.IntoVal.Blanket dict (soroban_sdk.env.FromVal.Blanket dict
+    (Val.Insts.Soroban_env_commonConvertTryFromValEI128ErrorClause0_Clause0_Error dict))
+local notation "newAccounts" => soroban_sdk.map.Map.new intoAddr readAddress intoPos fromPos
+
+variable (env env' : soroban_sdk.env.Env) (obj : MapObject)
+theorem new_accounts (clone : Calls.cloneEnv env = .ok env')
+    (fresh : Calls.external169 env = .ok (.Ok obj)) :
+    newAccounts env = .ok ⟨env', obj, (), ()⟩ := by
+  simp only [soroban_sdk.map.Map.new, clone, fresh, bind_ok,
+    core.result.ResultTNever.Insts.Soroban_sdkUnwrapUnwrapInfallible.unwrap_infallible,
+    soroban_sdk.map.Map.unchecked_new]
+
+variable (s : Storage) (p : Persistent) (map : Accounts)
+    (created : newAccounts env = .ok map)
+    (store : Calls.storage env = .ok s)
+    (persistent : Storage.persistent s = .ok p)
+
+include created store persistent in
+theorem initialize_writes :
+    Registry.initialize env = (do
+      Storage.set intoKey intoMap p.storage DataKey.Accounts map StorageType.Persistent
+      Storage.set intoKey intoSupply p.storage DataKey.TotalSupply 0#i128 StorageType.Persistent) := by
+  simp only [Registry.initialize, created, store, persistent, bind_ok, Persistent.set]
+
+variable (ka wa kt wt : Val) (done : Void)
+    (ha : (intoKey).into_val DataKey.Accounts p.storage.env = .ok ka)
+    (ma : (intoMap).into_val map p.storage.env = .ok wa)
+    (pa : Calls.putData p.storage.env ka wa StorageType.Persistent = .ok (.Ok done))
+    (ht : (intoKey).into_val DataKey.TotalSupply p.storage.env = .ok kt)
+    (mt : (intoSupply).into_val 0#i128 p.storage.env = .ok wt)
+
+include created store persistent ha ma in
+theorem initialize_accounts_failure (e : Aeneas.Std.Error)
+    (fail : Calls.putData p.storage.env ka wa StorageType.Persistent = .fail e) :
+    Registry.initialize env = .fail e := by
+  rw [initialize_writes env s p map created store persistent,
+      set_failure intoKey p.storage DataKey.Accounts StorageType.Persistent ka intoMap map wa e ha ma fail]
+  simp only [bind_ok, bind_fail]
+
+include created store persistent ha ma pa ht mt in
+theorem initialize_supply_failure (e : Aeneas.Std.Error)
+    (fail : Calls.putData p.storage.env kt wt StorageType.Persistent = .fail e) :
+    Registry.initialize env = .fail e := by
+  rw [initialize_writes env s p map created store persistent,
+      set_success intoKey p.storage DataKey.Accounts StorageType.Persistent ka intoMap map wa done ha ma pa,
+      set_failure intoKey p.storage DataKey.TotalSupply StorageType.Persistent kt intoSupply 0#i128 wt e ht mt fail]
+  simp only [bind_ok, bind_fail]
+
+include created store persistent ha ma pa ht mt in
+theorem initialize_success (done' : Void)
+    (pt : Calls.putData p.storage.env kt wt StorageType.Persistent = .ok (.Ok done')) :
+    Registry.initialize env = .ok () := by
+  rw [initialize_writes env s p map created store persistent,
+      set_success intoKey p.storage DataKey.Accounts StorageType.Persistent ka intoMap map wa done ha ma pa,
+      set_success intoKey p.storage DataKey.TotalSupply StorageType.Persistent kt intoSupply 0#i128 wt done' ht mt pt]
+  simp only [bind_ok, bind_fail]
+end Initialization
+
 end RecordProof
 
 #audit_local_soroban_theorem RecordProof.callbacks_nonempty
@@ -716,4 +778,14 @@ end RecordProof
 #emit_soroban_theorem_type RecordProof.storage_from_host
 #audit_local_soroban_theorem RecordProof.read_abi_from_host
 #emit_soroban_theorem_type RecordProof.read_abi_from_host
+#audit_local_soroban_theorem RecordProof.new_accounts
+#emit_soroban_theorem_type RecordProof.new_accounts
+#audit_local_soroban_theorem RecordProof.initialize_writes
+#emit_soroban_theorem_type RecordProof.initialize_writes
+#audit_local_soroban_theorem RecordProof.initialize_accounts_failure
+#emit_soroban_theorem_type RecordProof.initialize_accounts_failure
+#audit_local_soroban_theorem RecordProof.initialize_supply_failure
+#emit_soroban_theorem_type RecordProof.initialize_supply_failure
+#audit_local_soroban_theorem RecordProof.initialize_success
+#emit_soroban_theorem_type RecordProof.initialize_success
 #assert_module_standard_axioms

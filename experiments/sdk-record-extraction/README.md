@@ -20,7 +20,7 @@ It does not establish that the rlib and deployed Wasm are equivalent.
 ## Evidence
 
 Aeneas translates all six local TryFromVal methods for Position and DataKey
-(decode, encode and borrowed encode). [Proof.lean](Proof.lean) checks 43 statements. The encoder and decoder
+(decode, encode and borrowed encode). [Proof.lean](Proof.lean) checks 48 statements. The encoder and decoder
 theorems connect the four field positions to the generated Position codec.
 The decoder admits sorted maps with extra fields when the sparse scan agrees
 with the SDK buffer. Separate statements cover conversion errors, failed
@@ -33,10 +33,11 @@ It distinguishes missing storage, a missing entry and a returned position.
 It assumes SDK callback behavior for this invocation. The storage and wire
 relations are hypotheses. No proof of production state transitions follows.
 
-Four controls independently modify the translated implementation. One
+Five controls independently modify the translated implementation. One
 exchanges balance and rewards in the outgoing array. Another changes the
 storage read from Accounts to TotalSupply. The third forces the Option encoder
-to take the None branch for all inputs. The fourth switches the read to temporary storage. Lean must compile each modified
+to take the None branch for all inputs. The fourth switches the read to temporary storage.
+The fifth changes the initial supply from zero to one. Lean must compile each modified
 module and reject the unchanged claims against it.
 
 ## Extracted adapters and optional returns
@@ -64,6 +65,12 @@ return-value theorems here.
   host responses, environment, conversion and unwrap facts. It checks the
   returned word under compatible frame extension. No ledger update,
   rollback, metering or production object representation is proved here.
+* `new_accounts` reduces map creation to environment cloning and the
+  `map_new` host callback (`Calls.external169`). `initialize_writes`
+  follows the extracted initializer through the Accounts write and then
+  the zero TotalSupply write. Success and either failure are checked
+  given the specified conversions and raw put results. These pure calls
+  carry no ledger state between writes.
 * The 279 signatures cover the entire module, including unused methods.
   A lower count alone does not measure production equivalence.
 
@@ -105,6 +112,7 @@ python3 -B experiments/sdk-record-extraction/compare.py \
 
 This checks the source, macro expansion, schema, Wasm identity, statement
 inventory and model dependency hashes. It also checks the experiment's
-translation and theorem hashes against the checkout. The command inspects
+translation and theorem hashes against the checkout. It checks all five
+control receipts and lists open obligations for both endpoints. It inspects
 existing evidence. It leaves the strict verdict and registry unchanged.
 Run the paired proof checker and structural tests first.

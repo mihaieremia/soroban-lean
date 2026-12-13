@@ -106,7 +106,10 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(statements((work / "codec.log").read_text()), self.pins["codec_statements"])
             self.assertEqual(report["read_dispatch"], "conditional")
             self.assertEqual(report["storage_dispatch"], "conditional")
-            expected = {"wrong-durability": ("WrongDurability",
+            self.assertEqual(report["initialize_dispatch"], "conditional")
+            expected = {"wrong-supply": ("WrongSupply", "DataKey.TotalSupply 0#i128",
+                                          "DataKey.TotalSupply 1#i128", ["initialize_writes"]),
+                        "wrong-durability": ("WrongDurability",
                                              "self.storage key soroban_env_common.storage_type.StorageType.Persistent",
                                              "self.storage key soroban_env_common.storage_type.StorageType.Temporary",
                                              ["load_absent", "load_present"]),

@@ -175,9 +175,11 @@ def check(directory, cache, pins):
         require(not re.search(r"\b(axiom|sorry|admit)\b", path.read_text()), "unchecked module")
         run(module, [*lean, "-o", path.with_suffix(".olean"), path], BRIDGE)
     actual = statements(run("proof", [*lean, proof], BRIDGE))
-    require(actual == pins["statements"] and len(actual) == 43, "theorem inventory changed")
+    require(actual == pins["statements"] and len(actual) == 48, "theorem inventory changed")
     controls = {}
     for module, label, old, new, rejected in (
+            ("WrongSupply", "wrong-supply", "DataKey.TotalSupply 0#i128", "DataKey.TotalSupply 1#i128",
+             ["initialize_writes"]),
             ("WrongDurability", "wrong-durability",
              "self.storage key soroban_env_common.storage_type.StorageType.Persistent",
              "self.storage key soroban_env_common.storage_type.StorageType.Temporary",
@@ -210,7 +212,7 @@ def check(directory, cache, pins):
                              "Descriptor initializers expanded locally, assuming read-only contents and no escaping references.",
                              "32 external types have distinct one-word carriers; 279 callback signatures are parameters.",
                              "FnOnce receiver parentheses and explicit DataKey error type in generated Lean."],
-                storage_dispatch="conditional", read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
+                initialize_dispatch="conditional", storage_dispatch="conditional", read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
                 endpoint_correspondence="open")
 
 

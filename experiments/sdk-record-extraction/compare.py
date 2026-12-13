@@ -29,6 +29,7 @@ def compare(run, experiment):
     pins = load(HERE / "pins.json")
     require(evidence["pins"] == pins and sources() == pins["sources"], "different extraction revision")
     require(evidence["status"] == "conditional" and evidence["replay"] == "passed" and
+            all(evidence[k] == "conditional" for k in ("initialize_dispatch", "read_dispatch", "storage_dispatch")) and
             all(evidence[k] == "open" for k in ("endpoint_correspondence", "compiled_wasm",
                                                "production_import_equivalence", "sdk_correspondence")),
             "invalid extraction level")
@@ -38,6 +39,14 @@ def compare(run, experiment):
     model = load(base / "codecs/report.json")
     require(model["proof"] == pins["codec"] and model["dependencies"] == pins["dependencies"],
             "different model dependencies")
+    controls = {
+        "wrong-supply": ("WrongSupply", ["initialize_writes"]),
+        "wrong-durability": ("WrongDurability", ["load_absent", "load_present"]),
+        "wrong-option": ("WrongOption", ["publish_some"]),
+        "wrong-order": ("WrongOrder", ["encode_fields", "encode_map_failure"]),
+        "wrong-key": ("WrongKey", ["read_present", "read_missing", "read_storage_failure"]),
+    }
+    require(controls.keys() == evidence["controls"].keys(), "missing or unexpected control")
     for stage in ("initial", "replay"):
         work = experiment / stage
         require(mir_digest(load(work / "contract.llbc")) == pins["mir"] and
@@ -48,8 +57,21 @@ def compare(run, experiment):
                 digest(work / "Proof.lean") == digest(HERE / "Proof.lean"), "changed source")
         require(statements((work / "codec.log").read_text()) == row["statements"] and
                 statements((work / "proof.log").read_text()) == pins["statements"], "different proof inventory")
-    endpoint = report["strict"]["endpoints"]["strict-registry::read"]
+        require(digest(work / "callbacks.json") == evidence["callbacks"], "different callback inventory")
+        for label, (module, laws) in controls.items():
+            changed = work / "Checked" / (module + ".lean")
+            proof = (work / "Proof.lean").read_text().replace("import Checked.Bound", "import Checked." + module)
+            log = (work / (label + ".log")).read_text()
+            require(evidence["controls"][label] == dict(status="rejected", changed=digest(changed), rejected=laws)
+                    and (work / (module + "Proof.lean")).read_text() == proof
+                    and all(f"RecordProof.{law} uses [sorryAx]" in log for law in laws),
+                    f"changed control {label}")
+    endpoints = report["strict"]["endpoints"]
+    require(set(endpoints) == {"strict-registry::read", "strict-registry::initialize"}, "different endpoints")
+    endpoint = endpoints["strict-registry::read"]
     return dict(subject="strict-registry::read", strict_status=checked["status"],
+                endpoints={name: dict(open=item["open"], experiment_status="conditional")
+                           for name, item in endpoints.items()},
                 open=endpoint["open"], schema=row["schema"], model_statements=len(row["statements"]),
                 experiment_statements=len(pins["statements"]), experiment_status="conditional",
                 production_import_equivalence="open", endpoint_correspondence="open")
