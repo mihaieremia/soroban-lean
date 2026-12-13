@@ -50,7 +50,7 @@ def summary(report):
     advice = [_entry(row, False) for row in repository["inferences"]]
     inventory = sorted(repository["inventory"])
     covered = {target for goal in goals for target in goal["entrypoints"]}
-    scope = {k: repository[k] for k in ("packages", "excluded_packages") if k in repository}
+    scope = {k: repository[k] for k in ("packages", "excluded_packages", "storage_inference") if k in repository}
     if "endpoint_index" in repository:
         index = repository["endpoint_index"]
         counts = Counter(t for r in advice for t in r["entrypoints"])
@@ -95,6 +95,16 @@ def _markdown(data):
             conditional = ", ".join(k.removesuffix("_translation") for k in item["conditional"]) or "—"
             cells = (name, location + " (" + item["source"] + ")", item["translation"], conditional,
                      item["helpers"], item["closure"], item["observations"])
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
+    if data.get("storage_inference"):
+        lines.extend(["## Storage inference coverage", "",
+                      "This pass proposes direct storage postconditions. A draft grants no proof credit. "
+                      "Zero drafts leave this pass without a storage claim for the method.", "",
+                      "| Endpoint | ABI outputs | Inference | Drafts | Details |",
+                      "|---|---|---|---:|---|"])
+        for name, row in sorted(data["storage_inference"].items()):
+            cells = (name, row["outputs"], row["status"], row["drafts"], " ".join(row.get("diagnostics", [])))
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
         lines.append("")
     for title, key in (("Requirements", "requirements"), ("Advisory protocol inferences", "advisory")):

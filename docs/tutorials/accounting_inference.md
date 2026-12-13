@@ -124,3 +124,9 @@ The `srbl_keys` tactic takes read-after-write lemmas and splits key equalities.
 The decoded host history runs each request on the previous output ledger.
 Failed calls preserve committed state while retaining rollback diagnostics.
 The model does not advance time automatically.
+
+The repository report lists **Storage inference coverage** for each selected
+endpoint with its ABI outputs, draft count and any extraction diagnostics.
+An unsupported method leaves this analysis open even when a separate
+theorem checks its return values. Treat persistent state, external balances
+and history preservation as separate observations when setting requirements.

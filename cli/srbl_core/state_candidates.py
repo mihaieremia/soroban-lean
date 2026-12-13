@@ -157,12 +157,18 @@ def _goals(row, fields):
 
 
 def infer(scan, resolutions, closures, selected=None):
+    return analyze(scan, resolutions, closures, selected)[0]
+
+
+def analyze(scan, resolutions, closures, selected=None):
     """Return sealed, source-cited drafts for straight-line methods with ABI-checked outputs."""
     inventory = _inventory(scan)
     targets = sorted(inventory if selected is None else set(selected))
     require(set(targets) <= inventory.keys(), "unknown storage candidate target")
-    rows = []
+    rows, coverage = [], {}
     for target in targets:
+        detail = dict(status="unresolved_source", drafts=0, outputs=inventory[target].get("outputs"))
+        coverage[target] = detail
         site = resolutions.get(target, {})
         if site.get("status") != "resolved":
             continue
@@ -171,14 +177,17 @@ def infer(scan, resolutions, closures, selected=None):
         require(pin == site["method_sha256"], "changed storage candidate source")
         abi = inventory[target]
         name = abi["name"]
+        detail["status"] = "invalid_abi"
         if not isinstance(abi.get("outputs"), list) or not isinstance(abi.get("inputs"), list):
             continue
         source = "pub " + method if site.get("trait_impl") and re.match(r"fn\b", method) else method
         analysis = storage_effects.extract(source, [name], address_keys=True)
         if analysis["status"] != "supported":
+            detail.update(status="unsupported_effects", diagnostics=analysis["diagnostics"])
             continue
         row = analysis["endpoints"][name]
         args = [(k, v.lower()) for k, v in row["inputs"].items()]
+        detail["status"] = "unsupported_or_mismatched_signature"
         if (not storage_effects.matches_output(row, abi["outputs"]) or
                 args != [(arg["name"], arg["type"]) for arg in abi["inputs"]]):
             continue
@@ -186,6 +195,7 @@ def infer(scan, resolutions, closures, selected=None):
         deps = dict(abi_sha256=fingerprint(abi), method_sha256=pin, source_sha256=site["source_sha256"],
                     effects_sha256=fingerprint(analysis), closure_status=closure.get("status", "open"),
                     closure_sha256=closure.get("sha256"))
+        detail["status"] = "no_supported_update"
         for predicate, description in _goals(row, analysis["fields"]):
             if row["output"] is not None:
                 predicate["result"] = dict(abi=abi["outputs"], expressions=row.get("result_expressions"))
@@ -203,4 +213,6 @@ def infer(scan, resolutions, closures, selected=None):
                                      "correspondence remain open."])
             item["sha256"] = fingerprint(item)
             rows.append(item)
-    return rows
+            detail["status"] = "drafted"
+            detail["drafts"] += 1
+    return rows, coverage

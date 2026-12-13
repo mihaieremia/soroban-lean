@@ -331,7 +331,7 @@ def extract(source: str, endpoints=None, *, address_keys=False) -> dict:
             fields = merged
             methods[name] = method
         except (_Unsupported, ValueError) as error:
-            errors.append(f"{name}: {error or 'unsupported storage method'}")
+            errors.append(f"{name}: {str(error) or 'unsupported storage method'}")
             methods[name] = dict(status="blocked")
     for name, info in fields.items():
         if not info["type"]:

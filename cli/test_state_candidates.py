@@ -72,6 +72,9 @@ class StateCandidates(unittest.TestCase):
         self.assertEqual({r["disposition"] for r in advice}, {"proof_open"})
         self.assertEqual(report["uncovered"], ["p::move_units"])
         self.assertFalse(report["requirements"])
+        self.assertEqual(report["storage_inference"]["p::move_units"],
+                         dict(status="drafted", drafts=3, outputs=[]))
+        self.assertIn("Storage inference coverage", repository_report._markdown(report))
 
     def test_map_reads_local_changes_and_commit(self):
         frame, delta, total = goals(MAP, "transfer")
@@ -194,4 +197,7 @@ class StateCandidates(unittest.TestCase):
             Path(root, "lib.rs").write_text(text)
             resolved = source_resolution.resolve(scan)
             self.assertEqual(resolved["p::move_units"]["status"], "resolved")
-            self.assertFalse(state_candidates.infer(scan, resolved, closures))
+            rows, coverage = state_candidates.analyze(scan, resolved, closures)
+            self.assertFalse(rows)
+            self.assertEqual(coverage["p::move_units"]["status"], "unsupported_effects")
+            self.assertEqual(coverage["p::move_units"]["drafts"], 0)
