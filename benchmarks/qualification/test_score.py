@@ -18,6 +18,18 @@ def write(path, data):
 
 
 class Qualification(unittest.TestCase):
+    def test_open_cases_keep_trial_and_distinguish_missing_oracle(self):
+        checked = dict(verdict="Open", drafted=True, canonical_match=True, intent="matched")
+        cases = dict(unparsed=dict(checked, drafted=False), no_key=dict(checked, canonical_match=None),
+                     mismatch=dict(checked, canonical_match=False), review=dict(checked, intent="open"),
+                     model=dict(checked, scope="adapter"), pending=checked,
+                     absent=dict(verdict="Missing"), done=dict(verdict="Proven"))
+        rows = [dict(mode="hybrid", trial=n, cases=cases) for n in (1, 3)]
+        self.assertEqual(compare.open_cases(rows), {
+            "no_predicate": {"unparsed": [1, 3]}, "no_oracle": {"no_key": [1, 3]},
+            "predicate_differs": {"mismatch": [1, 3]}, "intent_open": {"review": [1, 3]},
+            "adapter": {"model": [1, 3]}, "proof_open": {"pending": [1, 3]}})
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

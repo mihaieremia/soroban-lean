@@ -119,3 +119,12 @@ and consistent offline and live hybrid runs of at least three trials.
   inconsistency. Exit 1 flags invalid, inconsistent or contradictory evidence.
   Exit 2 reports invalid inputs or execution setup. Exit 3 indicates missing
   or open cases. A small successful subset cannot establish feature parity.
+
+Each comparison summary includes `open_cases`, grouped by the first unmet
+check and keyed by requirement ID with its fresh trial numbers. For native
+runs the order is missing predicate, missing reference predicate, differing
+predicate, unresolved intent, adapter assumptions and outstanding proof.
+Multiple checks can fail together. Inspect the corresponding
+`<project>/<mode>/<trial>/proofs/hybrid.json` for the underlying evidence.
+External open reports stay separate. Missing and invalid trials have their
+own totals. These diagnostics do not affect scoring.

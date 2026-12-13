@@ -10,6 +10,31 @@ from srbl_core.execution import require
 from srbl_core.evidence import fingerprint
 
 
+def open_cases(records):
+    """Partition open rows by first unmet check, without changing credit."""
+    groups = {}
+    for record in records:
+        for key, row in record["cases"].items():
+            if row["verdict"] != "Open":
+                continue
+            if record["mode"] == "lusterna":
+                reason = "external_open"
+            elif not row.get("drafted"):
+                reason = "no_predicate"
+            elif row.get("canonical_match") is None:
+                reason = "no_oracle"
+            elif not row["canonical_match"]:
+                reason = "predicate_differs"
+            elif row.get("intent") not in ("matched", "locked"):
+                reason = "intent_open"
+            elif row.get("scope") == "adapter":
+                reason = "adapter"
+            else:
+                reason = "proof_open"
+            groups.setdefault(reason, {}).setdefault(key, []).append(record["trial"])
+    return groups
+
+
 def compare(archives, trials=3):
     """Missing archives and missing projects stay visible in every eligible configuration."""
     manifest = prepare.manifest()
@@ -43,6 +68,7 @@ def compare(archives, trials=3):
                     records.append(runs.get(key, dict(mode=mode, diagnostic="Missing trial", cases={
                         c["id"]: dict(verdict="Missing") for c in project["cases"]})))
             summary[scope][mode] = score.summarize(records, cases)
+            summary[scope][mode]["open_cases"] = open_cases(records)
         baseline, hybrid = summary[scope]["offline"], summary[scope]["hybrid"]
         problems = []
         if providers.get("hybrid") != "claude":
