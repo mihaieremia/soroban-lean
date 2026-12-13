@@ -122,3 +122,72 @@ zero paired cases and the missing tool's match fraction is null.
 ```bash
 jq -e '.summary.srbl | .expected_matches == .total' "$out/score.json"
 ```
+
+## Matched run on 2026-12-13
+
+| Synthetic suite | srbl structured | srbl from prose | Lusterna report |
+|---|---|---|---|
+| Market | 8 proofs | 8 proofs | 8 proofs |
+| Ticket | 5 proofs, 1 refutation | 5 proofs, 1 refutation | 5 proofs, 1 refutation |
+
+Both structured runs matched all 14 expected outcomes with identical replay
+evidence. The separate installed-wheel run used only method names and
+the shared descriptions to generate its obligations. The grammar was
+developed with these examples in view. This is a regression test with
+known inputs. It cannot measure generalization to unseen prose.
+
+The comparison used Lusterna at revision
+`35025ba5f00e580cb42335e55ac896d3a58f6d4d` with its pinned dependencies,
+Claude Code via subscription and isolated synthetic projects. The setup
+resolved the Aeneas nightly version tag to the commit expected by Lusterna
+and built LusternaSpec before resuming formalization. Both runs completed
+translation, formalization, proof and report generation. The scorer matched
+all 14 verdicts. The SHA-256 digests of the local reports were
+
+- Market `359ef0a0c5efcbf0050411f6c726dcad8c3c4f1c911afb118b4c222d37ccc69b`
+- Ticket `660f760a35c028ea9ec93d0a219c1c0efebcdb7b54532146b7c900fcbc551c8f`
+
+A separate local rebuild of the two Lusterna outputs checked the axiom
+dependencies of all 13 positive theorems. Only standard Lean axioms were
+used. Lusterna reported the false rule as refuted and left its positive
+theorem with `sorry`. The [separate negation](additional/Refutation.lean)
+imports only the generated extraction and checks the reported witness
+with Lean. The minimum of 5 and 3 is 3, while the property demands 5.
+The srbl refutation independently uses 2 and 1.
+
+These are arithmetic and control-flow examples. Neither the verdicts nor
+the axiom checks establish equivalence of the two formalizations, deployed
+Wasm behavior, stateful SDK coverage or overall product parity.
+
+### Repeat the prose check
+
+Use the prepared directories from the offline runner above and a primed
+installed wheel. This command supplies a design document to the verifier
+and reads the expected outcomes after verification.
+
+```bash
+export SRBL_HOME="$PWD"
+for suite in corpus additional; do
+  python3 benchmarks/source/prose.py "$out/$suite" --out "$out/prose-$suite"
+done
+```
+
+### Rebuild trusted Lusterna output
+
+After scoring, set `reports` to the parent of the two original projects.
+Use the Lusterna toolchain environment and its primed dependencies.
+This optional step runs Lake and Lean on local project code. Only use
+trusted fixtures. It does not invoke a provider. The parser expects the
+single-namespace, tagged theorem format of the recorded runs.
+
+```bash
+for suite in corpus additional; do
+  python3 benchmarks/source/replay_external.py "$suite" "$reports/$suite" \
+    --out "$out/audit-$suite"
+done
+```
+
+Inspect the theorem names and axiom lists in each `audit.json`. This check
+rebuilds the supplied Lean extraction and specifications. It leaves the
+Rust translation and correspondence between text and propositions as
+separate assumptions.
