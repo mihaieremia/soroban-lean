@@ -41,3 +41,20 @@ is also accepted as a single complete document. Its rate ceiling must match
 the denominator. The automatic driver supplies the ABI scan. For separate spec generation with `srbl design`, pass the corresponding
 `--scan "$work/floor/scan/report.json"` or `--scan "$work/ceiling/scan/report.json"`.
 Missing or mismatched argument names and unsupported qualifications stay open.
+
+## Quantified rules
+
+With a scan, the design compiler also recognizes complete sentences like these.
+
+```text
+bill: Whenever count times unit plus 17 fits in u32, succeed and return count times unit plus 17.
+delta: For all before and after, succeed and return their absolute difference.
+cap: For every u128 limit and total, succeed and return their maximum.
+```
+
+The guard and returned expression must agree. The offset is a nonnegative
+u32 constant. On this domain the intermediate sum or product fits too.
+The compiler checks argument names in ABI order and the result type. It
+also supports a subtraction clamped at zero, signed extrema against zero,
+and a pair of equal-width scalar inputs for minimum or maximum. Only
+recognized whole sentences produce obligations. Unmatched text stays open.

@@ -22,6 +22,7 @@ from .execution import CheckError, digest, require
 from .fee_rule import parameters
 from .goals import unique_object
 from .project import create_files
+from .quantified import quantified_rule
 from .spec_input import FORMAT, _description, compile_spec
 
 IDENT = r"[A-Za-z_][A-Za-z_0-9]*"
@@ -118,6 +119,15 @@ def _fee_rule(rounding, denominator, abi, target):
 
 
 def _rule(text, abi, target):
+    fee = re.fullmatch(
+        r"For every u32 amount and every rate from 0 through ([1-9][0-9]{0,9}) basis points, "
+        r"succeed and return " + FEE_RETURN +
+        r"\. Charge equals the mathematical (floor|ceiling) of amount times rate divided by \1\.?", text)
+    if fee:
+        return _fee_rule(fee[2], fee[1], abi, target)
+    quantified = quantified_rule(text, abi)
+    if quantified:
+        return quantified
     result = RETURN.fullmatch(text)
     if result:
         for pattern in FEE:
