@@ -89,6 +89,43 @@ def accounting(report):
     return dict(status=verdict, counts=dict(counts), missing=missing, obligations=obligations)
 
 
+def assurance(report):
+    """Count distinct endpoints per evidence type without upgrading the underlying verdict."""
+    inventory = set(report["repository"]["inventory"])
+    endpoints = {name: dict(source=[], adapter=[], model=[], unresolved=[]) for name in sorted(inventory)}
+
+    def pinned(value):
+        return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+    for row in report["obligations"]:
+        disposition = _disposition(row, report["independent_judge"])
+        targets = set(row["entrypoints"])
+        checks = row.get("checks", [])
+        for target in sorted(inventory & targets):
+            scope = "unresolved"
+            if targets <= inventory and row["intent"] in ("locked", "matched"):
+                if (disposition == "checked_under_model" and row.get("model_report")
+                        and pinned(row.get("receipt")) and row.get("theorem_types")):
+                    scope = "model"
+                elif (disposition == "proved" and row.get("source_report")
+                      and {c.get("endpoint") for c in checks} == targets):
+                    local = [c for c in checks if c["endpoint"] == target]
+                    if all(c.get("replay") == "passed" and c.get("root") and
+                           c.get("status") in ("proved_under_assumptions", "checked_under_adapter") and
+                           all(pinned(c.get(k)) for k in ("statement_sha256", "proof_sha256", "frozen_sha256"))
+                           for c in local):
+                        if any(c.get("scope") == "adapter" or c["status"] == "checked_under_adapter" for c in local):
+                            scope = "adapter"
+                        elif all(c.get("scope") == "source" for c in local):
+                            scope = "source"
+            endpoints[target][scope].append(row["id"])
+    return dict(endpoints=endpoints, total=len(inventory),
+                counts={key: sum(bool(v[key]) for v in endpoints.values())
+                        for key in ("source", "adapter", "model", "unresolved")},
+                without_source=[name for name, v in endpoints.items() if not v["source"]],
+                production_differential="not_assessed", production_host="open", compiled_execution="open")
+
+
 def summary(report):
     """Keep protocol suggestions separate from the obligations controlling the exit code."""
     repository = report["repository"]
@@ -107,7 +144,7 @@ def summary(report):
             closure=r["closure"]["status"], helpers=len(r["closure"]["helpers"]),
             observations=counts[name], diagnostics=r["source"].get("diagnostics", []))
             for name, r in sorted(index.items())}
-    return dict(**scope, accounting=accounting(report), format=FORMAT, status=report["status"], exit_code=report["exit_code"],
+    return dict(**scope, assurance=assurance(report), accounting=accounting(report), format=FORMAT, status=report["status"], exit_code=report["exit_code"],
                 mode=report["mode"], inventory=inventory, require_coverage=report["require_coverage"],
                 uncovered=sorted(set(inventory) - covered), requirements=goals, advisory=advice,
                 counts=dict(Counter(goal["disposition"] for goal in goals)),
@@ -124,6 +161,18 @@ def _markdown(data):
              f"Requirements {len(data['requirements'])}", "",
              "Proof status concerns the stated model. Inferred rules describe code behavior. "
              "Production host and compiled execution correspondence remain open.", ""]
+    evidence = data["assurance"]
+    count = evidence["counts"]
+    lines.extend(["## Replayed requirements by endpoint", "",
+                  f"**{count['source']}/{evidence['total']}** endpoints have a replayed source claim under assumptions. "
+                  f"{count['adapter']} have adapter evidence and {count['model']} have model evidence. "
+                  f"{count['unresolved']} have unresolved or refuted requirements.", "",
+                  "Counts overlap. One proved claim does not settle other requirements. "
+                  "This workflow does not assess production differential tests.", ""])
+    if evidence["without_source"]:
+        lines.extend(["Endpoints without a replayed source claim", ""])
+        lines.extend("- " + _cell(name) for name in evidence["without_source"])
+        lines.append("")
     section = data["accounting"]
     counts = section["counts"]
     lines.extend([f"**Accounting checks · {section['status']}**", "",

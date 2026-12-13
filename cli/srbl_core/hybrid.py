@@ -191,6 +191,7 @@ def _verdict(item, attempts, review, source, judge_required):
                                         + row.get("adapter", {}).get("assumptions", []),
                                         dependencies={"inputs": result["dependencies_sha256"]})
             check["frozen_sha256"] = frozen["sha256"]
+        check["scope"] = "adapter" if row.get("adapter") or row["status"] == "checked_under_adapter" else "source"
         result["checks"].append(dict(check, endpoint=endpoint))
     if len(rows) == 1:
         for field in ("statement_sha256", "proof_sha256", "replay"):
@@ -389,7 +390,7 @@ def _comparison(report):
         "obligations": [{k: row.get(k) for k in ("id", "status", "intent", "sha256", "review",
                           "dependencies_sha256", "predicate", "replay", "receipt", "theorem_types")} | {
             "checks": [{k: c.get(k) for k in ("endpoint", "root", "theorem", "status",
-                         "statement_sha256", "proof_sha256", "frozen_sha256", "replay")}
+                         "statement_sha256", "proof_sha256", "frozen_sha256", "replay", "scope")}
                        for c in row["checks"]]} for row in report["obligations"]]}
 
 

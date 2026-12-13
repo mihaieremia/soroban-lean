@@ -29,6 +29,32 @@ class RepositoryViews(unittest.TestCase):
         data, md, xml = views.render(self.out, self.report)
         return read(data), md.read_text(), ET.parse(xml).getroot()
 
+    def test_assurance_requires_claim_specific_replay_and_keeps_scopes_separate(self):
+        pin = "a" * 64
+        check = dict(endpoint="p::cap", root="cap", replay="passed", scope="source",
+                     statement_sha256=pin, proof_sha256=pin, frozen_sha256=pin,
+                     status="proved_under_assumptions")
+        self.row.update(checks=[check], source_report="source/source.json")
+        self.report["repository"]["inventory"].extend(["p::view", "p::other"])
+        self.report["obligations"].extend([
+            dict(self.row, id="second"),
+            dict(self.row, id="third", checks=[dict(check, status="checked_under_adapter")]),
+            dict(self.row, id="storage", status="checked_under_model", model_report="model.json",
+                 theorem_types={"cap": pin}, receipt=pin, entrypoints=["p::view"], checks=[]),
+            dict(self.row, id="missing", checks=[dict(check, frozen_sha256=None)]),
+            dict(self.row, id="different", entrypoints=["p::other"]),
+        ])
+        data, md, _ = self.render()
+        view = data["assurance"]
+        self.assertEqual(view["counts"], dict(source=1, adapter=1, model=1, unresolved=2))
+        self.assertEqual(view["without_source"], ["p::other", "p::view"])
+        self.assertEqual(view["endpoints"]["p::cap"]["source"], ["min", "second"])
+        self.assertIn("**1/3**", md)
+        self.assertEqual(view["production_host"], "open")
+        self.assertEqual(view["production_differential"], "not_assessed")
+        check["replay"] = "missing"
+        self.assertEqual(views.assurance(self.report)["counts"]["source"], 0)
+
     def test_interruption_preserves_repository_mode_and_new_receipt(self):
         workspace = self.out / "project"
         workspace.mkdir()

@@ -8,6 +8,18 @@ srbl report "$RUN" --require-accounting --json
 
 Check the process exit code. Missing assessments and conditional or open claims prevent success. Even `listed_claims_proved` only covers the listed claims. Check the endpoint inventory, assumptions and exclusions against the intended protocol.
 
+## Count endpoints with replayed claims
+
+After an offline repository run, inspect the endpoint evidence in the generated report.
+
+```sh
+jq '.assurance | {total, counts, without_source, endpoints}' "$RUN/repository.json"
+```
+
+The denominator is the selected endpoint inventory. Each endpoint counts once per category. A single endpoint may have a source proof, an adapter proof and an open requirement. The endpoint lists identify the corresponding requirement IDs. An endpoint with no requirements appears in `without_source` and in `uncovered`.
+
+Source claims require a locked or matched requirement and a replayed check with statement, proof and frozen claim hashes. They rely on the recorded extraction assumptions. Adapter claims use an explicit abstraction. Model claims require a replayed model receipt. Inferred suggestions alone never earn credit. The report leaves production differential testing unassessed and host and compiled execution correspondence open. Check those separately against the same revision and artifacts.
+
 ## Reproduce the inventories
 
 ```sh
