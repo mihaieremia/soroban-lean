@@ -36,6 +36,9 @@ Module names below are relative to [SorobanLean](../SorobanLean/). The last colu
 | Write, read, remove | [SDK.Storage](../SorobanLean/SDK/Storage.lean) · get_after_set, get_after_remove | Codec round-trip and access hypotheses. The storage contract compares selected reads around two writes. The reference fixture covers the modeled raw u32 value. |
 | Instance persistence | [Host.StorageFrame](../SorobanLean/Host/StorageFrame.lean) · dirty_access, denied_rollback, commit | [Frame tests](../tests/host/StorageFrame.lean) cover late write denial and rollback. Requires decoded, restored entries. Internal self-reentry needs a separate flush. |
 | Frame randomness | [Host.FramePrng](../SorobanLean/Host/FramePrng.lean) · reserve_position, unused | [Frame tests](../tests/host/FramePrng.lean) cover nested calls and reseeding with Rust vectors. Requires a supplied host seed and valid handles. Sampling can exhaust its fuel. |
+| Atomic TTL updates | [Host.FrameTtl](../SorobanLean/Host/FrameTtl.lean) · commit, rollback, failed_extension | [Tests](../tests/host/FrameTtl.lean) cover shared executable references and a denied flush. Assumes decoded requests and restored entries. |
+| Nested authorized calls | [Host.AuthorizedCall](../SorobanLean/Host/AuthorizedCall.lean) · direct_parent, invoke_denied | [Tests](../tests/host/AuthorizedCall.lean) cover commit and outer rollback. Requires a registry of handlers and the default classic authenticator. |
+| Byte operations | [Host.Refinement](../SorobanLean/Host/Refinement.lean) · execute_refines, call_refines, call_success | [Tests](../tests/host/Refinement.lean) check typed guest calls. The reference semantics use Lean lists. General Rust and metering correspondence remain open. |
 | Entry lifetime | [Host.Storage](../SorobanLean/Host/Storage.lean) · extend_contract_data_ttl_v2_preserves_value | Modeled ledger time and footprint. No live archival or restoration comparison. |
 | Contract lifetime | [Host.ContractTtl](../SorobanLean/Host/ContractTtl.lean) · extend_code_wasm_preserves_instance | Modeled instance and code entries. The reference fixture does not run ledger maintenance. |
 | Authorization | [Host.LedgerState](../SorobanLean/Host/LedgerState.lean) · authorizeAddress_signed_consumes_nonce, authorizeAddress_preserves_non_nonce_slots | The storage Wasm example exercises denial and mocked success. Real signature validation and account callbacks remain outside that sample. |
@@ -144,6 +147,14 @@ lake env lean tests/host/LinearMemory.lean
 ```
 
 ## Compare selected host operations offline
+
+The [byte comparison](../experiments/host-reference/README.md) checks
+275 observations from twelve Rust host 30.0.1 operations, including typed
+errors. Lean separately proves length, lookup, replacement and slicing
+agree with list semantics on the admitted domains. The sample comparison
+connects concrete Rust outputs to Lean. The list theorems quantify over
+Lean inputs. Neither establishes equivalence of the complete Rust host.
+
 
 The [guest tests](../tests/host/Guest.lean) exercise decoded values and
 memory. Lean also proves the u32 ScVal round trip and dense and sparse map

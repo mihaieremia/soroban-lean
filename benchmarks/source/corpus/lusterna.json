@@ -1,0 +1,119 @@
+{
+  "entrypoints": [
+    "crate::Market::cap_order",
+    "crate::Market::reserve_floor",
+    "crate::Market::combine_lots",
+    "crate::Market::spend_credit",
+    "crate::Market::quote_order",
+    "crate::Market::deviation",
+    "crate::Market::service_fee",
+    "crate::Market::network_fee"
+  ],
+  "properties": [
+    {
+      "id": 1,
+      "title": "order-cap",
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Market::cap_order"
+          ]
+        }
+      },
+      "natspec": "Return the smaller input.",
+      "locked": true
+    },
+    {
+      "id": 2,
+      "title": "minimum-reserve",
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Market::reserve_floor"
+          ]
+        }
+      },
+      "natspec": "Return the larger input.",
+      "locked": true
+    },
+    {
+      "id": 3,
+      "title": "combine-lots",
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Market::combine_lots"
+          ]
+        }
+      },
+      "natspec": "Whenever settled + pending fits in u32, succeed and return this sum.",
+      "locked": true
+    },
+    {
+      "id": 4,
+      "title": "remaining-credit",
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Market::spend_credit"
+          ]
+        }
+      },
+      "natspec": "Whenever cost is at most balance, succeed and return balance minus cost.",
+      "locked": true
+    },
+    {
+      "id": 5,
+      "title": "unit-price",
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Market::quote_order"
+          ]
+        }
+      },
+      "natspec": "Whenever units times price fits in u32, succeed and return this product.",
+      "locked": true
+    },
+    {
+      "id": 6,
+      "title": "price-deviation",
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Market::deviation"
+          ]
+        }
+      },
+      "natspec": "For every price and target, succeed and return their absolute difference.",
+      "locked": true
+    },
+    {
+      "id": 7,
+      "title": "service-charge",
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Market::service_fee"
+          ]
+        }
+      },
+      "natspec": "For every u32 amount and every rate from 0 through 10000 basis points, succeed and return (net, charge) totaling amount. Charge equals the mathematical floor of amount times rate divided by 10000.",
+      "locked": true
+    },
+    {
+      "id": 8,
+      "title": "network-charge",
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Market::network_fee"
+          ]
+        }
+      },
+      "natspec": "For every u32 amount and every rate from 0 through 10000 basis points, succeed and return (net, charge) totaling amount. Charge equals the mathematical ceiling of amount times rate divided by 10000.",
+      "locked": true
+    }
+  ],
+  "infer": false
+}

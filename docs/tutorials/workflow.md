@@ -114,3 +114,70 @@ The Markdown overview and report.json distinguish native and adapter
 proofs. Refuted requires a checked witness. Unprovable denotes a translation
 blocker. Open includes missing rules and unfinished proofs. Check the
 overall exit code for inventory gaps even when individual properties pass.
+
+## Verify a design document
+
+After running the cap example above, try a [one-line design requirement](../../tests/workflow/design.md).
+The document can use Markdown titles and bullets. Write each requirement
+on a separate line. For example, `cap-state::init initializes and cap-state::step preserves state at most 100.`
+creates both phases of an integer invariant.
+
+```bash
+srbl design --document tests/workflow/design.md --out "$work/drafts" --json
+srbl run --workspace "$work/cap/contract" --design tests/workflow/design.md \
+  --jobs 2 --require-coverage --out "$work/cited" --json
+srbl report "$work/cited" --json | jq '.properties[].obligations[] | {endpoint, verdict, translation_review}'
+```
+
+The standalone command writes a cited spec and a design report. Without a
+scan, qualify methods by package. Pass `--scan PATH/TO/scan/report.json`
+to resolve bare names and check types. The run command performs its own scan
+and checks that the final proof used the same generated spec as formalization.
+The design document hash is a session input. Editing it requires resetting
+the infer stage.
+
+The parser accepts a controlled vocabulary including minimum, maximum,
+representable arithmetic and scalar bounds. An unsupported requirement
+remains open and prevents a successful overall result. For directly
+translated pure methods, inspect the translation review in the report.
+It compares the dispatcher target, reachable static calls, spans and
+generated definitions from the scan and the isolated extraction. Both
+translations depend on Charon and Aeneas.
+
+## Verify persistent accounting
+
+The [accounting example](../../tests/storage-invariants/README.md) checks
+a persistent total against the sum of an address map. Run the complete
+fixture with the installed wheel and the same offline setup.
+
+```bash
+bash scripts/compat/accounting.sh "$work/accounting"
+jq '{status, bindings, theorem_types, assumptions}' "$work/accounting/result.json"
+```
+
+For another matching workspace, supply a fresh output directory and choose
+one package with `--package` if necessary.
+
+```bash
+srbl storage-invariant --workspace "$workspace" \
+  --spec tests/storage-invariants/shares.json --out "$work/accounting-proof" --json
+```
+
+This command checks the Wasm ABI, requires a native dispatcher for each
+export and compares the ordered Rust storage operations with the declared
+roles. It also checks that Charon produced the expected checked arithmetic.
+The report lists each extracted root, generated source hash and opaque SDK
+calls. The proof and replay directories contain independently generated
+Lean models and statement hashes.
+
+`checked_under_model` means that Lean proved the invariant for all states
+reachable in the declared accounting model. The checked arithmetic,
+address semantics, lifetime and rollback assumptions matter. The effect
+matcher checks specific Rust shapes. It does not derive full Rust
+semantics. The fixture separately checks the compiled Wasm on the SDK 28
+test host after initialization, two deposits, a transfer, a self-transfer
+and a withdrawal. The finite run and the model proof leave production
+correspondence open.
+
+For matched source requirements and repeat scoring, see the
+[benchmark guide](../../benchmarks/source/README.md).
