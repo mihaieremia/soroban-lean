@@ -1,0 +1,26 @@
+{
+  "adapted": "c9d61b268cadee3e84ca5aac88c0a93164c2834d380fc0366bef57977db5ceca",
+  "localized": "6892cbd2ae469cbdec8e3ad6029c879af0d321130dcdd80a6f9b21b4cfaca2ca",
+  "original": "b41422c236766df66e922e55cbd0f4f3b4fdd82c9b9fdc0de7bfdca4cfe82c30",
+  "raw": "78c4c1f067c5699a5bcb36ac773dcfdc29b51cd243587a9e98eff2dfdc369c69",
+  "sources": {
+    "experiments/universal/meter/check.py": "6043ee605d642b656876f5fab9f460df94c74429b3e812799bf0b6b915cea262",
+    "experiments/universal/meter/flow/Access.lean": "5e36cf91b4cf3f53b4665ab7e888acc9734f877f5aaa448c9ea382256d76dbb3",
+    "experiments/universal/meter/flow/Adapters.lean": "aac233f1fe746e806b4f1255cf8bc3103b287eba61783a624939f73232d1dc96",
+    "experiments/universal/meter/flow/Aligned.lean": "3a64122e1a6d896913534b0f759e06292728eddcc726e4fbcbcd378397cd61c7",
+    "experiments/universal/meter/flow/Transfer.lean": "806bdade7bfad94b6a5ea65e93c70d59f3a1538989274b7f1ac792251b3d884e",
+    "experiments/universal/meter/flow/lower.py": "8e6af6b22f3e090a48b720f1162e044a915d1f90fa85367e176c2b8cc9464a5c",
+    "experiments/universal/meter/pins.json": "694c03062d427dab54908487b46c4be7e0d47eb425e76e1ff3f002e1b40abcc0"
+  },
+  "statements": {
+    "ProductionFlow.bulk": "484a28b1b18f855587392c4e187304b5c9be8997a906c129cd2636408e868336",
+    "ProductionFlow.clean_zero": "9199b8e436b5614f99c02eafcf7b862183f55a4976a884f4ce03e74a1f581f79",
+    "ProductionFlow.is_clean": "a40277c23b2dec0e671bb3fc10c25bac9f35cc0e336e4342f49dcf92f4085139",
+    "ProductionFlow.reconcile": "f36b9e84659c536fc7819446b1d02b532e23000cfd451a2328fbeec6a0dfd1b7",
+    "ProductionFlow.refill_aligned": "1c5bc5d3ef802ecb3758b98705c2036a8791091a76416d6302bf66dce89bcc76",
+    "ProductionFlow.remaining": "9104e89d502c91a6c121e27d73ad8b6e0ef74427faf895278b032319d5b8ee43",
+    "ProductionFlow.returned": "ebb890e432d9c4aa729e01434975a0c0dd2c9784f4f2d6ec1b75a1a671188843",
+    "ProductionFlow.single": "8f0c7cbab700e918d561c0ab82395e42060b5a230c36f68854e6500c180f52d8",
+    "ProductionFlow.supplied": "080b056fb572700bd0dea3d8e8b24c872ab3a6c81beb7a8b11de9e39ab9a17c3"
+  }
+}
