@@ -36,15 +36,55 @@ encoder's tag to I32 and requires Lean to reject the unchanged theorem.
   with the modeled word for every value. Each decoder is characterized
   for every 64-bit input, including conversion failures. The extracted
   ConversionError conversion produces the Value/UnexpectedType word.
-* The five `SDKVal.sdk_*` theorems establish agreement of encoded words,
+* The five direct wrapper refinements establish agreement of encoded words,
   extracted round trips and SRBL's guest decoder in any modeled frame.
   SDK tag tests can accept noncanonical raw words. The guest decoder
   has additional checks, so agreement with guest admission is claimed
   only for encoded words. In particular, unit checks the Void tag while
   `Option::None` checks the whole Void word.
-* The two generic `Option` theorems characterize control flow for any
+* The two generic `Option` branch theorems characterize control flow for any
   element conversion, preserving its Rust error and outer Aeneas failure.
   They do not assume the element decoder succeeds.
+
+* `SDKVal.option_refines` lifts an element refinement to the extracted
+  option methods when no modeled element encodes to Void. The converse
+  restriction on successful extracted encodings is proved by
+  `option_requires_nonvoid`. For unit, `option_unit_collision` proves that
+  `Some(())` and `None` have identical encodings.
+* The composed `Option<u32>` proof uses the extracted Rust entry points.
+  The `Option<bool>` and `Option<i32>` specializations use the same extracted
+  generic methods with dictionaries assembled from the extracted element
+  methods and error instances.
+
+## Bind generated ABI codecs
+
+Run these commands from the repository root with the cached dependencies
+described above. The second command builds [Optional.rs](Optional.rs) with
+the Stellar CLI, extracts its Wasm interface, then runs the paired check.
+The output directory must be fresh. A second argument can specify a trusted
+Cargo target cache.
+
+```bash
+python3 -B experiments/sdk-val-extraction/test_bind.py
+bash experiments/sdk-val-extraction/fixture.sh .srbl/optional-test
+```
+
+To use an existing strict run, pass its generated schema directly.
+
+```bash
+python3 -B experiments/sdk-val-extraction/bind.py \
+  --schema .srbl/strict-example/run/correspondence/0/schema.json \
+  --out .srbl/native-bindings
+```
+
+The checker independently re-extracts the SDK twice and checks each
+generated ABI codec definition against the corresponding imported theorem.
+The same definition can serve several slots. `bindings.json` records each
+position, its conditional theorem and dependency hashes or its open reason.
+An unsupported schema fails generation. A modeled type without an extracted
+dictionary stays open. This check takes the supplied schema as an input.
+It does not establish contract method dispatch, the use of these dictionaries
+by a particular Rust call site, or compiled execution.
 
 ## Trust boundary
 

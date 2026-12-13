@@ -58,7 +58,10 @@ class Evidence(unittest.TestCase):
         self.assertEqual(logs, PINS["statements"])
         for name in check.FAMILIES:
             self.assertIn("SDKVal.sdk_" + name, logs)
-        for name in ("witnessed", "option_encode_generic", "option_decode_generic"):
+        for name in ("witnessed", "option_encode_generic", "option_decode_generic",
+                     "option_requires_nonvoid", "option_unit_collision", "option_refines",
+                     "option_none", "option_some", "sdk_option_bool", "sdk_option_i32",
+                     "sdk_option_u32_composed"):
             self.assertIn("SDKVal." + name, logs)
 
 

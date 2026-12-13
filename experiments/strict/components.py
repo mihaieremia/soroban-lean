@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-FAMILIES = {"val": ("val", 28), "map": ("map", 16), "storage": ("setter", 10)}
+FAMILIES = {"val": ("val", 36), "map": ("map", 16), "storage": ("setter", 10)}
 
 
 def require(ok, message):

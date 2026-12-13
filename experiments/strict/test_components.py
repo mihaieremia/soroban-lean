@@ -28,7 +28,7 @@ class ComponentIndex(unittest.TestCase):
 
     def test_scope(self):
         result = collect(self.root)
-        self.assertEqual(len(result["statements"]), 54)
+        self.assertEqual(len(result["statements"]), 62)
         self.assertEqual(result["production_import_equivalence"], "open")
         self.assertEqual(result["status"], "conditional")
 

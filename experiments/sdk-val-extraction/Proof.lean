@@ -328,6 +328,110 @@ theorem option_decode_generic {T D : Type}
       core.convert.FromSame.from, bind_ok]
     simp [Bind.bind]
 
+open soroban_env_common.convert
+
+/-- Compose the extracted Option methods with the element dictionaries.
+The element must not encode to Void, which represents None. -/
+def optionInto {T : Type} (inner : TryFromVal Val E T Unit Err) (x : Option T) :=
+  soroban_sdk.env.IntoVal.Blanket.into_val api (soroban_sdk.env.FromVal.Blanket api
+    (Val.Insts.Soroban_env_commonConvertTryFromValEOptionClause1_ErrorClause0_Clause0_Error
+      api (TryIntoVal.Blanket api inner))) x env
+
+def optionFrom {T : Type} (inner : TryFromVal T E Val Unit Err) (w : Val) :=
+  core.option.Option.Insts.Soroban_env_commonConvertTryFromValEValClause1_ErrorClause0_Clause0_Error.try_from_val
+    api inner env w
+
+def elementInto {T : Type} (inner : TryFromVal Val E T Unit Err) (x : T) :=
+  soroban_sdk.env.IntoVal.Blanket.into_val api (soroban_sdk.env.FromVal.Blanket api inner) x env
+
+theorem option_some {T : Type} (inner : TryFromVal Val E T Unit Err) (x : T) :
+    optionInto api env inner (some x) = elementInto api env inner x := by
+  simp only [optionInto, elementInto, soroban_sdk.env.IntoVal.Blanket.into_val,
+    soroban_sdk.env.FromVal.Blanket.from_val, option_encode_generic,
+    TryIntoVal.Blanket.try_into_val]
+
+theorem option_none {T : Type} (put : TryFromVal Val E T Unit Err) :
+    optionInto api env put none = .ok ⟨fromVoid⟩ := by
+  simp only [optionInto, soroban_sdk.env.IntoVal.Blanket.into_val,
+    soroban_sdk.env.FromVal.Blanket.from_val, option_encode_generic, bind_ok]
+  rfl
+
+theorem option_refines {T B : Type} (put : TryFromVal Val E T Unit Err)
+    (get : TryFromVal T E Val Unit Err) (c : ValCodec B) (model : T → B)
+    (nonvoid : ∀ b, c.encode b ≠ .void)
+    (h : Refines (elementInto api env put) (get.try_from_val env) c model) :
+    Refines (optionInto api env put) (optionFrom api env get)
+      (c.sdkOption nonvoid) (Option.map model) := by
+  intro x f
+  cases x with
+  | none =>
+    refine ⟨_, option_none api env put, ?_,
+      rfl, (ValCodec.guest_roundtrip (c.sdkOption nonvoid) none (f := f) rfl).1⟩
+    · simp [optionFrom, option_decode_generic]
+  | some a =>
+    obtain ⟨w, putOk, getOk, encoded, _⟩ := h a f
+    have ne : w.bv ≠ fromVoid := by
+      intro eq
+      have admitted := GuestAbi.encode_admit encoded
+      rw [eq] at admitted
+      have void : GuestAbi.admit f fromVoid = .ok .void := rfl
+      exact nonvoid _ (Except.ok.inj (admitted.symm.trans void))
+    refine ⟨w, (option_some api env put a).trans putOk, ?_, encoded,
+      (ValCodec.guest_roundtrip (c.sdkOption nonvoid) (some (model a)) encoded).1⟩
+    simp only [optionFrom, option_decode_generic, ne, ite_false, getOk, bind_ok]
+
+/-- Assemble the decoder dictionary from the extracted Env, ConversionError
+instances and decoder method. This includes decoder methods that Aeneas
+emitted directly without a standalone dictionary declaration. -/
+def decoder {T : Type} (method : E → Val → Result (core.result.Result T Unit)) :
+    TryFromVal T E Val Unit Err :=
+  ⟨api, ConversionError.Insts.CoreFmtDebug,
+    core.convert.IntoFrom soroban_env_common.error.Error.Insts.CoreConvertFromConversionError,
+    method⟩
+
+theorem sdk_option_bool :
+    Refines (optionInto api env
+        (Val.Insts.Soroban_env_commonConvertTryFromValEBoolConversionErrorClause0_Clause0_Error api))
+      (optionFrom api env (decoder api (decode_bool api)))
+      (ValCodec.bool.sdkOption (by intro b h; cases h)) (Option.map id) := by
+  apply option_refines
+  exact sdk_bool api env
+
+theorem sdk_option_i32 :
+    Refines (optionInto api env
+        (Val.Insts.Soroban_env_commonConvertTryFromValEI32ConversionErrorClause0_Clause0_Error api))
+      (optionFrom api env (decoder api (decode_i32 api)))
+      (ValCodec.i32.sdkOption (by intro b h; cases h)) (Option.map (fun x => Int32.ofBitVec x.bv)) := by
+  apply option_refines
+  exact sdk_i32 api env
+
+theorem sdk_option_u32_composed :
+    Refines (encode_option api env) (decode_option api env)
+      u32Option (Option.map (fun x => UInt32.ofBitVec x.bv)) :=
+  option_refines api env
+    (Val.Insts.Soroban_env_commonConvertTryFromValEU32ConversionErrorClause0_Clause0_Error api)
+    (U32.Insts.Soroban_env_commonConvertTryFromValEValConversionErrorClause0_Clause0_Error api)
+    ValCodec.u32 (fun x => UInt32.ofBitVec x.bv) (by intro x h; cases h) (sdk_u32 api env)
+
+/-- Necessity at the extracted boundary. Every round-trippable Option
+must exclude Void from the successful element encodings. -/
+theorem option_requires_nonvoid {T B : Type} (put : TryFromVal Val E T Unit Err)
+    (get : TryFromVal T E Val Unit Err) (c : ValCodec B) (model : Option T → B)
+    (h : Refines (optionInto api env put) (optionFrom api env get) c model)
+    (x : T) : elementInto api env put x ≠ .ok ⟨fromVoid⟩ := by
+  intro bad
+  obtain ⟨w, hw, decode, _⟩ := h (some x) {}
+  rw [option_some, bad, Result.ok.injEq] at hw
+  cases hw
+  simp [optionFrom, option_decode_generic, Result.ok.injEq] at decode
+
+theorem option_unit_collision :
+    let put := Val.Insts.Soroban_env_commonConvertTryFromValETupleConversionErrorClause0_Clause0_Error api
+    optionInto api env put (some ()) = optionInto api env put none := by
+  dsimp only
+  rw [option_some, option_none]
+  exact into_unit api env ()
+
 end SDKVal
 #assert_module_standard_axioms
 #audit_local_soroban_theorem SDKVal.packed_u
@@ -386,3 +490,19 @@ end SDKVal
 #emit_soroban_theorem_type SDKVal.option_encode_generic
 #audit_local_soroban_theorem SDKVal.option_decode_generic
 #emit_soroban_theorem_type SDKVal.option_decode_generic
+#audit_local_soroban_theorem SDKVal.option_some
+#emit_soroban_theorem_type SDKVal.option_some
+#audit_local_soroban_theorem SDKVal.option_none
+#emit_soroban_theorem_type SDKVal.option_none
+#audit_local_soroban_theorem SDKVal.option_refines
+#emit_soroban_theorem_type SDKVal.option_refines
+#audit_local_soroban_theorem SDKVal.sdk_option_bool
+#emit_soroban_theorem_type SDKVal.sdk_option_bool
+#audit_local_soroban_theorem SDKVal.sdk_option_i32
+#emit_soroban_theorem_type SDKVal.sdk_option_i32
+#audit_local_soroban_theorem SDKVal.sdk_option_u32_composed
+#emit_soroban_theorem_type SDKVal.sdk_option_u32_composed
+#audit_local_soroban_theorem SDKVal.option_requires_nonvoid
+#emit_soroban_theorem_type SDKVal.option_requires_nonvoid
+#audit_local_soroban_theorem SDKVal.option_unit_collision
+#emit_soroban_theorem_type SDKVal.option_unit_collision

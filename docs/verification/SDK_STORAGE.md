@@ -52,7 +52,7 @@ into an endpoint theorem or authorize a strict pass.
 
 | Checked component | Distinct statements | Remaining boundary |
 | --- | ---: | --- |
-| [Primitive traits](../../experiments/sdk-val-extraction/README.md) | 28 | Native Rust, selected primitives and optional values. General user-defined types still need concrete dictionary proofs. |
+| [Primitive traits](../../experiments/sdk-val-extraction/README.md) | 36 | Native Rust, selected primitives and optional values. General user-defined types still need concrete dictionary proofs. |
 | [Map access](../../experiments/sdk-map-extraction/README.md) | 16 | Both Rust targets check the same statements. The Wasm target assumes one unwrap helper. Host callbacks and compiled Wasm remain open. |
 | [Storage setters](../../experiments/sdk-storage-extraction/README.md) | 10 | Native Rust dispatch for all three classes assumes conversion dictionaries and the host write callback. |
 
