@@ -163,3 +163,29 @@ The successful word is checked against the returned ScVal XDR. The runner
 also requires rejection of a changed refund amount and a missing serialization
 charge. This is finite trace evidence for this build. Automatic derivation
 of all outer actions from Rust and full VM correspondence remain open.
+
+## Exact CPU cutoff under the fixed trace
+
+The integrated run also builds [Phase.lean](Phase.lean),
+[GuestBound.lean](GuestBound.lean) and [Cutoff.lean](Cutoff.lean). The outer
+runner checks the concrete lists against their required totals and generates
+three separate statements from [Bound.lean.in](Bound.lean.in). The last one,
+`Witness.concrete`, instantiates the extracted ledger and both 95-entry
+dimensions. It checks every cost index and the projected schedule before
+applying the theorem. Changing a serialization charge must break the
+proof of the postprocessing totals.
+
+For every UInt64 initial CPU count with that same peak, an empty memory
+budget counter, default limits and rates, sequence 100, TTL 10,000 and the
+pinned trace, the modeled invocation succeeds exactly when the starting
+count is at most 99,173,345. Its 826,655 CPU units comprise 806,766 for
+installation, 2,466 for setup, 1,218 for the guest and 16,205 after the
+guest. Success returns 9,999 with 232,697 net and 1,278,723 peak memory
+bytes. Higher starting counts produce an error. The universal statement
+does not specify each failure's error code or final counters. Those are
+checked independently for the sampled host runs.
+
+The theorem quantifies over starting CPU counts. The schedule, input,
+guest layout, charge ordering, available tracker and memory limits remain
+fixed. The constructed dimensions exercise extracted code under the model
+and do not establish how the production host chooses those traces.

@@ -17,6 +17,9 @@ BUDGET = HERE.parent / "budget-extraction"
 STATEMENT = "578f13910244f538b096e3bbbb9199154306ae65dc456ecc4150d1f7892db056"
 
 TYPES = {
+    "LedgerCutoff.cutoff": "d333c4120644ed96dc7ae747f60004958704beeb7e9c90bec43729376f7e8a65",
+    "GuestBound.cutoff": "127a5cf44d9997e4e80782b101e1c9359c3431364d21b58e539444d391982f5c",
+    "LedgerPhase.phase": "a6f3cf34ea2abf9c32be413c02560dee97ea2f9f114a9b90c2450bc0cfbe5d0e",
     "LedgerOuter.framed_agrees": "c746704eb95e7db80383e8b90d3a2c3db55eae19d3f5474016574d705dae2ed2",
     "LedgerOuter.agrees": "acd6fb5d35d32d2f60fdbfcf8eb7dfad8b3f97c50b1a0ffd7f8b3c8191cd18b9",
     "LedgerActions.peak_monotone": "fef1f1d40382bc3f9eb9780112311548ac2b6423e9be09b91fcf866d11db9747",
@@ -70,7 +73,8 @@ def integrated(out):
                HERE / "Rates.lean", HERE / "FromTables.lean", HERE / "Outcome.lean",
                HERE / "GuestOutcome.lean", HERE / "Settlement.lean",
                HERE / "FuelCounter.lean", HERE / "Prepaid.lean",
-               HERE / "Actions.lean", HERE / "Outer.lean")
+               HERE / "Actions.lean", HERE / "Outer.lean",
+               HERE / "Phase.lean", HERE / "GuestBound.lean", HERE / "Cutoff.lean")
     for src in sources:
         run(src.stem, "lake", "--dir", ROOT / "aeneas-bridge", "env", "lean",
             "--root=" + str(src.parent), "-o", out / (src.stem + ".olean"), src)
