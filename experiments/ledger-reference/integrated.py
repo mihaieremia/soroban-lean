@@ -17,6 +17,11 @@ BUDGET = HERE.parent / "budget-extraction"
 STATEMENT = "578f13910244f538b096e3bbbb9199154306ae65dc456ecc4150d1f7892db056"
 
 TYPES = {
+    "LedgerOuter.framed_agrees": "c746704eb95e7db80383e8b90d3a2c3db55eae19d3f5474016574d705dae2ed2",
+    "LedgerOuter.agrees": "acd6fb5d35d32d2f60fdbfcf8eb7dfad8b3f97c50b1a0ffd7f8b3c8191cd18b9",
+    "LedgerActions.peak_monotone": "fef1f1d40382bc3f9eb9780112311548ac2b6423e9be09b91fcf866d11db9747",
+    "LedgerActions.sequence": "e94ab81518dd82782d1afd1c3dc382a3c85173f95922e12484f1203b6d958001",
+    "LedgerActions.single": "94c286939fe75a2c11c5fc0bb8b3421438f95ad5b14f416375ed21839dec3aa1",
     "LedgerIntegration.metered_agrees": "5bbd2d513b6e1fb0677b94047c33a1c578f368f265fb6180ef852200b37ed4f7",
     "LedgerIntegration.prepaid": "ec86d07bc6b13221c2c2c1d3ac0393357c060dd11e00f0223674e749253d5a32",
     "FuelCounter.settle_exact": "0dc4777ff579aa0ed5e0ed67b1a54a8437c09d29c97f995d58273572553295cb",
@@ -64,7 +69,8 @@ def integrated(out):
     sources = (ABI / "Conversion.lean", HERE / "Integrated.lean", generated,
                HERE / "Rates.lean", HERE / "FromTables.lean", HERE / "Outcome.lean",
                HERE / "GuestOutcome.lean", HERE / "Settlement.lean",
-               HERE / "FuelCounter.lean", HERE / "Prepaid.lean")
+               HERE / "FuelCounter.lean", HERE / "Prepaid.lean",
+               HERE / "Actions.lean", HERE / "Outer.lean")
     for src in sources:
         run(src.stem, "lake", "--dir", ROOT / "aeneas-bridge", "env", "lean",
             "--root=" + str(src.parent), "-o", out / (src.stem + ".olean"), src)
@@ -80,7 +86,8 @@ def integrated(out):
             "cost table statements changed")
     result = dict(status="proved_under_assumptions", production_import_equivalence="open",
                   assumptions=[s for report in reports.values() for s in report["assumptions"]] +
-                              prediction["assumptions"] + ["Ordinary tracker initialization and VM dispatch order are modeled."],
+                              prediction["assumptions"] + ["Ordinary tracker initialization and VM dispatch order are modeled.",
+                                                           "Outer setup, release and postprocessing traces are supplied."],
                   fuel_prediction=prediction,
                   vm_sources=tracker.VM, tracker_source_sha256=tracker.PIN, cost_categories=95, table_statements=TYPES,
                   sources={src.name: digest(src) for src in (*sources, HERE / "tracker.py", HERE / "fuel_cost.py")},

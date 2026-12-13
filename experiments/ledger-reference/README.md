@@ -131,3 +131,35 @@ The Lean replay stops at guest settlement. For that trial the successful
 guest value is a model prediction, with only the final guest budget observed.
 The outer error is independently asserted in Rust. Production VM equivalence,
 general control flow, setup and postprocessing costs remain open.
+
+## Replay the outer host call
+
+Run the following after a fresh integrated build that includes
+[Actions.lean](Actions.lean) and [Outer.lean](Outer.lean).
+
+```sh
+python3 experiments/ledger-reference/outer.py --evidence .srbl/ledger-integrated --out .srbl/ledger-outer
+```
+
+The general action theorem composes ordinary debits and saturating memory
+refunds from extracted host code. Both peaks are monotone. The outer
+theorem composes installation, invocation setup, guest settlement, memory
+release and answer-dependent postprocessing. It includes a release on
+setup failure after installation. It assumes the caller supplies the
+correct order, costs and lifetime of these actions.
+
+For the pinned fixture, the observer records a successful ordinary trace
+and requires its digest to match. The replay uses the same fixed trace for
+all CPU budgets, with 128 installation charges, four invocation setup
+charges, the prepaid guest, a 1,048,592-byte release, and 34 postprocessing
+charges on success. A separate unmodified host build checks each observation.
+Both runners request sequence 100 and maximum TTL 10,000. Public debits
+before invocation set the available CPU without changing the memory budget.
+
+The sweep exercises each setup and postprocessing failure position and both
+guest dispatches. Additional trials check exact CPU boundaries. The generated
+Lean theorems check the projected result, CPU, net memory and peak memory.
+The successful word is checked against the returned ScVal XDR. The runner
+also requires rejection of a changed refund amount and a missing serialization
+charge. This is finite trace evidence for this build. Automatic derivation
+of all outer actions from Rust and full VM correspondence remain open.
