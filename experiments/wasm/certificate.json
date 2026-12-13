@@ -4,7 +4,7 @@
   "sources": {
     "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
     "aeneas-bridge/lake-manifest.json": "ce807ba97a5e70c9f7dd7a2211e4f5dd384f68752d19d79b5de9b2beecdcf87b",
-    "aeneas-bridge/lakefile.toml": "08d9e2f3b7832e945762d92e55cea226658d7014156d26fd19efa28d9dc5f958",
+    "aeneas-bridge/lakefile.toml": "74cb9586e15eeeeff8d340078aed2c3d0de4b0170a0eb9ccf1f92a28d4f8f487",
     "aeneas-bridge/lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3",
     "examples/fee-split/additional/ExactFee.lean": "6e778b8ed61f9ee893006f0a145946a66db6c7c9114ecc07907b86b750847dc7",
     "examples/fee-split/compiled/FeeWords.lean": "450d446979afa7e5c378310841b09058e637908f3e9120fa83fd920940f8c8e4",

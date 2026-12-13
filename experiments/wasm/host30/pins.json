@@ -1,5 +1,5 @@
 {
-  "fee_certificate": "ce77411890a9de558a772ccf281a8329ec1f2e191e373239dd7c3e608df6ac02",
+  "fee_certificate": "10d19c7d5d19bc2779bfb6a00aaa0199078123e5de4b778ddd9737d53c78e3cd",
   "sources": {
     "experiments/wasm/host30/main.rs": "8282c51614877cd652a3c97539fc0c9ffa6d431746cc6e7e9d6450869d011c33",
     "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987",

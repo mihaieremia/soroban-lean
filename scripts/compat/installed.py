@@ -31,7 +31,10 @@ def main():
                       CARGO_NET_OFFLINE="true", GIT_ALLOW_PROTOCOL="file", MATHLIB_NO_CACHE_ON_UPDATE="1")
     # unittest discovery inserts cli/ on sys.path, shadowing the installed package.
     suite = unittest.TestSuite()
-    for path in sorted(CLI.glob("test_*.py")):
+    # Load the shared synthetic inference fixture before test_protocol_orbits
+    # without adding the checkout to the installed interpreter's search path.
+    paths = sorted(CLI.glob("test_*.py"), key=lambda p: (p.stem != "test_protocol_spreads", p.name))
+    for path in paths:
         if args.portable and path.stem in ("test_examples", "test_verdicts"):
             print(f"Excluded from portable checks: {path.name}", flush=True)
             continue

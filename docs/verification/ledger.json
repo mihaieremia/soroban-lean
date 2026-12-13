@@ -580,7 +580,7 @@
       "base": "fa21308f7c80d160b69ceb78e5697aeb4f1451b2",
       "tests": "python3 experiments/wasm/recheck.py <original.wasm> --out <new>. Separate agent reproduced signature and log on same host. Mutated byte rejected with code 3.",
       "sha256": {
-        "experiments/wasm/certificate.json": "ce77411890a9de558a772ccf281a8329ec1f2e191e373239dd7c3e608df6ac02",
+        "experiments/wasm/certificate.json": "10d19c7d5d19bc2779bfb6a00aaa0199078123e5de4b778ddd9737d53c78e3cd",
         "experiments/wasm/FeeGoal.lean": "0d6cba2b15a6e172af58673154c45ad2e8f65286584ec45e67bd4396052dd4e8",
         "experiments/wasm/recheck.py": "edae016734a81f1d5f6bf600a5daa7344caaf121ca82760bf1b4e3b57aecbe97",
         "docs/verification/status/F3.json": "c92d3444b06fa15eb9b6c3a87618e70747f8a065e9240bd868fb1e6d074f0e0a"
@@ -729,7 +729,7 @@
         "scripts/compat/isolated.sh": "f22a69f7a4e448edf398f4039453cd7392aa7376bde60c813759c29c402b7492",
         "scripts/compat/compare_replay.py": "080ea905103220b48652ef1c9c626b4e2b1823dc96fade25f37d4fa89f58f376",
         "docs/verification/status/Isolated.json": "54828789729bd1bbef9c13de1b8719e5bf2a49f13177e0f5bd65876dc8af93f2",
-        "scripts/compat/installed.py": "15a3737f8a60319d754743ec5dc8e84f01669a937189ddf38443b0aae782c0f8",
+        "scripts/compat/installed.py": "ca475b9632cbc9c824f1fe46f9a55cd12d4eb591dbb24f2b901c852288a780d3",
         "docs/verification/status/Rebuild.json": "982ba3f0d4d7e01b1924adb69538249c87a2ff1d2b40ce36c272fea2343f80ef",
         "cli/setup.py": "d9bd9b9d0d878a54ed88eb7b62edc0453260f99e90e4acbf14c8ca3d80ecc1de",
         "scripts/compat/wheel.sh": "6ddba24a406b46c314b11a0a56936e471ea8e11f61fb335b779e846f9860d2ce",
