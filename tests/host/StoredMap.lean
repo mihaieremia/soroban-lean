@@ -52,5 +52,59 @@ example (xs : List (List (Edit UInt32 Record))) :
     (fun _ _ _ _ => trivial) ready trivial xs (by simp)
   exact ⟨v,h⟩
 
+abbrev Answer := List (Option Record) × List (Option Record)
+abbrev Endpoint := Call UInt32 Record Answer
+abbrev NextCall := Action UInt32 Record Answer
+
+def capture (es : List (Edit UInt32 Record)) : Endpoint :=
+  ⟨[4], es, fun before after => some (before, after)⟩
+
+def abortAfterWrite : Endpoint := ⟨[4], [put 4 99], fun _ _ => none⟩
+
+def sequence : List NextCall :=
+  [fun _ => capture [put 4 7, disable 4],
+   fun prev => match prev with
+     | some (_, [some (n, _, _)]) => capture [put 4 (n + 1)]
+     | _ => capture [],
+   fun _ => abortAfterWrite,
+   fun prev => if prev.isNone then capture [erase 4] else capture []]
+
+def run := chain schema cell initialized none sequence
+def disabled : Option Record := some (7, false, ())
+def live : Option Record := some (8, true, ())
+def expected : List (Option Answer) :=
+  [some ([none], [disabled]), some ([disabled], [live]), none, some ([live], [none])]
+
+#guard run.2 == expected
+#guard observe schema cell run.1 4 == some none
+#guard (commit schema cell initialized abortAfterWrite.edits).isSome
+#guard (invoke schema cell initialized abortAfterWrite).2.isNone
+#guard observe schema cell (invoke schema cell initialized abortAfterWrite).1 4 == some none
+#guard (replay (fun _ => none) none sequence [true, true, true, true]).map Prod.snd == some expected
+#guard (replay (fun _ => none) none sequence [true, true, true]).isNone
+#guard (replay (fun _ => none) none sequence [true, true, true, true, false]).isNone
+
+def tick (old : Option Record) : Option Answer → Option Record
+  | none => old
+  | some (_, after) => after.head?.getD none
+
+def reports (c : Endpoint) : Prop :=
+  c.keys = [4] ∧ ∀ before after x, c.finish before after = some x → x.2 = after
+
+/-- Reconstruct the ledger record from public results alone. This holds for
+every length and any edits, including repeated keys, erasures and rejection. -/
+example (xs : List NextCall) (ok : ∀ f ∈ xs, ∀ prev, reports (f prev)) :
+    let out := chain schema cell initialized none xs
+    observe schema cell out.1 4 = some (out.2.foldl tick none) := by
+  have step : ∀ (v : View UInt32 Record) (d : Option Record) (c : Endpoint) (x : Answer),
+      v 4 = d → reports c →
+      c.finish (c.keys.map v) (c.keys.map (c.edits.foldl update v)) = some x →
+      c.edits.foldl update v 4 = tick d (some x) := by
+    intro v d c x _ allowed returned
+    simp [tick, allowed.2 _ _ _ returned, allowed.1]
+  obtain ⟨v, stored, last⟩ := chain_policy schema cell tick (fun v d => v 4 = d)
+    reports (fun _ _ h => h) step ready (d := none) rfl none xs ok
+  exact (readback schema cell stored 4).trans (congrArg some last)
+
 end StoredMapTests
 #assert_module_standard_axioms

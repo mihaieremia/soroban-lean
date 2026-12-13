@@ -73,7 +73,10 @@ If pattern inference and affine equality inference find no candidate, the reposi
 workflow searches for weighted linear bounds that hold after initialization and
 never decrease on any modeled transition. It can infer upper bounds by reversing
 the coefficients. The search uses exact integers, supports at most 32 fields and
-limits intermediate enumeration to 256 rays. It cannot infer every guard-dependent
+limits intermediate enumeration to 256 rays. If the unsigned search finds no
+bound, it uses nonnegativity constraints from intermediate expressions,
+writes and returns on successful calls. This fallback permits at most 64
+input coordinates including the constant. It cannot infer every guard-dependent
 invariant. Run `python3 cli/test_slot_inequalities.py` for Lean replay.
 
 [Stored map replay](../experiments/stored-map/README.md) compares complete map

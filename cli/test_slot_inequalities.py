@@ -63,12 +63,80 @@ def weighted(a=3, b=3, c=2, offset=14):
     return {"le": [{"add": [scaled(a, "a"), {"add": [scaled(b, "b"), offset]}]}, scaled(c, "c")]}
 
 
+GUARDED = """
+impl Reserve {
+    pub fn reset(e: Env, x: u64) {
+        let s = e.storage().persistent();
+        s.set(&Key::A, &x);
+        s.set(&Key::B, &(x + 5));
+    }
+    pub fn adjust(e: Env, gross: u64, net: u64) -> u64 {
+        let s = e.storage().persistent();
+        let a: u64 = s.get(&Key::A).unwrap();
+        let b: u64 = s.get(&Key::B).unwrap();
+        s.set(&Key::A, &(a + net));
+        s.set(&Key::B, &(b + gross));
+        gross.checked_sub(net).unwrap()
+    }
+}
+"""
+
+GUARDED_WEIGHTED = GUARDED.replace("s.set(&Key::B, &(x + 5));", """
+        let twice = x + x;
+        s.set(&Key::B, &(twice + 5));""").replace("gross.checked_sub(net).unwrap()", """
+        let twice = net + net;
+        let rest = gross.checked_sub(twice).unwrap();
+        rest""")
+GUARDED_REVERSED = GUARDED.replace("gross.checked_sub(net)", "net.checked_sub(gross)")
+GUARDED_STATE = GUARDED.replace("gross: u64, net", "net").replace("b + gross", "b + a").replace(
+    "gross.checked_sub(net)", "a.checked_sub(net)")
+GUARDED_CONSTANT = GUARDED.replace("gross: u64, net: u64", "gross: u64").replace("a + net", "a + 1").replace(
+    "gross.checked_sub(net)", "gross.checked_sub(1)")
+GUARDED_INITIAL = """
+impl Reserve {
+    pub fn reset(e: Env, gross: u64, net: u64) -> u64 {
+        let s = e.storage().persistent();
+        s.set(&Key::A, &net);
+        s.set(&Key::B, &gross);
+        gross.checked_sub(net).unwrap()
+    }
+    pub fn fund(e: Env, n: u64) {
+        let s = e.storage().persistent();
+        let b: u64 = s.get(&Key::B).unwrap();
+        s.set(&Key::B, &(b + n));
+    }
+}
+"""
+
+
 SIGNED = RESERVES.replace("u64", "i128").replace("checked_add(n)", "checked_add(1i128)")
 ASYMMETRIC = RESERVES.replace("a + twice", "a + triple").replace("c + triple", "c + twice")
 UPPER = RESERVES.replace("checked_add(n)", "checked_sub(n)")
 
 
 class Inequalities(unittest.TestCase):
+    def test_guard_dependent(self):
+        a, b = {"storage": "a"}, {"storage": "b"}
+        for source in (GUARDED, GUARDED_STATE, GUARDED_CONSTANT):
+            self.assertEqual(proposal(source)["predicate"], {"le": [{"add": [a, 5]}, b]})
+        self.assertEqual(proposal(GUARDED_REVERSED)["predicate"], {"le": [b, {"add": [a, 5]}]})
+        self.assertEqual(proposal(GUARDED_WEIGHTED)["predicate"],
+                         {"le": [{"add": [scaled(2, "a"), 5]}, b]})
+        self.assertEqual(proposal(GUARDED_INITIAL)["predicate"], {"le": [a, b]})
+        for source in (GUARDED.replace("checked_sub", "checked_add"),
+                       GUARDED.replace("u64", "i64"), GUARDED_INITIAL.replace("checked_sub", "checked_add")):
+            with self.subTest(source=source), self.assertRaises(CheckError):
+                proposal(source)
+
+    def test_guard_rejections(self):
+        impossible = GUARDED.replace("gross.checked_sub(net).unwrap()",
+                                     "let plus = gross + 1;\n        gross.checked_sub(plus).unwrap()")
+        with self.assertRaisesRegex(CheckError, "infeasible unsigned subtraction guards"):
+            proposal(impossible)
+        extra = "".join(f"r{i}: u64, " for i in range(60))
+        with self.assertRaisesRegex(CheckError, "dimension budget"):
+            proposal(GUARDED.replace("gross: u64,", extra + "gross: u64,"))
+
     def test_numeric_weights(self):
         self.assertEqual(proposal(RESERVES)["predicate"], weighted())
         self.assertEqual(proposal(SIGNED)["predicate"], weighted())
@@ -105,14 +173,19 @@ class Inequalities(unittest.TestCase):
         self.assertEqual(slot_inequalities._rays(4, constraints + [(0, 0, -1, 0)]), [])
 
     def test_repository_path(self):
+        for source in (RESERVES, GUARDED, GUARDED_INITIAL, GUARDED_STATE):
+            with self.subTest(source=source):
+                self.check_repository(source)
+
+    def check_repository(self, source):
         methods = []
-        for name, row in storage_effects.extract(RESERVES)["endpoints"].items():
+        for name, row in storage_effects.extract(source)["endpoints"].items():
             inputs = [dict(name=k, type=v) for k, v in row["inputs"].items()]
             outputs = storage_effects.result_types(row["output"])
             methods.append(dict(name=name, abi=dict(name=name, inputs=inputs, outputs=outputs)))
         scan = dict(packages={"reserve": dict(endpoints=methods)})
-        inferred, = protocol_accounting.infer(scan, {"reserve": RESERVES})
-        self.assertEqual(inferred["stateful"]["specification"], dict(proposal(RESERVES), id=inferred["id"]))
+        inferred, = protocol_accounting.infer(scan, {"reserve": source})
+        self.assertEqual(inferred["stateful"]["specification"], dict(proposal(source), id=inferred["id"]))
         self.assertEqual(inferred["status"], "open")
         self.assertFalse(inferred["locked"])
         self.assertEqual(inferred["intent"], "inferred")
@@ -122,7 +195,8 @@ class Inequalities(unittest.TestCase):
 if __name__ == "__main__":
     class Replay(unittest.TestCase):
         def test_audited_induction(self):
-            for source in (RESERVES, SIGNED, ASYMMETRIC, UPPER):
+            for source in (GUARDED, GUARDED_WEIGHTED, GUARDED_INITIAL, GUARDED_STATE, GUARDED_CONSTANT,
+                           GUARDED_REVERSED, RESERVES, SIGNED, ASYMMETRIC, UPPER):
                 with self.subTest(source=source), tempfile.TemporaryDirectory() as work:
                     doc = proposal(source)
                     spec = Path(work) / "candidate.json"

@@ -2,7 +2,9 @@
 
 Search for c, k with c · state >= k initially and c · (next - state) >= 0
 on every successful update. All coordinates, including the offset k, use
-exact integers. Drop overflow and subtraction guards during inference.
+exact integers. First drop all arithmetic guards. If that produces no
+cross-slot claim, use nonnegativity of each successful unsigned arithmetic
+result to restrict the input cone. Upper overflow bounds are still dropped.
 This is conservative because checked arithmetic agrees with mathematical
 arithmetic on success, and failed transactions stutter. Lean checks the
 proposed statements again against the guarded transition model.
@@ -71,37 +73,48 @@ def _rays(size, constraints):
     return sorted(rays)
 
 
-def infer(effects):
-    """Return a conditional slot proposal without an id, or fail closed."""
-    slot_model.generate(effects)
-    fields = sorted(effects["fields"])
-    require(2 <= len(fields) <= 32, "expected two to thirty-two numeric slots")
-    signed = slot_model.domain(effects["fields"]) == "Int"
-    initializers, transitions, constraints = [], [], set()
+def _guarded_columns(fields, row, keys, columns):
+    """Check each coefficient inequality on the rays of the successful input cone.
 
-    def variable(column):
-        # A signed variable may have either sign, so its coefficient must vanish.
-        constraints.add(column)
-        if signed:
-            constraints.add(tuple(-x for x in column))
+    Homogenize constants with a final nonnegative coordinate. Rays with
+    final coordinate zero constrain the recession directions. Every successful
+    call has final coordinate one, even for an initializer with no inputs.
+    """
+    # The slot model forbids rebinding. Reuse its validated expressions as
+    # extra observations so intermediate and overwritten values aren't lost.
+    # An unbound terminal get ends execution early and adds no numeric check.
+    effects = [item for item in row["effects"] if item["op"] != "get" or "bind" in item]
+    values = [item["value"] for item in effects if item["op"] in ("let", "set")]
+    values.extend(row.get("result_expressions", []))
+    _, observations = slot_relations._execute(fields, dict(row, effects=effects, result_expressions=values))
+    guards = {tuple(form.get(k, 0) for k in keys) for form in observations if any(x < 0 for x in form.values())}
+    if not guards:
+        return columns
+    size = len(keys)
+    require(size <= 64, "guarded slot input cone exceeds dimension budget")
+    guards.update(tuple(int(i == j) for j in range(size)) for i in range(size))
+    rays = _rays(size, guards)
+    require(any(ray[-1] for ray in rays), "infeasible unsigned subtraction guards")
+    return [tuple(_dot(ray, row) for row in zip(*columns)) for ray in rays]
 
+
+def _claims(effects, fields, signed, initializers, guarded):
+    constraints = set()
     for name, row in sorted(effects["endpoints"].items()):
         state, _ = slot_relations._execute(fields, row)
-        init = not row["reads"] and row["writes"] == fields
-        if init:
-            initializers.append(name)
-        else:
-            transitions.append(name)
-            for field in fields:
-                variable(tuple(state[k].get(("pre", field), 0) - int(field == k) for k in fields) + (0,))
-        for arg in row["inputs"]:
-            variable(tuple(state[k].get(("argument", arg), 0) for k in fields) + (0,))
-        # Initializer constants bound the common offset. Transition offsets
-        # cancel between the pre- and post-state sides of the comparison.
+        init = name in initializers
+        keys = [] if init else [("pre", field) for field in fields]
+        keys.extend(("argument", arg) for arg in row["inputs"])
+        columns = [tuple(state[k].get(key, 0) - int(key == ("pre", k)) for k in fields) + (0,)
+                   for key in keys]
+        if signed:
+            # Signed variables may have either sign, so their coefficients must vanish.
+            constraints.update(tuple(-x for x in column) for column in columns)
+        keys.append(slot_relations._ONE)
         constants = tuple(state[k].get(slot_relations._ONE, 0) for k in fields)
-        constraints.add(constants + (-int(init),))
+        columns.append(constants + (-int(init),))
+        constraints.update(_guarded_columns(fields, row, keys, columns) if guarded else columns)
 
-    require(initializers and transitions, "expected complete initialization and at least one transition")
     storage = [("storage", k) for k in fields] + [slot_relations._ONE]
     claims = []
     for ray in _rays(len(storage), constraints):
@@ -114,6 +127,25 @@ def infer(effects):
         terms = tuple(-x for x in coefficients) + (offset,)
         sides = slot_relations._equation(dict(zip(storage, terms)))["eq"]
         claims.append({"le": sides})
+    return claims
+
+
+def infer(effects):
+    """Return a conditional slot proposal without an id, or fail closed."""
+    slot_model.generate(effects)
+    fields = sorted(effects["fields"])
+    require(2 <= len(fields) <= 32, "expected two to thirty-two numeric slots")
+    signed = slot_model.domain(effects["fields"]) == "Int"
+    initializers, transitions = [], []
+    for name, row in sorted(effects["endpoints"].items()):
+        if not row["reads"] and row["writes"] == fields:
+            initializers.append(name)
+        else:
+            transitions.append(name)
+    require(initializers and transitions, "expected complete initialization and at least one transition")
+    claims = _claims(effects, fields, signed, initializers, guarded=False)
+    if not claims and not signed:
+        claims = _claims(effects, fields, signed, initializers, guarded=True)
     require(claims, "no inductive cross-slot lower or upper bound found")
     state = {k: dict(type=v["type"], storage=v["storage"]) for k, v in effects["fields"].items()}
     return dict(format=slot_invariants.FORMAT, state=state, initializers=initializers,
