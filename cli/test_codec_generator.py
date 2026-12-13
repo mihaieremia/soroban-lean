@@ -55,7 +55,10 @@ class CodecPlan(unittest.TestCase):
         result = generator.plan(ir)
         self.assertEqual(result["diagnostics"], [])
         self.assertEqual(generator.generate(json.loads(json.dumps(ir))), result["source"])
-        self.assertEqual(len(result["theorems"]), 4 * len(ir["types"]) + 3 * 3 + 5)
+        self.assertEqual(len(result["theorems"]), 6 * len(ir["types"]) + 6 * 3 + 5)
+        for law in ("codec_optional_capacity", "fields_words_export", "fields_words_scan"):
+            self.assertIn(f"SrblTypes.T_Position.{law}", result["theorems"])
+        self.assertNotIn("SrblTypes.T_DataKey.codec_optional_capacity", result["theorems"])
         self.assertEqual(result["codecs"]["Position"], "SrblTypes.T_Position.codec")
         for name in ("roundtrip", "known", "unknown", "index", "guest"):
             self.assertIn("SrblTypes.T_DataKey.boundary_" + name, result["theorems"])
@@ -90,7 +93,7 @@ class CodecPlan(unittest.TestCase):
     def test_scalar_only_and_local_error(self):
         report = generator.plan(dict(schema(), functions=[
             dict(name="count", inputs=[], outputs=["u32"])]))
-        self.assertEqual(len(report["theorems"]), 4)
+        self.assertEqual(len(report["theorems"]), 6)
         self.assertIn("def F_count.output_0 := ValCodec.u32", report["source"])
         local = dict(name="Error", kind="error_enum", variants=[dict(name="Missing", args=[], value=1)])
         ir = dict(schema(local), functions=[dict(name="read", inputs=[dict(name="err", type="Error")],
@@ -155,6 +158,12 @@ if __name__ == "__main__":
             self.assertEqual(report["diagnostics"], [])
             witnesses = """
 open SrblTypes SorobanLean.Host
+example (f : GuestAbi.Frame) (v : Option T_Position) :
+    (∃ w g, GuestAbi.encode f ((T_Position.codec.sdkOption (by intro x h; cases h)).encode v) = .ok (w, g) ∧
+      GuestAbi.Extends f g ∧ ∀ h, GuestAbi.Extends g h →
+        (T_Position.codec.sdkOption (by intro x bad; cases bad)).fromGuest h w = .ok v) ↔
+      v = none ∨ (f.objects.length < 2^31 ∧ f.relative.length < 2^31) :=
+  T_Position.codec_optional_capacity f v
 def position : T_Position := { f_active := true, f_amount := 17, f_epoch := some 42 }
 example : T_Position.codec.encode position = .map [
   (.symbol "active".toUTF8, .bool true),
@@ -186,7 +195,7 @@ example : T_Role.codec.encode .v_Member = .u32 4294967295 := rfl
                     run(["lake", "env", "lean", source], root, log, env=env, timeout=180)
                 except CheckError:
                     self.fail("\n".join(line for line in log.read_text().splitlines() if "error" in line)[:1200])
-                count = 4 * (len(rows) + 4) + 3 * sum(row["kind"] == "struct" for row in rows)
+                count = 6 * (len(rows) + 4) + 6 * sum(row["kind"] == "struct" for row in rows)
                 count += 5 * sum(row["kind"] == "enum" for row in rows)
                 self.assertEqual(len(statement_hashes(log, report["theorems"])), count)
                 source.write_text(report["source"] + witnesses.replace(".signed 17", ".unsigned 17"))

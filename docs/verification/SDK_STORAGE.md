@@ -88,3 +88,29 @@ For a repeat run, pass `--lock /path/to/previous/Cargo.lock` to the inventory
 command and supply a new output directory. Older inventories without a
 manifest digest must be regenerated. The suite expects the authenticated
 provider test to be skipped and all local checks to run.
+
+## Generated guest-frame laws
+
+[FieldFrame](../../SorobanLean/SDK/FieldFrame.lean) connects generated codecs
+to the guest model. Each codec gets a theorem for reading a successful export
+after the tables grow and one for preserving an admission error. Each named
+record also gets proofs for reading its ordered field buffer, decoding a
+sparse scan over sorted entries, and allocating an optional record. In the
+last theorem, None uses no slot. Some requires both table lengths below 2^31.
+These statements concern the representation policy of `GuestAbi.encode`.
+The host may use a different policy for an equivalent value.
+
+To inspect the registry fixture, select the theorem names in the package
+codec report. The output codec is associated with `read::output:0`.
+
+```bash
+jq '.abi_codecs, (.statements | keys[] | select(test("words_|word_|optional_capacity")))' \
+  "$RUN/correspondence/0/codecs/report.json"
+```
+
+A checked field buffer assumes successful export of its words. The scan
+law requires ordered input and preserves the exact decoded result, including
+errors. Guest memory access, macro-generated Rust, production host state
+and charges require additional evidence.
+
+Run `python3 -B experiments/strict/field_control.py` to check that Lean rejects a capacity claim that drops the None case.

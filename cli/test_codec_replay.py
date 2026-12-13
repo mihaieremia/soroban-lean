@@ -142,7 +142,7 @@ class CodecReplay(unittest.TestCase):
         self.assertEqual(result["status"], "replayed")
         self.assertEqual(set(result["statements"]), set(self.plan["theorems"]))
         for typ in ("Book", "Position", "DataKey"):
-            for law in ("roundtrip", "injective", "decode_valid", "normalize_error"):
+            for law in ("roundtrip", "injective", "decode_valid", "normalize_error", "word_export", "word_error"):
                 self.assertIn(f"SrblTypes.T_{typ}.codec_{law}", result["statements"])
         self.assertRegex(result["theorem_dependencies_sha256"], r"^[a-f0-9]{64}$")
         self.assertIn("SorobanLean/ProofAudit.lean", result["dependencies"])

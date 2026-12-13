@@ -130,6 +130,7 @@ import SorobanLean.Host.RelativeTable
 import SorobanLean.SDK.CollectionCodecs
 import SorobanLean.SDK.CollectionProjection
 import SorobanLean.SDK.ConversionTheorems
+import SorobanLean.SDK.FieldFrame
 import SorobanLean.SDK.CrossContract
 import SorobanLean.SDK.InstanceTtl
 import SorobanLean.SDK.MapOperations

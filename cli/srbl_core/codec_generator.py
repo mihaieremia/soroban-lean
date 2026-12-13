@@ -1,6 +1,6 @@
 """Generate audited Lean codecs from the contract type compiler's JSON schema.
 
-The result concerns decoded RuntimeVal. It is not a proof of macro expansion,
+The result covers decoded RuntimeVal and the guest frame model. It is not a proof of macro expansion,
 native or Wasm execution, host admission, object identity, or resource usage.
 """
 from collections import Counter
@@ -14,6 +14,7 @@ from .lean import theorem_commands
 _HEADER = """import SorobanLean.SDK.PrimitiveCodecs
 import SorobanLean.SDK.EnumBoundary
 import SorobanLean.SDK.ConversionTheorems
+import SorobanLean.SDK.FieldFrame
 """
 
 _PRELUDE = """
@@ -283,8 +284,9 @@ def _compile(decl, known):
 
 def _bind_codec(name, sections, names):
     sections.append(f"derive_soroban_codec {name}")
+    sections.append(f"derive_soroban_word {name}")
     names.extend(f"SrblTypes.{name}_{law}"
-                 for law in ("roundtrip", "injective", "decode_valid", "normalize_error"))
+                 for law in ("roundtrip", "injective", "decode_valid", "normalize_error", "word_export", "word_error"))
 
 
 def _interface(functions, known, sections, names):
@@ -349,8 +351,12 @@ def plan(schema):
             names.extend(f"SrblTypes.T_{name}.{law}" for law in _ENUM_LAWS)
         if decl["kind"] == "struct":
             sections.append(f"derive_soroban_struct T_{name}.fields")
+            sections.append(f"derive_soroban_field_words T_{name}.fields")
+            sections.append(f"derive_soroban_optional_record T_{name}.codec")
+            names.append(f"SrblTypes.T_{name}.codec_optional_capacity")
             names.extend(f"SrblTypes.T_{name}.fields_{law}"
-                         for law in ("dense_encode", "sparse_decode", "dense_sparse_roundtrip"))
+                         for law in ("dense_encode", "sparse_decode", "dense_sparse_roundtrip",
+                                     "words_export", "words_scan"))
     abi_codecs, abi_diagnostics = _interface(schema.get("functions", []), known, sections, names)
     diagnostics.extend(abi_diagnostics)
     header = _HEADER

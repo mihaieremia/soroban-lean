@@ -38,6 +38,11 @@ jq -e '
      .native_codec.slots["read::output:0"].status == "open" and
      .codec_status == "replayed" and .trait_status == "conditional" and
      .registry_status == "indexed" and (.statements | length) > 0 and
+     (.statements | has("SrblTypes.F_read.output_0_word_export") and
+       has("SrblTypes.F_read.output_0_word_error") and
+       has("SrblTypes.T_Position.codec_optional_capacity") and
+       has("SrblTypes.T_Position.fields_words_scan") and
+       has("SrblTypes.T_Position.fields_words_export")) and
      (.registry | keys) == (.statements | keys))' "$out/result.json"
 jq -e '.model_replay.status == "passed" and .status == "open" and
         .storage_composition.status == "checked_under_model" and

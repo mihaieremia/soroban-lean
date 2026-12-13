@@ -587,7 +587,7 @@ def bind(scan: dict, library: Path, out: Path) -> dict:
     schemas = {}
     modules = ["SDK.TypedStorage", "SDK.ScalarCodec", "ProofAudit", "SDK.TypedStorageLaws",
                "SDK.CollectionProjection", "SDK.PrimitiveCodecs", "SDK.ConversionTheorems",
-               "SDK.EnumCodec", "SDK.EnumBoundary"]
+               "SDK.EnumCodec", "SDK.EnumBoundary", "SDK.FieldFrame"]
     errors = (CheckError, OSError, KeyError, TypeError, ValueError, IndexError, RecursionError,
               subprocess.SubprocessError)
     for package, project in sorted(scan["packages"].items()):
