@@ -181,3 +181,13 @@ correspondence open.
 
 For matched source requirements and repeat scoring, see the
 [benchmark guide](../../benchmarks/source/README.md).
+
+## Other supported specifications
+
+- [Relations across multiple unsigned slots](../../tests/storage-invariants/SLOTS.md)
+  include mixed widths, arithmetic guards, frame proofs and a checked refutation.
+- [Custom Lean accounting predicates](../../tests/storage-invariants/CUSTOM.md)
+  allow trusted tactic blocks for each accounting transition. Generated
+  propositions are elaborated independently and checked against the proofs.
+- [Named arithmetic and fee policies](../../tests/design/README.md)
+  include explicit rate domains, denominators and rounding direction.
