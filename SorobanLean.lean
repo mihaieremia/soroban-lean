@@ -88,6 +88,7 @@ import SorobanLean.SDK.Environment
 import SorobanLean.SDK.Events
 import SorobanLean.SDK.Int256
 import SorobanLean.SDK.Invocation
+import SorobanLean.SDK.TypedInvocation
 import SorobanLean.SDK.Ledger
 import SorobanLean.SDK.LedgerBindings
 import SorobanLean.SDK.LifecycleBindings
