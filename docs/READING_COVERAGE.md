@@ -105,3 +105,15 @@ fallback for all other entries. It assumes successful calls and makes no
 independent observation of external token balances. These proofs remain
 conditional and fail the strict accounting gate. Run
 `python3 cli/test_slot_drafts.py` for tuple replay and rejection controls.
+
+## Compare a replayed claim with the production host
+
+For a successful local quota run, use a fresh destination and the exact requirement ID recorded in the run.
+
+```sh
+python3 scripts/compat/production_observations.py --run "$RUN" --out "$OBS" \
+    --endpoint quota-policy::allowed --claim design-L1
+jq '{status, binding, sampled: (.samples | length), out_of_domain}' "$OBS/observations.json"
+```
+
+This optional offline check supports pure arithmetic formulas over two U32 arguments with one U32 result. It checks the repository receipt, the selected source claim, and the digest of the scanned Wasm. Each invocation uses a fresh enforcing-mode host 30.0.1 with the read-only instance and code footprint. The harness checks unchanged ledger values and TTLs, no emitted contract events, and exact result XDR. CPU and memory consumption are measurements. Failures are recorded and make the comparison incomplete. Inputs outside the formula domain are listed separately. Matching finite observations do not establish compiler or host equivalence and leave the original repository receipt unchanged.
