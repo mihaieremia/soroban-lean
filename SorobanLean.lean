@@ -134,6 +134,7 @@ import SorobanLean.SDK.CrossContract
 import SorobanLean.SDK.InstanceTtl
 import SorobanLean.SDK.MapOperations
 import SorobanLean.SDK.NestedPreservation
+import SorobanLean.SDK.ObjectFrame
 import SorobanLean.SDK.PrimitiveCodecs
 import SorobanLean.SDK.SupplyLedger
 import SorobanLean.SDK.TypedStorage

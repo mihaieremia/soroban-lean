@@ -52,6 +52,7 @@ compiler-assigned declaration IDs.
 | `correspondence/0/schema.json` | Which types came from source, macro expansion and the compiled interface? |
 | `correspondence/0/codecs/report.json` | Which generated type laws passed two fresh Lean builds? |
 | `correspondence/0/native/bindings.json` | Which ABI positions have conditional native dictionary proofs? |
+| `correspondence/0/guest-address/bindings.json` | Which positions have Wasm-target Rust Address conversion proofs? |
 | `correspondence/0/native/Bindings.lean` | How are the actual generated codec definitions related to imported SDK theorems? |
 | `correspondence/0/traits/report.json` | Which conversion templates have conditional equalities to the generated codecs? |
 | `stateful/0/bindings/report.json` | What extracted code, call graph, storage operations and assumptions did the invariant use? |
@@ -141,3 +142,12 @@ These theorems relate native SDK conversion methods to generated codecs
 on encoded values. A separate simulation proof must establish which
 implementation the extracted endpoint actually invokes. The host,
 compiled execution and contract-level correspondence remain open.
+
+### Address arguments and results
+
+Inspect `strict.packages[package].guest_address` alongside `native_codec`.
+The [Address checker](../../experiments/sdk-address-extraction/README.md)
+uses Wasm-target Rust extraction. The registry fixture links the direct
+`read` argument to `AddressProof.sdk_address`. The output `Option<Position>`
+requires its own conversion proof and remains open. A conditional result
+does not certify compiled Wasm or the production object table.

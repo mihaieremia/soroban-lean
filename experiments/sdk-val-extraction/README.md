@@ -102,3 +102,7 @@ They are specific to these versions, source digests, native target, and
 features. Wasm compilation, deployed artifacts, costs, and production host
 import equivalence remain open. No contract endpoint inherits these results
 without a separate proof that it uses the corresponding implementations.
+
+The shared binder also supports `--address` for the separate
+[Wasm-target Address proof](../sdk-address-extraction/README.md).
+Its evidence covers direct Address positions only.

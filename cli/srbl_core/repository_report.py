@@ -179,6 +179,13 @@ def _markdown(data):
                 for slot, binding in native.get("slots", {}).items():
                     detail = binding.get("dependency") or binding.get("reason")
                     lines.append(f"    - {_cell(slot)} · {_cell(binding['status'])} · {_cell(detail)}")
+            guest = package.get("guest_address", {})
+            if guest and guest["status"] != "not_applicable":
+                lines.append(f"  - Wasm-target Rust Address conversions · {_cell(guest['status'])}")
+                for slot, binding in guest.get("slots", {}).items():
+                    if binding["type"] == "Address":
+                        detail = binding.get("dependency") or binding.get("reason")
+                        lines.append(f"    - {_cell(slot)} · {_cell(binding['status'])} · {_cell(detail)}")
             lines.extend(f"  - {_cell(d)}" for d in package.get("diagnostics", []))
         lines.extend(["", "| Endpoint | Storage model | Unresolved dependency records | Open verification work |",
                       "|---|---|---:|---|"])

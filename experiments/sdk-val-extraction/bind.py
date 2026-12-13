@@ -34,7 +34,7 @@ def selection(ty):
     return None
 
 
-def render(schema):
+def render(schema, address=False):
     require(schema.get("version") == 1 and isinstance(schema.get("functions"), list)
             and schema["functions"], "expected a nonempty compiler schema")
     generated = plan(schema)
@@ -46,6 +46,17 @@ def render(schema):
                 pos = f'{fn["name"]}::{side}:{i}'
                 codec = generated["abi_codecs"][pos]
                 row = slots[pos] = dict(type=ty, codec=codec, status="open")
+                if address:
+                    if ty != "Address":
+                        row["reason"] = "outside the guest Address refinement"
+                        continue
+                    name = "ABIRefinement.address"
+                    require(not reused or codec in reused, "different generated address codecs")
+                    reused[codec] = name
+                    proofs[name] = (f"theorem {name} : AddressProof.Refines {codec} :=\n"
+                                    "  AddressProof.sdk_address\n")
+                    row.update(status="candidate", theorem=name, dependency="AddressProof.sdk_address")
+                    continue
                 candidate = selection(ty)
                 if candidate is None:
                     row["reason"] = "no extracted native dictionary refinement"
@@ -62,14 +73,15 @@ def render(schema):
                 row.update(status="candidate", theorem=name, dependency=f"SDKVal.sdk_{key}")
     require(slots.keys() == generated["abi_codecs"].keys(), "different ABI inventory")
     # Elaborate the extracted module first to preserve its locked local binder identities.
-    source = "\n".join(["import Proof", "import CodecProof",
-                       "open SDKVal val_proofs val_proofs.soroban_env_common.val",
+    header = (["import AddressProof", "import CodecProof"] if address else
+              ["import Proof", "import CodecProof", "open SDKVal val_proofs val_proofs.soroban_env_common.val"])
+    source = "\n".join([*header,
                        *proofs.values(), theorem_commands(proofs, True), "#assert_module_standard_axioms", ""])
     return source, slots, generated
 
 
-def specialize(schema, stage, receipt):
-    source, slots, generated = render(schema)
+def specialize(schema, stage, receipt, address=False):
+    source, slots, generated = render(schema, address)
     proof = stage / "Bindings.lean"
     proof.write_text(source)
     env = dict(os.environ, LEAN_PATH=os.pathsep.join([str(stage), str(ROOT / ".lake/build/lib/lean")]),
@@ -79,9 +91,10 @@ def specialize(schema, stage, receipt):
         subprocess.run(["lake", "build", *modules], cwd=ROOT, env=env, stdout=log,
                        stderr=subprocess.STDOUT, check=True, timeout=600)
     locked = receipt["pins"]["statements"]
-    sdk = stage / "Proof.lean"
-    sdk.write_bytes((HERE / "Proof.lean").read_bytes())
-    require(digest(sdk) == receipt["pins"]["sources"]["experiments/sdk-val-extraction/Proof.lean"],
+    original = HERE.parent / "sdk-address-extraction/AddressProof.lean" if address else HERE / "Proof.lean"
+    sdk = stage / original.name
+    sdk.write_bytes(original.read_bytes())
+    require(digest(sdk) == receipt["pins"]["sources"][str(original.relative_to(ROOT))],
             "changed extracted SDK proof")
     audit = stage / "sdk-module.log"
     with audit.open("w") as stream:
@@ -113,20 +126,25 @@ def specialize(schema, stage, receipt):
                 imports={m: digest(ROOT / (m.replace(".", "/") + ".lean")) for m in modules},
                 assumptions=receipt["assumptions"] + generated["assumptions"] + [
                     "The caller supplies the ABI schema. Its source and Wasm identities are not established here.",
-                    "Dictionaries specialize the native SDK 30 extraction to the generated ABI codec definitions.",
+                    f"Dictionaries specialize the {receipt['target']} SDK 30 extraction to the generated ABI codecs.",
                     "An ABI slot does not identify a conversion call site inside an extracted contract."])
 
 
-def replay(path, out, cache):
+def replay(path, out, cache, address=False):
     out.mkdir(parents=True, exist_ok=False)
     raw = path.read_bytes()
     schema = json.loads(raw)
-    render(schema)
+    render(schema, address)
+    if address:
+        sys.path.insert(0, str(HERE.parent / "sdk-address-extraction"))
+        import address_check
     results = []
     for label in ("initial", "replay"):
         stage = out / label
-        receipt = check.check(stage, cache or out / "target", True)
-        result = specialize(schema, stage, receipt)
+        target = cache or out / "target"
+        receipt = address_check.check(stage, target) if address else check.check(stage, target, True)
+        result = specialize(schema, stage, receipt, address)
+        result["target"] = receipt["target"]
         result["sdk_report_sha256"] = digest(stage / "report.json")
         results.append(result)
     require(results[0] == results[1] and raw == path.read_bytes(), "changed replay or schema")
@@ -139,9 +157,10 @@ def replay(path, out, cache):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--address", action="store_true", help="use wasm32v1-none Address proofs")
     parser.add_argument("--schema", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--cargo-target", type=Path)
     args = parser.parse_args()
     print(replay(args.schema.resolve(), args.out.resolve(),
-                 args.cargo_target.resolve() if args.cargo_target else None)["status"])
+                 args.cargo_target.resolve() if args.cargo_target else None, args.address)["status"])

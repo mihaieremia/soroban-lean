@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-FAMILIES = {"val": ("val", 36), "map": ("map", 16), "storage": ("setter", 10)}
+FAMILIES = {"val": ("val", 36), "map": ("map", 16), "storage": ("setter", 10), "address": ("address", 12)}
 
 
 def require(ok, message):
@@ -32,6 +32,8 @@ def collect(out):
                 row["production_import_equivalence"] == "open", f"{family} evidence level")
         require(pins == json.loads((ROOT / "experiments" / name / "pins.json").read_text()),
                 f"{family} pin mismatch")
+        if family == "address":
+            require(row.get("target") == "wasm32v1-none", "wrong address target")
         if family == "map":
             require(set(row["targets"]) == {"native", "wasm"}, "missing map target")
             controls = [r["negative_control"] for r in row["targets"].values()]
@@ -63,10 +65,10 @@ def main(out):
         directory = out / stage
         directory.mkdir()
         for family in FAMILIES:
-            checker = ROOT / "experiments" / f"sdk-{family}-extraction" / "check.py"
+            checker = ROOT / "experiments" / f"sdk-{family}-extraction" / ("address_check.py" if family == "address" else "check.py")
             with (directory / f"{family}.log").open("w") as log:
                 subprocess.run([sys.executable, "-B", checker, "--out", directory / family,
-                                "--controls", "--cargo-target", out / "cargo-cache"],
+                                *([] if family == "address" else ["--controls"]), "--cargo-target", out / "cargo-cache"],
                                cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     evidence = collect(out)
     (out / "index.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")

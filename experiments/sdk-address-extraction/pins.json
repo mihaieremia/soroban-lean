@@ -1,0 +1,50 @@
+{
+  "aeneas": "aeneas nightly-2026.11.12-0d21a9e",
+  "aliased_mir": "29f12d5154ca6e9a03c18d53d6dfad9990d9d2cfbc38ea8b0d85ef08a6578211",
+  "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+  "crates": {
+    "soroban-env-common-30.0.1/src/convert.rs": "0ec5cb77ee4849bd270ce7ad629c793e921246f7f26e9c5d12bc6f412214b5ab",
+    "soroban-env-common-30.0.1/src/error.rs": "efd9f516f411d55dd01a22e33f3418068d82c715290382e98a5cba4f58bdc46e",
+    "soroban-env-common-30.0.1/src/val.rs": "c236111a028b7dcde91dfc1e816ed22f5eabe94b95499d03fccf089a73b6ef8e",
+    "soroban-env-common-30.0.1/src/wrapper_macros.rs": "0228b5e35382d4dbca4b760f3f6a57d0a7ecbb9ffa897f16d445c82ce6e63e93",
+    "soroban-env-guest-30.0.1/src/guest.rs": "d837794209e6f0cd20b4ee4de10dd2019417577fab6c6f4866da0397a6add69b",
+    "soroban-sdk-30.0.0/src/address.rs": "b3cea9b8aefd83b605b53f4ef2dea95a02f6ed99099b75ec4b775a06a7263880",
+    "soroban-sdk-30.0.0/src/env.rs": "144363e670fbc31add3a0aaa6953554072e45acbf7f1d4c44c89c43da2c5e5b8",
+    "soroban-sdk-30.0.0/src/unwrap.rs": "8a81f2e21e6753d24765ae75539f3077f62b0516b4b700d98722d2adc4c07cba"
+  },
+  "lean": {
+    "Funs.lean": "4bf36a4029753209ddcb8532fc0447e16b90d881059b81ac96000002faa6d8c0",
+    "FunsExternal.lean": "1fe516bd4a048ffe2a420e822871ac0880227c0ceabf34f503f3fe8291ef2c05",
+    "FunsExternal_Template.lean": "2b2b5cf32f6d49084e8aeb1f013b758520c38c84151b6696d80781790075b71c",
+    "Types.lean": "2db39b92cdcf45c090cf9a70211ff9e44cf314da79e0c7f35ecb69b9fac32972"
+  },
+  "mir": "f4298a9f515946df0e2da109a36c91818f0ec47ed6ea1c1d6ae0f0ec7a6051ae",
+  "sources": {
+    "SorobanLean/Host/GuestAbi.lean": "2227cf55b32856bb63e49ecbb151e39d4dee55674dfdc7a904db76f821befd0c",
+    "SorobanLean/Host/Value.lean": "476bf8bf1e6f2106bceda996f3fd3414b04640932757992ea27ddb2da990604c",
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "SorobanLean/SDK/ObjectFrame.lean": "2e7d642eb3e8771d9d46a09cf81accaf82e01b6d808a4a09a1b89194210d3878",
+    "SorobanLean/SDK/PrimitiveCodecs.lean": "0088cc67dffbed8b4d6345c1aba90280ddf163fe2e50502c333f1ea424ac9a75",
+    "SorobanLean/SDK/ScalarCodec.lean": "da74ef1f2d4cf4d9c75ba15363fd1c38a555b406273bf5ae651db2240f8041ad",
+    "SorobanLean/SDK/StorageCodecs.lean": "6c572b1b70f0722e7a3ce7e5c22ffbcf37fb4baa9eda0ac04a493bec1b3c0baf",
+    "experiments/sdk-address-extraction/AddressProof.lean": "8f056402cd2d187c3aaca99c4dbf0508c95b42d8327dbada2291f4e05d85b690",
+    "experiments/sdk-address-extraction/entry.rs": "6cc6bf541fda97bdaceb3bd183f5b291847ac0dd3bfd075daf410def3a4fbc84",
+    "experiments/sdk-val-extraction/Cargo.toml": "17c883e6c37903824cf97debb5f1609b1e72b031e32257a25467490435112fa2",
+    "experiments/sdk-val-extraction/check.py": "4dc0d23361050802ece9d6e3090ff7c824cc1b6bac6fdd145a06c5f66a55727d",
+    "experiments/sdk-val-extraction/sdk.lock": "5e6fa828ab7c68e866dc5f60d99777bf0b640a14e670974f86e9652c431f65db"
+  },
+  "statements": {
+    "AddressProof.admitted": "34d9c9d7aedb2c7846f8cceec5275d20d92ef37dc853eb682cfe2b91b8a5dbde",
+    "AddressProof.allocation": "620531d50a669c5ef8c2cce2cdaad580a856ea1c03d7690aab0c462efad8c534",
+    "AddressProof.clone": "fe89ef9465562b42be1409a2048972b4c24ca4f8ec6b7d39b52f9cf3e14426e0",
+    "AddressProof.decode_exact": "ce6818d331aa9bc2aee9c9ccbc40e69b72c075801364f1b3fadaa09b0324848a",
+    "AddressProof.encode_exact": "6e53b3f7a801acccd026e5b422913423798c21159ceb65a7cb86c4af00c2cf92",
+    "AddressProof.get_tag": "7d4e851d7499ac210e1881614a0fc89945edd223e527b33a43f3a19fbb25d02f",
+    "AddressProof.mask": "c675d9eaa7f19bd053c8bd0801a00d8d71a6c601c6d79407c38cf91c62441d86",
+    "AddressProof.matches_tag": "d3719498c836733687a8196e0f340a7c91717ab1546015e80d3ba80c7f8ef691",
+    "AddressProof.object_exact": "6149b6a1c2422807010da6986ff03bedbd4ea59657cf60d7b61f3af5400842c6",
+    "AddressProof.roundtrip": "874129e6505195992647f53d4ea2c75c3013af9d3aea0be0a51d2444a1de1f77",
+    "AddressProof.sdk_address": "57951badfde33fdb5edd3ed4f5623febeafe1cb4ff371b803e30fd5b59cedd63",
+    "AddressProof.tag_alone": "7aee2a144858fb640fd321248187f0775bb05ac4fa206ea0d54ac47075a51e3c"
+  }
+}

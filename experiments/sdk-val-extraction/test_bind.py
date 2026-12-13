@@ -21,6 +21,14 @@ class Bindings(unittest.TestCase):
             self.assertEqual(rows[f"sample::input:{i}"]["dependency"], f"SDKVal.sdk_{k}")
         self.assertTrue(all(r["status"] == "candidate" for r in rows.values()))
 
+    def test_guest_specialization(self):
+        source, rows, _ = render(schema("Address", "bool", "Option<Address>", "Address"), address=True)
+        self.assertEqual(source.count("\ntheorem ABIRefinement."), 1)
+        for i in (0, 3):
+            self.assertEqual(rows[f"sample::input:{i}"]["dependency"], "AddressProof.sdk_address")
+        for slot in ("input:1", "input:2", "output:0"):
+            self.assertEqual(rows["sample::" + slot]["status"], "open")
+
     def test_unsupported_dictionary_remains_open(self):
         _, rows, _ = render(schema("Address", "i128", "Option<u64>", "Vec<bool>"))
         for i in range(4):

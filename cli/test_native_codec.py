@@ -28,6 +28,25 @@ class NativeCodec(unittest.TestCase):
                              theorem="binding", statement_sha256="d"),
                              "flag::output:0": dict(codec="codec2", type="u64", status="open", reason="unknown")})
 
+    def test_guest_target_and_exact_address_dictionary(self):
+        schema = native_codec.read(self.path)
+        schema["functions"][0]["inputs"][0]["type"] = "Address"
+        write_json(self.path, schema)
+        self.model.update(schema_sha256=fingerprint(schema))
+        self.data.update(schema_sha256=digest(self.path), target="wasm32v1-none")
+        self.pins["statements"]["AddressProof.sdk_address"] = "b"
+        row = self.data["slots"]["flag::input:0"]
+        row.update(type="Address", dependency="AddressProof.sdk_address")
+        native_codec.validate(self.data, self.path, self.model, self.pins, True)
+        with self.assertRaisesRegex(CheckError, "target"):
+            native_codec.validate(self.data, self.path, self.model, self.pins)
+        row.update(dependency="SDKVal.sdk_option_bool")
+        with self.assertRaisesRegex(CheckError, "wrong guest"):
+            native_codec.validate(self.data, self.path, self.model, self.pins, True)
+        del self.data["target"]
+        with self.assertRaisesRegex(CheckError, "target"):
+            native_codec.validate(self.data, self.path, self.model, self.pins, True)
+
     def test_require_complete_slots_and_exact_replay(self):
         native_codec.validate(self.data, self.path, self.model, self.pins)
         for change in (
