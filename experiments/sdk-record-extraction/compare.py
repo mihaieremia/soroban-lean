@@ -1,0 +1,63 @@
+"""Cross-check a replayed registry experiment and strict CLI subject. No proof promotion."""
+import argparse
+import json
+from pathlib import Path
+
+from replay import HERE, FIXTURE, digest, hashes, mir_digest, require, sources, statements
+from srbl_core.correspondence import inspect
+from srbl_core.evidence import fingerprint
+
+
+def load(path):
+    return json.loads(path.read_bytes())
+
+
+def compare(run, experiment):
+    report = load(run / "hybrid.json")
+    checked = inspect(run, report)
+    require(not checked["changed"], "changed strict evidence")
+    row = report["strict"]["packages"]["strict-registry"]
+    require(row["directory"] == "0" and row["sdk"] == ["30.0.0"], "different package")
+    base = run / "correspondence/0"
+    schema = load(base / "schema.json")
+    require(schema == load(HERE / "schema.json") and fingerprint(schema) == row["schema"],
+            "different ABI subject")
+    require(schema["sources"] == {"src/lib.rs": digest(FIXTURE / "Fixture.rs")} and
+            schema["expanded_sha256"] == digest(base / "macro/expanded.rs") and
+            schema["wasm_sha256"] == row["wasm"], "different source, expansion or Wasm")
+    evidence = load(experiment / "report.json")
+    pins = load(HERE / "pins.json")
+    require(evidence["pins"] == pins and sources() == pins["sources"], "different extraction revision")
+    require(evidence["status"] == "conditional" and evidence["replay"] == "passed" and
+            all(evidence[k] == "open" for k in ("endpoint_correspondence", "compiled_wasm",
+                                               "production_import_equivalence", "sdk_correspondence")),
+            "invalid extraction level")
+    require(row["registry_status"] == "indexed" and row["codec_status"] == "replayed" and
+            row["registry"].keys() == row["statements"].keys() and
+            row["statements"] == pins["codec_statements"], "different registry statements")
+    model = load(base / "codecs/report.json")
+    require(model["proof"] == pins["codec"] and model["dependencies"] == pins["dependencies"],
+            "different model dependencies")
+    for stage in ("initial", "replay"):
+        work = experiment / stage
+        require(mir_digest(load(work / "contract.llbc")) == pins["mir"] and
+                mir_digest(load(work / "checked.llbc")) == pins["lowered"] and
+                hashes(work / "Checked") == pins["lean"], "different translation")
+        require(digest(work / "contract/src/lib.rs") == schema["sources"]["src/lib.rs"] and
+                digest(work / "CodecProof.lean") == pins["codec"] and
+                digest(work / "Proof.lean") == digest(HERE / "Proof.lean"), "changed source")
+        require(statements((work / "codec.log").read_text()) == row["statements"] and
+                statements((work / "proof.log").read_text()) == pins["statements"], "different proof inventory")
+    endpoint = report["strict"]["endpoints"]["strict-registry::read"]
+    return dict(subject="strict-registry::read", strict_status=checked["status"],
+                open=endpoint["open"], schema=row["schema"], model_statements=len(row["statements"]),
+                experiment_statements=len(pins["statements"]), experiment_status="conditional",
+                production_import_equivalence="open", endpoint_correspondence="open")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path)
+    parser.add_argument("experiment", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(compare(args.run.resolve(), args.experiment.resolve()), sort_keys=True))

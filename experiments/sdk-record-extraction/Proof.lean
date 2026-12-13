@@ -11,6 +11,9 @@ theorem callbacks_nonempty : Nonempty Calls := by
   constructor <;> intros <;> exact .fail .panic
 
 variable [api : Calls]
+local notation "tryInto" => soroban_env_common.convert.TryIntoVal.Blanket.try_into_val
+local notation "publishResult" => soroban_sdk.into_val_for_contract_fn.IntoValForContractFn.Blanket.into_val_for_contract_fn
+local notation "parseArgument" => soroban_sdk.try_from_val_for_contract_fn.TryFromValForContractFn.Blanket.try_from_val_for_contract_fn
 local notation "encode" => Val.Insts.Soroban_env_commonConvertTryFromValEnvPositionConversionErrorNever.try_from_val
 local notation "dict" => soroban_sdk.env.Env.Insts.Soroban_env_commonEnvEnvNever
 local notation "amount" => Val.Insts.Soroban_env_commonConvertTryFromValEI128ErrorClause0_Clause0_Error dict
@@ -26,11 +29,11 @@ theorem borrowed_key (env : soroban_sdk.env.Env) (v : DataKey) :
       Val.Insts.Soroban_env_commonConvertTryFromValEnvDataKeyConversionErrorNever.try_from_val env v := by rfl
 
 theorem encode_fields (env : soroban_sdk.env.Env) (v : Position) (b o r t out : Val) (m : MapObject)
-    (hb : Calls.external6 dict amount v.balance env = .ok (.Ok b))
-    (ho : Calls.external6 dict address v.owner env = .ok (.Ok o))
-    (hr : Calls.external6 dict amount v.rewards env = .ok (.Ok r))
-    (ht : Calls.external6 dict time v.updated_at env = .ok (.Ok t))
-    (hm : Calls.external238 env
+    (hb : tryInto dict amount v.balance env = .ok (.Ok b))
+    (ho : tryInto dict address v.owner env = .ok (.Ok o))
+    (hr : tryInto dict amount v.rewards env = .ok (.Ok r))
+    (ht : tryInto dict time v.updated_at env = .ok (.Ok t))
+    (hm : Calls.makeMap env
       (Array.to_slice (Array.make 4#usize [toStr "balance", toStr "owner", toStr "rewards", toStr "updated_at"]))
       (Array.to_slice (Array.make 4#usize [b, o, r, t])) = .ok (.Ok m))
     (hv : core.convert.IntoFrom.into Val.Insts.CoreConvertFromMapObject m = .ok out) :
@@ -39,11 +42,11 @@ theorem encode_fields (env : soroban_sdk.env.Env) (v : Position) (b o r t out : 
     core.result.Result.Insts.CoreOpsTry.branch, lift]
 
 theorem encode_map_failure (env : soroban_sdk.env.Env) (v : Position) (b o r t : Val) (e : Aeneas.Std.Error)
-    (hb : Calls.external6 dict amount v.balance env = .ok (.Ok b))
-    (ho : Calls.external6 dict address v.owner env = .ok (.Ok o))
-    (hr : Calls.external6 dict amount v.rewards env = .ok (.Ok r))
-    (ht : Calls.external6 dict time v.updated_at env = .ok (.Ok t))
-    (hm : Calls.external238 env
+    (hb : tryInto dict amount v.balance env = .ok (.Ok b))
+    (ho : tryInto dict address v.owner env = .ok (.Ok o))
+    (hr : tryInto dict amount v.rewards env = .ok (.Ok r))
+    (ht : tryInto dict time v.updated_at env = .ok (.Ok t))
+    (hm : Calls.makeMap env
       (Array.to_slice (Array.make 4#usize [toStr "balance", toStr "owner", toStr "rewards", toStr "updated_at"]))
       (Array.to_slice (Array.make 4#usize [b, o, r, t])) = .fail e) :
     encode env v = .fail e := by
@@ -52,7 +55,7 @@ theorem encode_map_failure (env : soroban_sdk.env.Env) (v : Position) (b o r t :
     core.result.Result.Insts.CoreOpsTry.branch, lift]
 
 theorem encode_balance_failure (env : soroban_sdk.env.Env) (v : Position) (e : Aeneas.Std.Error)
-    (bad : Calls.external6 dict amount v.balance env = .fail e) :
+    (bad : tryInto dict amount v.balance env = .fail e) :
     encode env v = .fail e := by
   unfold Val.Insts.Soroban_env_commonConvertTryFromValEnvPositionConversionErrorNever.try_from_val
   rw [bad]
@@ -66,15 +69,15 @@ local notation "keys" => Array.to_slice (Array.make 4#usize [toStr "balance", to
 
 theorem decode_fields (env : soroban_sdk.env.Env) (v : Position) (b o r t input blank : Val)
     (m : MapObject) (z done : soroban_env_common.val.Void)
-    (hz : Calls.external28 = .ok z)
-    (hblank : Calls.external21 z = .ok blank)
-    (hm : Calls.external22 input = .ok (.Ok m))
-    (hs : Calls.external235 env m keys (Array.to_slice (Array.repeat 4#usize blank)) =
+    (hz : Calls.voidConstant = .ok z)
+    (hblank : Calls.voidToVal z = .ok blank)
+    (hm : Calls.asMap input = .ok (.Ok m))
+    (hs : Calls.unpackSparse env m keys (Array.to_slice (Array.repeat 4#usize blank)) =
       .ok (.Ok done, Array.to_slice (Array.make 4#usize [b, o, r, t])))
-    (hb : Calls.external6 dict readAmount b env = .ok (.Ok v.balance))
-    (ho : Calls.external6 dict readAddress o env = .ok (.Ok v.owner))
-    (hr : Calls.external6 dict readAmount r env = .ok (.Ok v.rewards))
-    (ht : Calls.external6 dict readTime t env = .ok (.Ok v.updated_at)) :
+    (hb : tryInto dict readAmount b env = .ok (.Ok v.balance))
+    (ho : tryInto dict readAddress o env = .ok (.Ok v.owner))
+    (hr : tryInto dict readAmount r env = .ok (.Ok v.rewards))
+    (ht : tryInto dict readTime t env = .ok (.Ok v.updated_at)) :
     decode env input = .ok (.Ok v) := by
   have h0 : Array.index_usize (Array.from_slice (Array.repeat 4#usize blank)
       (Array.to_slice (Array.make 4#usize [b, o, r, t]))) 0#usize = .ok b := by rfl
@@ -98,10 +101,10 @@ def project (v : Position) (a : StellarAsset.Address) : T_Position :=
     and scalar/address conversions are hypotheses, never host certificates. -/
 theorem encode_refines (env : soroban_sdk.env.Env) (v : Position) (a : StellarAsset.Address)
     (f : Frame) (b o r t : Val)
-    (hb : Calls.external6 dict amount v.balance env = .ok (.Ok b))
-    (ho : Calls.external6 dict address v.owner env = .ok (.Ok o))
-    (hr : Calls.external6 dict amount v.rewards env = .ok (.Ok r))
-    (ht : Calls.external6 dict time v.updated_at env = .ok (.Ok t))
+    (hb : tryInto dict amount v.balance env = .ok (.Ok b))
+    (ho : tryInto dict address v.owner env = .ok (.Ok o))
+    (hr : tryInto dict amount v.rewards env = .ok (.Ok r))
+    (ht : tryInto dict time v.updated_at env = .ok (.Ok t))
     (wb : admit f b.reprWord.bv = .ok (.int128 .signed v.balance.bv))
     (wo : admit f o.reprWord.bv = admit f v.owner.reprWord.bv)
     (owner : admit f v.owner.reprWord.bv = .ok a.value)
@@ -110,7 +113,7 @@ theorem encode_refines (env : soroban_sdk.env.Env) (v : Position) (a : StellarAs
     (pack : ∀ w x y z : RuntimeVal,
         admit f b.reprWord.bv = .ok w → admit f o.reprWord.bv = .ok x →
         admit f r.reprWord.bv = .ok y → admit f t.reprWord.bv = .ok z →
-        ∃ (m : MapObject) (out : Val), Calls.external238 env keys
+        ∃ (m : MapObject) (out : Val), Calls.makeMap env keys
           (Array.to_slice (Array.make 4#usize [b, o, r, t])) = .ok (.Ok m) ∧
           core.convert.IntoFrom.into Val.Insts.CoreConvertFromMapObject m = .ok out ∧
           admit f out.reprWord.bv = .ok (.map [
@@ -130,15 +133,15 @@ open SorobanLean.SDK.StorageCodecs
 
 theorem decode_refines (env : soroban_sdk.env.Env) (v : Position) (b o r t input blank : Val)
     (m : MapObject) (z done : soroban_env_common.val.Void)
-    (hz : Calls.external28 = .ok z)
-    (hblank : Calls.external21 z = .ok blank)
-    (hm : Calls.external22 input = .ok (.Ok m))
-    (hs : Calls.external235 env m keys (Array.to_slice (Array.repeat 4#usize blank)) =
+    (hz : Calls.voidConstant = .ok z)
+    (hblank : Calls.voidToVal z = .ok blank)
+    (hm : Calls.asMap input = .ok (.Ok m))
+    (hs : Calls.unpackSparse env m keys (Array.to_slice (Array.repeat 4#usize blank)) =
       .ok (.Ok done, Array.to_slice (Array.make 4#usize [b, o, r, t])))
-    (hb : Calls.external6 dict readAmount b env = .ok (.Ok v.balance))
-    (ho : Calls.external6 dict readAddress o env = .ok (.Ok v.owner))
-    (hr : Calls.external6 dict readAmount r env = .ok (.Ok v.rewards))
-    (ht : Calls.external6 dict readTime t env = .ok (.Ok v.updated_at))
+    (hb : tryInto dict readAmount b env = .ok (.Ok v.balance))
+    (ho : tryInto dict readAddress o env = .ok (.Ok v.owner))
+    (hr : tryInto dict readAmount r env = .ok (.Ok v.rewards))
+    (ht : tryInto dict readTime t env = .ok (.Ok v.updated_at))
     (f : Frame) (a : StellarAsset.Address) (entries : SparseScan.Fields)
     (sorted : entries.Pairwise (fun i j => i.1 < j.1))
     (source : admit f input.reprWord.bv = .ok (.map (StructFields.symbols entries)))
@@ -168,9 +171,9 @@ theorem decode_refines (env : soroban_sdk.env.Env) (v : Position) (b o r t input
 
 theorem decode_map_error (env : soroban_sdk.env.Env) (input blank : Val)
     (z : soroban_env_common.val.Void)
-    (hz : Calls.external28 = .ok z)
-    (hblank : Calls.external21 z = .ok blank)
-    (hm : Calls.external22 input = .ok (.Err ())) :
+    (hz : Calls.voidConstant = .ok z)
+    (hblank : Calls.voidToVal z = .ok blank)
+    (hm : Calls.asMap input = .ok (.Err ())) :
     decode env input = .ok (.Err ()) := by
   simp only [Position.Insts.Soroban_env_commonConvertTryFromValEnvValConversionErrorNever.try_from_val,
     hz, hblank, hm, Bind.bind, bind_ok, core.convert.FromSame.from, core.result.Result.map_err,
@@ -179,10 +182,10 @@ theorem decode_map_error (env : soroban_sdk.env.Env) (input blank : Val)
 
 theorem decode_unpack_failure (env : soroban_sdk.env.Env) (input blank : Val)
     (m : MapObject) (z : soroban_env_common.val.Void) (e : Aeneas.Std.Error)
-    (hz : Calls.external28 = .ok z)
-    (hblank : Calls.external21 z = .ok blank)
-    (hm : Calls.external22 input = .ok (.Ok m))
-    (hs : Calls.external235 env m keys (Array.to_slice (Array.repeat 4#usize blank)) = .fail e) :
+    (hz : Calls.voidConstant = .ok z)
+    (hblank : Calls.voidToVal z = .ok blank)
+    (hm : Calls.asMap input = .ok (.Ok m))
+    (hs : Calls.unpackSparse env m keys (Array.to_slice (Array.repeat 4#usize blank)) = .fail e) :
     decode env input = .fail e := by
   simp only [Position.Insts.Soroban_env_commonConvertTryFromValEnvValConversionErrorNever.try_from_val,
     Aeneas.Std.uncurry, Array.to_slice_mut, hz, hblank, hm, hs, bind_ok, bind_fail, core.result.Result.map_err,
@@ -208,16 +211,16 @@ def projectKey : DataKey → T_DataKey
 
 theorem key_encode_fields (env : soroban_sdk.env.Env) (k : DataKey) (s : soroban_sdk.symbol.Symbol)
     (tag out : Val)
-    (hs : Calls.external273 env (keyName k) = .ok (.Ok s))
-    (ht : Calls.external276 s = .ok tag)
-    (ho : Calls.external6 dict tupleDict tag env = .ok (.Ok out)) :
+    (hs : Calls.makeSymbol env (keyName k) = .ok (.Ok s))
+    (ht : Calls.symbolVal s = .ok tag)
+    (ho : tryInto dict tupleDict tag env = .ok (.Ok out)) :
     keyEncode env k = .ok (.Ok out) := by
   cases k <;> simp only [keyName] at hs <;>
     simp only [Val.Insts.Soroban_env_commonConvertTryFromValEnvDataKeyConversionErrorNever.try_from_val,
       hs, ht, ho, bind_ok, core.result.Result.Insts.CoreOpsTry.branch, core.result.Result.map_err]
 
 theorem key_symbol_error (env : soroban_sdk.env.Env) (k : DataKey)
-    (hs : Calls.external273 env (keyName k) = .ok (.Err ())) :
+    (hs : Calls.makeSymbol env (keyName k) = .ok (.Err ())) :
     keyEncode env k = .ok (.Err ()) := by
   cases k <;> simp only [keyName] at hs <;>
     simp only [Val.Insts.Soroban_env_commonConvertTryFromValEnvDataKeyConversionErrorNever.try_from_val,
@@ -226,9 +229,9 @@ theorem key_symbol_error (env : soroban_sdk.env.Env) (k : DataKey)
 
 theorem key_encode_refines (env : soroban_sdk.env.Env) (k : DataKey) (s : soroban_sdk.symbol.Symbol)
     (tag out : Val) (f : Frame)
-    (hs : Calls.external273 env (keyName k) = .ok (.Ok s))
-    (ht : Calls.external276 s = .ok tag)
-    (ho : Calls.external6 dict tupleDict tag env = .ok (.Ok out))
+    (hs : Calls.makeSymbol env (keyName k) = .ok (.Ok s))
+    (ht : Calls.symbolVal s = .ok tag)
+    (ho : tryInto dict tupleDict tag env = .ok (.Ok out))
     (symbol : admit f tag.reprWord.bv = .ok (.symbol (keyBytes k)))
     (tuple : ∀ x, admit f tag.reprWord.bv = .ok x →
       admit f out.reprWord.bv = .ok (.vector [x])) :
@@ -266,35 +269,33 @@ local notation "intoOptional" => soroban_sdk.env.IntoVal.Blanket dict (soroban_s
       (soroban_env_common.convert.TryIntoVal.Blanket dict positionDict)))
 
 noncomputable def loadAccounts (p : soroban_sdk.storage.Persistent) : Result (Option Accounts) :=
-  Calls.external270 debugCE intoKey
+  Calls.persistentGet debugCE intoKey
     (soroban_sdk.map.Map.Insts.Soroban_env_commonConvertTryFromValEnvValConversionErrorNever
       intoAddr readAddress intoPos fromPos) p DataKey.Accounts
 
 noncomputable def lookup (map : Accounts) (owner : soroban_sdk.address.Address) : Result (Option Position) :=
-  Calls.external264 intoAddr readAddress intoPos fromPos map owner
+  Calls.mapGet intoAddr readAddress intoPos fromPos map owner
 
 theorem read_present (env : soroban_sdk.env.Env) (owner : soroban_sdk.address.Address)
     (s : soroban_sdk.storage.Storage) (p : soroban_sdk.storage.Persistent) (map : Accounts)
-    (store : Calls.external256 env = .ok s) (persistent : Calls.external269 s = .ok p)
-    (get : loadAccounts p = .ok (some map))
-    (branch : Calls.external3 (some map) = .ok (.Continue map)) :
+    (store : Calls.storage env = .ok s) (persistent : Calls.persistent s = .ok p)
+    (get : loadAccounts p = .ok (some map)) :
     Registry.read env owner = lookup map owner := by
   unfold loadAccounts at get
-  simp only [Registry.read, store, persistent, get, branch, bind_ok, lookup]
+  simp only [Registry.read, store, persistent, get, core.option.Option.Insts.CoreOpsTry_traitTry.branch, bind_ok, lookup]
 
 theorem read_missing (env : soroban_sdk.env.Env) (owner : soroban_sdk.address.Address)
     (s : soroban_sdk.storage.Storage) (p : soroban_sdk.storage.Persistent)
-    (store : Calls.external256 env = .ok s) (persistent : Calls.external269 s = .ok p)
-    (get : loadAccounts p = .ok none)
-    (branch : Calls.external3 (none : Option Accounts) = .ok (.Break none))
-    (residual : Calls.external4 Position none = .ok none) :
+    (store : Calls.storage env = .ok s) (persistent : Calls.persistent s = .ok p)
+    (get : loadAccounts p = .ok none) :
     Registry.read env owner = .ok none := by
   unfold loadAccounts at get
-  simp only [Registry.read, store, persistent, get, branch, bind_ok, residual]
+  simp only [Registry.read, store, persistent, get, core.option.Option.Insts.CoreOpsTry_traitTry.branch, bind_ok,
+    core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual]
 
 theorem read_storage_failure (env : soroban_sdk.env.Env) (owner : soroban_sdk.address.Address)
     (s : soroban_sdk.storage.Storage) (p : soroban_sdk.storage.Persistent) (e : Aeneas.Std.Error)
-    (store : Calls.external256 env = .ok s) (persistent : Calls.external269 s = .ok p)
+    (store : Calls.storage env = .ok s) (persistent : Calls.persistent s = .ok p)
     (get : loadAccounts p = .fail e) :
     Registry.read env owner = .fail e := by
   unfold loadAccounts at get
@@ -302,19 +303,19 @@ theorem read_storage_failure (env : soroban_sdk.env.Env) (owner : soroban_sdk.ad
 
 theorem dispatch_read (env cloned : soroban_sdk.env.Env) (arg : Val) (owner : soroban_sdk.address.Address)
     (result : Option Position)
-    (current : Calls.external255 = .ok env) (copy : Calls.external250 env = .ok cloned)
-    (convert : Calls.external278 dict readAddress env arg = .ok (.Ok owner))
-    (unwrap : Calls.external279 debugCE (.Ok owner) = .ok owner)
+    (current : Calls.currentEnv = .ok env) (copy : Calls.cloneEnv env = .ok cloned)
+    (convert : parseArgument dict readAddress env arg = .ok (.Ok owner))
+    (unwrap : Calls.unwrapResult debugCE (.Ok owner) = .ok owner)
     (run : Registry.read cloned owner = .ok result) :
-    __Registry__read__invoke_raw_extern arg = Calls.external260 intoOptional result env := by
+    __Registry__read__invoke_raw_extern arg = publishResult intoOptional result env := by
   simp only [__Registry__read__invoke_raw_extern, __Registry__read__invoke_raw,
     current, copy, convert, unwrap, run, bind_ok]
 
 theorem dispatch_read_failure (env cloned : soroban_sdk.env.Env) (arg : Val)
     (owner : soroban_sdk.address.Address) (e : Aeneas.Std.Error)
-    (current : Calls.external255 = .ok env) (copy : Calls.external250 env = .ok cloned)
-    (convert : Calls.external278 dict readAddress env arg = .ok (.Ok owner))
-    (unwrap : Calls.external279 debugCE (.Ok owner) = .ok owner)
+    (current : Calls.currentEnv = .ok env) (copy : Calls.cloneEnv env = .ok cloned)
+    (convert : parseArgument dict readAddress env arg = .ok (.Ok owner))
+    (unwrap : Calls.unwrapResult debugCE (.Ok owner) = .ok owner)
     (run : Registry.read cloned owner = .fail e) :
     __Registry__read__invoke_raw_extern arg = .fail e := by
   simp only [__Registry__read__invoke_raw_extern, __Registry__read__invoke_raw,
@@ -325,48 +326,82 @@ case the lookup itself can return either a position or None. -/
 def ReadStorage (owner : soroban_sdk.address.Address) (p : soroban_sdk.storage.Persistent)
     (answer : Option Position) : Prop :=
   (∃ map : Accounts, loadAccounts p = .ok (some map) ∧
-    Calls.external3 (some map) = .ok (.Continue map) ∧ lookup map owner = .ok answer) ∨
-  (loadAccounts p = .ok none ∧ Calls.external3 (none : Option Accounts) = .ok (.Break none) ∧
-    Calls.external4 Position none = .ok none ∧ answer = none)
+    lookup map owner = .ok answer) ∨
+  (loadAccounts p = .ok none ∧ answer = none)
 
-/-- Component-level facts for the unverified SDK Option and record encoders. -/
+theorem publish_some (env : soroban_sdk.env.Env) (v : Position) :
+    publishResult intoOptional (some v) env =
+      (do
+        let r ← encode env v
+        Calls.unwrapResult debugCE r) := by rfl
+
+theorem publish_none (env : soroban_sdk.env.Env) :
+    publishResult intoOptional (none : Option Position) env =
+      (do
+        let r ← (do
+          let z ← Calls.voidConstant
+          let w ← Calls.fromVoid z
+          pure (core.result.Result.Ok w : core.result.Result Val ConversionError))
+        Calls.unwrapResult debugCE r) := by rfl
+
+theorem publish_some_failure (env : soroban_sdk.env.Env) (v : Position) (e : Aeneas.Std.Error)
+    (bad : encode env v = .fail e) :
+    publishResult intoOptional (some v) env = .fail e := by
+  rw [publish_some, bad]
+  simp only [Bind.bind, bind_fail]
+
+theorem publish_some_error (env : soroban_sdk.env.Env) (v : Position)
+    (bad : encode env v = .ok (.Err ())) :
+    publishResult intoOptional (some v) env =
+      Calls.unwrapResult debugCE (.Err () : core.result.Result Val ConversionError) := by
+  rw [publish_some, bad]
+  simp only [Bind.bind, bind_ok]
+
+/-- Only per-invocation Void, unwrap, encoder and representation facts remain. -/
 def OutputFacts (env : soroban_sdk.env.Env) (f : Frame) (out : Val) :
     Option Position → Option T_Position → Prop
-  | none, none => Calls.external260 intoOptional (none : Option Position) env = .ok out ∧
+  | none, none => (∃ z, Calls.voidConstant = .ok z ∧ Calls.fromVoid z = .ok out) ∧
                     out.reprWord.bv = SorobanLean.Host.Value.fromVoid
   | some v, some x =>
-      (∀ w, encode env v = .ok (.Ok w) → Calls.external260 intoOptional (some v) env = .ok w) ∧
       encode env v = .ok (.Ok out) ∧ admit f out.reprWord.bv = .ok (T_Position.codec.encode x) ∧
       ∃ a : StellarAsset.Address, admit f v.owner.reprWord.bv = .ok a.value ∧ x = project v a
   | _, _ => False
 
 theorem output_facts (env : soroban_sdk.env.Env) (f : Frame) (out : Val)
-    (result : Option Position) (x : Option T_Position) (facts : OutputFacts env f out result x) :
-    Calls.external260 intoOptional result env = .ok out ∧
+    (result : Option Position) (x : Option T_Position) (facts : OutputFacts env f out result x)
+    (unwrap : Calls.unwrapResult debugCE (.Ok out) = .ok out) :
+    publishResult intoOptional result env = .ok out ∧
     admit f out.reprWord.bv = .ok (F_read.output_0.encode x) := by
   cases result <;> cases x <;> simp only [OutputFacts] at facts
-  · exact ⟨facts.1, by rw [facts.2]; rfl⟩
-  · exact ⟨facts.1 _ facts.2.1, facts.2.2.1⟩
+  · obtain ⟨⟨z, hz, hw⟩, rep⟩ := facts
+    constructor
+    · rw [publish_none]
+      simp only [hz, hw, Bind.bind, Pure.pure, bind_ok, unwrap]
+    · rw [rep]; rfl
+  · refine ⟨?_, facts.2.1⟩
+    rw [publish_some, facts.1]
+    simp only [Bind.bind, bind_ok, unwrap]
 
 theorem read_abi (env cloned : soroban_sdk.env.Env) (arg out : Val)
     (owner : soroban_sdk.address.Address) (a : StellarAsset.Address)
     (s : soroban_sdk.storage.Storage) (p : soroban_sdk.storage.Persistent)
     (answer : Option Position) (x : Option T_Position) (f : Frame)
-    (current : Calls.external255 = .ok env) (copy : Calls.external250 env = .ok cloned)
-    (convert : Calls.external278 dict readAddress env arg = .ok (.Ok owner))
-    (unwrap : Calls.external279 debugCE (.Ok owner) = .ok owner)
+    (current : Calls.currentEnv = .ok env) (copy : Calls.cloneEnv env = .ok cloned)
+    (convert : parseArgument dict readAddress env arg = .ok (.Ok owner))
+    (unwrap : Calls.unwrapResult debugCE (.Ok owner) = .ok owner)
     (same : owner.reprWord.bv = arg.reprWord.bv)
     (input : admit f owner.reprWord.bv = .ok a.value)
-    (store : Calls.external256 cloned = .ok s) (persistent : Calls.external269 s = .ok p)
-    (storage : ReadStorage owner p answer) (output : OutputFacts env f out answer x) :
+    (store : Calls.storage cloned = .ok s) (persistent : Calls.persistent s = .ok p)
+    (storage : ReadStorage owner p answer) (output : OutputFacts env f out answer x)
+    (unwrapOut : Calls.unwrapResult debugCE (.Ok out) = .ok out) :
     Registry.read cloned owner = .ok answer ∧ __Registry__read__invoke_raw_extern arg = .ok out ∧
     ∀ g, Extends f g → F_read.input_0.fromGuest g arg.reprWord.bv = .ok a ∧
       F_read.output_0.fromGuest g out.reprWord.bv = .ok x := by
   have body : Registry.read cloned owner = .ok answer := by
-    rcases storage with ⟨map, get, branch, lookupOk⟩ | ⟨get, branch, residual, rfl⟩
-    · exact (read_present cloned owner s p map store persistent get branch).trans lookupOk
-    · exact read_missing cloned owner s p store persistent get branch residual
-  obtain ⟨wire, rep⟩ := output_facts env f out answer x output
+    rcases storage with ⟨map, get, lookupOk⟩ | ⟨get, rfl⟩
+    · exact (read_present cloned owner s p map store persistent get).trans lookupOk
+    · exact read_missing cloned owner s p store persistent get
+  obtain ⟨wire, rep⟩ := output_facts env f out answer x output unwrapOut
   have dispatch := dispatch_read env cloned arg owner answer current copy convert unwrap body
   refine ⟨body, dispatch.trans wire, fun g growth => ?_⟩
   constructor
@@ -417,6 +452,14 @@ end RecordProof
 #emit_soroban_theorem_type RecordProof.dispatch_read
 #audit_local_soroban_theorem RecordProof.dispatch_read_failure
 #emit_soroban_theorem_type RecordProof.dispatch_read_failure
+#audit_local_soroban_theorem RecordProof.publish_some
+#emit_soroban_theorem_type RecordProof.publish_some
+#audit_local_soroban_theorem RecordProof.publish_none
+#emit_soroban_theorem_type RecordProof.publish_none
+#audit_local_soroban_theorem RecordProof.publish_some_failure
+#emit_soroban_theorem_type RecordProof.publish_some_failure
+#audit_local_soroban_theorem RecordProof.publish_some_error
+#emit_soroban_theorem_type RecordProof.publish_some_error
 #audit_local_soroban_theorem RecordProof.output_facts
 #emit_soroban_theorem_type RecordProof.output_facts
 #audit_local_soroban_theorem RecordProof.read_abi

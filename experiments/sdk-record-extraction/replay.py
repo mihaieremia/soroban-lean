@@ -30,6 +30,46 @@ FILES = (*MODULES, "Funs", "TypesExternal_Template", "FunsExternal_Template")
 SOURCES += [ROOT / "cli/srbl_core/codec_generator.py"]
 
 
+INCLUDE = (
+    "core::option::{core::ops::try_trait::Try}::branch",
+    "core::option::{core::ops::try_trait::FromResidual}::from_residual",
+    "soroban_env_common::convert::{soroban_env_common::convert::TryIntoVal}::try_into_val",
+    "soroban_sdk::into_val_for_contract_fn",
+    "soroban_sdk::try_from_val_for_contract_fn",
+    "soroban_sdk::env::{soroban_sdk::env::IntoVal}::into_val",
+    "soroban_sdk::env::{soroban_sdk::env::FromVal}::from_val",
+    "soroban_env_common::option",
+)
+
+ADAPTERS = {
+    47: ("soroban-sdk-30.0.0/src/into_val_for_contract_fn.rs", 24, "into_val_for_contract_fn"),
+    49: ("soroban-sdk-30.0.0/src/try_from_val_for_contract_fn.rs", 39, "try_from_val_for_contract_fn"),
+    268: ("soroban-env-common-30.0.1/src/convert.rs", 55, "try_into_val"),
+    287: ("rustc/library/core/src/option.rs", 2875, "branch"),
+    289: ("rustc/library/core/src/option.rs", 2889, "from_residual"),
+    299: ("soroban-sdk-30.0.0/src/env.rs", 109, "into_val"),
+    300: ("soroban-sdk-30.0.0/src/env.rs", 100, "from_val"),
+    304: ("soroban-env-common-30.0.1/src/option.rs", 24, "try_from_val"),
+    458: ("soroban-env-common-30.0.1/src/option.rs", 9, "try_from_val"),
+}
+
+
+def adapters(doc):
+    data = doc["translated"]
+    require(data["options"]["include"] == list(INCLUDE), "different extraction scope")
+    result = []
+    for fid, (path, line, name) in ADAPTERS.items():
+        fn = data["fun_decls"][fid]
+        meta = fn["item_meta"]
+        span = meta["span"]["Untagged"]["data"]
+        require(fn["def_id"] == fid and not meta["is_local"] and isinstance(fn["body"], dict)
+                and "Structured" in fn["body"] and meta["name"][-1]["Ident"][0] == name
+                and data["files"][span["file_id"]]["name"]["Local"].endswith("/" + path)
+                and span["beg"]["line"] == line, "missing or changed adapter " + name)
+        result.append(dict(source=path, line=line, method=name, declaration=fid))
+    return result
+
+
 def sources():
     return {str(p.relative_to(ROOT)): digest(p) for p in SOURCES}
 
@@ -62,7 +102,7 @@ def check(directory, cache, pins):
         log.write_bytes(result.stdout)
         text = result.stdout.decode()
         if negative:
-            require(result.returncode == 1 and "error: unsolved goals" in text and
+            require(result.returncode == 1 and ("error: unsolved goals" in text or "Tactic `rfl` failed" in text) and
                     all(f"RecordProof.{n} uses [sorryAx]" in text for n in negative),
                     "unexpected control result " + str(log))
         else:
@@ -75,10 +115,12 @@ def check(directory, cache, pins):
     require(env["STELLAR_CLI_VERSION"] == pins["stellar"], "different Stellar CLI")
     raw = directory / "contract.llbc"
     run("extract", [tools / "charon", "cargo", "--preset=aeneas", "--duplicate-defaulted-methods",
-                    "--no-dedup-serialized-ast", "--dest-file", raw, "--", "--locked",
+                    "--no-dedup-serialized-ast", "--dest-file", raw,
+                    *(arg for item in INCLUDE for arg in ("--include", item)), "--", "--locked",
                     "--target", "wasm32v1-none", "--lib"])
     doc = json.loads(raw.read_bytes())
     require(mir_digest(doc) == pins["mir"], "different original MIR")
+    extracted = adapters(doc)
     lowered, trace = expand(doc)
     require(mir_digest(lowered) == pins["lowered"], "different lowered MIR")
     (directory / "checked.llbc").write_text(json.dumps(lowered))
@@ -107,9 +149,11 @@ def check(directory, cache, pins):
         require(not re.search(r"\b(axiom|sorry|admit)\b", path.read_text()), "unchecked module")
         run(module, [*lean, "-o", path.with_suffix(".olean"), path], BRIDGE)
     actual = statements(run("proof", [*lean, proof], BRIDGE))
-    require(actual == pins["statements"] and len(actual) == 22, "theorem inventory changed")
+    require(actual == pins["statements"] and len(actual) == 26, "theorem inventory changed")
     controls = {}
     for module, label, old, new, rejected in (
+            ("WrongOption", "wrong-option", "match v with\n  | none =>\n    let v1 ← Calls.voidConstant",
+             "match (none : Option T) with\n  | none =>\n    let v1 ← Calls.voidConstant", ["publish_some"]),
             ("WrongOrder", "wrong-order", "[ val1, val2, val3, val4 ]", "[ val3, val2, val1, val4 ]",
              ["encode_fields", "encode_map_failure"]),
             ("WrongKey", "wrong-key", "p DataKey.Accounts", "p DataKey.TotalSupply",
@@ -129,12 +173,12 @@ def check(directory, cache, pins):
             "Lean model dependencies changed during replay")
     return dict(format="srbl-record-extraction-v1", status="conditional", target="wasm32v1-none",
                 sdk="30.0.0", pins=pins, callbacks=digest(directory / "callbacks.json"),
-                descriptor_expansions=trace, negative_control="rejected", controls=controls,
+                extracted_adapters=extracted, descriptor_expansions=trace, negative_control="rejected", controls=controls,
                 extracted_methods={"Position": ["decode", "encode", "borrow"],
                                    "DataKey": ["decode", "encode", "borrow"]},
                 assumptions=["Pinned compiler, Charon and Aeneas, rlib-only build of the fixture.",
                              "Descriptor initializers expanded locally, assuming read-only contents and no escaping references.",
-                             "35 external types have distinct one-word carriers; 290 callback signatures are parameters.",
+                             "35 external types have distinct one-word carriers; 283 callback signatures are parameters.",
                              "FnOnce receiver parentheses and explicit DataKey error type in generated Lean."],
                 read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open", compiled_wasm="open",
                 endpoint_correspondence="open")
@@ -147,7 +191,7 @@ def main(out, cache):
     first, second = [check(out / stage, cache or out / "cargo-cache", pins) for stage in ("initial", "replay")]
     require(first == second and json.loads(pin.read_bytes()) == pins, "evidence drift")
     (out / "report.json").write_text(json.dumps(dict(first, replay="passed"), indent=2, sort_keys=True) + "\n")
-    print("22 conditional statements replayed; production correspondence open")
+    print("26 conditional statements replayed; production correspondence open")
 
 
 if __name__ == "__main__":

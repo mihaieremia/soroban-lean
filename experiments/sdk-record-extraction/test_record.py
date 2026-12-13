@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from lower import expand, USES
-from replay import HERE, digest, hashes, mir_digest, sources, statements
+from replay import HERE, adapters, digest, hashes, mir_digest, sources, statements
 
 
 class RecordTests(unittest.TestCase):
@@ -57,6 +57,29 @@ class RecordTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "blanket"):
             expand(doc)
 
+    def test_adapter_bodies_required(self):
+        doc = self.raw()
+        rows = adapters(doc)
+        self.assertEqual(len(rows), 9)
+        for row in rows:
+            with self.subTest(method=row["method"], line=row["line"]):
+                fn = doc["translated"]["fun_decls"][row["declaration"]]
+                body, fn["body"] = fn["body"], "Opaque"
+                with self.assertRaisesRegex(ValueError, "missing or changed adapter"):
+                    adapters(doc)
+                fn["body"] = body
+
+    def test_no_option_dispatch_callbacks(self):
+        names = json.loads((out / "initial/callbacks.json").read_bytes())
+        self.assertEqual(len(names), 283)
+        self.assertEqual(len(set(names.values())), len(names))
+        for method in (".branch", ".from_residual", ".try_into_val", ".into_val_for_contract_fn",
+                       ".try_from_val_for_contract_fn", ".from_val", ".into_val"):
+            self.assertFalse(any(k.endswith(method) for k in names), method)
+        self.assertFalse(any("TryFromValEOption" in k for k in names))
+        self.assertIn("Calls.unwrapResult", names.values())
+        self.assertIn("Calls.fromVoid", names.values())
+
     def test_receipt(self):
         report = json.loads((out / "report.json").read_bytes())
         self.assertEqual(report["pins"], self.pins)
@@ -66,13 +89,20 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(report[field], "open")
         for stage in ("initial", "replay"):
             work = out / stage
+            doc = json.loads((work / "contract.llbc").read_bytes())
+            self.assertEqual(adapters(doc), report["extracted_adapters"])
+            self.assertEqual(mir_digest(doc), self.pins["mir"])
+            self.assertEqual(mir_digest(json.loads((work / "checked.llbc").read_bytes())), self.pins["lowered"])
             self.assertEqual(hashes(work / "Checked"), self.pins["lean"])
             self.assertEqual(digest(work / "callbacks.json"), report["callbacks"])
             self.assertEqual(digest(work / "CodecProof.lean"), self.pins["codec"])
             self.assertEqual(statements((work / "proof.log").read_text()), self.pins["statements"])
             self.assertEqual(statements((work / "codec.log").read_text()), self.pins["codec_statements"])
             self.assertEqual(report["read_dispatch"], "conditional")
-            expected = {"wrong-key": ("WrongKey", "p DataKey.Accounts", "p DataKey.TotalSupply",
+            expected = {"wrong-option": ("WrongOption", "match v with\n  | none =>\n    let v1 ← Calls.voidConstant",
+                                         "match (none : Option T) with\n  | none =>\n    let v1 ← Calls.voidConstant",
+                                         ["publish_some"]),
+                        "wrong-key": ("WrongKey", "p DataKey.Accounts", "p DataKey.TotalSupply",
                                       ["read_present", "read_missing", "read_storage_failure"]),
                         "wrong-order": ("WrongOrder", "[ val1, val2, val3, val4 ]", "[ val3, val2, val1, val4 ]",
                                         ["encode_fields", "encode_map_failure"])}

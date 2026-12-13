@@ -119,7 +119,10 @@ Run `python3 -B experiments/strict/field_control.py` to check that Lean rejects 
 
 The [registry extraction](../../experiments/sdk-record-extraction/README.md)
 checks generated Rust conversion bodies for the strict fixture in a separate
-experiment. Its conditional encoder theorem connects the field order and
-returned word to the generated Position codec. The SDK callback assumptions
+experiment. Its encoder and decoder theorems connect the field order and
+guest words to the generated Position codec. The conditional read theorem
+follows the raw dispatcher through the storage and map calls and checks the
+optional ABI result. Extracted Rust and SDK adapters determine the Option
+branch and choose between the Position encoder and the Void conversion. The SDK callback assumptions
 and descriptor transformation still require justification. Keep these
 results separate from the strict CLI's endpoint and host coverage.

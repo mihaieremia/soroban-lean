@@ -24,8 +24,8 @@ def nodes(x):
 # (consumer, constant, initializer) in the pinned LLBC. Reordering or adding
 # a use requires a new review. Includes the original promoted initializers.
 USES = [(27, 23, 338), (28, 25, 351), (32, 28, 355),
-        (338, 21, 328), (351, 24, 342), (355, 68, 509),
-        (27, 21, 328), (28, 24, 342), (32, 68, 509)]
+        (338, 21, 328), (351, 24, 342), (355, 68, 511),
+        (27, 21, 328), (28, 24, 342), (32, 68, 511)]
 KEYS = ["balance", "owner", "rewards", "updated_at"]
 CASES = ["Accounts", "TotalSupply"]
 
