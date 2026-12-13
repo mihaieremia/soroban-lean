@@ -20,3 +20,5 @@ locks and ledger decisions.
 A successful example only establishes its stated property in the identified model.
 Do not infer benchmark parity, host fidelity, approval of business intent or
 independent-machine reproduction from local tests.
+
+See the [hybrid verification plan](HYBRID_PLAN.md) for the next implementation milestones and comparative evaluation.
