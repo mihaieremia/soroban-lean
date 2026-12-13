@@ -6,27 +6,27 @@ SCOPE = {
         "The extracted getter returns the ledger field and preserves the supplied caller.",
         "Bind the ledger accessor and caller token to the same live Host and VM throughout dispatch."),
     "core": (
-        "Core semantics", ["bridge", "composition", "joint", "delivery", "dataflow", "correspondence", "evaluation"],
-        "On success the ABI word encodes the sequence at read time.",
+        "Core semantics", ["bridge", "composition", "joint", "delivery", "dataflow", "correspondence", "evaluation", "effects"],
+        "Given the caller adapter and typed effects, a successful call pushes the sequence at read time. A trap leaves the guest stack unchanged. A full stack prevents the callback.",
         "Instantiate the external effects for the live host and justify the execution projection for all reachable states."),
     "state": (
         "State", ["state", "trace", "tracecells", "frame", "access", "store", "representation", "handles", "lifecycle", "hook"],
         "The projected gate restores both borrow counters before each hook. Hook state changes remain visible.",
         "Prove the initial and final representation relation, pointer identities and hook effects."),
     "dispatch_abi": (
-        "Dispatch and ABI", ["dispatch", "arg", "selection", "caller", "delivery", "outcome", "operands", "dataflow"],
+        "Dispatch and ABI", ["trampoline", "dispatch", "arg", "selection", "caller", "delivery", "outcome", "operands", "dataflow"],
         "The typed dispatch projection selects branches from operation results and agrees with the schedule under the stated adapters.",
         "Justify all branch observations from live Wasmi execution and cover drops and abnormal exits."),
     "metering": (
-        "Metering", ["meter", "flow", "schedule", "store", "writeback", "disabled", "delivery"],
+        "Metering", ["shadow", "meter", "flow", "schedule", "store", "writeback", "disabled", "delivery"],
         "Settlement, charging and refill track caller fuel and shared writes, including retained debits.",
         "Bind the live budget allocation, metering configuration and error conversion effects to each step."),
     "errors": (
-        "Errors and traps", ["failure", "diagnostics", "trap", "delivery", "escalation"],
+        "Errors and traps", ["eventpush", "debuggate", "metererror", "failure", "diagnostics", "trap", "delivery", "escalation"],
         "The projected failure paths preserve selected trap payloads and model diagnostic attempts.",
         "Supply concrete reporting and escalation implementations, with debug data and their state effects."),
     "rollback": (
-        "Rollback", ["journal", "frame", "refinement"],
+        "Rollback", ["pop", "journal", "frame", "refinement"],
         "The event rollback proof covers arbitrary marks and repeated rollback.",
         "Prove cleanup on every callback exit and preservation of the state required by outer rollback."),
 }

@@ -1,0 +1,23 @@
+{
+  "include": [
+    "soroban_env_host::host::frame::_::with_frame",
+    "soroban_env_host::host::frame::_::with_frame_and_initial_mem_charge",
+    "soroban_env_host::host::frame::_::pop_context",
+    "soroban_env_host::budget::_::refund_mem_bytes",
+    "soroban_env_host::budget::dimension::_::refund",
+    "soroban_env_host::auth::_::pop_frame",
+    "soroban_env_host::host::frame::RollbackPoint",
+    "soroban_env_host::host::frame::Context",
+    "soroban_env_host::storage::Storage",
+    "soroban_env_host::budget::BudgetImpl",
+    "soroban_env_host::budget::dimension::BudgetDimension"
+  ],
+  "start_from": [
+    "soroban_env_host::host::frame::_::with_frame",
+    "soroban_env_host::host::frame::_::with_frame_and_initial_mem_charge",
+    "soroban_env_host::host::frame::_::pop_context",
+    "soroban_env_host::budget::_::refund_mem_bytes",
+    "soroban_env_host::budget::dimension::_::refund",
+    "soroban_env_host::auth::_::pop_frame"
+  ]
+}

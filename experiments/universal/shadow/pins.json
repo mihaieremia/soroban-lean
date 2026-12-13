@@ -1,0 +1,41 @@
+{
+  "parent": "52752a86bb137130389d914785eab1cd86d996f2d7e9a0adc2c1ad6a2cd7e155",
+  "sources": {
+    "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987",
+    "experiments/wasm/host30/Cargo.toml": "badd2e6df7ee599fddf4275384f43787aac052f6b46e2f22afad618e75a069e7",
+    "experiments/universal/BOUNDARY.md": "f539d451720935baa770e1d7568aa4209b19d525f052f3ea69c77297c1c243ca",
+    "experiments/universal/shadow/extract.sh": "a52b544f4cd76338072d64fc174512511ad2b87d4697d3f0305ac257fe12b59d",
+    "experiments/universal/shadow/check.py": "bbbd27fa1a83079b98f12a72c06bea530c6c3cee2b4aacfd2ab1276ef173e4f2",
+    "experiments/universal/shadow/project.py": "7e36054eecdf5f7a805026700154abb460b13550376d41bddcfa7773a3ef5f28",
+    "experiments/universal/shadow/registers.json": "dab5e9ffab8a94c6c7ffafdc5631062da2d0488876e7f76a166f7780fdc49676",
+    "experiments/universal/shadow/ShadowFlow.lean": "d84d44180cbb7d13744746b547fd6de5bf08d3e780b24c0f26129128365113df",
+    "experiments/universal/shadow/ShadowProof.lean": "de243b65e234fe2ecf5eb3dae664826183bb990a9100fbe2ff170f49b85404e8",
+    "experiments/universal/shadow/ShadowBridge.lean": "00727af882cd258330d9594c329ea33a9459aabac9a23f92990e47b9164b7124",
+    "experiments/universal/shadow/ShadowResources.lean": "96a2209ff27bf48ffea6d3b5330eacec095e6ea4b67ae1c69f95f8dda714322e",
+    "alloc/src/rc.rs": "3b4a85f627a7e5bf75f6dcc6720f48d5d22961e0ec3634b925a4c267d0aad8f7",
+    "core/src/cell.rs": "6669419d2bccdb1b364481c08583ff2fc9e48d00a6a2cccd8bc8bbf51c8d8329",
+    "src/budget.rs": "0980f36242e432056d95c6b5b5d15a37c507bf60b4cf6b0978a9c2205948c477",
+    "src/budget/dimension.rs": "14d8a99a08a0844636e62d66a77e15d9a215929a65bc062777730f88ce532bfe",
+    "src/host/error.rs": "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
+    "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)"
+  },
+  "mir": "9f0b8f385213d0a7801815d215c6ee61d9f8b268e5eb689cadc1a686f7d12a95",
+  "projection": "a3c2edf2bf66b3920c41e1501ebccd70f7fe11f4c37209f053f4434272d83e24",
+  "statements": {
+    "ShadowBudget.failed_entry": "d6b72c08c22b41552bc9cd7cb6750934386409a95a99adcadd64527e806dd943",
+    "ShadowBudget.failed_exit": "cb2039d4762844509ffc7a00e6e3e4a97ca6460c5c281270962a687d31bbe2b4",
+    "ShadowBudget.mode_restore": "ce24b82b1d290a81f42036ce3b405ba93ae30c50d9be62b6424dcd5635d243b6",
+    "ShadowBudget.skipped": "7e00a5324a61aece2dc6e4596fd666f5ca4e3691e3051ea763eb9bdb950a0068",
+    "ShadowBudget.started": "be1ee87e5b432bfc2c551ffdce597e8eb1a9f719265064256f2aac35acd0bb9b",
+    "ShadowBudget.nested": "cc4620aba71122006b8d166eabefe54e4f253757a57e162558ee99c30fac982b",
+    "ShadowBudget.charge_resources": "f18f89f8f90d357c036260d0c08c8be8b78500ad45a3477b21abc73a31b76a8b",
+    "ShadowBudget.limit_calls": "9659a59b49e6ac3ac9406234da9c697a7173ac76d31f5e676a640304c4ce82fa",
+    "ShadowBudget.enter_correct": "5a76608590f2c88156dbecaeb75de7f290ed5e025bf255865a66c41857b97ced",
+    "ShadowBudget.leave_correct": "b559417a8e51a014a4af6608afffc702ee9675965ca3b8944f5a7a93469139b9",
+    "ShadowBudget.run_correct": "74bd90ed4cb44f9a2f05d372a68cd33ae6e906e67f14edd9e1f782603499b11f",
+    "ShadowBudget.protected_step": "07f43b2200495193d12143e6fc33e3714f88dfe24e5b517cdd57002ff76acc91",
+    "ShadowBudget.protected_shadow": "60f033aea53b632be1b374d0fa1bd3b07ee429a02fd5b7594f6d7384be740198",
+    "ShadowBudget.composition": "0f2b4d451b3baef769376a818e62d94a0411d5cc1bcd10c6396dacbe350deb54",
+    "ShadowBudget.resource_preservation": "c6528c286fe5cae6d18caf475f97598a5b4c6b72b8d0b1b397e7451c54d27727"
+  }
+}

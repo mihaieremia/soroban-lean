@@ -1,0 +1,39 @@
+{
+  "registry": {
+    "core/untyped.rs": "991480db448bd06a14206d63b80cf9941205e8fd85cf9a4bbf63469eafc05c7a",
+    "host/vm.rs": "dcaa075b50bb4aa900ef1dec78a715fcdcb2e189f80d61a85cc03aa9d5676ae0",
+    "host/vm/parsed_module.rs": "67900843e0903d307bbd93696950cc9943a79be6b4e55fd7a9a2fb0795e048ce",
+    "wasmi/engine/func_args.rs": "022a1d86264b6a8a11149cf12d86c62dd8c2c02c5253310c0999630699593899",
+    "wasmi/engine/mod.rs": "22156714c5fba9a7e41f0991e0ab5b832c930c31e05c8e5b325fbcd1bdf828fe",
+    "wasmi/engine/stack/mod.rs": "4d2c7fc23e1843652d389f655528c93766ba41b89d395b00dc4f7cccd19611a6",
+    "wasmi/engine/stack/values/mod.rs": "b81d28859cdc997896fb97fa122c7e053247c770006cc85b342260ac7f358a46",
+    "wasmi/foreach_tuple.rs": "df9f57e326dc2c7b89d925b734b389d2be921c724f345f75f7d2e255216f5c92",
+    "wasmi/func/caller.rs": "e3b2cbbd9f83ce2436752f50e6a56254bce832c2e7fc5c6b19fa8cda0e0889f5",
+    "wasmi/func/into_func.rs": "34d530d7b75316cc60f62710d30b43dd21336f48b7fda274ebf857892654245c",
+    "wasmi/func/mod.rs": "2e319a37084e98d9265d5757df1a5a8341430c95c394694e30844b5e37c7ff3e",
+    "wasmi/linker.rs": "cc0e26bc3e84dae7c3564b50666c3077e6d33fb4cf36cffab062481ea49786e8",
+    "wasmi/store.rs": "b9016f901590b02d276b99e6c8de3f49ccc5c35b8b151e8c761bac3d673a8051"
+  },
+  "sources": {
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "experiments/universal/dispatch/pins.json": "fdbc9bf33f60d57a4cfa0e165d34a848c0431fff533e6145e80d6ff0c136385b",
+    "experiments/universal/dispatch/project.py": "b4397d8fa6cb54d5c184a7a66bfd1b11aa18e59c806c13790fd911c82be53c33",
+    "experiments/universal/trampoline/Trampoline.lean": "e8f1dc39209c927cf96f5f25ea2e5754d73347371e498ea6dd4c16b4b8fc35db",
+    "experiments/universal/trampoline/check.py": "aab6cc4acf5a2ee8128210cdb9264fba5c9d64f2ee79a86cc4beb5c286a11f55",
+    "experiments/universal/trampoline/lower.py": "7514dc64d35ef38c9cc73910c28dd588eeebf0a24d9f4d7c550e9a7c64e548e5",
+    "experiments/wasm/host30/Cargo.toml": "badd2e6df7ee599fddf4275384f43787aac052f6b46e2f22afad618e75a069e7",
+    "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987",
+    "lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3"
+  },
+  "statements": {
+    "X3Trampoline.all_protocols": "44be87ace1021c9ec017656467adca829dd3bb0dd3a6d2d102eed6c0142ea96b",
+    "X3Trampoline.duplicate": "1c28b414533a51fe2bfcf8ea2cae7493c95107e69022a5647e76007d8912bd58",
+    "X3Trampoline.full": "84bec9a2158ea620f41ffa7c8f7d531f85635941e87971a0882c284681b1d414",
+    "X3Trampoline.linked": "1471a9a5a0ab22fe77c53fa89e4bc665a17b1d29e75c0d21642fd82d77336e7c",
+    "X3Trampoline.mismatch": "edfff36a94cc1b861f7c6f4fac9b264d9f3964247243200517ea62bbedb46967",
+    "X3Trampoline.omitted": "fc10d82360866b07c0ba7a7c7f0e33012eefa6ecf6f576eaba3cd7b4cad773d0",
+    "X3Trampoline.success": "05e4aa584dd82fc63341d90dc3ed17283eae36c544434f77a8c936e6e26758af",
+    "X3Trampoline.trap": "a21581aaa0ba25c1d728693a5f551ba140b8c8b3df743d352f80049c19ae2b99"
+  },
+  "wrapped": "605ebc8cea1c1ad542ede290c2dfbfa6b04fcb82b8db4d673fbc684020b9cad5"
+}

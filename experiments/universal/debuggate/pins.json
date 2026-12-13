@@ -1,0 +1,42 @@
+{
+  "imports": {
+    "escalation": "955938981b9c7c16a51118df622e42e8ea0a3291c00f3fde80f02acfb97f5005",
+    "shadow": "8d8c9beb2051a61afe33456d4ff0539431039694d5bb4315fef53c1009f99e33",
+    "tracecells": "5788ccbe54cd21a0681a4c570afa0642f25867e4006fb8c65f20b3426ce746c8"
+  },
+  "inputs": {
+    "diagnostic": "71a8084ea63fb3da29d3f44acd08f22168cd43f30c17b95cf41598d416c542fd",
+    "projection": {
+      "debug": "deref try_borrow_mut branch budget_ref with_shadow_mode deref try_borrow_mut branch",
+      "enter": "deref_mut write drop16",
+      "events": "deref_mut record_err_diagnostics drop7",
+      "leave": "deref_mut write drop28",
+      "level": "deref branch branch drop8",
+      "writes": [
+        true,
+        false
+      ]
+    },
+    "runner": "4173b1b00c3be33e42ff9d1f1ac6b045b5fe8c2869e8850ab1b42e4708ec7126",
+    "state": "64ac71e0b286cce8f0dd0b82c03b852ec2f358022484b6237b6e8b697f242139"
+  },
+  "parent": "52752a86bb137130389d914785eab1cd86d996f2d7e9a0adc2c1ad6a2cd7e155",
+  "source": "62aabfb470010e0f0e27a303406be6e88545ddb2260540121776b8fad706cca6",
+  "statements": {
+    "SorobanUniversal.Sequence.DebugGate.attempt_keeps": "3ccc671fbe5a7bd210150ce0b625a3017057a791c5279b34aba4df0c86a8f810",
+    "SorobanUniversal.Sequence.DebugGate.build_keeps": "3cd28326ed36cb0c5c20b78db4b823512755769a70a03e73909465f8a850c659",
+    "SorobanUniversal.Sequence.DebugGate.cleanup": "fd59a7f7e66139e24e21612484497f376ff29ba9e07a8ff5f1e2ede73504599e",
+    "SorobanUniversal.Sequence.DebugGate.compatible": "dbf05c67e9df53b118bfe925d9d53f43e865a78aa5e4283c14258749ae1d1c94",
+    "SorobanUniversal.Sequence.DebugGate.denied": "2dd387a22806b9124df184c131b302982aaf3dd31185ed1ef7a35b5cb181cd2d",
+    "SorobanUniversal.Sequence.DebugGate.entered": "2fa10cdd253d7c8a64702703ac000d8adb42d7a79ec4ec56c18df5a8fab00325",
+    "SorobanUniversal.Sequence.DebugGate.event_busy": "5597c76f447984bb65822e0c8913fde4efc83cfa5304ff2bb6d0322d34b37437",
+    "SorobanUniversal.Sequence.DebugGate.exit": "85f5ec75bc24160c4c00d275128416e0057c39c8441be7adfbad25189aa1bc6d",
+    "SorobanUniversal.Sequence.DebugGate.failed": "64fa076576efbf4459b269f5a6a87da1a2e5a0a79e05f574198fbce232410c22",
+    "SorobanUniversal.Sequence.DebugGate.gate_keeps": "0ef88ca1a79ba4db0068a0e986e0b622b9eff76dfb12ba3f5b0615a45522a271",
+    "SorobanUniversal.Sequence.DebugGate.guard": "5efec58911b44f8204b0cbc2ac6c74188d07c5a884dad2665ba66c5268228007",
+    "SorobanUniversal.Sequence.DebugGate.heap_result": "50e2b9c48de73bcf0ae6a32b41f92dd165b2887479f804a6f638a5740d20c4d0",
+    "SorobanUniversal.Sequence.DebugGate.skipped": "b9c1eb7d7552ff311f2c944c05cae6b4c1280409c1b4467055baf453619af503",
+    "SorobanUniversal.Sequence.DebugGate.write_again": "41c74448c805eea31c27b4455f253a8fdee4130624613f3bb92cab67c27af010",
+    "SorobanUniversal.Sequence.DebugGate.write_exit": "edac65f9e02463f33d2c2c34470f4a236b481a2d050997a8947d20d7a920bd64"
+  }
+}

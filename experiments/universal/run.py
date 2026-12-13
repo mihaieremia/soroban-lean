@@ -14,6 +14,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 # A component's status never changes the independently computed certificate count.
 COMPONENTS = {
+    "eventpush": ("srbl-x3-eventpush-v1", "conditional_segment"),
+    "pop": ("srbl-frame-pop-v1", "conditional_composition"),
+    "shadow": ("srbl-x3-shadow-v1", "conditional_segment"),
+    "debuggate": ("srbl-x3-debuggate-v1", "conditional_segment"),
+    "metererror": ("srbl-x3-metererror-v1", "conditional_composition"),
+    "effects": ("srbl-x3-effects-v1", "conditional_composition"),
+    "trampoline": ("srbl-x3-trampoline-v1", "conditional_segment"),
     "evaluation": ("srbl-x3-evaluation-v1", "conditional_composition"),
     "correspondence": ("srbl-x3-correspondence-v1", "conditional_composition"),
     "lifecycle": ("srbl-x3-lifecycle-v1", "conditional"),
@@ -131,7 +138,7 @@ def assemble(out):
     for key, (fmt, status) in COMPONENTS.items():
         path = out / key / "report.json"
         report = read(path)
-        require(report["format"] == fmt and report["status"] == status and
+        require(report["schema" if key == "shadow" else "format"] == fmt and report["status"] == status and
                 report["production_import_equivalence"] == "open", f"unexpected {key} evidence")
         pins = read(HERE / PIN_PATH.get(key, key + "/pins.json"))
         require(report["pins"] == pins, f"stale {key} evidence")
@@ -145,7 +152,7 @@ def assemble(out):
                     f"missing {key} assumptions")
         if key in {"dispatch", "caller", "selection", "tracecells", "outcome", "composition",
                    "schedule", "delivery", "ownership", "hook", "operands", "representation",
-                   "escalation", "dataflow", "correspondence", "evaluation"}:
+                   "escalation", "dataflow", "correspondence", "evaluation", "effects", "trampoline", "pop", "debuggate"}:
             obligations = report.get("open")
             require(isinstance(obligations, list) and obligations and
                     all(isinstance(item, str) and item.strip() for item in obligations),
@@ -153,12 +160,13 @@ def assemble(out):
         evidence[key] = dict(status=status, sha256=digest(path),
                              statements=record(key, pins),
                              assumptions=report.get("assumptions", []), open=report.get("open", []))
-    evaluation = read(out / "evaluation/report.json")
-    root = "SorobanUniversal.Sequence.Evaluation.compose"
-    require(evaluation["root"] == root and evaluation["closed_agreement_rejected"] is True,
-            "wrong evaluator or missing negative certificate check")
-    used = sorted(set(evaluation["dependencies"]) & statements.keys())
-    require(used == evaluation["pins"]["required"] and root in used, "evaluator dependency drift")
+    for key, root in (("evaluation", "SorobanUniversal.Sequence.Evaluation.compose"),
+                      ("effects", "SorobanUniversal.Sequence.Writes.guest_checked")):
+        proof = read(out / key / "report.json")
+        require(proof["root"] == root and proof["closed_agreement_rejected"] is True,
+                "wrong evaluator or missing negative certificate check")
+        used = sorted(set(proof["dependencies"]) & statements.keys())
+        require(used == proof["pins"]["required"] and root in used, "evaluator dependency drift")
     support = sorted(statements.keys() - set(used))
     row, = [r for r in rows if r["id"] == "x.3"]
     return dict(format="srbl-x3-integrated-v1", status=registry["status"],
@@ -246,7 +254,14 @@ def run(out):
     invoke("handles-controls", "handles/controls.py", [out / "handles"])
     invoke("correspondence", "correspondence/check.py",
            ["--delivery", out / "delivery", "--out", out / "correspondence"])
+    invoke("eventpush", "eventpush/check.py", ["--bundle", out, "--out", out / "eventpush"])
+    invoke("pop", "pop/check.py", ["--out", out / "pop"])
+    for layer in ("shadow", "debuggate"):
+        invoke(layer, layer + "/check.py", ["--delivery", out / "delivery", "--out", out / layer])
+    invoke("trampoline", "trampoline/check.py", ["--dispatch", out / "dispatch", "--out", out / "trampoline"])
     invoke("evaluation", "evaluation/check.py", ["--bundle", out, "--out", out / "evaluation"])
+    invoke("metererror", "metererror/check.py", ["--bundle", out, "--out", out / "metererror"])
+    invoke("effects", "effects/check.py", ["--bundle", out, "--out", out / "effects"])
     report = assemble(out)
     publish(report, out)
     return report["coverage"]

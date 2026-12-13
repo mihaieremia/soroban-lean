@@ -1,0 +1,45 @@
+{
+  "graph": "69a4e2b2f8ca0cee5d83dd92cd4532d65877c155739e0bce8f75cc0fb9b95f82",
+  "inputs": {
+    "check.py": "6f7a83be5973c9768f6d254e67ef7646906009de1b3ae6005304ec9b97b45689",
+    "extract.json": "52909b54c691df43c0056a53d49ee0dfcdb91c1384176a68b7dfe11e0db705e5",
+    "lower.py": "e5322221ee470701b9ed79f73909f9ff27b2484987e05248408cf87c5504eeae"
+  },
+  "journal": "a814d72174228c91a983d7de5e7332da411cc2bc99f5409c75d0ff59aa359ab4",
+  "modules": {
+    "Cargo.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987",
+    "Cargo.toml": "634288aa2a3e43c5c182b67713119705a386103420c0a241cedcf32f2e118d8b",
+    "Frame.lean": "0c9a1a1d0622b4295d126c13a39a7a1eba308b0422059069a5a7f45186bbf836",
+    "PopCode.lean": "882ca7d6f4ce7704deed6862256915b3212ce222bbffa5eb8cedaf3b0d0fcca6",
+    "PopProof.lean": "6a8bc738858b4131fd5ad65546ef48c23d07b0d336fdaa5735df150268356fdf",
+    "host.rs": "173235a456fe7a1d9410b4afb5d66ef25949f5a6af0e0ad0fc22a4f0bda35bc9"
+  },
+  "routes": {
+    "arms": 4,
+    "paths": {
+      "11": 1,
+      "12": 14428,
+      "13": 139,
+      "14": 2,
+      "15": 1,
+      "16": 11
+    }
+  },
+  "statements": {
+    "Failure.Pop.authorize_ok": "a9f6633693b023dfd87fc891f51129f7a15c44f016bf9d0dc42343d532a1fb5d",
+    "Failure.Pop.callback_error": "744596f3d77fe62264bcc79db631b6a8f12e0e4093a3acdd150a00d8d20e63a6",
+    "Failure.Pop.commit_state": "df283ba5bb62c5c97edccce49a29fe1f3a58e14c30bcba8171aeb587fca0a3e2",
+    "Failure.Pop.commit_without_persistence": "eee7a67e4deb74bc08d9e19551d1439f81d8edde77e4d71e28cfd4fe815176c4",
+    "Failure.Pop.effects": "8a3c5f3713a0e768e08b1643a22de9fe80d26fa4d25c6ea9f93cb9fbd827ac66",
+    "Failure.Pop.events_failure": "55e782f6cd968731a7ad4d557a2d6ad00adf1c59d885884e41086d302a516392",
+    "Failure.Pop.hook_failure": "a75534710de094d37b2b6d06614d03ef7246486ce2f0ccf88a33fdef0f536ada",
+    "Failure.Pop.late_mismatch": "73699d3a46c99635c2267496dae330af98f8270416c7152353fae4039bd392ab",
+    "Failure.Pop.missing_after_auth": "2cd5b3f4ae6bc2c9553175e57e34a8a05ca31210439309461739205fed6b4fc6",
+    "Failure.Pop.normalize_error": "372c87364b2d1e224d1dffb1f4127045a97fe1e135479356353c370f552d0572",
+    "Failure.Pop.persist_failure": "06033ff256be439c47fe3c11cecc1c7fe1b194da3736bf087a08ab5cd8948255",
+    "Failure.Pop.refund_failure": "5d9f9c9f1ffb5c355908875091d1fde730c942f1a8e11899927049af73342872",
+    "Failure.Pop.reload_failure": "5d385ac5e8adcb9cee99f4db02f5771c0206a8aede854ef8b98b02f66ca41e71",
+    "Failure.Pop.restore_failure": "9f94d7907887eef6afd6b9248688e30aa352361cdbfb069d23fec32c82bbea0e",
+    "Failure.Pop.rollback_state": "f4ebda8f29d0fd50d15e85bccdf5dc6561518803de065baa42451ef99851c57c"
+  }
+}
