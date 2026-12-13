@@ -138,5 +138,9 @@ and restoration of storage and contract TTLs on either write failure.
 The [two-write laws](../../SorobanLean/SDK/OrderedWrites.lean) also frame
 reads at unrelated slots. The bridge assumes successful setup, guest word
 admission, and agreement between each raw callback and the decoded ledger
-at that program point. Automatic transition extraction, production host
-agreement, budget and compiled execution remain open.
+at that program point. The [initializer extractor](../../cli/srbl_core/storage_transition.py)
+now generates these cells and the ordered writes from structured LLBC.
+The registry replay checks both generated artifacts and the original
+refinement claims. General helper and branch extraction, integration
+into the strict CLI, production host agreement, budget and compiled
+execution remain open.

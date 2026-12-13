@@ -111,6 +111,7 @@
     "SorobanLean/SDK/StructCodec.lean": "e704bcaba976bb548db7d09b884a3e2a4b4974b48c543449d60ab8cff0c5f89b",
     "lean-toolchain": "11c697aebe5b539d74f5069e497a588e7dfab1c4eeb74313f28357e351c55ca3"
   },
+  "generated_ledger": "f85c144327f52744bb4799dd28ecc8a5f27ddd22073a586b4212d1e3eaa6653d",
   "lean": {
     "Bound": "cba9a5274f9cfbafbfd8bd4c5b71d78aa2c7d685a162fbb9359750995ffabc65",
     "Funs": "715f4adcf6383b010ac5cecbcee15096637e95e91c20c05a9d95eb72643b9098",
@@ -125,11 +126,12 @@
     "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
     "aeneas-bridge/lake-manifest.json": "ce807ba97a5e70c9f7dd7a2211e4f5dd384f68752d19d79b5de9b2beecdcf87b",
     "cli/srbl_core/codec_generator.py": "990bc87a79d1970935d554e8f90c342894bac9d1874b33e072490ea49fcdd287",
+    "cli/srbl_core/storage_transition.py": "b59e66f31f9f1b5d6f4862b691e1c97acd188f1f86cee5cd0cffab4c6c493e13",
     "experiments/sdk-record-extraction/Proof.lean": "e039e27ca9982c8133e671d8d7a38498278c177d2663efedcfec0c7481456144",
-    "experiments/sdk-record-extraction/StateProof.lean": "992fd8caa9f5b0c3426ec60fe9dc1a286984dddfe1c55c3cb8d4d9d91c2ebbe8",
+    "experiments/sdk-record-extraction/StateProof.lean": "409da16ccc3eef55e966584d906c43f6b6fa0b645c31ed5e8a62b2615ba13b62",
     "experiments/sdk-record-extraction/bind.py": "f3f6396948191f6dbc0df3443320d33a72cf22f2a3c4f1e7b837a43669d4b03b",
     "experiments/sdk-record-extraction/lower.py": "9b6d6fd84aa5652d907005797a920016b88ab46f78fdf4b5a07ca1cdfc0f494b",
-    "experiments/sdk-record-extraction/replay.py": "f9f8e365accbddd566fa337bbae80f72356b429519bf4fa5efac829d0b6a1ee4",
+    "experiments/sdk-record-extraction/replay.py": "2ec426b0fe725935669313dd9a819757a2b4724f5331a4e30201cdda7d3b23b7",
     "experiments/sdk-record-extraction/schema.json": "1fe43b6157c564d72c75d3a388035c6b8fe626fcf8c0f001bfb4f5a098db1554",
     "experiments/sdk-val-extraction/check.py": "4dc0d23361050802ece9d6e3090ff7c824cc1b6bac6fdd145a06c5f66a55727d",
     "experiments/strict/Contract.toml": "9cc08417603f0bd92589de42c18601d21dbb94ade8a31fde38901a054440f0a4",
@@ -251,5 +253,6 @@
     "RecordProof.set_success": "03d324381c297f2978e99a76798f180e133f72c9272baae6e79810a5d1f52e5e",
     "RecordProof.storage_from_host": "2d5c40de4c01dae57bd91ffeda2d2557f715dbcf84e77d3e9b58820935c5a707"
   },
-  "stellar": "30.0.1"
+  "stellar": "30.0.1",
+  "transition": "97b240e20e5a377fdc33c084387da1d7b14d309f6052f5835491f64d2c4371c4"
 }

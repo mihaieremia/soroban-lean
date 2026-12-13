@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from replay import HERE, FIXTURE, ROOT, digest, hashes, mir_digest, require, sources, statements
+from replay import ENDPOINT, extract_initializer, HERE, FIXTURE, ROOT, digest, hashes, mir_digest, require, sources, statements
 from srbl_core.correspondence import inspect
 from srbl_core.evidence import fingerprint
 
@@ -65,10 +65,20 @@ def compare(run, experiment):
                 statements((work / "state.log").read_text()) == pins["state_statements"],
                 "different ledger proof")
         wrong = work / "WrongLedger.lean"
-        old = "emptyAccounts (supply ctx) 0"
-        require(state.read_text().count(old) == 1 and
-                wrong.read_text() == state.read_text().replace(old, "emptyAccounts (supply ctx) 1") and
-                evidence["ledger_control"] == dict(status="rejected", changed=digest(wrong),
+        generated = work / "GeneratedLedger.lean"
+        trace = work / "transition.json"
+        projection = extract_initializer(load(work / "contract.llbc"), ENDPOINT)
+        require(generated.read_text() == projection.pop("source") and digest(generated) == pins["generated_ledger"]
+                and digest(trace) == pins["transition"] and load(trace) == json.loads(json.dumps(projection))
+                and evidence["transition"] == dict(status="projection", endpoint=ENDPOINT, writes=2,
+                                                   trace=digest(trace), generated=digest(generated)),
+                "changed storage projection")
+        old = "def value1 : BitVec 128 := 0"
+        changed_ledger = work / "ChangedLedger.lean"
+        require(generated.read_text().count(old) == 1 and
+                changed_ledger.read_text() == generated.read_text().replace(old, old[:-1] + "1") and
+                wrong.read_text() == state.read_text().replace("import GeneratedLedger", "import ChangedLedger") and
+                evidence["ledger_control"] == dict(status="rejected", changed=digest(changed_ledger),
                                                    rejected=["Ledger.initialize_refines"]) and
                 "RecordProof.Ledger.initialize_refines uses [sorryAx]" in (work / "wrong-ledger.log").read_text(),
                 "changed ledger control")
@@ -87,7 +97,7 @@ def compare(run, experiment):
                 endpoints={name: dict(open=item["open"], experiment_status="conditional")
                            for name, item in endpoints.items()},
                 open=endpoint["open"], schema=row["schema"], model_statements=len(row["statements"]),
-                ledger_projection="conditional", ledger_statements=len(pins["state_statements"]),
+                transition=evidence["transition"], ledger_projection="conditional", ledger_statements=len(pins["state_statements"]),
                 experiment_statements=len(pins["statements"]), experiment_status="conditional",
                 production_import_equivalence="open", endpoint_correspondence="open")
 

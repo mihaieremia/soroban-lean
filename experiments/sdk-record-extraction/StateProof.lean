@@ -1,27 +1,19 @@
 import Proof
-import SorobanLean.SDK.OrderedWrites
-import SorobanLean.SDK.CollectionCodecs
+import GeneratedLedger
 
 namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState
 open SorobanLean.SDK.TypedStorage SorobanLean.SDK.StorageCodecs SrblTypes
 
-def accounts (ctx : Context) : Cell T_DataKey (OrderedMap ValCodec.address T_Position) :=
-  ⟨ctx, .persistent, T_DataKey.codec.toKeyCodec,
-    ValCodec.sdkMap ValCodec.address T_Position.codec, .v_Accounts⟩
-
-def supply (ctx : Context) : Cell T_DataKey (BitVec 128) :=
-  ⟨ctx, .persistent, T_DataKey.codec.toKeyCodec, ValCodec.i128Bits, .v_TotalSupply⟩
-
-def emptyAccounts : OrderedMap ValCodec.address T_Position := ⟨[], by decide⟩
+abbrev accounts := cell0
+abbrev supply := cell1
+abbrev emptyAccounts := value0
 
 theorem distinct (ctx : Context) : (accounts ctx).slot ≠ (supply ctx).slot := by
   intro eq
   have bad : T_DataKey.v_Accounts = .v_TotalSupply :=
     T_DataKey.codec.injective (congrArg Storage.Slot.key eq)
   cases bad
-
-def initializeLedger (ctx : Context) := writePair (accounts ctx) emptyAccounts (supply ctx) 0
 
 open Aeneas Aeneas.Std strict_registry soroban_env_common.val
 open soroban_sdk.storage soroban_env_common.storage_type
@@ -87,7 +79,7 @@ theorem initialize_refines (ctx : Context) (before : State)
         after.store = before.store ∧ after.contractTtl = before.contractTtl := by
   have first : PutAgrees err p ka wa ((accounts ctx).put emptyAccounts before) :=
     first _ _ keyA valA
-  unfold initializeLedger
+  unfold initializeLedger value1
   cases h : (accounts ctx).put emptyAccounts before with
   | error e =>
     rw [pair_first_failure _ _ _ _ h]

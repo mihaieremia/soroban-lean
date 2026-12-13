@@ -5,7 +5,10 @@ import sys
 import unittest
 
 from lower import expand, USES
-from replay import HERE, ROOT, adapters, digest, hashes, mir_digest, sources, statements
+from replay import ENDPOINT, extract_initializer, HERE, ROOT, adapters, digest, hashes, mir_digest, sources, statements
+
+
+from srbl_core.storage_transition import UnsupportedTransition
 
 
 class RecordTests(unittest.TestCase):
@@ -101,14 +104,77 @@ class RecordTests(unittest.TestCase):
             clean = (HERE / "StateProof.lean").read_text()
             self.assertEqual((work / "StateProof.lean").read_text(), clean)
             wrong = work / "WrongLedger.lean"
-            old = "emptyAccounts (supply ctx) 0"
-            self.assertEqual(clean.count(old), 1)
-            self.assertEqual(wrong.read_text(), clean.replace(old, "emptyAccounts (supply ctx) 1"))
-            self.assertEqual(report["ledger_control"], dict(status="rejected", changed=digest(wrong),
+            generated = work / "GeneratedLedger.lean"
+            trace = work / "transition.json"
+            self.assertEqual(digest(generated), self.pins["generated_ledger"])
+            self.assertEqual(digest(trace), self.pins["transition"])
+            self.assertEqual(report["transition"], dict(status="projection", endpoint=ENDPOINT, writes=2,
+                                                        trace=digest(trace), generated=digest(generated)))
+            changed = work / "ChangedLedger.lean"
+            old = "def value1 : BitVec 128 := 0"
+            self.assertEqual(generated.read_text().count(old), 1)
+            self.assertEqual(changed.read_text(), generated.read_text().replace(old, old[:-1] + "1"))
+            self.assertEqual(wrong.read_text(), clean.replace("import GeneratedLedger", "import ChangedLedger"))
+            self.assertEqual(report["ledger_control"], dict(status="rejected", changed=digest(changed),
                                                             rejected=["Ledger.initialize_refines"]))
             log = (work / "wrong-ledger.log").read_text()
             self.assertIn("RecordProof.Ledger.initialize_refines uses [sorryAx]", log)
             self.assertIn("Tactic `rewrite` failed", log)
+
+    def test_projection(self):
+        doc = self.raw()
+        plan = extract_initializer(doc, ENDPOINT)
+        self.assertEqual(plan["declaration"], 36)
+        self.assertEqual([x["declaration"] for x in plan["calls"]], [282, 283, 284, 285, 285])
+        self.assertEqual([(x["span"]["beg"]["line"], x["durability"], x["key"], x["value"])
+                          for x in plan["writes"]], [
+            (27, "persistent", ("strict_registry::DataKey", "Accounts"),
+             (("map", "soroban_sdk::address::Address", "strict_registry::Position"), "empty")),
+            (28, "persistent", ("strict_registry::DataKey", "TotalSupply"), ("i128", 0))])
+        self.assertEqual(plan["source"], (out / "initial/GeneratedLedger.lean").read_text())
+        self.assertEqual(self.pins["mir"], mir_digest(doc))
+
+    def test_projection_uses_compiler_values(self):
+        doc = self.raw()
+        fs = doc["translated"]["fun_decls"]
+        ops = fs[453]["body"]["Structured"]["body"]["statements"]
+        number = ops[2]["kind"]["Assign"][1]["Use"][0]["Const"]["Untagged"][0]["Integer"]["Signed"]
+        number[1] = "-5"
+        model = extract_initializer(doc, ENDPOINT)
+        self.assertEqual(model["writes"][1]["value"], ("i128", -5))
+        self.assertIn(f"def value1 : BitVec 128 := {2**128 - 5}", model["source"])
+        number[1] = str(2**127)
+        with self.assertRaisesRegex(UnsupportedTransition, "invalid i128"):
+            extract_initializer(doc, ENDPOINT)
+        number[1] = "0"
+        # A repeated key remains an ordered write. The distinctness claim must then be reproved.
+        tag = fs[452]["body"]["Structured"]["body"]["statements"][2]["kind"]["Assign"][1]["Aggregate"][0]
+        tag["Adt"][1] = 0
+        model = extract_initializer(doc, ENDPOINT)
+        self.assertEqual(len(model["writes"]), 2)
+        self.assertEqual(model["writes"][0]["key"], model["writes"][1]["key"])
+        self.assertEqual(model["source"].count(".v_Accounts"), 2)
+
+    def test_projection_rejects_gaps(self):
+        doc = self.raw()
+        fs = doc["translated"]["fun_decls"]
+        ops = fs[36]["body"]["Structured"]["body"]["statements"]
+        with self.assertRaisesRegex(UnsupportedTransition, "missing or ambiguous"):
+            extract_initializer(doc, "strict_registry::Other::initialize")
+        for index, replacement in [(38, {"Switch": {}}), (58, {"Drop": {}}), (10, {"Nop": None})]:
+            saved = ops[index]["kind"]
+            ops[index]["kind"] = replacement
+            with self.assertRaises(UnsupportedTransition):
+                extract_initializer(doc, ENDPOINT)
+            ops[index]["kind"] = saved
+        call = ops[58]["kind"]["Call"]
+        types = call["call"]["func"]["Regular"]["generics"]["types"]
+        types[1] = types[0]
+        with self.assertRaisesRegex(UnsupportedTransition, "set type mismatch"):
+            extract_initializer(doc, ENDPOINT)
+        call["on_unwind"]["statements"][0]["kind"] = {"Call": {}}
+        with self.assertRaisesRegex(UnsupportedTransition, "effectful unwind"):
+            extract_initializer(doc, ENDPOINT)
 
     def test_receipt(self):
         report = json.loads((out / "report.json").read_bytes())

@@ -17,9 +17,13 @@ from check import ROOT, BRIDGE, digest, mir_digest, statements
 
 sys.path.insert(0, str(ROOT / "cli"))
 from srbl_core.codec_generator import plan
+from srbl_core.storage_transition import extract_initializer
+
+ENDPOINT = "strict_registry::Registry::initialize"
 
 FIXTURE = HERE.parent / "strict"
 SOURCES = [HERE / p for p in ("Proof.lean", "StateProof.lean", "bind.py", "lower.py", "replay.py", "schema.json")]
+SOURCES += [ROOT / "cli/srbl_core/storage_transition.py"]
 SOURCES += [FIXTURE / p for p in ("Contract.toml", "contract.lock", "Fixture.rs")]
 SOURCES += [HERE.parent / "sdk-val-extraction/check.py", ROOT / "SorobanLean/ProofAudit.lean",
             ROOT / "lean-toolchain", BRIDGE / "lake-manifest.json"]
@@ -148,6 +152,13 @@ def check(directory, cache, pins):
     doc = json.loads(raw.read_bytes())
     require(mir_digest(doc) == pins["mir"], "different original MIR")
     extracted = adapters(doc)
+    projection = extract_initializer(doc, ENDPOINT)
+    generated = directory / "GeneratedLedger.lean"
+    generated.write_text(projection.pop("source"))
+    trace_file = directory / "transition.json"
+    trace_file.write_text(json.dumps(projection, sort_keys=True, indent=2) + "\n")
+    require(digest(generated) == pins["generated_ledger"] and digest(trace_file) == pins["transition"],
+            "changed storage projection")
     lowered, trace = expand(doc)
     require(mir_digest(lowered) == pins["lowered"], "different lowered MIR")
     (directory / "checked.llbc").write_text(json.dumps(lowered))
@@ -177,16 +188,30 @@ def check(directory, cache, pins):
         run(module, [*lean, "-o", path.with_suffix(".olean"), path], BRIDGE)
     actual = statements(run("proof", [*lean, "-o", proof.with_suffix(".olean"), proof], BRIDGE))
     require(actual == pins["statements"] and len(actual) == 48, "theorem inventory changed")
+    run("generated-ledger", [*lean, "-o", generated.with_suffix(".olean"), generated], BRIDGE)
     state = directory / "StateProof.lean"
     shutil.copyfile(HERE / state.name, state)
     state_types = statements(run("state", [*lean, state], BRIDGE))
     require(state_types == pins["state_statements"] and len(state_types) == 2, "ledger claims changed")
-    old = "emptyAccounts (supply ctx) 0"
-    require(state.read_text().count(old) == 1, "changed ledger mutation site")
+    # Change only the promoted literal in a separate compiler tree, then
+    # regenerate. Keep both the extracted Aeneas code and the claims fixed.
+    changed_doc = json.loads(raw.read_bytes())
+    literal = changed_doc["translated"]["fun_decls"][453]["body"]["Structured"]["body"]["statements"][2]
+    number = literal["kind"]["Assign"][1]["Use"][0]["Const"]["Untagged"][0]["Integer"]["Signed"]
+    require(number == ["I128", "0"], "changed literal mutation site")
+    number[1] = "1"
+    bad_source = extract_initializer(changed_doc, ENDPOINT)["source"]
+    old = "def value1 : BitVec 128 := 0"
+    require(generated.read_text().count(old) == 1 and
+            bad_source == generated.read_text().replace(old, old[:-1] + "1"), "wrong mutation scope")
+    bad_module = directory / "ChangedLedger.lean"
+    bad_module.write_text(bad_source)
+    run("changed-ledger", [*lean, "-o", bad_module.with_suffix(".olean"), bad_module], BRIDGE)
     wrong = directory / "WrongLedger.lean"
-    wrong.write_text(state.read_text().replace(old, "emptyAccounts (supply ctx) 1"))
+    wrong.write_text(state.read_text().replace("import GeneratedLedger", "import ChangedLedger"))
     run("wrong-ledger", [*lean, wrong], BRIDGE, negative=["Ledger.initialize_refines"])
-    require(digest(state) == digest(HERE / state.name), "ledger proof changed during replay")
+    require(digest(generated) == pins["generated_ledger"] and digest(trace_file) == pins["transition"] and
+            digest(state) == digest(HERE / state.name), "ledger proof changed during replay")
     controls = {}
     for module, label, old, new, rejected in (
             ("WrongSupply", "wrong-supply", "DataKey.TotalSupply 0#i128", "DataKey.TotalSupply 1#i128",
@@ -225,7 +250,9 @@ def check(directory, cache, pins):
                              "Descriptor initializers expanded locally, assuming read-only contents and no escaping references.",
                              "32 external types have distinct one-word carriers; 279 callback signatures are parameters.",
                              "FnOnce receiver parentheses and explicit DataKey error type in generated Lean."],
-                ledger_control=dict(status="rejected", changed=digest(wrong), rejected=["Ledger.initialize_refines"]),
+                transition=dict(status="projection", endpoint=ENDPOINT, writes=len(projection["writes"]),
+                                trace=digest(trace_file), generated=digest(generated)),
+                ledger_control=dict(status="rejected", changed=digest(bad_module), rejected=["Ledger.initialize_refines"]),
                 ledger_projection="conditional", initialize_dispatch="conditional", storage_dispatch="conditional",
                 read_dispatch="conditional", sdk_correspondence="open", production_import_equivalence="open",
                 compiled_wasm="open",

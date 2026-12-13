@@ -74,6 +74,26 @@ return-value theorems here.
 * The 279 signatures cover the entire module, including unused methods.
   A lower count alone does not measure production equivalence.
 
+## Generating the ledger transition
+
+The [initializer extractor](../../cli/srbl_core/storage_transition.py) reads
+the original structured LLBC before descriptor expansion. It resolves the
+inherent method by its full path, follows local references and promoted
+constants, checks the generic types at each set, and records the ordered
+calls, compiler declaration IDs, statement IDs and spans in `transition.json`.
+It emits `GeneratedLedger.lean` with typed cells, values and an action.
+The receipt pins both files. The comparison command regenerates them from
+the compiler output in each trial.
+
+The supported shape is a straight-line, unit-returning initializer taking
+an Env. It recognizes SDK storage selectors and set, unit enum keys, empty
+address-to-record maps and signed 128-bit constants. The registry replay
+exercises two persistent writes. Other storage classes, arbitrary write
+counts and other type layouts need their own qualification. Unknown calls,
+control flow and unsupported value shapes stop projection. The extractor
+relies on well-formed compiler input and the pinned dependency identities.
+It does not prove arbitrary MIR equivalence, ownership or cleanup semantics.
+
 ## Conditional ledger projection
 
 [StateProof.lean](StateProof.lean) adds two separately pinned statements.
@@ -95,8 +115,10 @@ all outcomes of the two modeled writes after successful setup.
   restores the initial storage and contract TTL views. This is a result
   about the decoded transaction model. The extracted function alone has
   no state result.
-* An independent sixth control changes only the ledger projection to
-  write one unit of supply and requires the original refinement to fail.
+* An independent sixth control changes a promoted LLBC constant to one
+  in a copy used only by the transition generator. The changed module
+  must compile and the original refinement of the unchanged Aeneas code
+  must fail.
 
 ## Trusted transformations and remaining obligations
 
