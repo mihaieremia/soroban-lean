@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 import os
 
-from . import automatic, obligations
+from . import address_slot, automatic, obligations
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, write_json
@@ -82,7 +82,7 @@ class Orchestration(Knowledge):
 
 def _scan(args, out, router):
     def attempt(root, dest):
-        return scan_workspace(Namespace(workspace=root, package=[], adapter=[],
+        return scan_workspace(Namespace(workspace=root, package=getattr(args, "repo_packages", []), adapter=[],
                                         soroban_lean=args.soroban_lean, timeout=600, out=dest))
     workspace = args.workspace
     try:
@@ -124,6 +124,8 @@ def _draft(args, scan, router, *, document=None):
         endpoint = item["entrypoints"][0]
         abi = item["abi"][endpoint]
         predicate = item["predicate"]
+        if address_slot.candidate(item):
+            continue
         ai = item.get("resolvable") and not predicate and args.mode != "offline"
         try:
             if ai:
@@ -301,21 +303,35 @@ def _execute(args, out, replay_from=None):
                              for ep in project["endpoints"]]
         for i, item in enumerate(targets):
             models.append(hybrid_models.verify(item, scan, args.soroban_lean, out / "stateful" / str(i)))
+    direct = [item for item in plan["obligations"] if address_slot.candidate(item)]
+    if direct:
+        require(not targets or not any(item["id"] in {m["id"] for m in targets} for item in direct),
+                "duplicate address check")
+        plan["inventory"] = sorted(plan["selected"] + plan["excluded"])
+        for index, item in enumerate(direct):
+            model, code = address_slot.verify(item, scan, args, out / "stateful" / f"address-{index}", router)
+            models.append((model, code))
+            if "review" in model:
+                reviews[item["id"]] = model["review"]
     repo = None
     if getattr(args, "repository", False):
         from .repository import collect
         repo = collect(scan, plan, models, args.soroban_lean, out)
+        if getattr(args, "repo_packages", None):
+            repo["packages"] = sorted(set(args.repo_packages))
+            repo["excluded_packages"] = sorted(k for k, v in scan["members"].items() if v["status"] == "excluded")
     write_json(out / "plan.json", plan)
     write_json(out / "reviews.json", reviews)
     resolved = out / "resolved.json"
-    if not plan["obligations"]:
-        write_json(resolved, dict(format=hybrid_models.FORMAT, stateful=targets))
+    source_plan = dict(plan, obligations=[r for r in plan["obligations"] if r not in direct])
+    if not source_plan["obligations"]:
+        write_json(resolved, dict(format=hybrid_models.FORMAT, stateful=targets + direct))
         source = dict(format="srbl-model-only-v1", packages={}, diagnostics=[], assumptions=[],
                       coverage={}, exit_code=0)
         (out / "source").mkdir()
         write_json(out / "source/source.json", source)
-        return _finish(out, args, inputs, plan, reviews, source, router, models, repo)
-    write_json(resolved, obligations.to_spec(plan))
+        return _finish(out, args, inputs, source_plan, reviews, source, router, models, repo)
+    write_json(resolved, obligations.to_spec(source_plan))
     from .hybrid_session import current
     previous = getattr(args, "previous_attempt", None)
     if previous is None and args.previous:
@@ -323,9 +339,9 @@ def _execute(args, out, replay_from=None):
     ctx = Orchestration(scan, args, router, previous)
     config = Namespace(workspace=Path(scan["workspace"]), soroban_lean=args.soroban_lean,
                        spec=resolved, rules=None, design=None, expect=None, storage_manifest=[],
-                       require_coverage=args.require_coverage and not targets, jobs=args.jobs, out=out / "source")
+                       require_coverage=args.require_coverage and not models, jobs=args.jobs, out=out / "source")
     source = automatic.automatic(config, orchestration=ctx)
-    return _finish(out, args, inputs, plan, reviews, source, router, models, repo)
+    return _finish(out, args, inputs, source_plan, reviews, source, router, models, repo)
 
 
 def start(args):
@@ -355,7 +371,7 @@ def replay(args):
     base = current_dir(args.evidence)
     old = _receipt(base)
     config = Namespace(**{k: Path(v) if v else None for k, v in old["config"].items()},
-                       repository="repository" in old,
+                       repository="repository" in old, repo_packages=old.get("repository", {}).get("packages", []),
                        mode=old["mode"], independent_judge=old["independent_judge"],
                        require_coverage=old["require_coverage"], auto_repair=old["auto_repair"],
                        jobs=args.jobs, previous=None, previous_attempt=base, timeout=600, attempts=old["provider"]["limits"]["attempts"])

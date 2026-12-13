@@ -109,10 +109,10 @@ def _compile(predicate, abi):
     else:
         require(abi["outputs"] == ["u32"], "expected a u32 result")
         op = formula.operation(op, parsed.get("formula"), None)
-        domain = "representable" if formula.parse(op).conditions else "all"
+        domain = "representable" if formula.parse(op, native=True).conditions else "all"
     method = abi["name"]
     root = "Selected." + method
-    prop, goal, signature, _ = scalar.template("EndpointScan", root, method, op, "intent")
+    prop, goal, signature, _ = scalar.template("EndpointScan", root, method, op, "intent", native=True)
     # Keep proof examples and imports out of the reviewer packet. Normalize
     # the generated root like typed_rule and use the native source Env alias.
     _, _, body = signature.partition(f"def {prop['theorem']} : Prop :=")
@@ -123,35 +123,6 @@ def _compile(predicate, abi):
                 model_assumptions=goal["assumptions"], affected_keys=[])
 
 
-def _guarded(node, order=(), strict=()):
-    """Sufficient arithmetic coverage for explicit total u32 rules.
-
-    Facts are syntactic inequalities on the active path. Every intermediate
-    also has to fit. Unsupported implications stay open for a separate proof.
-    """
-    if not node.args:
-        return True
-    left, right = node.args[:2]
-    if not all(_guarded(arg, order, strict) for arg in (left, right)):
-        return False
-    a, b = left.text, right.text
-    if node.op in formula.COMPARE:
-        yes, no = node.args[2:]
-        forward, backward = ((a, b),), ((b, a),)
-        return (_guarded(yes, order + forward + (backward if node.op == "ifeq" else ()),
-                         strict + (forward if node.op == "iflt" else ())) and
-                _guarded(no, order + (backward if node.op != "ifeq" else ()),
-                         strict + (backward if node.op == "ifle" else ())))
-    if node.op == "sub":
-        return b == "0" or a == b or (b, a) in order
-    if node.op == "add":
-        # A strict upper bound by any other u32 leaves room for one.
-        return "0" in (a, b) or any((a, b) in ((lo, "1"), ("1", lo)) for lo, _ in strict)
-    if node.op == "mul":
-        return bool({"0", "1"}.intersection((a, b)))
-    return node.op in ("min", "max")
-
-
 def _scope(description, predicate, claim):
     """Reject explicit scope conflicts before the independent language review."""
     if not re.search(r"\b(?:all inputs|every input|any input)\b", description, re.I):
@@ -160,11 +131,6 @@ def _scope(description, predicate, claim):
         require("fails" not in predicate.get("typed", {}), "proposal contradicts required success")
     if claim["domain"] == "all":
         return
-    if predicate.get("operation") == "expr":
-        # The formula compiler has already checked syntax and rendered bounds.
-        tokens = re.findall("[a-z]+|[0-9]+", "".join(predicate["formula"].split()))
-        if _guarded(formula.expression(tokens)):
-            return
     raise CheckError("proposal narrows an explicit total domain")
 
 
@@ -212,7 +178,11 @@ def propose(record, abi, router):
         shape(response, ("predicate", "domain", "assumptions"), "proposal")
         require(response["assumptions"] == [], "proposal adds assumptions")
         claim = _candidate(record, context, response["predicate"])
-        require(response["domain"] == claim["domain"], "proposal domain disagrees with compiled rule")
+        # Earlier drafts label even provably total guarded arithmetic representable.
+        compatible = (claim["domain"] == "all" and response["domain"] == "representable"
+                      and response["predicate"].get("operation") == "expr"
+                      and bool(formula.parse(formula.operation("expr", response["predicate"]["formula"], None)).conditions))
+        require(response["domain"] == claim["domain"] or compatible, "proposal domain disagrees with compiled rule")
 
     from .predicate_feedback import diagnose
     response = router.request("propose", dict(instruction=_PROPOSE, **context), validate=validate,

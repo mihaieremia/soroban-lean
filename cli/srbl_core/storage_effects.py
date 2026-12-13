@@ -41,7 +41,8 @@ def _key(p):
 
 
 class _Method:
-    def __init__(self, p):
+    def __init__(self, p, address_keys):
+        self.address_keys = address_keys
         self.p = p
         self.types = {}
         self.stores = {}
@@ -128,8 +129,16 @@ class _Method:
         op = p.take()
         _check(op in ("get", "has", "set", "remove"))
         p.expect("(")
-        field, key = _key(p)
-        item = dict(op=op, field=field)
+        if p.peek() == "&" and self.inputs.get(p.tokens[p.i+1]) == "Address":
+            _check(self.address_keys)
+            p.expect("&")
+            arg = p.name()
+            field = key = storage + "[Address]"
+            item = dict(op=op, field=field, address=arg)
+        else:
+            field, key = _key(p)
+            _check(key not in self.inputs)
+            item = dict(op=op, field=field)
         kind = result = None
         if op == "set":
             p.expect(",", "&")
@@ -210,6 +219,10 @@ class _Method:
         while not p.accept("}"):
             if p.accept("let"):
                 self.binding()
+            elif self.address_keys and self.inputs.get(p.peek()) == "Address":
+                address = p.name()
+                p.expect(".", "require_auth", "(", ")")
+                self.effects.append(dict(op="require_auth", address=address))
             elif p.peek() == self.env or p.peek() in self.stores:
                 storage = self.storage()
                 returning = p.tokens[p.i+1:p.i+2] in (["get"], ["has"])
@@ -247,7 +260,7 @@ def _merge(fields, name, entry):
     fields[name] = entry
 
 
-def extract(source: str, endpoints=None) -> dict:
+def extract(source: str, endpoints=None, *, address_keys=False) -> dict:
     """Inventory all supplied ABI names, defaulting to visible public functions."""
     fields, methods, errors = {}, {}, []
     try:
@@ -264,7 +277,7 @@ def extract(source: str, endpoints=None) -> dict:
         errors.append(str(error) or "unsupported Rust source")
     for name in names:
         try:
-            parser = _Method(method_parser(source, name))
+            parser = _Method(method_parser(source, name), address_keys)
             method = parser.parse()
             merged = fields.copy()
             for field, info in parser.fields.items():

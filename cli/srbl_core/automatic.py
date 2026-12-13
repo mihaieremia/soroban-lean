@@ -79,7 +79,7 @@ def propose(source, abi, root, supplied):
     else:
         require(abi["outputs"] == ["u32"], "expected u32 output")
         op = formula.operation(op, rule.get("formula"), None)
-    prop, goal, signature, proof = scalar.template(MODULE, root, ep, op, rule.get("source", "inferred from Rust"))
+    prop, goal, signature, proof = scalar.template(MODULE, root, ep, op, rule.get("source", "inferred from Rust"), native=True)
     return prop, goal, signature.replace("soroban_sdk_aeneas_shim.Env", ENV), proof.replace(
         "soroban_sdk_aeneas_shim.Env", ENV)
 

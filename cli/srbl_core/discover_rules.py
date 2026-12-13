@@ -94,7 +94,7 @@ def discover(report, scan, sources, router):
         if record["source"] in ("design", "json"):
             supplied.update(record["entrypoints"] or report["selected"])
     for index, record in enumerate(records):
-        if (record["source"] != "abi" or record["status"] != "open" or record["locked"]
+        if (record.get("effects") or record["source"] != "abi" or record["status"] != "open" or record["locked"]
                 or record["predicate"] is not None or len(record["entrypoints"]) != 1
                 or record["entrypoints"][0] in supplied
                 or record.get("discoverable") is not True):

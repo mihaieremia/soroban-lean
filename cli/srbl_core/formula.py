@@ -103,7 +103,36 @@ def operation(name, formula, observation):
     return name
 
 
-def parse(name):
+def _guarded(node, order=(), strict=()):
+    """Sufficient arithmetic coverage for explicit total u32 rules.
+
+    Facts are syntactic inequalities on the active path. Every intermediate
+    also has to fit. Unsupported implications stay open for a separate proof.
+    """
+    if not node.args:
+        return True
+    left, right = node.args[:2]
+    if not all(_guarded(arg, order, strict) for arg in (left, right)):
+        return False
+    a, b = left.text, right.text
+    if node.op in COMPARE:
+        yes, no = node.args[2:]
+        forward, backward = ((a, b),), ((b, a),)
+        return (_guarded(yes, order + forward + (backward if node.op == "ifeq" else ()),
+                         strict + (forward if node.op == "iflt" else ())) and
+                _guarded(no, order + (backward if node.op != "ifeq" else ()),
+                         strict + (backward if node.op == "ifle" else ())))
+    if node.op == "sub":
+        return b == "0" or a == b or (b, a) in order
+    if node.op == "add":
+        # A strict upper bound by any other u32 leaves room for one.
+        return "0" in (a, b) or any((a, b) in ((lo, "1"), ("1", lo)) for lo, _ in strict)
+    if node.op == "mul":
+        return bool({"0", "1"}.intersection((a, b)))
+    return node.op in ("min", "max")
+
+
+def parse(name, *, native=False):
     """Use one traversal for domain conditions, the Lean expression and the proposed observation."""
     base, marker, trace = name.partition("-at-")
     sample = None
@@ -114,6 +143,9 @@ def parse(name):
     tokens = base.split("-")[1:] if base.startswith("expr-") else [base, "x", "y"]
     literals = [int(t) for t in tokens if re.fullmatch("[0-9]{1,10}", t) and int(t) < LIMIT]
     expr = expression(tokens)
+    # Native proofs must then prove success for *all* inputs. Keep legacy
+    # manifest statements unchanged, including their explicit hypotheses.
+    bounds = () if native and _guarded(expr) else expr.bounds
     # A concrete domain witness is mandatory. The observation can supply one
     # when none of the bounded probes fits a more restrictive domain.
     expected = expr.evaluate(*sample[:2]) if sample else None
@@ -127,7 +159,7 @@ def parse(name):
             result = expr.evaluate(x, y)
         except CheckError:
             continue
-        return Formula(expr.text, expr.term, tuple(dict.fromkeys(expr.bounds)), sample,
+        return Formula(expr.text, expr.term, tuple(dict.fromkeys(bounds)), sample,
                        result if expected is None else expected, (x, y, result))
     raise CheckError("no in-domain witness found, supply a valid --observation")
 
@@ -147,8 +179,8 @@ def compute(root, x, y, result):
     all_goals scalar_tac"""
 
 
-def rule(module, root, endpoint, operation, source):
-    expression = parse(operation)
+def rule(module, root, endpoint, operation, source, *, native=False):
+    expression = parse(operation, native=native)
     domain = " and ".join(expression.conditions) or "all inputs"
     statement = f"{endpoint} succeeds and returns {expression.text} on its u32 domain ({domain})."
     common = dict(id="u32-" + operation, kind="rule", endpoints=[endpoint], statement=statement)
@@ -195,8 +227,8 @@ theorem {name} : {claim} := by
     return dict(**common, theorem=name), goal, signature, proof
 
 
-def witness(root, operation):
-    expression = parse(operation)
+def witness(root, operation, *, native=False):
+    expression = parse(operation, native=native)
     if not expression.observation:
         return None
     x, y, observed = expression.observation
@@ -236,10 +268,10 @@ set_option linter.unusedTactic false
     return "\n".join(lines)
 
 
-def candidate(root, operation, log):
+def candidate(root, operation, log, *, native=False):
     for x, y, value in re.findall(r"^srbl-sample ([0-9]+) ([0-9]+) ([0-9]+)$", log, re.M):
         try:
-            sample = witness(root, f"{operation}-at-{x}-{y}-{value}")
+            sample = witness(root, f"{operation}-at-{x}-{y}-{value}", native=native)
         except CheckError:  # Outside the expression's domain or u32 range.
             continue
         if sample:

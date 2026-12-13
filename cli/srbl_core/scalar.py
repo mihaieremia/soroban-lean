@@ -13,7 +13,7 @@ OPERATIONS = ("min", "max")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def template(module, root, endpoint, operation, source):
+def template(module, root, endpoint, operation, source, *, native=False):
     require((formula.supported(operation) or fee_rule.parameters(operation)) and source.strip(),
             "specify an attributed scalar expression or a fee rule with scale 2 through 4294967295")
     require(all(NAME.fullmatch(n) for n in [module, endpoint, *root.split(".")])
@@ -21,7 +21,7 @@ def template(module, root, endpoint, operation, source):
     if fee_rule.parameters(operation):
         return fee_rule.rule(module, root, endpoint, operation, source)
     if operation not in OPERATIONS:
-        return formula.rule(module, root, endpoint, operation, source)
+        return formula.rule(module, root, endpoint, operation, source, native=native)
     statement = f"{endpoint} succeeds and returns the {operation} of both u32 inputs."
     common = dict(id=f"u32-{operation}", kind="rule", endpoints=[endpoint], statement=statement)
     goal = dict(**common, requires=["extracted_source"], source=source,
@@ -117,21 +117,21 @@ def counterexample(module, audit, goal, lean, out, *, native=False):
     """Prove a separating pair against the original generated definition."""
     root = audit["computation"]
     operation = goal["id"].removeprefix("u32-")
-    _, _, signature, _ = template(module, root, goal["endpoints"][0], operation, goal["source"])
+    _, _, signature, _ = template(module, root, goal["endpoints"][0], operation, goal["source"], native=native)
     if native:
         signature = signature.replace("soroban_sdk_aeneas_shim.Env", "soroban_sdk.env.Env")
     if fee_rule.parameters(operation):
         inputs, expected, opposite, body = fee_rule.witness(root, operation)
     elif operation not in OPERATIONS:
         if formula.parse(operation).observation:
-            sample = formula.witness(root, operation)
+            sample = formula.witness(root, operation, native=native)
         else:
             probe_log = out / "probes.log"
             with tempfile.TemporaryDirectory(prefix="srbl-probes-") as work:
                 path = Path(work) / "Probes.lean"
                 path.write_text(formula.probes(module, root))
                 run(["lake", "env", "lean", "--root", work, path], lean, probe_log, timeout=90)
-            sample = formula.candidate(root, operation, probe_log.read_text())
+            sample = formula.candidate(root, operation, probe_log.read_text(), native=native)
         if sample is None:
             return None
         inputs, expected, opposite, body = sample

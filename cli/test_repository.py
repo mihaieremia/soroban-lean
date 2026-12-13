@@ -52,6 +52,13 @@ class Repository(unittest.TestCase):
             self.assertEqual((args.spec, args.design, args.knowledge), (Path("one"), Path("two"), Path("index")))
 
     def test_replay_preserves_open_inference(self):
+        self._replay_preserves_open_inference()
+
+    def test_selected_package_scope_and_replay(self):
+        self.scan["members"] = {"p": {"status": "selected"}, "mocks": {"status": "excluded"}}
+        self._replay_preserves_open_inference("--package", "p")
+
+    def _replay_preserves_open_inference(self, *options):
         def source(args, **kw):
             args.out.mkdir()
             result = dict(exit_code=3, packages={}, coverage={}, assumptions=[], diagnostics=[], sources={},
@@ -63,7 +70,12 @@ class Repository(unittest.TestCase):
                 patch("srbl_core.translation_recovery.recover_scan", return_value=self.scan), \
                 patch.object(hybrid.automatic, "automatic", side_effect=source), \
                 patch("srbl_core.routing._claude", side_effect=AssertionError):
-            report = workflow.execute(self.options())
+            report = workflow.execute(self.options(*options))
+            if options:
+                self.assertEqual(report["repository"]["packages"], ["p"])
+                self.assertEqual(report["repository"]["excluded_packages"], ["mocks"])
+                self.assertEqual(hybrid_session.load(self.out)["config"]["repo_packages"], ["p"])
+                self.assertIn("Excluded contract packages — mocks", (self.out / "repository.md").read_text())
             self.assertTrue(hybrid_session.load(self.out)["config"]["repository"])
             self.assertEqual((report["mode"], report["provider"]["requests"], report["exit_code"]),
                              ("offline", 0, 3))

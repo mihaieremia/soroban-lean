@@ -45,7 +45,7 @@ def _domain(predicate, abi):
             require(signature["outputs"] == ["u32"], f"{target} needs u32 output")
     if op in ("fee-floor", "fee-ceiling"):
         return {"rate": [0, predicate["denominator"]]}
-    expr = formula.parse(formula.operation(op, predicate.get("formula"), None))
+    expr = formula.parse(formula.operation(op, predicate.get("formula"), None), native=True)
     return {"conditions": list(expr.conditions), "witness": list(expr.example[:2])}
 
 
@@ -125,7 +125,7 @@ def _inference(scan, selected, sources, inferred):
         methods = [t.split("::")[1] for t in selected if t.split("::")[0] == package]
         if not methods:
             continue
-        analysis = storage_effects.extract(text, methods)
+        analysis = storage_effects.extract(text, methods, address_keys=True)
         for method in methods:
             target = f"{package}::{method}"
             pins[target] = analysis["source_sha256"]

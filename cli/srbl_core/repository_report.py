@@ -48,7 +48,8 @@ def summary(report):
     advice = [_entry(row, False) for row in repository["inferences"]]
     inventory = sorted(repository["inventory"])
     covered = {target for goal in goals for target in goal["entrypoints"]}
-    return dict(format=FORMAT, status=report["status"], exit_code=report["exit_code"],
+    scope = {k: repository[k] for k in ("packages", "excluded_packages") if k in repository}
+    return dict(**scope, format=FORMAT, status=report["status"], exit_code=report["exit_code"],
                 mode=report["mode"], inventory=inventory, require_coverage=report["require_coverage"],
                 uncovered=sorted(set(inventory) - covered), requirements=goals, advisory=advice,
                 counts=dict(Counter(goal["disposition"] for goal in goals)),
@@ -65,6 +66,9 @@ def _markdown(data):
              f"Requirements {len(data['requirements'])}", "",
              "Proof status concerns the stated model. Inferred rules describe code behavior. "
              "Production host and compiled execution correspondence remain open.", ""]
+    if "packages" in data:
+        lines.extend(["Selected packages — " + _cell(", ".join(data["packages"])),
+                      "", "Excluded contract packages — " + _cell(", ".join(data["excluded_packages"]) or "none"), ""])
     for title, key in (("Requirements", "requirements"), ("Advisory protocol inferences", "advisory")):
         lines.extend([f"## {title}", ""])
         if key == "advisory":

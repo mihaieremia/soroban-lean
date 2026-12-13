@@ -10,6 +10,8 @@ from .execution import require
 def configure(sub):
     sub.add_argument("--workspace", type=Path, help="Trusted repository or Cargo workspace (default cwd)")
     sub.add_argument("--soroban-lean", type=Path, help="Primed checkout (default SRBL_HOME or cwd)")
+    sub.add_argument("--package", dest="repo_packages", action="append", default=[],
+                     help="Select a Cargo contract package (repeatable, defaults to all)")
     sub.add_argument("--design", type=Path, help="Design requirements with endpoint citations")
     sub.add_argument("--spec", type=Path, help="Source, storage or mixed specification")
     sub.add_argument("--attempts", type=int, default=2)

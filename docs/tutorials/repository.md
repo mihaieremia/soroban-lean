@@ -94,3 +94,58 @@ locked design requirement and compares all three views after offline replay.
 ```bash
 bash scripts/compat/repository.sh "$work/ci"
 ```
+
+## Select production contracts in a mixed workspace
+
+Use one `--package` per selected Cargo contract. For example, with a
+workspace containing two production contracts and a test mock, run
+
+```bash
+srbl repo --workspace "$workspace" --package vault --package factory --out "$work/production"
+srbl replay --evidence "$work/production" --offline --out "$work/production-replay"
+```
+
+The report identifies selected and excluded contract packages. Endpoint
+coverage is relative to that selection. Replay and continuation retain the
+selection. Cargo still resolves the workspace and builds required dependencies.
+When a contract imports Wasm at compile time, build those dependencies in
+the order and at the locations expected by the project before verification.
+
+## Direct persistent address keys
+
+The repository workflow recognizes two shapes of straight-line methods with
+an `Address` argument as a persistent storage key. A setter first calls
+`require_auth()` on that address and writes its u32 argument. A getter
+returns the stored u32 or zero. Other shapes remain outside this check.
+
+After matching the ABI and ordered effects, the driver selects the original
+Aeneas definition and interprets its SDK calls over an address-indexed ledger.
+Lean checks authorization, the value written, preservation of other entries,
+denial without commit and read behavior. The result is `checked_under_model`.
+Inspect `stateful/address-*/report.json` and the adjacent Lean proofs.
+This model assumes live entries, faithful codecs, an authorization decision
+and successful storage access. It leaves VM behavior and production host
+equivalence open.
+
+For written state requirements, the provider proposes a typed predicate from
+the text and ABI. It must agree with the extracted effects. A separate
+review compares the claim to the requirement. An inferred rule or an open
+review cannot confirm intent. Offline replay uses the saved responses.
+
+Native u32 formulas can also omit intermediate bounds that follow from a
+branch condition. For example, in `ifle(y,x,0,sub(y,x))` subtraction runs
+only when x is smaller than y. Lean must then prove the unconditional
+statement. Unprotected subtraction retains its precondition. Legacy manifest
+statement generation is unchanged.
+
+From a primed checkout with the installed wheel, run the synthetic
+[Berth Planner](../../tests/fixtures/berth-planner/src/lib.rs) control.
+It uses recorded proposals and reviews, checks all five
+[written requirements](../../tests/fixtures/berth-planner/requirements.md)
+and compares the original and replayed reports. No external account is needed.
+
+```bash
+work=$(mktemp -d)
+bash scripts/compat/address-slot.sh "$work/berth"
+cat "$work/berth/run/repository.md"
+```

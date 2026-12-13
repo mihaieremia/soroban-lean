@@ -69,6 +69,7 @@ def start(args):
     offline()
     base = new_run(args.out)
     config = {k: getattr(args, k) for k in OPTIONS}
+    config["repo_packages"] = getattr(args, "repo_packages", [])
     config["repository"] = getattr(args, "repository", False)
     for key in PATHS:
         value = getattr(args, key, None)
