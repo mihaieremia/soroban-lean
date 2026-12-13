@@ -6,6 +6,8 @@ from .execution import require
 from .pipeline import read
 
 COMMANDS = {
+    "transfer": "Verify a two-account transfer with a nested authorization hook",
+    "replay": "Recheck a hybrid evidence directory offline",
     "design": "Draft cited source requirements from a local design document",
     "storage-invariant": "Check a storage model against scanned contract effects and prove its invariant",
     "setup": "Check the offline environment and create a source specification",
@@ -17,12 +19,12 @@ COMMANDS = {
 }
 
 
-def source_options(sub):
+def source_options(sub, *, mixed=False):
     sub.add_argument("--workspace", type=Path, help="Trusted Cargo workspace")
     sub.add_argument("--soroban-lean", type=Path, help="Primed checkout (default SRBL_HOME or cwd)")
     sub.add_argument("--storage-manifest", type=Path, action="append", default=[],
                      help="Use generated storage adapters with a locked project")
-    group = sub.add_mutually_exclusive_group()
+    group = sub if mixed else sub.add_mutually_exclusive_group()
     group.add_argument("--rules", type=Path, help="Independent srbl-source-rules-v1 rules")
     group.add_argument("--design", type=Path, help="Local design requirements to bind to the scanned ABI")
     group.add_argument("--spec", type=Path, help="srbl-spec-v1 rules, invariants and endpoint patterns")
@@ -30,6 +32,16 @@ def source_options(sub):
 
 
 def configure(name, sub):
+    if name == "transfer":
+        from .transfer import configure as configure_transfer
+        configure_transfer(sub)
+        return
+    if name == "replay":
+        sub.add_argument("--evidence", type=Path, required=True)
+        sub.add_argument("--out", type=Path)
+        sub.add_argument("--offline", action="store_true", help="Replay always runs offline")
+        sub.add_argument("--jobs", type=int, choices=range(1, 25), default=1)
+        return
     if name in ("storage-invariant", "design"):
         sub.add_argument("--out", type=Path, required=True)
         if name == "design":
@@ -47,7 +59,16 @@ def configure(name, sub):
         sub.add_argument("--out", type=Path, help="Default WORKSPACE/.srbl/source")
         return
     if name == "run":
-        source_options(sub)
+        source_options(sub, mixed=True)
+        sub.add_argument("--mode", choices=("offline", "assisted", "hybrid"))
+        sub.add_argument("--provider", choices=("offline", "recorded", "claude"), default="offline")
+        sub.add_argument("--responses", type=Path)
+        sub.add_argument("--synthetic-root", type=Path)
+        sub.add_argument("--previous", type=Path, help="Reuse matching proof candidates after fresh checks")
+        sub.add_argument("--auto-repair", action="store_true")
+        sub.add_argument("--independent-judge", action="store_true")
+        sub.add_argument("--provider-max-usd", type=float, help="Claude subscription usage estimate cap")
+        sub.add_argument("--max-requests", type=int, default=32)
         sub.add_argument("--require-coverage", action="store_true", help="Reject excluded methods")
         sub.add_argument("--out", type=Path, required=True)
     else:
@@ -65,7 +86,7 @@ def configure(name, sub):
                          help="Total seconds per stage")
         sub.add_argument("--timeout", type=int, default=3600 if name == "run" else None,
                          help="Maximum seconds per attempt")
-        sub.add_argument("--jobs", type=int, choices=range(1, 9), default=1 if name == "run" else None)
+        sub.add_argument("--jobs", type=int, choices=range(1, 25), default=1 if name == "run" else None)
 
 
 def source_dir(directory):
@@ -79,6 +100,12 @@ def source_dir(directory):
 
 
 def execute(args):
+    if args.command == "transfer":
+        from .transfer import verify
+        return verify(args)
+    if args.command == "replay":
+        from .hybrid import replay
+        return replay(args)
     if args.command == "design":
         from .design import infer
         return infer(args.document, args.out, args.scan)
@@ -88,6 +115,18 @@ def execute(args):
     if args.command == "setup":
         from .setup_source import setup
         return setup(args.workspace, args.soroban_lean, args.out or args.workspace / ".srbl/source")
+    if args.command in ("report", "status", "continue") and (args.directory / "hybrid-session.json").exists():
+        from . import hybrid_session
+        if args.command == "continue":
+            return hybrid_session.resume(args)
+        if args.command == "status":
+            return hybrid_session.load(args.directory.resolve())
+        from .hybrid import _comparison, _receipt
+        report = _receipt(hybrid_session.current(args.directory))
+        if args.previous:
+            old = _receipt(hybrid_session.current(args.previous))
+            return dict(report, comparison={"match": _comparison(report) == _comparison(old)})
+        return report
     if args.command == "report":
         folder = source_dir(args.directory)
         report = read(folder / "report.json")
@@ -103,6 +142,14 @@ def execute(args):
     if args.command == "run":
         args.workspace = args.workspace or Path.cwd()
         args.soroban_lean = args.soroban_lean or Path(os.environ.get("SRBL_HOME", "."))
+        if args.mode:
+            from .hybrid import start
+            return start(args)
+        require(not any((args.responses, args.previous, args.synthetic_root, args.auto_repair,
+                         args.independent_judge, args.provider != "offline", args.max_requests != 32, args.provider_max_usd is not None)),
+                "select --mode to use orchestration options")
+        require(sum(bool(v) for v in (args.rules, args.spec, args.design)) <= 1,
+                "combining --design and --spec requires --mode")
         return session.start(args)
     if args.command == "continue":
         return session.resume(args.directory, jobs=args.jobs, stop_after=args.stop_after,

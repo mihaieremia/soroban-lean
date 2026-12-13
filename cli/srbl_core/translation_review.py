@@ -29,7 +29,7 @@ def _declarations(path):
         elif line.startswith("/--"):
             source = None
         elif line.startswith("    Source: "):
-            match = re.fullmatch(r"    Source: '([^']+)', lines (\d+):(\d+)-(\d+):(\d+)", line)
+            match = re.fullmatch(r"    Source: '([^']+)', lines (\d+):(\d+)-(\d+):(\d+)(?: -/)?", line)
             source = (match[1], *map(int, match.groups()[1:])) if match else None
         elif line == "def" or line.startswith("def "):
             # The declaration name may be printed on the following line.

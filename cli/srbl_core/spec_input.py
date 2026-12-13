@@ -112,6 +112,12 @@ def compile_spec(doc, scan):
                         f"incomplete invariant coverage for {pid}")
                 for ep, rules in compiled.items():
                     choices[pkg, ep].extend({**rule, **meta} for rule in rules)
+        elif "typed" in prop:
+            from .typed_rule import compile_rule
+            require(prop.keys() - COMMON == {"typed"}, "supply only the typed expression")
+            for key in targets:
+                rule = dict(compile_rule(prop["typed"], abi[key]), typed=prop["typed"])
+                choices[key].append(dict(source=prop["description"], **meta, **rule))
         else:
             rule = _rule(prop)
             for key in targets:

@@ -96,7 +96,7 @@ def repair(lean, folder, prop, signature):
     return Path(result["candidate"]).read_text()
 
 
-def verify_method(workspace, package, ep, source, supplied, folder, library, row, features):
+def verify_method(workspace, package, ep, source, supplied, folder, library, row, features, *, orchestration=None):
     from .source_replay import prepare, replay
     lean = folder / "lean"
     _, origin = native_origin(ep)
@@ -154,6 +154,18 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
         run(["lake", "env", "lean", PROOF_FILE], lean, log, timeout=120)
         compare_statements(log, [name], expected)
 
+    def refute(witness):
+        (lean / PROOF_FILE).write_bytes((folder / witness["proof"]).read_bytes())
+        replay(lean, library, folder / "replay", witness["theorem"],
+               {witness["theorem"]: witness["negation_sha256"]})
+        row.update(status="refuted", statement_sha256=expected[name], counterexample=witness,
+                   proof_sha256=digest(lean / PROOF_FILE), replay="passed")
+        return 1
+
+    if orchestration:
+        cached = orchestration.candidate(row, lean, expected[name], supplied)
+        if cached is not None:
+            proof = cached
     try:
         if proof is None:
             raise CheckError("needs proof search")
@@ -167,13 +179,21 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
             except CheckError:
                 witness = None
             if witness:
-                (lean / PROOF_FILE).write_bytes((folder / witness["proof"]).read_bytes())
-                replay(lean, library, folder / "replay", witness["theorem"],
-                       {witness["theorem"]: witness["negation_sha256"]})
-                row.update(status="refuted", statement_sha256=expected[name], counterexample=witness,
-                           proof_sha256=digest(lean / PROOF_FILE), replay="passed")
-                return 1
-        check(repair(lean, folder, prop, path))
+                return refute(witness)
+        try:
+            check(repair(lean, folder, prop, path))
+        except CheckError:
+            if supplied and "typed" in supplied and not collection:
+                from .typed_witness import counterexample
+                witness = counterexample(supplied["typed"], ep["abi"], root, path, expected, lean, folder)
+                if witness:
+                    return refute(witness)
+            if not orchestration or not orchestration.proof_router:
+                raise
+            from .proof_repair import repair as repair_proof
+            row["proof_repair"] = repair_proof(lean, folder, prop, path, expected, root,
+                                                orchestration.proof_router, check,
+                                                attempts=orchestration.attempts)
     replay(lean, library, folder / "replay", name, expected)
     require(path.read_text() == signature, "signature changed during proof")
     row.update(status="checked_under_adapter" if collection else "proved_under_assumptions",
@@ -183,9 +203,11 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
     return 0
 
 
-def attempt_method(job):
+def attempt_method(job, orchestration=None):
     row = job[-2]
     try:
+        if orchestration:
+            return verify_method(*job, orchestration=orchestration)
         return verify_method(*job)
     except ERRORS as error:
         row["diagnostics"].append(str(error))
@@ -273,7 +295,7 @@ def workspace_inputs(workspace, out):
     return {os.path.relpath(f, base): digest(f) for f in sorted(files)}
 
 
-def automatic(args):
+def automatic(args, *, orchestration=None):
     offline()
     library = (args.soroban_lean or Path(os.environ.get("SRBL_HOME", "."))).resolve()
     workspace = args.workspace or Path.cwd()
@@ -304,8 +326,9 @@ def automatic(args):
         report["tools"] = doctor(library)
         require(all(t["ok"] for t in report["tools"].values()), "run srbl doctor in the primed checkout")
         report["dependencies_sha256"] = digest(library / "examples/fee-split/lean/lake-manifest.json")
-        scan = scan_workspace(Namespace(workspace=workspace, package=[], adapter=[], soroban_lean=library,
-                                        timeout=600, out=out / "scan"))
+        scan_args = Namespace(workspace=workspace, package=[], adapter=[], soroban_lean=library,
+                              timeout=600, out=out / "scan")
+        scan = orchestration.scan if orchestration else scan_workspace(scan_args)
         root = Path(scan["workspace"])
         report.update(members=scan["members"], lock_sha256=scan["lockfile"]["before_sha256"])
         if scan["status"] != "completed":
@@ -378,7 +401,12 @@ def automatic(args):
                             continue
                     jobs.append((root, package, ep, source.read_text(), supplied, target, library, attempt, cfg["features"]))
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            codes.update(pool.map(attempt_method, jobs))
+            if orchestration:
+                from functools import partial
+                worker = partial(attempt_method, orchestration=orchestration)
+            else:
+                worker = attempt_method
+            codes.update(pool.map(worker, jobs))
         if storage:
             report["diagnostics"].append(f"unmatched storage projects: {list(storage.values())}")
             codes.add(2)

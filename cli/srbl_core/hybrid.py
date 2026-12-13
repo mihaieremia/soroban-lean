@@ -1,0 +1,341 @@
+"""Orchestrate independent requirement drafts and replay checked source evidence."""
+from argparse import Namespace
+from collections import defaultdict
+from pathlib import Path
+import json
+import os
+
+from . import automatic, obligations
+from .demo import new_run, offline
+from .evidence import fingerprint
+from .execution import CheckError, digest, require, write_json
+from .goals import PRIORITY, STATUS
+from .lean import PROOF_FILE, theorem_commands
+from .pipeline import ERRORS, read
+from .routing import Router
+from .scan import scan_workspace
+
+FORMAT = "srbl-hybrid-v1"
+
+
+def _inputs(args, out):
+    return dict(sources=automatic.workspace_inputs(args.workspace, out),
+                lock=digest(args.workspace / "Cargo.lock"),
+                **{name: digest(path) if path else None for name, path in
+                   (("design", args.design), ("spec", args.spec))})
+
+
+def _rows(source):
+    for package, project in source["packages"].items():
+        for name, endpoint in project["endpoints"].items():
+            for row in endpoint.get("properties", [endpoint]):
+                if "property" in row:
+                    yield package + "::" + name, row
+
+
+def _receipt(folder):
+    report = read(folder / "hybrid.json")
+    require(report.get("format") == FORMAT and report.get("sha256") ==
+            fingerprint({k: v for k, v in report.items() if k != "sha256"}),
+            "hybrid report changed")
+    for rel, pin in report["artifacts"].items():
+        path = (folder / rel).resolve()
+        require(path.is_relative_to(folder) and digest(path) == pin, f"changed evidence {rel}")
+    return report
+
+
+class Orchestration:
+    """Reuse a proof only as a candidate after elaborating the current goal."""
+
+    def __init__(self, scan, args, router, previous):
+        self.scan = scan
+        self.attempts = args.attempts
+        self.proof_router = router if args.auto_repair and args.mode != "offline" else None
+        self.previous = previous
+        self.cached = {}
+        if previous:
+            _receipt(previous)
+            for _, row in _rows(read(previous / "source/source.json")):
+                if row.get("candidate_key") and row.get("status") in (
+                        "proved_under_assumptions", "checked_under_adapter"):
+                    self.cached[row["candidate_key"]] = row
+
+    def candidate(self, row, lean, statement, supplied):
+        key = row["candidate_key"] = fingerprint(dict(
+            statement=statement, supplied=supplied, root=row["root"],
+            imports=row["imported_models"], lock=self.scan["lockfile"]["after_sha256"],
+            model={p.name: digest(p) for p in (lean / automatic.MODULE).glob("*.lean")}))
+        old = self.cached.get(key)
+        if not old:
+            return None
+        path = (self.previous / "source" / old["directory"] / "lean" / PROOF_FILE).resolve()
+        require(path.is_relative_to(self.previous) and digest(path) == old["proof_sha256"],
+                "cached proof changed")
+        text = path.read_text()
+        audit = "\n" + theorem_commands([row["theorem"]], True) + "\n#assert_module_standard_axioms\n"
+        require(text.endswith(audit), "missing proof audit")
+        row["candidate_origin"] = "previous"
+        return text[:-len(audit)]
+
+
+def _scan(args, out, router):
+    def attempt(root, dest):
+        return scan_workspace(Namespace(workspace=root, package=[], adapter=[],
+                                        soroban_lean=args.soroban_lean, timeout=600, out=dest))
+    workspace = args.workspace
+    try:
+        scan = attempt(args.workspace, out / "scan")
+        workspace = Path(scan["workspace"])
+        if scan["status"] == "completed":
+            return scan
+        problem = json.dumps({k: [p.get("error", p["status"]), p.get("blockers", [])] for k, p in scan["packages"].items()})
+    except ERRORS as error:
+        problem = str(error)
+    require(args.auto_repair, problem)
+    from .build_repair import recover
+    result = recover(workspace, out / "build-repair", stage="build", diagnostics=problem,
+                     retry=lambda root: attempt(root, root.parent / "scan"),
+                     router=router if args.mode != "offline" else None, attempts=args.attempts)
+    write_json(out / "build-repair.json", result)
+    require(result["status"] == "recovered", "build recovery incomplete")
+    return result["result"]
+
+
+def _draft(args, scan, router):
+    from .hybrid_review import propose, review
+    workspace = Path(scan["workspace"])
+    sources = {pkg: (workspace / p["project"]["source"]).read_text()
+               for pkg, p in scan["packages"].items()}
+    report = obligations.collect(scan, spec=read(args.spec) if args.spec else None,
+                                 design=args.design.read_text() if args.design else None,
+                                 sources=sources, extended=args.mode != "assisted")
+    if args.mode != "offline" and any(item.get("discoverable") for item in report["obligations"]):
+        from .discover_rules import discover
+        report = discover(report, scan, sources, router)
+    reviews = {}
+    for item in report["obligations"]:
+        key = item["id"]
+        if len(item["entrypoints"]) != 1 or item["source"] in ("abi", "inferred"):
+            continue
+        endpoint = item["entrypoints"][0]
+        abi = item["abi"][endpoint]
+        predicate = item["predicate"]
+        ai = item.get("resolvable") and not predicate and args.mode != "offline"
+        try:
+            if ai:
+                predicate = propose(item, abi, router)
+                report = obligations.resolve(report, scan, key, predicate)
+            if predicate and (ai or args.independent_judge):
+                reviews[key] = review(item, abi, predicate, router)
+        except ERRORS as error:
+            reviews[key] = dict(status="open", issues=[str(error)])
+    return report, reviews
+
+
+def _verdict(item, attempts, review, source, judge_required):
+    rows = [r for _, r in attempts]
+    covered = {target for target, _ in attempts} == set(item["entrypoints"])
+    positive = {"proved_under_assumptions", "checked_under_adapter"}
+    status = "open"
+    def checked(row):
+        return bool(row.get("statement_sha256") and row.get("proof_sha256") and row.get("root") and
+                    row.get("replay") == "passed" and
+                    (row.get("adapter") or row.get("translation_review", {}).get("status") == "matched"))
+
+    if rows and covered and item["status"] == "ready":
+        if any(r["status"] == "refuted" and checked(r) and r.get("counterexample") for r in rows):
+            status = "refuted"
+        elif all(r["status"] in positive and checked(r) for r in rows):
+            status = "proved"
+    result = dict(item, status=status, proof=status, source_report="source/source.json", correspondence="open")
+    if review:
+        result["intent"] = review["status"]
+    elif item["source"] == "inferred":
+        result["intent"] = "inferred"
+    elif item["locked"] and item["predicate"] and not judge_required and not item.get("resolution"):
+        result["intent"] = "locked"
+    else:
+        result["intent"] = "open"
+    if review:
+        result["review"] = review
+    result["dependencies_sha256"] = fingerprint(dict(
+        sources=source["sources"], tools=source["tools"], lock=source["lock_sha256"],
+        dependencies=source["dependencies_sha256"], keys=[r.get("candidate_key") for r in rows]))
+    result["checks"] = []
+    for endpoint, row in attempts:
+        check = {k: row[k] for k in ("root", "theorem", "status", "statement_sha256", "proof_sha256",
+                 "directory", "counterexample", "replay", "diagnostics", "candidate_origin") if k in row}
+        if row.get("statement_sha256"):
+            frozen = obligations.freeze(item, statement_sha256=row["statement_sha256"], root=row["root"],
+                                        assumptions=source["assumptions"] + row.get("goal", {}).get("assumptions", [])
+                                        + row.get("adapter", {}).get("assumptions", []),
+                                        dependencies={"inputs": result["dependencies_sha256"]})
+            check["frozen_sha256"] = frozen["sha256"]
+        result["checks"].append(dict(check, endpoint=endpoint))
+    if len(rows) == 1:
+        for field in ("statement_sha256", "proof_sha256", "replay"):
+            result[field] = rows[0].get(field)
+    elif rows and all(r.get("replay") == "passed" for r in rows):
+        result["replay"] = "passed"
+    return result
+
+
+def _finish(out, args, inputs, plan, reviews, source, router):
+    by_id = defaultdict(list)
+    artifacts = [out / name for name in ("source/source.json", "resolved.json", "plan.json", "reviews.json")]
+    if router.path.is_file():
+        artifacts.append(router.path)
+    for target, row in _rows(source):
+        by_id[row["property"]["id"]].append((target, row))
+        if row.get("replay") == "passed":
+            directory = out / "source" / row["directory"]
+            artifacts.extend([directory / "Signatures.lean", directory / "lean" / PROOF_FILE,
+                              directory / "replay" / PROOF_FILE, directory / "replay/proof.log"])
+            for project in ("lean", "replay"):
+                artifacts.extend((directory / project / automatic.MODULE).glob("*.lean"))
+    results = [_verdict(item, by_id[item["id"]], reviews.get(item["id"]), source,
+                        args.independent_judge) for item in plan["obligations"]]
+    codes = {source["exit_code"]}
+    if not results or any(r["intent"] == "open" or r["status"] == "open" or
+                          (args.independent_judge and r["intent"] != "matched") for r in results):
+        codes.add(3)
+    if any(row.get("translation_review", {}).get("status") == "blocked" for _, row in _rows(source)):
+        codes.add(3)
+    if inputs != _inputs(args, out):
+        codes.add(4)
+    code = next(c for c in PRIORITY if c in codes)
+    report = dict(format=FORMAT, mode=args.mode, inputs=inputs, spec_sha256=inputs["spec"],
+                  config={k: str(v.resolve()) if v else None for k, v in
+                          (("workspace", args.workspace), ("soroban_lean", args.soroban_lean),
+                           ("spec", args.spec), ("design", args.design))},
+                  require_coverage=args.require_coverage, independent_judge=args.independent_judge,
+                  auto_repair=args.auto_repair, provider=router.summary(), obligations=results,
+                  coverage=source["coverage"], assumptions=source["assumptions"],
+                  diagnostics=source["diagnostics"], status=STATUS[code], exit_code=code,
+                  artifacts={str(p.relative_to(out)): digest(p) for p in artifacts})
+    report["sha256"] = fingerprint(report)
+    write_json(out / "hybrid.json", report)
+    _markdown(out, report)
+    return report
+
+
+def _router(args, out, previous=None):
+    if previous:
+        import shutil
+        journal = previous / "queue/router.json"
+        if journal.exists():
+            (out / "queue").mkdir()
+            shutil.copyfile(journal, out / "queue/router.json")
+        return Router(out / "queue")
+    require(args.mode != "offline" or args.provider == "offline", "offline mode forbids providers")
+    require(args.provider != "offline" or args.mode == "offline", "select an explicit draft provider")
+    root = args.synthetic_root
+    if args.provider == "claude":
+        require(root and root.is_dir(), "supply an isolated --synthetic-root")
+        root = root.resolve()
+        require(not args.soroban_lean.resolve().is_relative_to(root) and
+                all(path.resolve().is_relative_to(root) for path in
+                    (args.workspace, args.spec, args.design) if path), "inputs outside synthetic root")
+        require(not any(p.is_symlink() for p in (args.workspace / "src").rglob("*")),
+                "unexpected symlink in synthetic sources")
+
+    def permit(stage, packet):
+        # Never route raw build logs, filesystem paths or arbitrary repair prompts.
+        if stage not in ("propose", "review", "proof", "build_repair", "discover"):
+            return False
+        body = json.dumps(packet)
+        return not any(str(path) in body for path in (Path.home(), args.soroban_lean.resolve(), root))
+
+    return Router(out / "queue", provider=args.provider, responses=args.responses,
+                  attempts=args.attempts, timeout=args.timeout, budget=args.budget,
+                  max_requests=args.max_requests, max_usd=getattr(args, "provider_max_usd", None), synthetic_root=root, permit=permit)
+
+
+def _execute(args, out, replay_from=None):
+    offline()
+    router = _router(args, out, replay_from)
+    inputs = _inputs(args, out)
+    scan = _scan(args, out, router)
+    if args.auto_repair:
+        from .translation_recovery import recover_scan
+        scan = recover_scan(scan, Path(scan["workspace"]), out / "translation-repair",
+                            router if args.mode != "offline" else None, args.attempts)
+    require(_inputs(args, out) == inputs, "inputs changed during inventory")
+    plan, reviews = _draft(args, scan, router)
+    write_json(out / "plan.json", plan)
+    write_json(out / "reviews.json", reviews)
+    resolved = out / "resolved.json"
+    write_json(resolved, obligations.to_spec(plan))
+    from .hybrid_session import current
+    previous = current(args.previous) if args.previous else None
+    ctx = Orchestration(scan, args, router, previous)
+    config = Namespace(workspace=Path(scan["workspace"]), soroban_lean=args.soroban_lean,
+                       spec=resolved, rules=None, design=None, expect=None, storage_manifest=[],
+                       require_coverage=args.require_coverage, jobs=args.jobs, out=out / "source")
+    source = automatic.automatic(config, orchestration=ctx)
+    return _finish(out, args, inputs, plan, reviews, source, router)
+
+
+def start(args):
+    require(not (args.rules or args.storage_manifest or args.expect or args.stop_after),
+            "orchestrated runs use --spec and/or --design and complete all stages")
+    require(args.attempts <= 12, "maximum 12 attempts")
+    require(args.mode != "offline" or not args.independent_judge,
+            "independent intent review requires a recorded or live provider")
+    args.workspace = args.workspace.resolve()
+    from .hybrid_session import start as start_session
+    return start_session(args)
+
+
+def _comparison(report):
+    return {k: report[k] for k in ("inputs", "mode", "status", "exit_code", "coverage", "assumptions")} | {
+        "obligations": [{k: row.get(k) for k in ("id", "status", "intent", "sha256", "review",
+                          "dependencies_sha256", "predicate", "replay")} | {
+            "checks": [{k: c.get(k) for k in ("endpoint", "root", "theorem", "status",
+                         "statement_sha256", "proof_sha256", "frozen_sha256", "replay")}
+                       for c in row["checks"]]} for row in report["obligations"]]}
+
+
+def replay(args):
+    from .hybrid_session import current as current_dir
+    base = current_dir(args.evidence)
+    old = _receipt(base)
+    config = Namespace(**{k: Path(v) if v else None for k, v in old["config"].items()},
+                       mode=old["mode"], independent_judge=old["independent_judge"],
+                       require_coverage=old["require_coverage"], auto_repair=old["auto_repair"],
+                       jobs=args.jobs, previous=base, timeout=600, attempts=old["provider"]["limits"]["attempts"])
+    out = new_run(args.out)
+    require(_inputs(config, out) == old["inputs"], "original inputs changed, use a fresh run")
+    current = _execute(config, out, replay_from=base)
+    matched = _comparison(current) == _comparison(old)
+    status = "matched" if matched else "changed"
+    result = dict(status=status, exit_code=current["exit_code"] if matched else 4,
+                  directory=str(out), original=old["sha256"], current=current["sha256"],
+                  verdict=current["status"], provider="offline")
+    write_json(out / "comparison.json", result)
+    return result
+
+
+def _markdown(out, report):
+    def cell(text):
+        return " ".join(str(text).split()).replace("|", "&#124;")
+
+    lines = ["# Verification results", "",
+             f"Overall verdict **{report['status']}**", "",
+             "| Requirement | Endpoint | Origin | Intent | Proof | Replay |",
+             "|---|---|---|---|---|---|"]
+    for row in report["obligations"]:
+        fields = (row["id"], ", ".join(row["entrypoints"]), row["source"],
+                  row["intent"], row["status"], row.get("replay") or "pending")
+        lines.append("| " + " | ".join(map(cell, fields)) + " |")
+    lines += ["", "## Assumptions and outstanding work", "",
+              "Each checked statement concerns the extracted model. Production host and "
+              "compiled execution correspondence remain open.", ""]
+    lines += ["- " + cell(a) for a in report["assumptions"] + report["diagnostics"]]
+    for row in report["obligations"]:
+        issues = row["diagnostics"] + row.get("review", {}).get("issues", [])
+        issues += [d for check in row["checks"] for d in check.get("diagnostics", [])]
+        for issue in issues:
+            lines.append(f"- **{cell(row['id'])}** {cell(issue)}")
+    lines += ["", "[Detailed evidence](hybrid.json) · [Source checks](source/source.json)", ""]
+    (out / "report.md").write_text("\n".join(lines))
