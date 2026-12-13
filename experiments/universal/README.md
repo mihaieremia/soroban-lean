@@ -63,3 +63,19 @@ The report counts distinct pinned Lean statement names across the registry
 components and the additional component replays. The count excludes repeated
 checks of upstream statements and includes conditional theorems. It measures
 proof artifacts. It gives no percentage of production coverage.
+
+## Projected execution and proof dependencies
+
+The [typed program](operands/README.md) follows the pinned callback's
+operands and guard values. [Dataflow](dataflow/README.md) connects this
+program to the phase schedule. The [machine](representation/README.md)
+resolves the caller's store and host allocation. [Correspondence](correspondence/README.md)
+and [evaluation](evaluation/README.md) combine those results with extracted
+primitive computations. The aggregate lists the conditional root and
+its pinned theorem dependencies under `proof_graph`. Separately replayed
+statements do not become part of a production certificate.
+
+All three budget accesses use an exclusive borrow, including the remaining
+fuel read. The replay rejects a change allowing a shared refill borrow, a
+return replaced by zero, an omitted dispatch charge, and an off-by-one
+final host count.

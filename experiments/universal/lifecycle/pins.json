@@ -1,0 +1,434 @@
+{
+  "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
+  "crate": {
+    "src/host.rs": "29dab11703256fe8fa58cf1f76556540325a8ca55beec6f75b75539d0d74f44e",
+    "src/host/error.rs": "6d4fa87584f3dc60588f83ac2bc359f8b89f6ca2b89b6bbfc34a32f854155faa",
+    "src/host/trace.rs": "6de79ddfdcc146c188a6f340329d9ec62dfe7cfea46a534b3d8734e487855226"
+  },
+  "generated": "38fa0c4292fb19384d322aa96c25f5ea28313d39a7aaa0d90e787a894042730b",
+  "include": [
+    "soroban_env_host::host::{_}::trace_env_call",
+    "soroban_env_host::host::{_}::trace_env_ret",
+    "soroban_env_host::host::_::call_any_lifecycle_hook",
+    "soroban_env_host::host::_::try_borrow_trace_hook",
+    "soroban_env_host::host::trace::TraceEvent",
+    "soroban_env_host::host::error::TryBorrowOrErr::try_borrow_or_err_with",
+    "soroban_env_host::host::error::_::try_borrow_or_err",
+    "core::cell::_::try_borrow",
+    "core::cell::_::new",
+    "core::cell::is_reading",
+    "soroban_env_host::host::Host",
+    "soroban_env_host::host::HostImpl",
+    "core::cell::RefCell",
+    "core::cell::Cell",
+    "core::cell::BorrowRef",
+    "core::cell::Ref",
+    "core::cell::BorrowError",
+    "core::cell::_::drop",
+    "core::result::_::map_err",
+    "core::result::_::branch",
+    "core::result::_::from_residual",
+    "core::cell::UNUSED"
+  ],
+  "mir": "17c1a64d623d4ecdef2cf84d8d99d631185e1d81a222809a15dc337fcc7512ad",
+  "origins": {
+    "0": {
+      "file": "/rustc/library/core/src/array/mod.rs",
+      "line": 667,
+      "method": "as_slice",
+      "structured": false
+    },
+    "22": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host.rs",
+      "line": 916,
+      "method": "trace_env_call",
+      "structured": true
+    },
+    "23": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host.rs",
+      "line": 920,
+      "method": "trace_env_ret",
+      "structured": true
+    },
+    "51": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host.rs",
+      "line": 4047,
+      "method": "call_any_lifecycle_hook",
+      "structured": true
+    },
+    "56": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host.rs",
+      "line": 305,
+      "method": "try_borrow_trace_hook",
+      "structured": true
+    },
+    "57": {
+      "file": "/rustc/library/core/src/result.rs",
+      "line": 2175,
+      "method": "branch",
+      "structured": true
+    },
+    "58": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 1631,
+      "method": "deref",
+      "structured": false
+    },
+    "59": {
+      "file": "/rustc/library/core/src/result.rs",
+      "line": 2188,
+      "method": "from_residual",
+      "structured": true
+    },
+    "60": {
+      "file": "/rustc/library/alloc/src/rc.rs",
+      "line": 2540,
+      "method": "deref",
+      "structured": false
+    },
+    "61": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host/error.rs",
+      "line": 202,
+      "method": "try_borrow_or_err_with",
+      "structured": true
+    },
+    "64": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 1617,
+      "method": "DropGlue",
+      "structured": true
+    },
+    "65": {
+      "file": "/rustc/library/core/src/result.rs",
+      "line": 961,
+      "method": "map_err",
+      "structured": true
+    },
+    "67": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host/error.rs",
+      "line": 217,
+      "method": "try_borrow_or_err",
+      "structured": true
+    },
+    "69": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host/error.rs",
+      "line": 204,
+      "method": "call_once",
+      "structured": true
+    },
+    "70": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 1161,
+      "method": "try_borrow",
+      "structured": true
+    },
+    "71": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 1555,
+      "method": "DropGlue",
+      "structured": true
+    },
+    "72": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host/error.rs",
+      "line": 282,
+      "method": "error",
+      "structured": false
+    },
+    "73": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host/error.rs",
+      "line": 218,
+      "method": "call_once",
+      "structured": true
+    },
+    "74": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 1561,
+      "method": "new",
+      "structured": true
+    },
+    "75": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 2434,
+      "method": "get",
+      "structured": false
+    },
+    "76": {
+      "file": "/rustc/library/core/src/ptr/non_null.rs",
+      "line": 239,
+      "method": "new_unchecked",
+      "structured": false
+    },
+    "77": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 1587,
+      "method": "drop",
+      "structured": true
+    },
+    "78": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-host-30.0.1/src/host/error.rs",
+      "line": 204,
+      "method": "PromotedConst",
+      "structured": true
+    },
+    "81": {
+      "file": "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/soroban-env-common-30.0.1/src/error.rs",
+      "line": 311,
+      "method": "from_type_and_code",
+      "structured": false
+    },
+    "82": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 555,
+      "method": "get",
+      "structured": false
+    },
+    "83": {
+      "file": "/rustc/library/core/src/num/mod.rs",
+      "line": 560,
+      "method": "wrapping_add",
+      "structured": false
+    },
+    "84": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 957,
+      "method": "is_reading",
+      "structured": true
+    },
+    "85": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 513,
+      "method": "replace",
+      "structured": false
+    },
+    "93": {
+      "file": "/rustc/library/core/src/cell.rs",
+      "line": 949,
+      "method": "UNUSED",
+      "structured": true
+    }
+  },
+  "sources": {
+    "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
+    "experiments/universal/BOUNDARY.md": "f539d451720935baa770e1d7568aa4209b19d525f052f3ea69c77297c1c243ca",
+    "experiments/universal/lifecycle/LifecycleModel.lean": "6721aaeee49b98a37f06aae05a26f2e0a34f42ad6b242d5607b43988b8a7743a",
+    "experiments/universal/lifecycle/LifecycleProof.lean": "11f02452ddb49cf4ea415014d47dccc1036381fd3f8543ad5e1a978be5b0ba70",
+    "experiments/universal/lifecycle/host.rs": "a3556bfa47d8be45dbd7922a0cfb2295797547a525f4f2510c7ceb986637d5ed",
+    "experiments/universal/lifecycle/lower.py": "e0d40d3af49d2955c33907cda332c44a89f0fc8d69566945afa538bc7ad83b9a",
+    "experiments/universal/state/LedgerBorrow.lean": "b49cec861b07a90b8b77dd60e75781c77d5a52c42211d93a1dd1c756c484bcf2",
+    "experiments/universal/state/lower.py": "986bd0f307ad2dfc0b09e430fe8312ffda345520a4b410bf50c205eec8b2f2f8",
+    "experiments/wasm/host30/Cargo.toml": "badd2e6df7ee599fddf4275384f43787aac052f6b46e2f22afad618e75a069e7",
+    "experiments/wasm/host30/host.lock": "c1fdb856ee92ab5885051eea6fbf3f78c626b1226be984b52e7d08ddc2d92987"
+  },
+  "statements": {
+    "LedgerBorrow.wrapping_test": "cb5230a5de77ceabbf82fbd2841cbeac6dad85c881a31b0d01bc57896aa3aa0b",
+    "Lifecycle.balanced": "42cd9143beae466bdbf9b98cd1fa3ee954b9dcbbab2c688552082e2fae258b80",
+    "Lifecycle.call_exact": "045461d810f9a5f55127c604764aba71508f7c992b0929a4406d8a593876a021",
+    "Lifecycle.release_safe": "7d4a65421e51848dbd543a71f35001a7ad701204c7a6b116b3050ed300b5e521",
+    "Lifecycle.return_exact": "ac2057a65f1f8d194fb58f49a408c450cbea6cb878964a240c6da55dceda4e67",
+    "Lifecycle.sequence": "ef3b3958b5ef4879bcafbfc7244c482dcc952c1b2b3f9ce2c6ad4a7a9ed32f53"
+  },
+  "visits": {
+    "traceCall/False/False": [
+      22,
+      51,
+      56,
+      60,
+      61,
+      67,
+      70,
+      74,
+      82,
+      83,
+      84,
+      93,
+      65,
+      73,
+      81,
+      65,
+      69,
+      78,
+      0,
+      72,
+      57,
+      59
+    ],
+    "traceCall/False/True": [
+      22,
+      51,
+      56,
+      60,
+      61,
+      67,
+      70,
+      74,
+      82,
+      83,
+      84,
+      93,
+      65,
+      73,
+      81,
+      65,
+      69,
+      78,
+      0,
+      72,
+      57,
+      59
+    ],
+    "traceCall/True/False": [
+      22,
+      51,
+      56,
+      60,
+      61,
+      67,
+      70,
+      74,
+      82,
+      83,
+      84,
+      93,
+      85,
+      75,
+      76,
+      65,
+      65,
+      57,
+      58,
+      64,
+      71,
+      77,
+      82,
+      85
+    ],
+    "traceCall/True/True": [
+      22,
+      51,
+      56,
+      60,
+      61,
+      67,
+      70,
+      74,
+      82,
+      83,
+      84,
+      93,
+      85,
+      75,
+      76,
+      65,
+      65,
+      57,
+      58,
+      60,
+      64,
+      71,
+      77,
+      82,
+      85
+    ],
+    "traceReturn/False/False": [
+      23,
+      51,
+      56,
+      60,
+      61,
+      67,
+      70,
+      74,
+      82,
+      83,
+      84,
+      93,
+      65,
+      73,
+      81,
+      65,
+      69,
+      78,
+      0,
+      72,
+      57,
+      59
+    ],
+    "traceReturn/False/True": [
+      23,
+      51,
+      56,
+      60,
+      61,
+      67,
+      70,
+      74,
+      82,
+      83,
+      84,
+      93,
+      65,
+      73,
+      81,
+      65,
+      69,
+      78,
+      0,
+      72,
+      57,
+      59
+    ],
+    "traceReturn/True/False": [
+      23,
+      51,
+      56,
+      60,
+      61,
+      67,
+      70,
+      74,
+      82,
+      83,
+      84,
+      93,
+      85,
+      75,
+      76,
+      65,
+      65,
+      57,
+      58,
+      64,
+      71,
+      77,
+      82,
+      85
+    ],
+    "traceReturn/True/True": [
+      23,
+      51,
+      56,
+      60,
+      61,
+      67,
+      70,
+      74,
+      82,
+      83,
+      84,
+      93,
+      85,
+      75,
+      76,
+      65,
+      65,
+      57,
+      58,
+      60,
+      64,
+      71,
+      77,
+      82,
+      85
+    ]
+  }
+}

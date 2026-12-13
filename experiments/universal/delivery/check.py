@@ -85,6 +85,13 @@ def check(bundle, out):
     (out / "Changed.lean").write_bytes(bad)
     log = invoke("negative", [*lean, out / "Changed.lean"], ROOT / "aeneas-bridge", 1)
     require("unsolved goals" in log and "dispatch" in log, "wrong control rejection")
+    shared = code.replace(b"BudgetWriteback.project h p, f, disabled",
+        b"(if let .replenish := _phase then Budget.mk (h p).value (decide (LedgerBorrow.available (h p).flag)) else BudgetWriteback.project h p), f, disabled", 1)
+    require(shared != code, "missing refill mutation")
+    (out / "Shared.lean").write_bytes(shared)
+    log = invoke("negative-refill", [*lean, out / "Shared.lean"], ROOT / "aeneas-bridge", 1)
+    require("unsolved goals" in log and "LiveSchedule.shared_refuses_refill" in log,
+            "shared refill control did not reach the regression theorem")
     report = dict(format="srbl-x3-delivery-v1", status="conditional_composition",
                   production_import_equivalence="open", pins=pins,
                   assumptions=["Extraction and representation assumptions of each input component.",

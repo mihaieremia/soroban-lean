@@ -53,6 +53,12 @@ def controls(source):
         reject("replay", lambda d: d["imports"].pop())
         reject("replay", lambda d: d.update(status="complete"))
         reject("replay", lambda d: d["coverage"].update(proved=1))
+        reject("evaluation", lambda d: d.update(closed_agreement_rejected=False))
+        reject("evaluation", lambda d: d.update(root="SorobanUniversal.assemble"))
+        reject("evaluation", lambda d: d["dependencies"].remove(d["root"]))
+        reject("evaluation", lambda d: d["dependencies"].append(baseline["proof_graph"]["separate"][0]))
+        reject("handles", lambda d: d.update(machine_link=False))
+        reject("handles", lambda d: d.update(theorems={}))
         for key in COMPONENTS:
             reject(key, lambda d: d.update(production_import_equivalence="proved"))
             reject(key, lambda d: d.update(pins={}))

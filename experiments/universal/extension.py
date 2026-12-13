@@ -9,7 +9,7 @@ ROOT = HERE.parents[1]
 from schedule.check import require, sha, statements
 
 
-def replay(directory, delivery, out, module, old, new, diagnostic):
+def replay(directory, delivery, out, module, old, new, diagnostic, *, imports=(), failure="unsolved goals"):
     pins = json.loads((directory / "pins.json").read_text())
     parent = json.loads((delivery / "report.json").read_text())
     expected = (HERE / "delivery/pins.json").read_bytes()
@@ -17,10 +17,19 @@ def replay(directory, delivery, out, module, old, new, diagnostic):
             and parent["production_import_equivalence"] == "open", "stale delivery replay")
     for name, digest in parent["pins"]["modules"].items():
         require(sha((delivery / (name + ".lean")).read_bytes()) == digest, "changed " + name)
+    extra = {}
+    for key in imports:
+        lock = (HERE / key / "pins.json").read_bytes()
+        report = json.loads((delivery.parent / key / "report.json").read_text())
+        require(report["pins"] == json.loads(lock) and report["production_import_equivalence"] == "open",
+                "stale dependency " + key)
+        extra[key] = sha(lock)
+    require(extra == pins.get("imports", {}), "changed dependencies")
     code = (directory / (module + ".lean")).read_bytes()
     require(sha(code) == pins["source"], "changed extension proof")
     out.mkdir(parents=True)
-    env = dict(os.environ, LEAN_NUM_THREADS="2", CARGO_NET_OFFLINE="true", LEAN_PATH=str(delivery))
+    search = os.pathsep.join(map(str, [delivery, *(delivery.parent / k for k in imports)]))
+    env = dict(os.environ, LEAN_NUM_THREADS="2", CARGO_NET_OFFLINE="true", LEAN_PATH=search)
     env.pop("LEAN_SRC_PATH", None)
 
     def compile_source(name, source, status):
@@ -39,5 +48,5 @@ def replay(directory, delivery, out, module, old, new, diagnostic):
     changed = code.replace(old, new, 1)
     require(changed != code, "missing control mutation")
     log = compile_source("Changed", changed, 1)
-    require("unsolved goals" in log and diagnostic in log, "wrong control rejection")
+    require(failure.lower() in log.lower() and diagnostic in log, "wrong control rejection")
     return pins

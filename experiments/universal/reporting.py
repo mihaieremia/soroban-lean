@@ -2,27 +2,27 @@
 
 SCOPE = {
     "body": (
-        "Getter body", ["body", "caller", "delivery"],
+        "Getter body", ["body", "caller", "ownership", "delivery"],
         "The extracted getter returns the ledger field and preserves the supplied caller.",
         "Bind the ledger accessor and caller token to the same live Host and VM throughout dispatch."),
     "core": (
-        "Core semantics", ["bridge", "composition", "joint", "delivery"],
+        "Core semantics", ["bridge", "composition", "joint", "delivery", "dataflow", "correspondence", "evaluation"],
         "On success the ABI word encodes the sequence at read time.",
-        "Relate the projected phase schedule to every reachable production execution, including callbacks."),
+        "Instantiate the external effects for the live host and justify the execution projection for all reachable states."),
     "state": (
-        "State", ["state", "trace", "tracecells", "frame", "access", "store"],
+        "State", ["state", "trace", "tracecells", "frame", "access", "store", "representation", "handles", "lifecycle", "hook"],
         "The projected gate restores both borrow counters before each hook. Hook state changes remain visible.",
         "Prove the initial and final representation relation, pointer identities and hook effects."),
     "dispatch_abi": (
-        "Dispatch and ABI", ["dispatch", "arg", "selection", "caller", "delivery", "outcome"],
-        "For scheduled observations the projected x.3 graph selects success exactly when the call succeeds.",
+        "Dispatch and ABI", ["dispatch", "arg", "selection", "caller", "delivery", "outcome", "operands", "dataflow"],
+        "The typed dispatch projection selects branches from operation results and agrees with the schedule under the stated adapters.",
         "Justify all branch observations from live Wasmi execution and cover drops and abnormal exits."),
     "metering": (
         "Metering", ["meter", "flow", "schedule", "store", "writeback", "disabled", "delivery"],
         "Settlement, charging and refill track caller fuel and shared writes, including retained debits.",
         "Bind the live budget allocation, metering configuration and error conversion effects to each step."),
     "errors": (
-        "Errors and traps", ["failure", "diagnostics", "trap", "delivery"],
+        "Errors and traps", ["failure", "diagnostics", "trap", "delivery", "escalation"],
         "The projected failure paths preserve selected trap payloads and model diagnostic attempts.",
         "Supply concrete reporting and escalation implementations, with debug data and their state effects."),
     "rollback": (
@@ -35,11 +35,18 @@ SCOPE = {
 def render(report):
     target = report["target"]
     coverage = report["coverage"]
+    graph = report["proof_graph"]
     lines = ["# Production host correspondence", "",
              f'**{coverage["proved"]}/{coverage["total"]} complete imports.** '
              f'**{target["id"]} {target["name"]}** is **{target["status"]}**.', "",
              f'The replay checked {report["component_statement_count"]} distinct component statements. '
              'Only linked import certificates contribute to coverage.', "",
+             "## Which statements contribute to the combined proof?", "",
+             f'The conditional theorem `{graph["root"]}` and the pinned theorems reachable through '
+             f'its proof terms account for **{len(graph["reachable"])}** statements. '
+             f'The other **{len(graph["separate"])}** were checked separately. '
+             'This traversal follows theorem references only. It does not expand definitions. '
+             'Lean rejected the conditional theorem as a closed production agreement.', "",
              "## Evidence for the ledger sequence getter", ""]
     if set(target["duties"]) != set(SCOPE):
         raise ValueError("unreported production duty")

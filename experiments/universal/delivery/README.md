@@ -2,9 +2,9 @@
 
 The [runner](check.py) reads regenerated source from the schedule, caller,
 trap, writeback, store, disabled-meter and selection outputs. It checks every scoped source digest, recompiles
-73 modules into a fresh directory, checks sixteen new statement hashes and
+73 modules into a fresh directory, checks eighteen new statement hashes and
 requires Lean to reject a change from dispatch charging to Wasm instruction
-charging. Use the [parent runner](../README.md) or replay from its outputs.
+charging. A second mutation allows shared access for refill and must also fail. Use the [parent runner](../README.md) or replay from its outputs.
 
 ```sh
 python3 -B experiments/universal/delivery/check.py --bundle .srbl/x3-run --out .srbl/x3-delivery
@@ -15,7 +15,7 @@ post-state of the two schedules, including the resource heap and fuel.
 On success it relates the actual word to the ledger **at read time**.
 A trace hook can run before that read.
 
-[LiveSchedule](LiveSchedule.lean) distinguishes shared reads from exclusive
+[LiveSchedule](LiveSchedule.lean) requires exclusive access for all budget operations, including the remaining-fuel read. It tracks
 debits and updates the pointed-to allocation before error conversion. The
 writeback lemmas cover aliases and unrelated allocations. [Delivery](Delivery.lean)
 uses the extracted successful caller loan for a supplied token. The transport

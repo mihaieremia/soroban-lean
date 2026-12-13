@@ -6,13 +6,19 @@ open Aeneas Aeneas.Std srbl_host30 ProductionFlow Metered
 open soroban_env_host.budget soroban_wasmi.store
 open BudgetWriteback
 
-/-- Mutable debits need exclusivity. Reading the remaining fuel can
-    coexist with other shared borrows. No rollback on charge failure. -/
-def load (h : Heap) (p : Nat) (f : Fuel) (disabled : Option Xdr) (phase : Phase) : Input :=
-  let b := match phase with
-    | .replenish => Budget.mk (h p).value (decide (LedgerBorrow.available (h p).flag))
-    | _ => BudgetWriteback.project h p
-  ⟨b, f, disabled⟩
+/-- All three operations take try_borrow_mut_or_err, including
+    Budget.get_wasmi_fuel_remaining (budget.rs:1528). -/
+def load (h : Heap) (p : Nat) (f : Fuel) (disabled : Option Xdr) (_phase : Phase) : Input :=
+  ⟨BudgetWriteback.project h p, f, disabled⟩
+
+theorem exclusive (h : Heap) (p : Nat) (f : Fuel) (disabled : Option Xdr) (phase : Phase) :
+    (load h p f disabled phase).budget.available = true ↔ (h p).flag = 0 := by
+  simp [load, BudgetWriteback.project]
+
+theorem shared_refuses_refill (h : Heap) (p : Nat) (f : Fuel) (disabled : Option Xdr)
+    (shared : (h p).flag = 1) :
+    (load h p f disabled .replenish).budget.available = false := by
+  simp [load, BudgetWriteback.project, shared]
 
 def after (h : Heap) (p : Nat) (f : Fuel) (disabled : Option Xdr) : Phase → Heap
   | .settlement => if disabled.isSome then h else
@@ -121,3 +127,5 @@ end SorobanUniversal.Sequence.LiveSchedule
 #emit_soroban_theorem_type SorobanUniversal.Sequence.LiveSchedule.mutation
 #emit_soroban_theorem_type SorobanUniversal.Sequence.LiveSchedule.committed
 #emit_soroban_theorem_type SorobanUniversal.Sequence.LiveSchedule.related
+#emit_soroban_theorem_type SorobanUniversal.Sequence.LiveSchedule.exclusive
+#emit_soroban_theorem_type SorobanUniversal.Sequence.LiveSchedule.shared_refuses_refill

@@ -1,0 +1,17 @@
+{
+  "imports": {
+    "dataflow": "b98d7d8d99d44491b79c88fb4cce93fa3207d434c7b9d312a5527104fbc38bb7",
+    "escalation": "955938981b9c7c16a51118df622e42e8ea0a3291c00f3fde80f02acfb97f5005",
+    "hook": "3dee7f634b74c673348a092464324c1c13061e6b3bd986213788010c2f6b818c",
+    "lifecycle": "a5c8f353083b8ebf5594fb726562997a6ab9c4c0f0e058d2ebb4b8032c1bb43a",
+    "representation": "c31b1cebdabd70a7f4325f99626f9080ab11bbfb56227585bfca1385b76f8559",
+    "tracecells": "5788ccbe54cd21a0681a4c570afa0642f25867e4006fb8c65f20b3426ce746c8"
+  },
+  "parent": "52752a86bb137130389d914785eab1cd86d996f2d7e9a0adc2c1ad6a2cd7e155",
+  "source": "6ad5761d7f9a58b42c23716df992d7b371ca1088acd00087fd6a97a14bf39897",
+  "statements": {
+    "SorobanUniversal.Sequence.Correspondence.balanced_dispatch": "d99142592c347325cf670d5f66dbf82734ae52a2138ee6a8943067d46428dda3",
+    "SorobanUniversal.Sequence.Correspondence.compose": "4c1b215358141475beb35cb8a99e35bf4f7666db2558737a411b83d81480619e",
+    "SorobanUniversal.Sequence.Correspondence.dispatch": "99db205089bfec9fbb4e043cb2a3278d78727d607667a058e95f892e17e8643f"
+  }
+}

@@ -14,6 +14,16 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 # A component's status never changes the independently computed certificate count.
 COMPONENTS = {
+    "evaluation": ("srbl-x3-evaluation-v1", "conditional_composition"),
+    "correspondence": ("srbl-x3-correspondence-v1", "conditional_composition"),
+    "lifecycle": ("srbl-x3-lifecycle-v1", "conditional"),
+    "hook": ("srbl-x3-hook-v1", "conditional_segment"),
+    "operands": ("srbl-x3-operands-v1", "conditional_segment"),
+    "ownership": ("srbl-x3-ownership-v1", "conditional_composition"),
+    "representation": ("srbl-x3-representation-v1", "conditional_composition"),
+    "handles": ("srbl-x3-handles-v1", "conditional_segment"),
+    "escalation": ("srbl-x3-escalation-v1", "conditional_composition"),
+    "dataflow": ("srbl-x3-dataflow-v1", "conditional_composition"),
     "tracecells": ("srbl-x3-tracecells-v1", "conditional_segment"),
     "outcome": ("srbl-x3-outcome-v1", "conditional_segment"),
     "disabled": ("srbl-x3-disabled-v1", "conditional_segment"),
@@ -81,7 +91,10 @@ def assemble(out):
         if key == "selection":
             require(not claims.keys() & pins["prefix"].keys(), "duplicate selection statement")
             claims.update(pins["prefix"])
-        require(not statements.keys() & claims.keys(), "duplicate statement across components")
+        if key == "handles":
+            claims = pins["Balance"] | pins["HandleLink"]
+        for name in statements.keys() & claims.keys():
+            require(claims[name] == statements[name], "different statement under repeated name " + name)
         statements.update(claims)
         return sorted(claims)
 
@@ -122,12 +135,17 @@ def assemble(out):
                 report["production_import_equivalence"] == "open", f"unexpected {key} evidence")
         pins = read(HERE / PIN_PATH.get(key, key + "/pins.json"))
         require(report["pins"] == pins, f"stale {key} evidence")
+        if key == "handles":
+            require(report["machine_link"] is True and report["theorems"] ==
+                    (pins["Balance"] | pins["HandleLink"]), "missing handle link")
         if key != "family":
             assumptions = report.get("assumptions")
             require(isinstance(assumptions, list) and assumptions and
                     all(isinstance(item, str) and item.strip() for item in assumptions),
                     f"missing {key} assumptions")
-        if key in {"dispatch", "caller", "selection", "tracecells", "outcome", "composition", "schedule", "delivery"}:
+        if key in {"dispatch", "caller", "selection", "tracecells", "outcome", "composition",
+                   "schedule", "delivery", "ownership", "hook", "operands", "representation",
+                   "escalation", "dataflow", "correspondence", "evaluation"}:
             obligations = report.get("open")
             require(isinstance(obligations, list) and obligations and
                     all(isinstance(item, str) and item.strip() for item in obligations),
@@ -135,11 +153,19 @@ def assemble(out):
         evidence[key] = dict(status=status, sha256=digest(path),
                              statements=record(key, pins),
                              assumptions=report.get("assumptions", []), open=report.get("open", []))
+    evaluation = read(out / "evaluation/report.json")
+    root = "SorobanUniversal.Sequence.Evaluation.compose"
+    require(evaluation["root"] == root and evaluation["closed_agreement_rejected"] is True,
+            "wrong evaluator or missing negative certificate check")
+    used = sorted(set(evaluation["dependencies"]) & statements.keys())
+    require(used == evaluation["pins"]["required"] and root in used, "evaluator dependency drift")
+    support = sorted(statements.keys() - set(used))
     row, = [r for r in rows if r["id"] == "x.3"]
     return dict(format="srbl-x3-integrated-v1", status=registry["status"],
                 coverage=registry["coverage"], target=row, components=evidence,
                 component_statement_count=len(statements),
                 component_statement_hashes=statements,
+                proof_graph=dict(root=root, closed_agreement=False, reachable=used, separate=support),
                 registry_sha256=digest(out / "replay/report.json"),
                 boundary_sha256=digest(HERE / "BOUNDARY.md"))
 
@@ -177,10 +203,12 @@ def run(out):
                 invoke(child + "-controls", child + "/controls.py", [out / name / child])
             invoke("frame", "frame/check.py", ["--replay", out / "replay", "--out", out / "frame"])
             invoke("frame-controls", "frame/controls.py", [out / "frame"])
-        elif name in ("trap", "caller", "dispatch", "failure", "family", "meter"):
+        elif name in ("lifecycle", "trap", "caller", "dispatch", "failure", "family", "meter"):
             invoke(name + "-controls", name + "/controls.py", [out / name])
         if name == "caller":
             invoke("selection", "selection/check.py", ["--caller", out / "caller", "--out", out / "selection"])
+            invoke("operands", "operands/check.py", ["--selection", out / "selection",
+                   "--caller", out / "caller", "--out", out / "operands"])
         if name == "meter":
             invoke("flow", "meter/flow/check.py", ["--meter", out / "meter", "--out", out / "flow"])
             invoke("flow-controls", "meter/flow/controls.py", [out / "flow"])
@@ -194,7 +222,7 @@ def run(out):
     with ThreadPoolExecutor(max_workers=3) as pool:
         jobs = [pool.submit(component, name) for name in ("replay", "arg", "dispatch",
                                                           "meter", "failure", "family",
-                                                          "diagnostics", "journal", "caller", "trap")]
+                                                          "diagnostics", "journal", "caller", "trap", "lifecycle")]
         for job in as_completed(jobs):
             job.result()
     invoke("effect-controls", "failure/effect_controls.py", [out / "diagnostics", out / "journal"])
@@ -207,8 +235,18 @@ def run(out):
     invoke("schedule", "schedule/check.py", ["--composition", out / "composition",
             "--flow", out / "flow", "--out", out / "schedule"])
     invoke("delivery", "delivery/check.py", ["--bundle", out, "--out", out / "delivery"])
-    for extension in ("outcome", "tracecells"):
+    for extension in ("outcome", "tracecells", "hook"):
         invoke(extension, extension + "/check.py", ["--delivery", out / "delivery", "--out", out / extension])
+    invoke("ownership", "ownership/check.py",
+           ["--bundle", out, "--out", out / "ownership", "--fresh-parent"])
+    for layer in ("escalation", "dataflow", "representation"):
+        invoke(layer, layer + "/check.py", ["--bundle", out, "--out", out / layer])
+    invoke("handles", "handles/check.py", ["--out", out / "handles", "--machine",
+           out / "representation", out / "delivery"])
+    invoke("handles-controls", "handles/controls.py", [out / "handles"])
+    invoke("correspondence", "correspondence/check.py",
+           ["--delivery", out / "delivery", "--out", out / "correspondence"])
+    invoke("evaluation", "evaluation/check.py", ["--bundle", out, "--out", out / "evaluation"])
     report = assemble(out)
     publish(report, out)
     return report["coverage"]
