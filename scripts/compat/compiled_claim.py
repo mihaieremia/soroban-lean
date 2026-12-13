@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from production_observations import ROOT, case
+from production_observations import ROOT, Typed, case
 from srbl_core import formula, hybrid, source_replay
 from srbl_core.execution import CheckError, digest, require, run, write_json
 from srbl_core.lean import statement_hashes
@@ -21,18 +21,43 @@ def generate(method, name, expr):
     prelude = (HERE / "Prelude.lean.in").read_text().replace("import ContractAeneas.Funs", "import SrblProof")
     method_proof = (HERE / "Method.lean.in").read_text().replace("soroban_sdk_aeneas_shim.Env", "soroban_sdk.env.Env")
     method_proof = method_proof.replace("@METHOD@", method).replace("@IDX@", "0").replace("@NAME@", name)
-    premises = "".join(f" (h{i} : {p})" for i, p in enumerate(expr.conditions))
-    args = "".join(f" h{i}" for i in range(len(expr.conditions)))
-    return prelude + method_proof + f"""
-theorem compiled_claim (x y : Std.U32){premises} :
-    ∃ r : Std.U32, r.val = {expr.term} ∧
-      invoke artifact "{name}" (encode x.bv) (encode y.bv) = some (.returned (encode r.bv)) := by
-  have required := ScalarRule.exact () x y{args}
-  rcases check0 () x y with ok | ⟨failed, _⟩
+    if isinstance(expr, Typed):
+        conditions = expr.parts["conditions"]
+        post = expr.parts["postcondition"]
+        failure = expr.parts["failure"]
+        arguments = "a0 a1"
+        theorem = "SourceRule.selected"
+    else:
+        conditions = expr.conditions
+        post = f"r.val = {expr.term}"
+        failure = None
+        arguments = "x y"
+        theorem = "ScalarRule.exact"
+    x, y = arguments.split()
+    premises = "".join(f" (h{i} : {p})" for i, p in enumerate(conditions))
+    args = "".join(f" h{i}" for i in range(len(conditions)))
+    call = f'invoke artifact "{name}" (encode {x}.bv) (encode {y}.bv)'
+    header = f"theorem compiled_claim ({arguments} : Std.U32){premises} :"
+    required = f"have required := {theorem} () {arguments}{args}"
+    if failure:
+        transfer = f"""
+    {call} = some .trap ∧ trapReason code0 = .{failure} := by
+  {required}
+  rcases check0 () {arguments} with ok | ⟨failed, trapped⟩
+  · rw [required] at ok
+    exact False.elim ((WP.spec_fail _).mp ok)
+  · exact ⟨trapped, Result.fail_injective (failed.symm.trans required)⟩
+"""
+    else:
+        transfer = f"""
+    ∃ r : Std.U32, ({post}) ∧ {call} = some (.returned (encode r.bv)) := by
+  {required}
+  rcases check0 () {arguments} with ok | ⟨failed, _⟩
   · exact WP.spec_exists (WP.spec_and required ok)
   · rw [failed] at required
     exact False.elim ((WP.spec_fail _).mp required)
-
+"""
+    return prelude + method_proof + "\n" + header + transfer + """
 #audit_local_soroban_theorem compiled_claim
 #emit_soroban_theorem_type compiled_claim
 #assert_module_standard_axioms
@@ -40,14 +65,18 @@ theorem compiled_claim (x y : Std.U32){premises} :
 
 
 def verify(folder, out, target, claim):
-    wasm, _, binding = case(folder, target, claim)
+    wasm, expr, binding = case(folder, target, claim)
     receipt = hybrid._receipt(folder)
     row, = [r for r in receipt["obligations"] if r["id"] == claim]
     check, = [c for c in row["checks"] if c["endpoint"] == target]
-    require(check["theorem"] == "ScalarRule.exact", "requires a scalar theorem")
-    predicate = row["predicate"]
-    require(isinstance(predicate.get("operation"), str), "requires an arithmetic predicate")
-    expr = formula.parse(formula.operation(predicate["operation"], predicate.get("formula"), None), native=True)
+    if isinstance(expr, Typed):
+        require(check["theorem"] == "SourceRule.selected", "requires a typed theorem")
+        conditions = expr.parts["conditions"]
+    else:
+        require(check["theorem"] == "ScalarRule.exact", "requires a scalar theorem")
+        predicate = row["predicate"]
+        expr = formula.parse(formula.operation(predicate["operation"], predicate.get("formula"), None), native=True)
+        conditions = expr.conditions
     source = (folder / "source" / check["directory"] / "lean").resolve()
     require(source.is_relative_to(folder), "invalid source project")
     for path in [source / "SrblProof.lean", *source_replay.module_sources(source)]:
@@ -70,7 +99,7 @@ def verify(folder, out, target, claim):
             "evidence changed during compilation")
     return dict(status="proved_under_assumptions", binding=binding, statements=pins,
                 proof=digest(proof), interpreter=digest(HERE / "Translation.lean"),
-                conditions=expr.conditions, host_correspondence="open",
+                conditions=conditions, host_correspondence="open",
                 assumptions=["Faithful source extraction and unused Env shim.",
                              "Canonical U32 inputs, validated module, sufficient resources and successful instantiation.",
                              "Host-free export with supported instruction semantics."])

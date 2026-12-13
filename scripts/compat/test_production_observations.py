@@ -34,6 +34,28 @@ class Observations(unittest.TestCase):
         with self.assertRaises(obs.CheckError):
             self.run_cases(altered)
 
+    def test_typed_traps_distinguish_host_class_from_runner_failure(self):
+        names = ("x", "y")
+        rule = dict(requires=[{"eq": [{"arg": "y"}, 0]}], fails="divisionByZero")
+        abi = dict(inputs=[dict(name=k, type="u32") for k in names], outputs=["u32"])
+        subject = obs.Typed(rule, names, obs.typed_rule.compile_parts(rule, abi))
+
+        def probe(args, **kwargs):
+            return SimpleNamespace(returncode=0, stdout=f"30.0.1 30 abc {args[2]} {args[3]} WasmVm.InvalidAction 1 2")
+
+        with patch.object(obs, "VALUES", (0, 1)), patch.object(obs, "digest", return_value="pin"), \
+                patch.object(obs.subprocess, "run", side_effect=probe) as invoke:
+            args = Path("/target/debug/host"), "a.wasm", subject, dict(endpoint="p::div", wasm="abc")
+            report = obs.observe(*args)
+            self.assertEqual(report["status"], "matched_samples")
+            self.assertEqual(report["out_of_domain"], [[0, 1], [1, 1]])
+            self.assertEqual(report["samples"][0]["observation_scope"], "host_error_class_only")
+            invoke.side_effect = lambda *a, **k: SimpleNamespace(returncode=1, stderr="WasmVm.InvalidAction")
+            self.assertEqual(obs.observe(*args)["status"], "incomplete")
+            invoke.side_effect = self.invoke
+            self.assertEqual(obs.observe(*args)["status"], "incomplete")
+        self.assertEqual(self.run_cases(probe)["status"], "incomplete")
+
     def test_failed_calls_and_domain_exclusions_remain_visible(self):
         report = self.run_cases(lambda *a, **k: SimpleNamespace(returncode=1, stderr="trap"), "sub")
         self.assertEqual(report["status"], "incomplete")

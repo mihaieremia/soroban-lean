@@ -123,7 +123,7 @@ python3 scripts/compat/production_observations.py --run "$RUN" --out "$OBS" \
 jq '{status, binding, sampled: (.samples | length), out_of_domain}' "$OBS/observations.json"
 ```
 
-This optional offline check supports pure arithmetic formulas over two U32 arguments with one U32 result. It checks the repository receipt, the selected source claim, and the digest of the scanned Wasm. Each invocation uses a fresh enforcing-mode host 30.0.1 with the read-only instance and code footprint. The harness checks unchanged ledger values and TTLs, no emitted contract events, and exact result XDR. CPU and memory consumption are measurements. Failures are recorded and make the comparison incomplete. Inputs outside the formula domain are listed separately. Matching finite observations do not establish compiler or host equivalence and leave the original repository receipt unchanged.
+This optional offline check supports arithmetic formulas and typed predicates over two U32 arguments with one U32 result. It checks the repository receipt, the selected source claim, and the digest of the scanned Wasm. Each invocation uses a fresh enforcing-mode host 30.0.1 with the read-only instance and code footprint. On successful returns the harness checks unchanged ledger values and TTLs, no emitted contract events, and exact result XDR. CPU and memory consumption are measurements. Failures are recorded and make the comparison incomplete. Inputs outside the formula domain are listed separately. Matching finite observations do not establish compiler or host equivalence and leave the original repository receipt unchanged.
 
 ## Transfer source claims to the scanned Wasm
 
@@ -139,3 +139,32 @@ Omit `--observe` to skip finite production tests. To check a single claim use `-
 The command checks the receipt and Wasm digest and replays the pinned source theorem in a fresh Lean project. It uses that same extracted method to prove agreement with the decoded export and derives a theorem about the returned Wasm word from both proofs. The theorem preserves the formula's domain hypotheses. Each successful claim has a generated `replay/Compiled.lean` and an audited statement hash. A missing requirement, unsupported method, unresolved target or failed proof keeps the batch incomplete. The endpoint list counts an endpoint only when all its listed claims transfer. Optional host observations are reported separately and must also match for the requested batch to pass.
 
 The scope is the host-free two-U32 arithmetic fragment described in [the translation checker](../experiments/wasm/translation/README.md). The proof assumes faithful extraction and canonical arguments, successful instantiation and sufficient resources. It concerns a specific artifact and the checked interpreter. General compiler correctness, metering and production host correspondence remain open.
+
+### Typed conditions and failure results
+
+The compiled checker accepts replayed `SourceRule.selected` claims for the
+same two-U32 ABI. It reuses the typed compiler to preserve each guard and
+every returned-value constraint, including conjunctions and implications.
+For example, the following property requires a trap for zero divisors.
+
+```json
+{
+  "format": "srbl-spec-v1",
+  "properties": [{
+    "id": "zero",
+    "description": "A zero divisor produces divisionByZero",
+    "entrypoints": ["quota-policy::quotient"],
+    "typed": {
+      "requires": [{"eq": [{"arg": "limit"}, 0]}],
+      "fails": "divisionByZero"
+    }
+  }]
+}
+```
+
+Lean proves a trap under the guard and checks the specific Aeneas failure
+against the operation decoded from the Wasm bytes. Finite execution can
+observe only the public host error class `WasmVm.InvalidAction`. Such rows
+carry `observation_scope = host_error_class_only`. They cannot distinguish
+division by zero from overflow or establish post-trap rollback. A failed
+harness process never counts as a matching trap.

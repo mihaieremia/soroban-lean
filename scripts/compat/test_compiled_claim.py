@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import compiled_claim as c
+from srbl_core.typed_rule import compile_parts
 
 
 class Claims(unittest.TestCase):
@@ -18,6 +19,25 @@ class Claims(unittest.TestCase):
         for method in ["quota.Policy.sub", "bad name.add", "x; y.add"]:
             with self.assertRaises(c.CheckError):
                 c.generate(method, "add", expr)
+
+    def test_typed_transfer_keeps_guards_and_outcomes(self):
+        names = ("demand", "limit")
+        abi = dict(inputs=[dict(name=n, type="u32") for n in names], outputs=["u32"])
+        limit = {"arg": "limit"}
+        rule = dict(requires=[{"ne": [limit, 0]}],
+                    ensures=[{"le": [{"result": True}, limit]}, {"ge": [{"result": True}, 0]}])
+        typed = c.Typed(rule, names, compile_parts(rule, abi))
+        proof = c.generate("quota.Policy.cap", "cap", typed)
+        self.assertIn("SourceRule.selected () a0 a1 h0", proof)
+        self.assertIn(typed.parts["postcondition"], proof)
+        self.assertIn(typed.parts["conditions"][0], proof)
+        self.assertFalse(typed.holds(rule["requires"], 4, 0))
+        self.assertFalse(typed.holds(rule["ensures"], 4, 3, 4))
+        self.assertTrue(typed.holds(rule["ensures"], 4, 3, 3))
+        failed = dict(requires=[{"eq": [limit, 0]}], fails="divisionByZero")
+        proof = c.generate("quota.Policy.div", "div", c.Typed(failed, names, compile_parts(failed, abi)))
+        self.assertIn("some .trap ∧ trapReason code0 = .divisionByZero", proof)
+        self.assertIn("Result.fail_injective", proof)
 
     def test_batch_keeps_gaps_and_unresolved_endpoints(self):
         receipt = dict(repository=dict(inventory=["p::pay", "p::read", "p::unused"]),

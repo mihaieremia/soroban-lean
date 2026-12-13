@@ -28,10 +28,16 @@ def Sample.credit (x y k : Nat) := (x - k) + (y + k)
 def Sample.fraction (x y : Nat) := x / y * y + x % y
 def Sample.quote (x y : Std.U32) : Result Nat := ok (Sample.round x.val y.val)
 def Sample.partition (x y : Nat) := min x y + max x y
+def Sample.divide (x y : Std.U32) : Result Std.U32 := x / y
+def Sample.modulo (x y : Std.U32) : Result Std.U32 := x % y
 def Sample.add (x y : Std.U32) : Result Std.U32 := x + y
 """
 # Signature, diagnostic goal, first expected strategy.
 CASES = {
+    "divide": ("∀ x y : Std.U32, (y.val : Int) = 0 → Sample.divide x y = Result.fail .divisionByZero",
+               "", "zero_divisor"),
+    "modulo": ("∀ x y : Std.U32, (y.val : Int) = 0 → Sample.modulo x y = Result.fail .divisionByZero",
+               "", "zero_divisor"),
     "rest": ("∀ x y : Nat, Sample.rest x y = y - x", "⊢ if x < y then y - x else 0 = y - x", "finish_cases"),
     "total": ("∀ x y : Nat, Sample.total x y = x + y ∧ Sample.total x y ≥ x", "", "finish_conjunctions"),
     "gap": ("∀ x y : Nat, ∃ d : Nat, d + x = Sample.gap x y", "", "lemma_gap"),

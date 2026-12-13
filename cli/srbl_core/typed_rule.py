@@ -212,8 +212,8 @@ class _Compiler:
         return _Term("int", f"({x} {_ARITH[op]} {y})")
 
 
-def compile_rule(rule: dict, abi: dict) -> dict:
-    """Return a proposition for automatic.propose or raise CheckError."""
+def compile_parts(rule: dict, abi: dict) -> dict:
+    """Expose the exact guards and postcondition for checked artifact transfer."""
     require(isinstance(rule, dict) and rule.keys() - {"requires"} in ({"ensures"}, {"fails"}),
             "expected one of ensures or fails and optional requires")
     require(isinstance(abi, dict) and isinstance(abi.get("inputs"), list)
@@ -254,4 +254,10 @@ def compile_rule(rule: dict, abi: dict) -> dict:
         require(compiler.result_used, "postcondition ignores the returned value")
         conclusion = f"{call} ⦃ r => {post} ⦄"
     body = " → ".join([*conditions, conclusion])
-    return {"proposition": f"∀ {' '.join(binders)}, {body}"}
+    return dict(proposition=f"∀ {' '.join(binders)}, {body}", conditions=conditions,
+                failure=rule.get("fails"), postcondition=post if "ensures" in rule else None)
+
+
+def compile_rule(rule: dict, abi: dict) -> dict:
+    """Return a proposition for automatic.propose or raise CheckError."""
+    return {"proposition": compile_parts(rule, abi)["proposition"]}

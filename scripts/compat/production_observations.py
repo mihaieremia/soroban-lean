@@ -1,5 +1,7 @@
 """Replay a two-u32 source requirement on the scanned Wasm under host 30.0.1."""
 import argparse
+import operator
+from dataclasses import dataclass
 import itertools
 from pathlib import Path
 import shutil
@@ -8,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "cli"))
-from srbl_core import formula, hybrid, repository_report
+from srbl_core import formula, hybrid, repository_report, typed_rule
 from srbl_core.execution import CheckError, digest, require, write_json
 from srbl_core.pipeline import read
 
@@ -26,10 +28,56 @@ def build(out):
     source = (HOST / "main.rs").read_text()
     key = 'function_name: "split"'
     require(source.count(key) == 1, "unexpected host call site")
-    (out / "main.rs").write_text(source.replace(key, "function_name: args.next().unwrap().as_str()"))
+    source = source.replace(key, "function_name: args.next().unwrap().as_str()")
+    result = "let encoded = output.encoded_invoke_result.unwrap();"
+    require(source.count(result) == 1, "unexpected host result site")
+    # Observe the public host classification independently of Aeneas's
+    # more specific arithmetic failure. Harness panics never count as traps.
+    source = source.replace(result, """
+    let encoded = match output.encoded_invoke_result {
+        Ok(value) => value,
+        Err(err) if err.error.is_type(ScErrorType::WasmVm)
+                    && err.error.is_code(ScErrorCode::InvalidAction) => {
+            println!("{} {} {:x} {amount} {requested} WasmVm.InvalidAction {} {}",
+                VERSION.pkg, VERSION.interface.protocol, digest,
+                budget.get_cpu_insns_consumed().unwrap(), budget.get_mem_bytes_consumed().unwrap());
+            return;
+        },
+        Err(err) => panic!("unexpected host error: {:?}", err),
+    };""")
+    (out / "main.rs").write_text(source)
     subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", "target"],
                    cwd=out, check=True, timeout=900)
     return out / "target/debug/srbl-host30"
+
+
+@dataclass(frozen=True)
+class Typed:
+    rule: dict
+    names: tuple
+    parts: dict
+
+    def holds(self, clauses, x, y, result=None):
+        """Evaluate previously type-checked two-U32 predicates over mathematical integers."""
+        inputs = dict(zip(self.names, (x, y)))
+        operations = dict(add=operator.add, sub=operator.sub, mul=operator.mul, div=operator.floordiv,
+                          mod=operator.mod, min=min, max=max, implies=lambda a, b: not a or b,
+                          **{k: getattr(operator, k) for k in ("eq", "ne", "lt", "le", "gt", "ge")})
+
+        def evaluate(node):
+            if type(node) in (int, bool):
+                return node
+            op, value = next(iter(node.items()))
+            if op in ("arg", "old"):
+                return inputs[value]
+            if op in ("new", "result"):
+                return result
+            if op == "not":
+                return not evaluate(value)
+            if op in ("and", "or"):
+                return (all if op == "and" else any)(map(evaluate, value))
+            return operations[op](*map(evaluate, value))
+        return all(map(evaluate, clauses))
 
 
 def case(run, target, claim):
@@ -48,9 +96,14 @@ def case(run, target, claim):
     wasm = (run / "scan" / package / Path(artifact["path"]).name).resolve()
     require(wasm.is_relative_to(run) and digest(wasm) == artifact["sha256"], "changed scanned Wasm")
     rule = row["predicate"]
-    op = formula.operation(rule["operation"], rule.get("formula"), None)
-    expr = formula.expression(op.split("-")[1:] if op.startswith("expr-") else [op, "x", "y"])
-    return wasm, expr, dict(endpoint=target, claim=claim, expression=expr.text,
+    if "typed" in rule:
+        text = rule["typed"]
+        expr = Typed(text, tuple(a["name"] for a in abi["inputs"]), typed_rule.compile_parts(text, abi))
+    else:
+        op = formula.operation(rule["operation"], rule.get("formula"), None)
+        expr = formula.expression(op.split("-")[1:] if op.startswith("expr-") else [op, "x", "y"])
+        text = expr.text
+    return wasm, expr, dict(endpoint=target, claim=claim, expression=text,
                             receipt=receipt["sha256"], frozen=check["frozen_sha256"],
                             wasm=artifact["sha256"], proof=check["proof_sha256"])
 
@@ -58,11 +111,17 @@ def case(run, target, claim):
 def observe(binary, wasm, expr, binding):
     samples, excluded = [], []
     for x, y in itertools.product(VALUES, repeat=2):
-        try:
-            expected = expr.evaluate(x, y)
-        except CheckError:
-            excluded.append([x, y])
-            continue
+        if isinstance(expr, Typed):
+            if not expr.holds(expr.rule.get("requires", []), x, y):
+                excluded.append([x, y])
+                continue
+            expected = expr.rule
+        else:
+            try:
+                expected = expr.evaluate(x, y)
+            except CheckError:
+                excluded.append([x, y])
+                continue
         invocation = subprocess.run([binary, wasm, str(x), str(y), binding["endpoint"].split("::")[1]],
                                     capture_output=True, text=True, timeout=30)
         if invocation.returncode:
@@ -72,8 +131,19 @@ def observe(binary, wasm, expr, binding):
         version, protocol, sha, a, b, raw, cpu, memory = invocation.stdout.split()
         require((version, protocol, sha, a, b) == ("30.0.1", "30", binding["wasm"], str(x), str(y)),
                 "host observation belongs to another subject")
+        if raw == "WasmVm.InvalidAction":
+            expected_trap = isinstance(expr, Typed) and "fails" in expr.rule
+            samples.append(dict(inputs=[x, y], expected=expected, observed_error=raw,
+                                status="matched" if expected_trap else "mismatch",
+                                observation_scope="host_error_class_only", cpu=int(cpu), memory=int(memory)))
+            continue
+        if isinstance(expr, Typed):
+            matched = (len(raw) == 16 and raw.startswith("00000003") and "ensures" in expr.rule
+                       and expr.holds(expr.rule["ensures"], x, y, int(raw[8:], 16)))
+        else:
+            matched = raw == f"00000003{expected:08x}"
         samples.append(dict(inputs=[x, y], expected=expected, observed_xdr=raw,
-                            status="matched" if raw == f"00000003{expected:08x}" else "mismatch",
+                            status="matched" if matched else "mismatch",
                             cpu=int(cpu), memory=int(memory)))
     ok = bool(samples) and all(s["status"] == "matched" for s in samples)
     return dict(format="srbl-production-observations-v1", binding=binding, host="30.0.1", protocol=30,

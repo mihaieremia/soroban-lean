@@ -118,6 +118,13 @@ ITERATE_PRESERVATION = (
     "· first | assumption | scalar_tac",
     "intro t ht",
 )
+ZERO_DIVISOR = (
+    "first | change UScalar.div _ _ = _ | change UScalar.rem _ _ = _",
+    "simp only [UScalar.div, UScalar.rem, bne_iff_ne]",
+    "split <;> first | rfl | (exfalso; rename_i hn; apply hn; first | omega | "
+    "(apply BitVec.eq_of_toNat_eq; change _ = (0 : Nat); simp only [UScalar.val] at *; omega))",
+)
+
 LOCAL_STRATEGIES = (
     ("first | rfl | assumption | contradiction | omega",),
     ("intros", "simp_all <;> omega"),
@@ -147,6 +154,8 @@ def derive_template(prop, signatures, inventory):
         start + ("grind",),
         start + ("simp_all <;> split_ifs <;> simp_all <;> omega",),
     )
+    if "Result.fail .divisionByZero" in source[decl.end():]:
+        tactics = (start + ZERO_DIVISOR,) + tactics
     return template, tactics
 
 
