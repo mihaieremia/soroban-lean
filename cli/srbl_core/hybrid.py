@@ -101,12 +101,14 @@ def _scan(args, out, router):
     return result["result"]
 
 
-def _draft(args, scan, router):
+def _draft(args, scan, router, *, document=None):
     from .hybrid_review import propose, review
     workspace = Path(scan["workspace"])
     sources = {pkg: (workspace / p["project"]["source"]).read_text()
                for pkg, p in scan["packages"].items()}
-    report = obligations.collect(scan, spec=read(args.spec) if args.spec else None,
+    if document is None and args.spec:
+        document = read(args.spec)
+    report = obligations.collect(scan, spec=document,
                                  design=args.design.read_text() if args.design else None,
                                  sources=sources, extended=args.mode != "assisted")
     if args.mode != "offline" and any(item.get("discoverable") for item in report["obligations"]):
@@ -180,7 +182,7 @@ def _verdict(item, attempts, review, source, judge_required):
     return result
 
 
-def _finish(out, args, inputs, plan, reviews, source, router):
+def _finish(out, args, inputs, plan, reviews, source, router, models=()):
     by_id = defaultdict(list)
     artifacts = [out / name for name in ("source/source.json", "resolved.json", "plan.json", "reviews.json")]
     if router.path.is_file():
@@ -196,6 +198,19 @@ def _finish(out, args, inputs, plan, reviews, source, router):
     results = [_verdict(item, by_id[item["id"]], reviews.get(item["id"]), source,
                         args.independent_judge) for item in plan["obligations"]]
     codes = {source["exit_code"]}
+    if models:
+        results += [item for item, _ in models]
+        codes.update(code for _, code in models)
+        artifacts.extend(p for p in (out / "stateful").rglob("*") if p.suffix in (".lean", ".json", ".log"))
+        covered = {target for r in results for target in r["entrypoints"]}
+        uncovered = sorted(set(plan["inventory"]) - covered)
+        if args.require_coverage and uncovered:
+            codes.add(3)
+            source["diagnostics"].append("state and source scopes exclude endpoints")
+        source["coverage"].update(known_endpoints=len(plan["inventory"]), excluded=uncovered,
+                                  model_checks=len(models))
+        for item, _ in models:
+            source["assumptions"].extend(item["assumptions"])
     if not results or any(r["intent"] == "open" or r["status"] == "open" or
                           (args.independent_judge and r["intent"] != "matched") for r in results):
         codes.add(3)
@@ -261,19 +276,43 @@ def _execute(args, out, replay_from=None):
         scan = recover_scan(scan, Path(scan["workspace"]), out / "translation-repair",
                             router if args.mode != "offline" else None, args.attempts)
     require(_inputs(args, out) == inputs, "inputs changed during inventory")
-    plan, reviews = _draft(args, scan, router)
+    from . import hybrid_models
+    document, targets = hybrid_models.split(read(args.spec) if args.spec else None, scan)
+    if targets and not (document or args.design):
+        plan, reviews = dict(obligations=[]), {}
+    else:
+        if targets and document is None:
+            document = dict(format="srbl-spec-v1", infer=True)
+        plan, reviews = _draft(args, scan, router, document=document)
+    models = []
+    if targets:
+        ids = {item["id"] for item in plan["obligations"]}
+        require(not ids.intersection(item["id"] for item in targets), "duplicate model and source requirement ID")
+        plan["inventory"] = [pkg + "::" + ep["name"] for pkg, project in scan["packages"].items()
+                             for ep in project["endpoints"]]
+        for i, item in enumerate(targets):
+            models.append(hybrid_models.verify(item, scan, args.soroban_lean, out / "stateful" / str(i)))
     write_json(out / "plan.json", plan)
     write_json(out / "reviews.json", reviews)
     resolved = out / "resolved.json"
+    if not plan["obligations"]:
+        write_json(resolved, dict(format=hybrid_models.FORMAT, stateful=targets))
+        source = dict(format="srbl-model-only-v1", packages={}, diagnostics=[], assumptions=[],
+                      coverage={}, exit_code=0)
+        (out / "source").mkdir()
+        write_json(out / "source/source.json", source)
+        return _finish(out, args, inputs, plan, reviews, source, router, models)
     write_json(resolved, obligations.to_spec(plan))
     from .hybrid_session import current
-    previous = current(args.previous) if args.previous else None
+    previous = getattr(args, "previous_attempt", None)
+    if previous is None and args.previous:
+        previous = current(args.previous)
     ctx = Orchestration(scan, args, router, previous)
     config = Namespace(workspace=Path(scan["workspace"]), soroban_lean=args.soroban_lean,
                        spec=resolved, rules=None, design=None, expect=None, storage_manifest=[],
-                       require_coverage=args.require_coverage, jobs=args.jobs, out=out / "source")
+                       require_coverage=args.require_coverage and not targets, jobs=args.jobs, out=out / "source")
     source = automatic.automatic(config, orchestration=ctx)
-    return _finish(out, args, inputs, plan, reviews, source, router)
+    return _finish(out, args, inputs, plan, reviews, source, router, models)
 
 
 def start(args):
@@ -290,7 +329,7 @@ def start(args):
 def _comparison(report):
     return {k: report[k] for k in ("inputs", "mode", "status", "exit_code", "coverage", "assumptions")} | {
         "obligations": [{k: row.get(k) for k in ("id", "status", "intent", "sha256", "review",
-                          "dependencies_sha256", "predicate", "replay")} | {
+                          "dependencies_sha256", "predicate", "replay", "receipt", "theorem_types")} | {
             "checks": [{k: c.get(k) for k in ("endpoint", "root", "theorem", "status",
                          "statement_sha256", "proof_sha256", "frozen_sha256", "replay")}
                        for c in row["checks"]]} for row in report["obligations"]]}
@@ -303,7 +342,7 @@ def replay(args):
     config = Namespace(**{k: Path(v) if v else None for k, v in old["config"].items()},
                        mode=old["mode"], independent_judge=old["independent_judge"],
                        require_coverage=old["require_coverage"], auto_repair=old["auto_repair"],
-                       jobs=args.jobs, previous=base, timeout=600, attempts=old["provider"]["limits"]["attempts"])
+                       jobs=args.jobs, previous=None, previous_attempt=base, timeout=600, attempts=old["provider"]["limits"]["attempts"])
     out = new_run(args.out)
     require(_inputs(config, out) == old["inputs"], "original inputs changed, use a fresh run")
     current = _execute(config, out, replay_from=base)

@@ -118,3 +118,15 @@ class Hybrid(unittest.TestCase):
         self.assertNotEqual(first, key(model="c"))
         helper.write_text("def helper := 1")
         self.assertNotEqual(first, key())
+
+    def test_resume_uses_completed_attempt_not_new_output(self):
+        base = self.root / "partial"
+        base.mkdir()
+        state = dict(attempts=[dict(path=".", status="incomplete")], status="incomplete")
+        write_json(base / "hybrid.json", {})
+        args = Namespace()
+        report = dict(status="satisfied", exit_code=0, sha256="d"*64)
+        with patch.object(hybrid, "_execute", return_value=report) as execute:
+            hybrid_session._advance(base, state, args)
+        self.assertEqual(args.previous_attempt, base)
+        self.assertEqual(execute.call_args.args[1], base / "restart-1")

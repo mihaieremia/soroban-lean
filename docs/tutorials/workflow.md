@@ -184,6 +184,8 @@ For matched source requirements and repeat scoring, see the
 
 ## Other supported specifications
 
+- [Hybrid source verification](hybrid.md) combines locked JSON, design text, ABI evidence and optional provider drafts.
+
 - [Relations across multiple unsigned slots](../../tests/storage-invariants/SLOTS.md)
   include mixed widths, arithmetic guards, frame proofs and a checked refutation.
 - [Custom Lean accounting predicates](../../tests/storage-invariants/CUSTOM.md)

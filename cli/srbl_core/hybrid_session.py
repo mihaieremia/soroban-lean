@@ -46,7 +46,7 @@ def _advance(base, state, args):
             (target / "queue").mkdir()
             shutil.copyfile(journal, target / "queue/router.json")
         if (previous / "hybrid.json").is_file():
-            args.previous = previous
+            args.previous_attempt = previous
     item = dict(path=str(target.relative_to(base)), status="running")
     history.append(item)
     state["status"] = "running"

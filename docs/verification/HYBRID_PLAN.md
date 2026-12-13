@@ -111,3 +111,17 @@ counts, elapsed time, interventions, assumptions and provider usage.
 Require zero invalid proof credits and successful local replay of every
 credited proof or refutation before making a comparative claim. A finite
 sample cannot establish correctness for all contracts.
+
+## Implementation and evidence
+
+- The [hybrid tutorial](../tutorials/hybrid.md) covers the CLI, provider
+  limits, mixed obligations, model checks, continuation and replay.
+- [Typed JSON rules](../tutorials/typed_rule.md) and
+  [proof repair](../tutorials/proof_repair.md) document supported terms and
+  tactics. [Build recovery](../tutorials/build_repair.md) explains the
+  source-preserving recovery policy.
+- [Transfer checks](../../tests/transfer/README.md) connect an extracted
+  transfer method to a decoded host frame under explicit assumptions.
+- The [qualification runner](../../benchmarks/qualification/README.md)
+  measures source proof outcomes separately from finite Wasm observations
+  and imported Lusterna reports.

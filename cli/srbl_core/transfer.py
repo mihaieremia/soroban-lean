@@ -6,6 +6,7 @@ verbatim in a stateful interpretation, with all SDK assumptions reported.
 """
 from argparse import ArgumentParser, Namespace
 import json
+import os
 from pathlib import Path
 import re
 
@@ -197,7 +198,9 @@ def check(scan: dict, library: Path, out: Path, package=None, endpoint="transfer
     pins = {funs: artifacts["EndpointScan/Funs.lean"], llbc: artifacts["contract.llbc"],
             Path(project["wasm"]["path"]): project["wasm"]["sha256"],
             workspace / "Cargo.lock": scan["lockfile"]["before_sha256"], source: digest(source)}
-    for file in ("Host/Transfer.lean", "Host/StrKey.lean", "ProofAudit.lean"):
+    template = library / "tests/transfer/HostBridge.lean"
+    pins[template] = digest(template)
+    for file in ("Host/Transfer.lean", "Host/TransferFrame.lean", "Host/StrKey.lean", "ProofAudit.lean"):
         model = library / "SorobanLean" / file
         pins[model] = digest(model)
     require(all(pin == digest(path) for path, pin in pins.items()), "changed scan artifact")
@@ -215,7 +218,10 @@ def check(scan: dict, library: Path, out: Path, package=None, endpoint="transfer
     effects["symbol"] = "check"
     proof = _proof(definition, name)
     out.mkdir(parents=True)
-    run(["lake", "build", "SorobanLean.Host.Transfer"], library, out / "build.log", timeout=600)
+    bridge = template.read_text().replace("Transfer.Interpretation.Transfer.transfer",
+                                          "Transfer.Interpretation." + name)
+    bridge_names = ["TransferBridge.corresponds", "TransferBridge.counter_corresponds"]
+    run(["lake", "build", "SorobanLean.Host.TransferFrame"], library, out / "build.log", timeout=600)
     receipts = []
     for step in ("proof", "replay"):
         folder = out / step
@@ -223,15 +229,25 @@ def check(scan: dict, library: Path, out: Path, package=None, endpoint="transfer
         lean = folder / "TransferProof.lean"
         lean.write_text(proof)
         log = folder / "proof.log"
-        run(["lake", "env", "lean", lean.resolve()], library, log, timeout=180)
+        run(["lake", "env", "lean", "-R", folder.resolve(), "-o", lean.with_suffix(".olean").resolve(),
+             lean.resolve()], library, log, timeout=180)
+        frame = folder / "HostBridge.lean"
+        frame.write_text(bridge)
+        frame_log = folder / "bridge.log"
+        run(["lake", "env", "lean", frame.resolve()], library, frame_log,
+            env=dict(os.environ, LEAN_PATH=str(folder.resolve())), timeout=180)
+        require(frame.read_text() == bridge, "host bridge changed during checking")
         require(lean.read_text() == proof, "proof changed during checking")
-        receipts.append(statement_hashes(log, THEOREMS))
+        receipts.append({**statement_hashes(log, THEOREMS), **statement_hashes(frame_log, bridge_names)})
     require(receipts[0] == receipts[1], "replay changed theorem statements")
     require(all(pin == digest(path) for path, pin in pins.items()), "changed transfer inputs")
     report = dict(format="srbl-transfer-v1", status="checked_under_model", correspondence="open",
                   package=package, endpoint=endpoint, root=root, span=origin["span"], effects=effects,
                   opaque_callees=origin["opaque_callees"], assumptions=ASSUMPTIONS,
                   inputs=inputs,
+                  host_frame=dict(status="checked_under_model", bridge_sha256=digest(frame),
+                                  observations=["success", "committed balances"],
+                                  requires=["writable typed balances", "hook preserves caller balances"]),
                   proof_sha256=digest(lean), theorem_types=receipts[0], replay="passed", exit_code=0)
     report["sha256"] = fingerprint(report)
     write_json(out / "report.json", report)

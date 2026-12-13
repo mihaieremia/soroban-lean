@@ -58,7 +58,7 @@ def _binding(ep, method, role, source, root, fields):
                 arithmetic=ops, generated_sha256=digest(artifact))
 
 
-def verify(args):
+def verify(args, *, inventory=None):
     offline()
     out = new_run(args.out)
     library = args.soroban_lean.resolve()
@@ -69,8 +69,12 @@ def verify(args):
         result["spec_sha256"] = pins[args.spec]
         doc = read(args.spec)
         result["sources"] = workspace_inputs(args.workspace, out)
-        scan = scan_workspace(Namespace(workspace=args.workspace, package=[args.package] if args.package else [],
-                                        adapter=[], soroban_lean=library, timeout=600, out=out / "scan"))
+        if inventory is None:
+            scan = scan_workspace(Namespace(workspace=args.workspace, package=[args.package] if args.package else [],
+                                            adapter=[], soroban_lean=library, timeout=600, out=out / "scan"))
+        else:
+            require(Path(inventory["workspace"]).resolve() == args.workspace.resolve(), "different workspace")
+            scan = dict(inventory, packages={args.package: inventory["packages"][args.package]})
         require(scan["status"] == "completed" and len(scan["packages"]) == 1,
                 "need one discovered contract, use --package for a workspace")
         package, project = next(iter(scan["packages"].items()))
