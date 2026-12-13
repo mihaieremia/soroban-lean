@@ -87,6 +87,21 @@ def recheck_candidate(manifest, candidate, packet, signatures, out):
 # Only built-in strings can take this path. Provider and file input must
 # continue to pass the restricted proof_tactics grammar.
 REDUCE_RESULT = "repeat' first | split | simp only [bind_ok, WP.spec_ok, WP.uncurry'] | step"
+
+
+def division_tactic(*, scalars):
+    """Reduce variable-divisor bounds to Lean-checked positivity conditions."""
+    finish = "first | omega | scalar_tac" if scalars else "omega"
+    return (
+        "all_goals first | exact Nat.div_add_mod _ _ | exact Nat.mod_add_div _ _ "
+        "| exact Nat.div_mul_le_self _ _ | exact Nat.mul_div_le _ _ "
+        f"| (apply Nat.mod_lt; {finish}) | (apply Nat.lt_mul_div_succ; {finish}) "
+        f"| (rw [Nat.mul_comm]; apply Nat.lt_mul_div_succ; {finish}) "
+        "| (rw [Nat.mul_comm]; exact Nat.div_add_mod _ _) "
+        f"| (apply le_trans (Nat.div_le_self _ _); {finish}) | ({finish})"
+    )
+
+
 # Keep the induction lemma local to the checked theorem. Lean infers the
 # transition, initial state and predicate from the original goal.
 ITERATE_PRESERVATION = (
@@ -161,9 +176,7 @@ def repair_choices(diagnostics, unfold):
             yield "iterate-fixed", ("intros", "apply Function.iterate_fixed") + reduce_bind + start[1:] + (
                 f"all_goals first | rfl | {linear}",)
     if "/" in goals or "%" in goals:
-        yield "division", start + (
-            "all_goals first | exact Nat.div_add_mod _ _ | exact Nat.mod_add_div _ _ "
-            f"| (apply Nat.mod_lt; {linear}) | (apply le_trans (Nat.div_le_self _ _); {linear}) | {linear}",)
+        yield "division", start + (division_tactic(scalars=bool(unfold)),)
     if "∃" in goals and "+" in goals:
         yield "additive-witness", start + (
             f"all_goals first | (apply Nat.exists_eq_add_of_le; {linear}) | {linear}",)

@@ -13,7 +13,11 @@ HEADER = """import EndpointScan
 import SorobanLean.ProofAudit
 open Aeneas Aeneas.Std Result
 """
-SOURCE = """import Aeneas
+HELPER = """import Aeneas
+open Aeneas Aeneas.Std Result
+def Sample.round (x y : Nat) := x / y
+"""
+SOURCE = """import EndpointScan.Helpers.Funs
 open Aeneas Aeneas.Std Result
 def Sample.rest (x y : Nat) := if x < y then y - x else 0
 def Sample.total (x y : Nat) := x + y
@@ -22,6 +26,7 @@ def Sample.square (x y : Nat) := (x + y) * (x + y)
 def Sample.cap (x y : Std.U32) : Result Std.U32 := if x < y then ok x else ok y
 def Sample.credit (x y k : Nat) := (x - k) + (y + k)
 def Sample.fraction (x y : Nat) := x / y * y + x % y
+def Sample.quote (x y : Std.U32) : Result Nat := ok (Sample.round x.val y.val)
 def Sample.partition (x y : Nat) := min x y + max x y
 def Sample.add (x y : Std.U32) : Result Std.U32 := x + y
 """
@@ -33,6 +38,11 @@ CASES = {
     "square": ("∀ x y : Nat, Sample.square x y = x * x + 2 * x * y + y * y", "", "lemma_expansion"),
     "credit": ("∀ x y k : Nat, k ≤ x → Sample.credit x y k = x + y", "", "lemma_balance"),
     "fraction": ("∀ x y : Nat, Sample.fraction x y = x", "⊢ x / y * y + x % y = x", "lemma_quotient"),
+    "quote": ("∀ x y : Std.U32, y.val ≠ 0 → Sample.quote x y ⦃ r => r * y.val ≤ x.val ∧ "
+              "x.val < (r + 1) * y.val ∧ r * y.val + x.val % y.val = x.val ∧ "
+              "x.val % y.val < y.val ⦄", "", "finish_division"),
+    "round": ("∀ x y : Nat, 0 < y → y * Sample.round x y ≤ x ∧ x < y * (Sample.round x y + 1)",
+              "⊢ y * (x / y) ≤ x", "finish_division"),
     "partition": ("∀ x y : Nat, Sample.partition x y = x + y", "⊢ min x y + max x y = x + y", "lemma_partition"),
     "cap": ("∀ x y : Std.U32, Sample.cap x y ⦃ r => ∃ k : Nat, k + 2 * r.val + 1 = "
             "(r.val + 1) * (r.val + 1) ∧ r.val = min x.val y.val ⦄", "", "lemma_square"),
@@ -73,7 +83,8 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as work:
                 out = Path(work)
                 lean = out / "lean"
-                (lean / "EndpointScan").mkdir(parents=True)
+                (lean / "EndpointScan/Helpers").mkdir(parents=True)
+                (lean / "EndpointScan/Helpers/Funs.lean").write_text(HELPER)
                 (lean / "EndpointScan/Funs.lean").write_text(SOURCE)
                 prepare(lean, home)
                 run(["lake", "build", "EndpointScan"], lean, out / "build.log", timeout=600)
@@ -94,20 +105,32 @@ if __name__ == "__main__":
                 log = out / "proof.log"
                 run(["lake", "env", "lean", PROOF_FILE], lean, log, timeout=120)
                 compare_statements(log, names, expected)
-                # Rebuild the branch-sensitive proof alone in a fresh project.
-                name = "Search.cap"
-                path.write_text(HEADER + f"def {name} : Prop := {CASES['cap'][0]}\n")
-                frozen = {name: expected[name]}
-
-                def check(text):
-                    proof.write_text(text + "\n" + theorem_commands([name], True)
-                                     + "\n#assert_module_standard_axioms\n")
+                # Strict rounding bounds fail at a zero divisor. The search
+                # tactic must leave that obligation open when the premise is absent.
+                false_claim = CASES["quote"][0].replace("y.val ≠ 0 → ", "")
+                body = render(local_proposals(false_claim)[0], "Sample.quote")
+                proof.write_text(HEADER + f"theorem Search.bad : {false_claim} := by\n{body}\n")
+                with self.assertRaises(CheckError):
                     run(["lake", "env", "lean", PROOF_FILE], lean, log, timeout=120)
+                self.assertIn("error:", log.read_text())
+                # Independently replay both a branch-sensitive theorem and
+                # the rounding theorem which calls a nested helper module.
+                for root in ("cap", "quote"):
+                    name = "Search." + root
+                    folder = out / root
+                    folder.mkdir()
+                    path.write_text(HEADER + f"def {name} : Prop := {CASES[root][0]}\n")
+                    frozen = {name: expected[name]}
 
-                result = repair(lean, out, {"theorem": name}, path, frozen, "Sample.cap",
-                                None, check, attempts=1, local=True)
-                self.assertEqual(result["status"], "candidate_checked")
-                self.assertIn("lemma_square", result["winning_proposal"]["steps"])
-                replay(lean, home, out / "replay", name, frozen)
+                    def check(text):
+                        proof.write_text(text + "\n" + theorem_commands([name], True)
+                                         + "\n#assert_module_standard_axioms\n")
+                        run(["lake", "env", "lean", PROOF_FILE], lean, folder / "proof.log", timeout=120)
+
+                    result = repair(lean, folder, {"theorem": name}, path, frozen, "Sample." + root,
+                                    None, check, attempts=1, local=True)
+                    self.assertEqual(result["status"], "candidate_checked")
+                    self.assertIn(CASES[root][2], result["winning_proposal"]["steps"])
+                    replay(lean, home, folder / "replay", name, frozen)
 
     unittest.main()

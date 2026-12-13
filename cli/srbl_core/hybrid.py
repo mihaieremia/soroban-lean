@@ -13,6 +13,7 @@ from .goals import PRIORITY, STATUS
 from .lean import PROOF_FILE, theorem_commands
 from .pipeline import ERRORS, read
 from .routing import Router
+from .source_replay import module_pins, module_sources
 from .strategy_provenance import Knowledge, validate_directory
 from .scan import scan_workspace
 
@@ -37,11 +38,11 @@ def _rows(source):
 def _translation_artifacts(out):
     """Pin original discovery evidence separately from regenerated proof inputs."""
     for pattern in ("scan/report.json", "scan/*/*/contract.llbc",
-                    "scan/*/*/rust-inventory.json", "scan/*/*/EndpointScan/*.lean",
+                    "scan/*/*/rust-inventory.json", "scan/*/*/EndpointScan/**/*.lean",
                     "translation-repair/*/boundary/report.json",
                     "translation-repair/*/boundary/batch-*/contract.llbc",
                     "translation-repair/*/boundary/batch-*/rust-inventory.json",
-                    "translation-repair/*/boundary/batch-*/EndpointScan/*.lean"):
+                    "translation-repair/*/boundary/batch-*/EndpointScan/**/*.lean"):
         for path in sorted(out.glob(pattern)):
             require(path.resolve().is_relative_to(out.resolve()) and path.is_file(),
                     "invalid translation artifact")
@@ -80,7 +81,7 @@ class Orchestration(Knowledge):
         key = row["candidate_key"] = fingerprint(dict(
             statement=statement, supplied=supplied, root=row["root"],
             imports=row["imported_models"], lock=self.scan["lockfile"]["after_sha256"],
-            model={p.name: digest(p) for p in (lean / automatic.MODULE).glob("*.lean")}))
+            model=module_pins(lean)))
         old = self.cached.get(key)
         if not old:
             return None
@@ -213,7 +214,7 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
             artifacts.extend([directory / "Signatures.lean", directory / "lean" / PROOF_FILE,
                               directory / "replay" / PROOF_FILE, directory / "replay/proof.log"])
             for project in ("lean", "replay"):
-                artifacts.extend((directory / project / automatic.MODULE).glob("*.lean"))
+                artifacts.extend(module_sources(directory / project))
     results = [_verdict(item, by_id[item["id"]], reviews.get(item["id"]), source,
                         args.independent_judge) for item in plan["obligations"]]
     codes = {source["exit_code"]}

@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 
-from .agents import REDUCE_RESULT
+from .agents import REDUCE_RESULT, division_tactic
 from .repair_guidance import diagnosis, edits
 from .evidence import fingerprint
 from .execution import CheckError, digest, lean_inputs, require, write_json
@@ -59,6 +59,7 @@ _LEMMAS = {
 _TACTICS.update({
     "prepare_result": "all_goals try simp only [bind_ok, WP.spec_ok, WP.uncurry']",
     "branch_result": "all_goals try split",
+    "finish_division": "(repeat' apply And.intro); " + division_tactic(scalars=True),
     "finish_arithmetic": (
         "all_goals first | rfl | assumption | omega | (solve | ring) | (solve | scalar_tac) | nlinarith"
     ),
@@ -89,6 +90,8 @@ def local_proposals(signature, diagnostics=""):
         if proposal not in proposals:
             proposals.append(proposal)
 
+    if ("/" in features or "%" in features) and any(t in features for t in ("≤", "≥", "<", " > ", "∧")):
+        add(*setup, "finish_division")
     if "∃" in features and "*" in features:
         add(*setup, "lemma_square", "finish_arithmetic")
     if "∃" in features and "+" in features:

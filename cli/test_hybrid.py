@@ -118,6 +118,12 @@ class Hybrid(unittest.TestCase):
         self.assertNotEqual(first, key(model="c"))
         helper.write_text("def helper := 1")
         self.assertNotEqual(first, key())
+        nested = module / "Helpers" / "Funs.lean"
+        nested.parent.mkdir()
+        nested.write_text("def value := 1")
+        prior = key()
+        nested.write_text("def value := 2")
+        self.assertNotEqual(prior, key())
 
     def test_resume_uses_completed_attempt_not_new_output(self):
         base = self.root / "partial"

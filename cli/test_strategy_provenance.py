@@ -109,7 +109,7 @@ class StrategyProvenance(unittest.TestCase):
             self.assertEqual(self.discover(), [], change)
 
     def test_no_publication_on_mutation(self):
-        for name in ("proof", "log", "model", "statement", "unreplayed", "unbound", "source"):
+        for name in ("proof", "log", "model", "nested", "statement", "unreplayed", "unbound", "source"):
             self.subject(name)
             self.discover()
             self.complete()
@@ -119,6 +119,10 @@ class StrategyProvenance(unittest.TestCase):
                 (self.replay / "proof.log").write_text("")
             elif name == "model":
                 (self.replay / "EndpointScan/Funs.lean").write_text("changed")
+            elif name == "nested":
+                nested = self.replay / "EndpointScan/Helpers/Funs.lean"
+                nested.parent.mkdir()
+                nested.write_text("def extra := 1")
             elif name == "statement":
                 self.path.write_text("changed")
             elif name == "unreplayed":

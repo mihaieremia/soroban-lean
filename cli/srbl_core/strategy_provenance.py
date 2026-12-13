@@ -5,6 +5,7 @@ import re
 from .evidence import fingerprint, model_inputs
 from .execution import digest, require
 from .lean import PROOF_FILE, compare_statements
+from .source_replay import module_pins
 
 
 def validate_directory(args):
@@ -83,7 +84,7 @@ class Knowledge:
                 and row["proof_sha256"] == digest(lean / PROOF_FILE) == digest(replay / PROOF_FILE),
                 "strategy needs current proof and clean replay")
         for project in (lean, replay):
-            require(row["model"] == {p.name: digest(p) for p in (project / "EndpointScan").glob("*.lean")},
+            require(row["model"] == module_pins(project),
                     "strategy subject changed during replay")
         name = row["theorem"]
         compare_statements(replay / "proof.log", [name], {name: statement})

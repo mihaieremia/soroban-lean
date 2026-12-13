@@ -98,7 +98,7 @@ def repair(lean, folder, prop, signature, *, context=None):
 
 
 def verify_method(workspace, package, ep, source, supplied, folder, library, row, features, *, orchestration=None):
-    from .source_replay import prepare, replay
+    from .source_replay import module_pins, prepare, replay
     lean = folder / "lean"
     _, origin = native_origin(ep)
     callees = origin["opaque_callees"]
@@ -157,13 +157,10 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
     write_json(folder / "types.json", expected)
     audit = "\n" + theorem_commands([name], True) + "\n#assert_module_standard_axioms\n"
 
-    def current_model():
-        return {p.name: digest(p) for p in sorted((lean / MODULE).glob("*.lean"))}
-
-    frozen_model = current_model()
+    frozen_model = module_pins(lean)
 
     def check_subject():
-        require(path.read_text() == signature and current_model() == frozen_model and
+        require(path.read_text() == signature and module_pins(lean) == frozen_model and
                 model_inputs(folder / "signature-imports.log") == imports,
                 "signature or model changed during proof")
 
