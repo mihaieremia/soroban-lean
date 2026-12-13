@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import codec_generator, codec_replay
+from . import codec_generator, codec_replay, map_read_transition
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
 from .lean import theorem_commands
@@ -34,10 +34,14 @@ def project(doc, source, method):
             continue
         if sha256(file["contents"].encode()).hexdigest() != source["source_sha256"]:
             raise UnsupportedTransition("different source bytes")
-        candidates.append(scope.method(fn))
+        candidates.append(fn)
     if len(candidates) != 1:
         raise UnsupportedTransition("missing or ambiguous Wasm-target source span")
-    return extract_initializer(doc, candidates[0])
+    fn = candidates[0]
+    if len(fn["signature"]["inputs"]) == 2:
+        model = map_read_transition.Read(doc).extract(fn)
+        return dict(model, source=map_read_transition.render(model))
+    return extract_initializer(doc, scope.method(fn))
 
 
 def capture(workspace, inputs, package, project, dest, library):
@@ -115,19 +119,30 @@ def plan(subject):
     result = codec_generator.plan(schema)
     require(not result["diagnostics"], "incomplete codec schema")
     writes = model["writes"]
-    generated = render(writes, model["endpoint"].split("::")[0])
-    names = ["rollback"]
-    if len(writes) == 2:
-        names += ["committed", "second_failure"]
+    if model["format"] == "srbl-map-read-v1":
+        generated = map_read_transition.render(model)
+        names = map_read_transition.NAMES
+        laws = map_read_transition.laws(model)
+        assumption = ("Typed read on a canonical ordered map. The model eagerly validates all entries. "
+                      "The SDK wrapper may instead decode only a requested record.")
+    else:
+        generated = render(writes, model["endpoint"].split("::")[0])
+        names = ["rollback"]
+        laws = _LAWS
+        if len(writes) == 2:
+            names += ["committed", "second_failure"]
+            laws += "\n" + _PAIR
+        else:
+            laws += "\n"
+        assumption = "Ordered decoded writes projected from Wasm-target rlib LLBC."
     result["theorems"] = ["RecordProof.Ledger." + name for name in names]
     header, body = generated.split("namespace RecordProof.Ledger", 1)
     result["source"] = "\n".join([header.replace("import CodecProof\n", ""),
         result["source"].split("end SrblTypes\n", 1)[0], "end SrblTypes",
-        "namespace RecordProof.Ledger" + body, _LAWS, _PAIR if len(writes) == 2 else "",
+        "namespace RecordProof.Ledger" + body, laws,
         "end RecordProof.Ledger", theorem_commands(result["theorems"], True),
         dependency_commands(result["theorems"]), "#assert_module_standard_axioms", ""])
-    result["assumptions"].append("Ordered decoded writes projected from Wasm-target rlib LLBC. "
-                                 "Extraction, SDK, production host and linked Wasm correspondence remain open.")
+    result["assumptions"].append(assumption + " Extraction, SDK, production host and linked Wasm correspondence remain open.")
     return result
 
 

@@ -32,7 +32,9 @@ jq -e '
     (.statements | keys) == ["RecordProof.Ledger.committed", "RecordProof.Ledger.rollback",
                             "RecordProof.Ledger.second_failure"]) and
   (.strict.endpoints["strict-registry::read"].transition |
-    .status == "open" and (.diagnostic | length) > 0) and
+    .status == "checked_under_model" and .writes == 0 and
+    (.statements | keys) == ["RecordProof.Ledger.read_absent", "RecordProof.Ledger.read_after_set",
+                            "RecordProof.Ledger.read_failure", "RecordProof.Ledger.read_present"]) and
   all(.strict.endpoints[]; .transition.correspondence == "open") and
   all(.strict.endpoints[]; .storage_status == "checked_under_model" and
     (.storage_statements | length) > 0 and (.open | index("production host") != null)) and

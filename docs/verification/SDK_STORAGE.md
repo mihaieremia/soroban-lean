@@ -144,7 +144,7 @@ The registry replay checks both generated artifacts and the original
 refinement claims. General helper and branch extraction, production host
 agreement, budget and compiled execution remain open.
 
-## Strict write projection
+## Strict storage projection
 
 `srbl repo --strict` reports a `transition` disposition on every endpoint.
 The [transition checker](../../cli/srbl_core/transition_report.py) uses a
@@ -158,10 +158,19 @@ layouts may remain open.
 | Disposition | Evidence |
 |---|---|
 | `open` | No supported transition. The diagnostic records the reason. |
-| `projected` | Ordered writes and Lean cells were generated. Proof replay is incomplete. |
+| `projected` | A storage operation and Lean cells were generated. Proof replay is incomplete. |
 | `checked_under_model` | Two isolated Lean builds agreed on the generated model claims and their dependencies. |
 
-The checker derives a storage and TTL rollback theorem. For two writes it
+The [read extractor](../../cli/srbl_core/map_read_transition.py) recognizes
+a persistent map read with an address argument and an optional record result.
+It checks both branches of the Option propagation, including the early return
+on absent storage, and traces the address into the final map lookup. The
+generated model uses SDK binary search over a fully decoded, canonical map.
+Its four laws cover load failure, absent storage, lookup of a present map
+and readback after a successful typed set. Malformed unrelated records
+can prevent eager decoding even when an SDK lookup would succeed.
+
+For writes the checker derives a storage and TTL rollback theorem. For two writes it
 also checks the second failure and successful typed readbacks, requiring
 different slots to retain the first value. The proof assumes decoded
 storage operations. No disposition closes the source, SDK, production host

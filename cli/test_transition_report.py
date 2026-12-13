@@ -27,6 +27,31 @@ class TransitionTests(unittest.TestCase):
             with self.assertRaisesRegex(tr.UnsupportedTransition, "resolved inherent"):
                 tr.project({}, source, "init")
 
+    @unittest.skipUnless(os.getenv("SRBL_TRANSITION_RUN"), "requires strict registry capture")
+    def test_map_flow(self):
+        folder = Path(os.environ["SRBL_TRANSITION_RUN"])
+        report = tr.read(folder / "hybrid.json")
+        source = report["repository"]["endpoint_index"]["strict-registry::read"]["source"]
+        doc = tr.read(folder / "correspondence/0/transitions/contract.llbc")
+        model = tr.project(doc, source, "read")
+        self.assertEqual(model["key"], ("strict_registry::DataKey", "Accounts"))
+        self.assertEqual(model["record"], "strict_registry::Position")
+        self.assertEqual([x["callee"].split("::")[-1] for x in model["calls"]],
+                         ["storage", "persistent", "get", "branch", "from_residual", "get"])
+        fn = doc["translated"]["fun_decls"][model["declaration"]]
+        ops = fn["body"]["Structured"]["body"]["statements"]
+        switch = next(op["kind"]["Switch"] for op in ops if "Switch" in op["kind"])
+        tags = switch["data"]["branches"]
+        tags[0][1] = 1
+        with self.assertRaisesRegex(tr.UnsupportedTransition, "changed Option branch"):
+            tr.project(doc, source, "read")
+        tags[0][1] = 0
+        lookup = next(op for op in ops if op["id"] == model["calls"][-1]["statement"])
+        args = lookup["kind"]["Call"]["call"]["args"]
+        args[1] = args[0]
+        with self.assertRaises(tr.UnsupportedTransition):
+            tr.project(doc, source, "read")
+
     @unittest.skipUnless(os.getenv("SRBL_TRANSITION_RUN"), "requires strict registry receipt")
     def test_registry(self):
         folder = Path(os.environ["SRBL_TRANSITION_RUN"])
@@ -39,7 +64,11 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(init["writes"], 2)
         self.assertEqual(set(init["statements"]), {"RecordProof.Ledger." + name for name in
                                                    ("committed", "second_failure", "rollback")})
-        self.assertEqual(rows[package + "::read"]["transition"]["status"], "open")
+        read = rows[package + "::read"]["transition"]
+        self.assertEqual(read["status"], "checked_under_model")
+        self.assertEqual(read["writes"], 0)
+        self.assertEqual(set(read["statements"]), {"RecordProof.Ledger." + name for name in
+                                                   tr.map_read_transition.NAMES})
         self.assertTrue(all(r["transition"]["correspondence"] == "open" for r in rows.values()))
         self.assertTrue(all("production host" in r["open"] for r in rows.values()))
         dependencies = {}

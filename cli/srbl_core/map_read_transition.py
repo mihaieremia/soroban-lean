@@ -1,0 +1,167 @@
+"""Recognize a typed storage.get(&key)?.get(owner) body in structured LLBC."""
+from .storage_transition import Initializer, UnsupportedTransition, identifier, path, require
+
+
+class Read(Initializer):
+    def named(self, fn):
+        parts = fn["item_meta"]["name"]
+        if "Trait" not in parts[-2].get("Impl", {}):
+            return self.method(fn)
+        trait = self.data["trait_impls"][parts[-2]["Impl"]["Trait"]]["impl_trait"]
+        ty = trait["generics"]["types"][0]["Untagged"]["Adt"]
+        require(self.typename(ty["id"]) == "core::option::Option", "unexpected Try receiver")
+        return path(self.data["trait_decls"][trait["id"]]["item_meta"]["name"]) + "::" + path(parts[-1:])
+
+    def block(self, ops, local, residual=False):
+        for i, stmt in enumerate(ops):
+            op = stmt["kind"]
+            if op == "Return":
+                require(i == len(ops) - 1, "early return")
+                return local[0]
+            require(isinstance(op, dict) and len(op) == 1, "unsupported read control flow")
+            if "StorageLive" in op or "StorageDead" in op:
+                local.pop(next(iter(op.values())), None)
+            elif "Borrowck" in op and "FakeRead" in op["Borrowck"]:
+                continue
+            elif "Assign" in op:
+                dst, expr = op["Assign"]
+                arg = expr.get("Use", [None])[0]
+                if arg and ("Move" in arg or "Copy" in arg):
+                    place = (arg["Move"] if "Move" in arg else arg["Copy"][0])["kind"]
+                    if "Projection" in place:
+                        base, field = place["Projection"]
+                        require(local[base["kind"]["Local"]] == "flow" and self.matched and
+                                field == {"Field": [int(residual), 0]}, "wrong ControlFlow payload")
+                        val = "residual" if residual else "map"
+                    else:
+                        val = local[place["Local"]]
+                else:
+                    val = self.rhs(expr, local)
+                local[dst["kind"]["Local"]] = val
+            elif "Switch" in op:
+                switch = op["Switch"]
+                data = switch["data"]
+                place = data["scrutinee"]["Discriminant"]
+                ty = place["ty"]["Untagged"]["Adt"]["id"]
+                require(not self.matched and local[place["kind"]["Local"]] == "flow" and
+                        self.typename(ty) == "core::ops::control_flow::ControlFlow" and
+                        data["fallback"] is None and len(data["branches"]) == 2, "wrong Option switch")
+                for tag, (disc, dest) in enumerate(data["branches"]):
+                    adt, variant = disc["Untagged"][0]["Discriminant"]
+                    require(adt["id"] == ty and tag == variant == dest, "changed Option branch")
+                normal, absent = switch["branches"]
+                require(not normal["statements"], "unexpected success branch")
+                self.matched = True
+                require(self.block(absent["statements"], local.copy(), True) == "none", "wrong missing return")
+            elif "Call" in op:
+                c = op["Call"]
+                target = c["call"]["func"]["Regular"]
+                fid = target["kind"]["Fun"]
+                fn = self.decl("fun", fid)
+                require(not fn["item_meta"]["is_local"], "unresolved read helper")
+                name = self.named(fn)
+                args = [local[a["Move"]["kind"]["Local"]] for a in c["call"]["args"]]
+                cleanup = c["on_unwind"]["statements"]
+                require(cleanup[-1]["kind"] == "UnwindResume" and all(
+                    "StorageDead" in x["kind"] for x in cleanup[:-1]), "effectful unwind")
+                types = target["generics"]["types"]
+                if name == "soroban_sdk::storage::Persistent::get" and args[0] == ("store", "persistent"):
+                    _, self.key = args
+                    self.map_type = self.ty(types[1])
+                    require(self.ty(types[0]) == self.key[0] and self.map_type == ("map", self.owner, self.record),
+                            "different stored map type")
+                    val = "optional"
+                elif name == "core::ops::try_trait::Try::branch" and args == ["optional"]:
+                    val = "flow"
+                elif name == "core::ops::try_trait::FromResidual::from_residual" and args == ["residual"]:
+                    val = "none"
+                elif name == "soroban_sdk::map::Map::get" and args == ["map", "owner"]:
+                    require((self.ty(types[0]), self.ty(types[1])) == (self.owner, self.record), "wrong lookup type")
+                    val = "lookup"
+                else:
+                    local[c["dest"]["kind"]["Local"]] = self.call(c, local, stmt)
+                    continue
+                self.calls.append(dict(callee=name, declaration=fid, statement=stmt["id"],
+                                       span=stmt["span"]["Untagged"]["data"]))
+                local[c["dest"]["kind"]["Local"]] = val
+            else:
+                raise UnsupportedTransition(f"unsupported map read statement {stmt['id']}")
+        raise UnsupportedTransition("missing read return")
+
+    def extract(self, fn):
+        body = fn["body"]["Structured"]
+        self.matched = False
+        env, owner = fn["signature"]["inputs"]
+        self.owner = self.ty(owner)
+        result = fn["signature"]["output"]["Untagged"]["Adt"]
+        require(self.ty(env) == "soroban_sdk::env::Env" and self.owner == "soroban_sdk::address::Address"
+                and self.typename(result["id"]) == "core::option::Option", "unsupported map read signature")
+        record, = result["generics"]["types"]
+        self.record = self.ty(record)
+        require(self.block(body["body"]["statements"], {1: ("env", None), 2: "owner"}) == "lookup"
+                and len(self.calls) == 6 and not self.writes and self.matched, "unexpected read effects")
+        return dict(format="srbl-map-read-v1", endpoint=self.method(fn), declaration=fn["def_id"],
+                    calls=self.calls, writes=[], key=self.key, record=self.record, status="projection")
+
+
+def render(model):
+    crate = model["endpoint"].split("::")[0] + "::"
+    kt, key = model["key"]
+    require(kt.startswith(crate) and model["record"].startswith(crate), "unknown read codec namespace")
+    k, r = ("T_" + identifier(t[len(crate):]) for t in (kt, model["record"]))
+    return f"""import CodecProof
+import SorobanLean.SDK.TypedStorage
+import SorobanLean.SDK.CollectionProjection
+
+namespace RecordProof.Ledger
+open SorobanLean.Host SorobanLean.Host.LedgerState
+open SorobanLean.SDK SorobanLean.SDK.TypedStorage SorobanLean.SDK.StorageCodecs SrblTypes
+
+def accounts (ctx : Context) : Cell {k} (OrderedMap ValCodec.address {r}) :=
+  ⟨ctx, .persistent, {k}.codec.toKeyCodec, (ValCodec.sdkMap ValCodec.address {r}.codec), .v_{identifier(key)}⟩
+
+def lookup (xs : OrderedMap ValCodec.address {r}) (owner : StellarAsset.Address) :=
+  Map.get StoredMap.cmp {r}.codec.decode (OrderedMap.entries ValCodec.address {r}.codec xs)
+    (ValCodec.address.encode owner)
+
+def readLedger (ctx : Context) (s : State) (owner : StellarAsset.Address) :
+    Except HostError (Map.Result Empty (Option {r})) :=
+  match (accounts ctx).read s with
+  | .error e => .error e
+  | .ok none => .ok (.ok none)
+  | .ok (some xs) => .ok (lookup xs owner)
+
+end RecordProof.Ledger
+"""
+
+
+def laws(model):
+    record = "T_" + identifier(model["record"].split("::")[-1])
+    return f"""
+namespace RecordProof.Ledger
+open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK.StorageCodecs SrblTypes
+
+theorem read_failure (ctx : Context) (s : State) (owner : StellarAsset.Address) (e : HostError)
+    (h : (accounts ctx).read s = .error e) :
+    readLedger ctx s owner = .error e := by
+  simp only [readLedger, h]
+
+theorem read_absent (ctx : Context) (s : State) (owner : StellarAsset.Address)
+    (h : (accounts ctx).read s = .ok none) :
+    readLedger ctx s owner = .ok (.ok none) := by
+  simp only [readLedger, h]
+
+theorem read_present (ctx : Context) (s : State) (owner : StellarAsset.Address)
+    (xs : OrderedMap ValCodec.address {record}) (h : (accounts ctx).read s = .ok (some xs)) :
+    readLedger ctx s owner = .ok (.ok (xs.val.lookup owner)) := by
+  simp only [readLedger, h]
+  exact congrArg Except.ok ((OrderedMap.represents ValCodec.address {record}.codec xs).2 owner)
+
+theorem read_after_set (ctx : Context) (s t : State) (owner : StellarAsset.Address)
+    (xs : OrderedMap ValCodec.address {record}) (h : ((accounts ctx).set xs).run s = (.ok (), t)) :
+    readLedger ctx t owner = .ok (.ok (xs.val.lookup owner)) :=
+  read_present ctx t owner xs ((accounts ctx).set_readback h)
+"""
+
+
+NAMES = ["read_failure", "read_absent", "read_present", "read_after_set"]
