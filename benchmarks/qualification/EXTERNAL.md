@@ -57,3 +57,44 @@ the necessity of hypotheses and the validity of reported counterexamples
 open. Inspect `cargo_changes` for upstream build adaptations before drawing
 comparisons. The audit never re-extracts Rust or asserts that the toolchains
 used identical dependencies.
+
+## Independently check reported refutations
+
+A separate post-hoc check uses the previous audit directory. Run it after
+the solver trials finish, keeping the frozen samples and audit artifacts
+outside any provider input. From the same checkout and toolchain environment
+as above, run
+
+```bash
+python3 benchmarks/qualification/audit_negations.py \
+  --audit "$work/all" --out "$work/negations"
+jq '{refuted, checked, invalid}' "$work/negations/summary.json"
+python3 -m unittest benchmarks/qualification/test_audit_negations.py
+```
+
+This command processes completed project audits sequentially. It rebuilds
+the pinned Lean source files in another fresh project for each trial with
+a Refuted verdict. It uses a concrete pair of u32 inputs from the frozen
+fixture, independent of the witness the external agent selected.
+
+The generated `Negations.lean` checks the property tag and target function,
+reads the original theorem's elaborated type and proves its negation. The
+original proof term is never applied. Lean must establish successful
+execution on the sample and a contradiction for the actual postcondition,
+including any input guards. Kernel reduction decides the closed arithmetic
+claim. The dependency list for each negation must contain only standard
+Lean axioms. Depending on an unfinished theorem would introduce `sorryAx`
+and invalidate the audit.
+
+Each `negations.json` records the inputs, external theorem name, extracted
+function, new theorem name and axiom dependencies. `proof.log` includes the
+printed theorem and proof. This check currently expects one unfinished,
+tagged theorem per refuted property and a two-u32 endpoint with an inhabited
+environment. Ambiguity, unsupported shapes, inadmissible inputs and failed
+proof attempts receive zero credit for the affected trial. Any invalid
+trial or incomplete count yields exit 1.
+
+A successful check establishes that the formal statement fails at the
+chosen input under the extracted model. It does not certify external agent
+reasoning, policy interpretation or correspondence to a deployed contract.
+These results are separate from the original reports and benchmark scores.
