@@ -70,7 +70,10 @@ jq '{status,sha256,runs}' rem-qualified.json
 The default is two attempts. Use `--attempts 5` for the maximum. Repeated
 diagnostics skip tactics already tried. Additional choices include
 monotonicity, polynomial normalization, nonlinear arithmetic and case
-analysis. If Lean emits no recognized goal, search continues through the
+analysis. For repeated Result transitions the search can introduce a
+local induction lemma and prove preservation for any number of steps.
+Other strategies cover fixed points and natural number division and
+remainders. If Lean emits no recognized goal, search continues through the
 remaining built-in strategies. Only fixed tactics and validated extraction
 names enter these retries. Diagnostic text cannot supply Lean commands.
 External candidates and provider replies still use the restricted grammar.

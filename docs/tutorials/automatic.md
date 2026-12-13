@@ -1,5 +1,7 @@
 # Verify a Cargo workspace from source
 
+See [checkpointed runs and JSON invariants](workflow.md) for a runnable two-method example.
+
 Use a trusted project with a Cargo lockfile and the [primed toolchain](quickstart.md).
 Cargo builds and supplied Lean propositions can execute local code. The CLI
 sets Cargo offline and restricts Git transports to local files. It does not
@@ -101,8 +103,9 @@ modules, the driver tries the [collection SDK bridge](../../aeneas-bridge/COLLEC
 It keeps the original method body, substitutes the SDK dependency in a
 temporary Cargo crate, matches source spans, checks external signatures
 and reports `checked_under_adapter` on success. Automatic inference recognizes
-prepending and removing an item, reading the first map value, taking the
-last byte, and widening the last byte of a fixed-size buffer. Other
+prepending and removing an item, reading the first map key or value, taking the
+last byte, widening the last byte of a fixed-size buffer, selected vector
+reads and pops, and length and emptiness queries. Other
 supported methods can take an explicit Lean proposition. The adapter assumes
 valid handles, decodable values, sufficient resources and ordered maps.
 Projects with active features or unsupported dependencies remain blocked.

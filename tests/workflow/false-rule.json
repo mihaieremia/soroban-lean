@@ -1,0 +1,13 @@
+{
+  "format": "srbl-spec-v1",
+  "entrypoints": [
+    "step"
+  ],
+  "properties": [
+    {
+      "id": "max",
+      "description": "Return the larger input.",
+      "locked": true
+    }
+  ]
+}

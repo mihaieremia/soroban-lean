@@ -1,0 +1,25 @@
+{
+  "format": "srbl-spec-v1",
+  "entrypoints": [
+    "cap-state::*"
+  ],
+  "infer": false,
+  "properties": [
+    {
+      "id": "bounded",
+      "kind": "invariant",
+      "description": "The cap remains at most 100.",
+      "locked": true,
+      "initializers": [
+        "init"
+      ],
+      "transitions": {
+        "step": "state"
+      },
+      "predicate": {
+        "min": 0,
+        "max": 100
+      }
+    }
+  ]
+}

@@ -34,6 +34,8 @@ Module names below are relative to [SorobanLean](../SorobanLean/). The last colu
 | Operation | Checked Lean anchor | Evidence and limits |
 |---|---|---|
 | Write, read, remove | [SDK.Storage](../SorobanLean/SDK/Storage.lean) · get_after_set, get_after_remove | Codec round-trip and access hypotheses. The storage contract compares selected reads around two writes. The reference fixture covers the modeled raw u32 value. |
+| Instance persistence | [Host.StorageFrame](../SorobanLean/Host/StorageFrame.lean) · dirty_access, denied_rollback, commit | [Frame tests](../tests/host/StorageFrame.lean) cover late write denial and rollback. Requires decoded, restored entries. Internal self-reentry needs a separate flush. |
+| Frame randomness | [Host.FramePrng](../SorobanLean/Host/FramePrng.lean) · reserve_position, unused | [Frame tests](../tests/host/FramePrng.lean) cover nested calls and reseeding with Rust vectors. Requires a supplied host seed and valid handles. Sampling can exhaust its fuel. |
 | Entry lifetime | [Host.Storage](../SorobanLean/Host/Storage.lean) · extend_contract_data_ttl_v2_preserves_value | Modeled ledger time and footprint. No live archival or restoration comparison. |
 | Contract lifetime | [Host.ContractTtl](../SorobanLean/Host/ContractTtl.lean) · extend_code_wasm_preserves_instance | Modeled instance and code entries. The reference fixture does not run ledger maintenance. |
 | Authorization | [Host.LedgerState](../SorobanLean/Host/LedgerState.lean) · authorizeAddress_signed_consumes_nonce, authorizeAddress_preserves_non_nonce_slots | The storage Wasm example exercises denial and mocked success. Real signature validation and account callbacks remain outside that sample. |
