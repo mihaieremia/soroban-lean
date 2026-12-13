@@ -1,0 +1,82 @@
+{
+  "format": "srbl-source-corpus-v1",
+  "source": "contract/src/lib.rs",
+  "spec": "spec.json",
+  "lusterna_spec": "lusterna.json",
+  "cases": [
+    {
+      "id": "change-due",
+      "lusterna_id": 1,
+      "category": "branch",
+      "package": "ticket-contract",
+      "endpoint": "change_due",
+      "description": "For any paid amount and cost, succeed and return zero if paid is less than cost, otherwise return paid minus cost.",
+      "rule": {
+        "operation": "expr",
+        "formula": "iflt(x,y,0,sub(x,y))"
+      },
+      "expected": "Proven"
+    },
+    {
+      "id": "booking-total",
+      "lusterna_id": 2,
+      "category": "bounded-arithmetic",
+      "package": "ticket-contract",
+      "endpoint": "booking_total",
+      "description": "Whenever seats times fare plus 25 fits in u32, succeed and return seats times fare plus 25.",
+      "rule": {
+        "operation": "expr",
+        "formula": "add(mul(x,y),25)"
+      },
+      "expected": "Proven"
+    },
+    {
+      "id": "gross-limit",
+      "lusterna_id": 3,
+      "category": "typed-bound",
+      "package": "ticket-contract",
+      "endpoint": "gross_limit",
+      "description": "For every u64 gross and ceiling, succeed and return their minimum.",
+      "rule": {
+        "proposition": "∀ (env : soroban_sdk.env.Env) (gross ceiling : Std.U64), {root} env gross ceiling ⦃ r => r.val = min gross.val ceiling.val ⦄"
+      },
+      "expected": "Proven"
+    },
+    {
+      "id": "receivable",
+      "lusterna_id": 4,
+      "category": "typed-bound",
+      "package": "ticket-contract",
+      "endpoint": "receivable",
+      "description": "For every signed i64 net amount, succeed and return the larger of zero and the net amount.",
+      "rule": {
+        "proposition": "∀ (env : soroban_sdk.env.Env) (net : Std.I64), {root} env net ⦃ r => r.val = max 0 net.val ⦄"
+      },
+      "expected": "Proven"
+    },
+    {
+      "id": "reserve-amount",
+      "lusterna_id": 5,
+      "category": "typed-bound",
+      "package": "ticket-contract",
+      "endpoint": "reserve_amount",
+      "description": "For every u128 amount and retained amount, succeed and return their minimum.",
+      "rule": {
+        "proposition": "∀ (env : soroban_sdk.env.Env) (amount retained : Std.U128), {root} env amount retained ⦃ r => r.val = min amount.val retained.val ⦄"
+      },
+      "expected": "Proven"
+    },
+    {
+      "id": "allocate",
+      "lusterna_id": 6,
+      "category": "negative-control",
+      "package": "ticket-contract",
+      "endpoint": "allocate",
+      "description": "For all u32 requested and capacity values, succeed and return the larger input.",
+      "rule": {
+        "operation": "max"
+      },
+      "expected": "Refuted"
+    }
+  ]
+}

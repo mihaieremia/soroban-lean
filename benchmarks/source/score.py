@@ -60,6 +60,8 @@ def check_replay(folder, item, verdict):
         expected = {item["theorem"]: item["statement_sha256"]}
     else:
         witness = item["counterexample"]
+        require(read(replay.parent / "types.json") == {item["theorem"]: item["statement_sha256"]},
+                "refuted statement digest changed")
         expected = {witness["theorem"]: witness["negation_sha256"]}
     compare_statements(replay / "proof.log", list(expected), expected)
 
@@ -71,9 +73,11 @@ def srbl_run(path, cases, pins):
             "invalid, changed or failed source execution")
     require(data["spec_sha256"] == pins["spec"] and data["sources"]["src/lib.rs"] == pins["source"],
             "source or specification changed")
+    body = {k: v for k, v in data.items() if k not in ("status", "exit_code", "directory", "sha256")}
     if code == 0:
-        body = {k: v for k, v in data.items() if k not in ("status", "exit_code", "directory", "sha256")}
         require(fingerprint(body) == data["sha256"], "source receipt mismatch")
+    else:
+        require("sha256" not in data, "unexpected success receipt for incomplete or refuted run")
     rows = {}
     for package, project in data["packages"].items():
         for endpoint, row in project["endpoints"].items():
@@ -99,10 +103,13 @@ def srbl_run(path, cases, pins):
                         check_replay(path.parent, item, verdict)
                         result.update(evidence="recorded_replay", statement=item["statement_sha256"],
                                       proof=item["proof_sha256"])
+                        if verdict == "Refuted":
+                            result["witness"] = item["counterexample"]
                     except (CheckError, OSError, KeyError, ValueError) as error:
                         result.update(verdict="Invalid", evidence="invalid_credit", reason=str(error))
                 rows[ident] = result
-    return rows, dict(source_json=digest(path), receipt=data.get("sha256"), tools=data["tools"],
+    return rows, dict(source_json=digest(path), receipt=data.get("sha256"),
+                      evidence_sha256=fingerprint(body), exit_code=code, tools=data["tools"],
                       lock=data.get("lock_sha256"), assumptions=data["assumptions"])
 
 
@@ -189,7 +196,9 @@ def score(manifest, srbl=None, repeat=None, lusterna=None):
                       scope="Lusterna report only. No independent proof replay or product parity established.")
     if repeat:
         first, second = inputs["srbl"]["receipt"], inputs["repeat"]["receipt"]
-        comparison["receipt_match"] = bool(first and first == second)
+        comparison["receipt_match"] = None if first is None and second is None else first == second
+        comparison["evidence_match"] = all(inputs["srbl"][k] == inputs["repeat"][k]
+                                           for k in ("exit_code", "evidence_sha256"))
         comparison["changed_cases"] = [i for i in cases if results["srbl"].get(i) != results["repeat"].get(i)]
     rows = [dict(id=i, category=c["category"], expected=c["expected"],
                  **{k: values.get(i, dict(verdict="Missing")) for k, values in results.items()})
@@ -216,7 +225,8 @@ def main():
         parser.error(str(error))
     print(json.dumps(result["summary"], sort_keys=True))
     return int(any(s["invalid_credits"] or s["contradictions"] for s in result["summary"].values())
-               or result["comparison"].get("receipt_match") is False)
+               or result["comparison"].get("receipt_match") is False
+               or result["comparison"].get("evidence_match") is False)
 
 
 if __name__ == "__main__":

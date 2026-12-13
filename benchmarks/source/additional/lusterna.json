@@ -1,0 +1,91 @@
+{
+  "entrypoints": [
+    "crate::Ticket::change_due",
+    "crate::Ticket::booking_total",
+    "crate::Ticket::gross_limit",
+    "crate::Ticket::receivable",
+    "crate::Ticket::reserve_amount",
+    "crate::Ticket::allocate"
+  ],
+  "infer": false,
+  "properties": [
+    {
+      "id": 1,
+      "title": "change-due",
+      "natspec": "For any paid amount and cost, succeed and return zero if paid is less than cost, otherwise return paid minus cost.",
+      "locked": true,
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Ticket::change_due"
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "booking-total",
+      "natspec": "Whenever seats times fare plus 25 fits in u32, succeed and return seats times fare plus 25.",
+      "locked": true,
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Ticket::booking_total"
+          ]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "gross-limit",
+      "natspec": "For every u64 gross and ceiling, succeed and return their minimum.",
+      "locked": true,
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Ticket::gross_limit"
+          ]
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "receivable",
+      "natspec": "For every signed i64 net amount, succeed and return the larger of zero and the net amount.",
+      "locked": true,
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Ticket::receivable"
+          ]
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "reserve-amount",
+      "natspec": "For every u128 amount and retained amount, succeed and return their minimum.",
+      "locked": true,
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Ticket::reserve_amount"
+          ]
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "allocate",
+      "natspec": "For all u32 requested and capacity values, succeed and return the larger input.",
+      "locked": true,
+      "kind": {
+        "Rule": {
+          "fns": [
+            "Ticket::allocate"
+          ]
+        }
+      }
+    }
+  ]
+}

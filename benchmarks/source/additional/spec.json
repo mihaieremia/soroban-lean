@@ -1,0 +1,62 @@
+{
+  "format": "srbl-spec-v1",
+  "infer": false,
+  "properties": [
+    {
+      "id": "change-due",
+      "entrypoints": [
+        "ticket-contract::change_due"
+      ],
+      "locked": true,
+      "description": "For any paid amount and cost, succeed and return zero if paid is less than cost, otherwise return paid minus cost.",
+      "operation": "expr",
+      "formula": "iflt(x,y,0,sub(x,y))"
+    },
+    {
+      "id": "booking-total",
+      "entrypoints": [
+        "ticket-contract::booking_total"
+      ],
+      "locked": true,
+      "description": "Whenever seats times fare plus 25 fits in u32, succeed and return seats times fare plus 25.",
+      "operation": "expr",
+      "formula": "add(mul(x,y),25)"
+    },
+    {
+      "id": "gross-limit",
+      "entrypoints": [
+        "ticket-contract::gross_limit"
+      ],
+      "locked": true,
+      "description": "For every u64 gross and ceiling, succeed and return their minimum.",
+      "proposition": "∀ (env : soroban_sdk.env.Env) (gross ceiling : Std.U64), {root} env gross ceiling ⦃ r => r.val = min gross.val ceiling.val ⦄"
+    },
+    {
+      "id": "receivable",
+      "entrypoints": [
+        "ticket-contract::receivable"
+      ],
+      "locked": true,
+      "description": "For every signed i64 net amount, succeed and return the larger of zero and the net amount.",
+      "proposition": "∀ (env : soroban_sdk.env.Env) (net : Std.I64), {root} env net ⦃ r => r.val = max 0 net.val ⦄"
+    },
+    {
+      "id": "reserve-amount",
+      "entrypoints": [
+        "ticket-contract::reserve_amount"
+      ],
+      "locked": true,
+      "description": "For every u128 amount and retained amount, succeed and return their minimum.",
+      "proposition": "∀ (env : soroban_sdk.env.Env) (amount retained : Std.U128), {root} env amount retained ⦃ r => r.val = min amount.val retained.val ⦄"
+    },
+    {
+      "id": "allocate",
+      "entrypoints": [
+        "ticket-contract::allocate"
+      ],
+      "locked": true,
+      "description": "For all u32 requested and capacity values, succeed and return the larger input.",
+      "operation": "max"
+    }
+  ]
+}
