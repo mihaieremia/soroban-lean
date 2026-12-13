@@ -58,8 +58,8 @@ The storage and fee examples exercise selected behaviors on SDK 28. Their result
 `srbl host` targets the production interface in `soroban-env-common 30.0.0`.
 The [generator](../scripts/compat/host.py) pins the input digest and excludes
 the two test declarations. All 200 production imports have candidate Lean
-references. Under the current catalog, 149 select decoded operations
-and 51 carry additional projection limitations. The generated aliases and
+references. Under the current catalog, 151 select decoded operations
+and 49 carry additional projection limitations. The generated aliases and
 400 typed argument and result helpers elaborate under the standard axiom
 policy. The helpers check signature wrappers using
 [GuestAbi](../SorobanLean/Host/GuestAbi.lean). Connecting each decoded

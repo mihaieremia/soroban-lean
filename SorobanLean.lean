@@ -41,6 +41,7 @@ import SorobanLean.Host.Pairing
 import SorobanLean.Host.PointCodec
 import SorobanLean.Host.Poseidon
 import SorobanLean.Host.Prng
+import SorobanLean.Host.FramePrng
 import SorobanLean.Host.RuntimeVal
 import SorobanLean.Host.SacAllowance
 import SorobanLean.Host.SacClassic
@@ -58,6 +59,7 @@ import SorobanLean.Host.SignedAuthorization
 import SorobanLean.Host.SourceAccountAuth
 import SorobanLean.Host.StellarAsset
 import SorobanLean.Host.Storage
+import SorobanLean.Host.StorageFrame
 import SorobanLean.Host.StrKey
 import SorobanLean.Host.SymbolCodec
 import SorobanLean.Host.Transaction

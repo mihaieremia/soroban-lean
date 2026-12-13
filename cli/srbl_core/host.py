@@ -27,7 +27,6 @@ LIMITATIONS = {
     "wasm_validation": "The caller must supply validation of the uploaded bytes and derived metadata.",
     "symbol_keys": "Map entries use admitted, strictly ordered symbol keys.",
     "scval": "Only modeled ScVal variants are covered. Host XDR limits and error translation remain open.",
-    "frame_seed": "The embedding supplies the initial random state of the frame.",
     "sampling_fuel": "The model bounds rejection sampling. Exhaustion is inconclusive.",
     "pairing": "Equivalence of the reduced Tate and optimized Ate identity tests remains open.",
     "permutation": "Only admitted field elements, valid shapes and a degree-five S-box are covered.",
@@ -51,15 +50,15 @@ def projections(name, model):
         return ["wasm_validation", "ledger", "rollback"]
     if model.startswith("SDK.LifecycleBindings."):
         return ["ledger", "rollback"] + (["dispatch"] if name.startswith("create_") else [])
-    if model.startswith(("Host.Storage.", "Host.LedgerState.", "Host.LedgerContext.",
+    if model.startswith(("Host.Storage.", "Host.StorageFrame.", "Host.LedgerState.", "Host.LedgerContext.",
                          "SDK.LedgerBindings.extend")) or name == "get_address_executable":
         return ["ledger"]
     if model.startswith("Host.MemoryAbi."):
         return ["symbol_keys"] if name.startswith(("map_", "sparse_map_")) else []
     if model.startswith(("Host.ScValEncode.", "Host.ScValDecode.")):
         return ["scval"]
-    if model.startswith("Host.Prng."):
-        return ["frame_seed"] + (["sampling_fuel"] if name in (
+    if model.startswith("Host.FramePrng."):
+        return (["sampling_fuel"] if name in (
             "prng_u64_in_inclusive_range", "prng_vec_shuffle") else [])
     if model.startswith("Host.MlDsa."):
         return ["sampling_fuel"]
