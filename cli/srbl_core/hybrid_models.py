@@ -75,8 +75,9 @@ def verify(item, scan, library, directory, *, inferred=False):
                    model_report=f"stateful/{directory.name}/binding/report.json",
                    dependencies_sha256=fingerprint(dict(lock=scan["lockfile"]["after_sha256"],
                                                          wasm=project["wasm"]["sha256"])))
-    if "successful_calls" in result:
-        summary["successful_calls"] = result["successful_calls"]
+    for key in ("successful_calls", "history_accounting"):
+        if key in result:
+            summary[key] = result[key]
     if inferred:
         summary.update(intent="inferred", locked=False)
     if "counterexample" in result:

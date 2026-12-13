@@ -1,7 +1,7 @@
 """Generate inductive proofs of linear relations between typed storage slots."""
 from pathlib import Path
 
-from . import slot_model, slot_witness, storage_effects
+from . import slot_history, slot_model, slot_witness, storage_effects
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
@@ -235,6 +235,8 @@ def compile_invariant(doc, effects, refute=None, *, witnesses=None):
   | cons r rs ih => exact ih _ (attempt_preserves s before r)""")
     for history in histories:
         emit(*history)
+    if refute is None:
+        slot_history.generate(doc, effects, shared, emit)
     for name, path in (witnesses or {}).items():
         require(path in slot_witness.candidates(doc, effects, name), "unexpected slot witness")
         emit("success_" + name, slot_witness.expression(path, effects), "  decide")
@@ -288,6 +290,12 @@ def _attempt(spec: Path, out: Path, effects: dict, library: Path, refute=None):
         if key in doc:
             report[key] = doc[key]
     if refute is None:
+        accounting = slot_history.infer(doc, effects)
+        for claim in accounting.values():
+            if "theorem" in claim:
+                require(claim["theorem"] in types, "missing cumulative accounting theorem")
+                claim["status"] = "checked_under_model"
+        report["history_accounting"] = accounting
         report["successful_calls"] = {
             name: dict(status="witnessed_under_model", trace=witnesses[name],
                        theorem="SlotModel.success_" + name) if name in witnesses else

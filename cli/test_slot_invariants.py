@@ -71,7 +71,9 @@ class InvariantTests(unittest.TestCase):
         self.assertIn("SlotModel.enabled___constructor", names)
         self.assertIn("step_decrease_frame_upper", source)
         self.assertIn("step_increase_frame_lower", source)
-        self.assertEqual(len(names), 7)
+        self.assertEqual(len(names), 12)
+        self.assertIn("SlotModel.history_net_lower", names)
+        self.assertIn("SlotModel.history_net_upper", names)
         self.assertIn("SlotModel.history_preserves", names)
         self.assertIn("SlotModel.attempt_preserves", names)
         self.assertNotIn("call___constructor", source)
@@ -126,7 +128,7 @@ example : Policy (requests.foldl attempt ⟨10, 20⟩) :=
             with tempfile.TemporaryDirectory() as work:
                 positive = verify(SPEC, Path(work) / "ok", EFFECTS, ROOT)
                 self.assertEqual(positive["status"], "checked_under_model")
-                self.assertEqual(len(positive["theorem_types"]), 14)
+                self.assertEqual(len(positive["theorem_types"]), 19)
                 for method in ("increase", "decrease"):
                     witness = positive["successful_calls"][method]
                     self.assertIn(witness["theorem"], positive["theorem_types"])

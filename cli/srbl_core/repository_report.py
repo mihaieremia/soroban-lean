@@ -38,8 +38,9 @@ def _entry(row, judge):
               "citation", "correspondence", "description", "kind", "model_report",
               "source_report", "sha256", "dependencies_sha256", "ai_review", "hypothesis") if k in row}
     for evidence in (row, *row.get("checks", [])):
-        if "successful_calls" in evidence:
-            result["successful_calls"] = evidence["successful_calls"]
+        for key in ("successful_calls", "history_accounting"):
+            if key in evidence:
+                result[key] = evidence[key]
     result["disposition"] = _disposition(row, judge)
     result["diagnostics"] = issues
     result["assumptions"] = assumptions
@@ -189,6 +190,20 @@ def _markdown(data):
         lines.extend(["| Accounting obligation | Endpoints | Origin | Evidence |", "|---|---|---|---|"])
         for item in section["obligations"]:
             cells = (item["id"], ", ".join(item["endpoints"]), item["group"], item["outcome"])
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
+    histories = [(row["id"], field, entry) for row in data["requirements"] + data["advisory"]
+                 for field, entry in sorted(row.get("history_accounting", {}).items())]
+    if histories:
+        lines.extend(["### Cumulative storage changes", "",
+                      "Each checked field tracks its initial value plus the sum of changes from "
+                      "successful calls in the model. Failed calls contribute zero. "
+                      "Open fields have no such proof. The JSON report lists the formula for each method.", "",
+                      "| Claim | Storage field | Evidence | Theorem | Unsupported transitions |",
+                      "|---|---|---|---|---|"])
+        for claim, field, entry in histories:
+            cells = (claim, field, entry.get("status", "open"), entry.get("theorem", "—"),
+                     ", ".join(entry.get("unsupported_transitions", [])) or "—")
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
         lines.append("")
     calls = [(row["id"], method, check) for row in data["requirements"] + data["advisory"]

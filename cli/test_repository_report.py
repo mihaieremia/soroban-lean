@@ -78,6 +78,20 @@ class RepositoryViews(unittest.TestCase):
             self.report["exit_code"] = 1
             self.assertEqual(workflow.execute(args)["exit_code"], 1)
 
+    def test_history_evidence_keeps_unresolved_fields_visible(self):
+        history = {
+            "units": dict(status="checked_under_model", theorem="SlotModel.history_net_units",
+                          changes={"deposit": [dict(result=0, coefficient=1)]}, failed_delta=0),
+            "other": dict(status="open", unsupported_transitions=["reset"]),
+        }
+        self.row.update(source="storage", status="checked_under_model", history_accounting=history)
+        data, md, _ = self.render()
+        self.assertEqual(data["requirements"][0]["history_accounting"], history)
+        self.assertIn("SlotModel.history_net_units", md)
+        self.assertIn("other | open | — | reset", md)
+        self.assertEqual(data["assurance"]["counts"]["source"], 0)
+        self.assertEqual(data["accounting"]["counts"], {"conditional": 1})
+
     def test_interruption_preserves_repository_mode_and_new_receipt(self):
         workspace = self.out / "project"
         workspace.mkdir()

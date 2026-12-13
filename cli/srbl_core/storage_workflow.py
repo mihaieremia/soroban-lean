@@ -126,7 +126,7 @@ def verify(args, *, inventory=None):
         result.update(status=proof["status"], exit_code=proof["exit_code"], replay="passed",
                       model_receipt=receipts[0], assumptions=proof["assumptions"],
                       theorem_types=proof["theorem_types"], predicate=proof["predicate"])
-        for key in ("returns", "postconditions", "successful_calls"):
+        for key in ("returns", "postconditions", "successful_calls", "history_accounting"):
             if key in proof:
                 result[key] = proof[key]
         result["sha256"] = fingerprint({k: v for k, v in result.items() if k != "directory"})
