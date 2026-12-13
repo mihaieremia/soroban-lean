@@ -64,6 +64,8 @@ import SorobanLean.Host.FrameTtl
 import SorobanLean.Host.AuthorizedCall
 import SorobanLean.Host.Refinement
 import SorobanLean.Host.VecRefinement
+import SorobanLean.Host.Transfer
+import SorobanLean.Host.TransferFrame
 import SorobanLean.Host.AccountCallback
 import SorobanLean.Host.RestoredFrame
 import SorobanLean.Host.StrKey
