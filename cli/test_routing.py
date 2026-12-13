@@ -203,3 +203,18 @@ class RoutingTests(unittest.TestCase):
             router.request("propose", PACKET)
         self.assertIsNone(router.summary()["estimated_usd"])
         self.assertEqual(self.run_mock.call_count, 2)
+
+    def test_authorize_exact_retry_and_reject_review_feedback(self):
+        def validate(_):
+            raise CheckError("private message")
+        def diagnose(_, error):
+            return dict(code="wrong_type", retryable=True)
+        router = self.live(permit=lambda stage, packet: packet == PACKET)
+        with patch.object(router, "_response", return_value=DRAFT) as sends:
+            with self.assertRaisesRegex(CheckError, "scope"):
+                router.request("propose", PACKET, validate=validate, feedback=diagnose)
+            self.assertEqual(1, sends.call_count)
+        self.assertNotIn("private message", router.path.read_text())
+        with self.assertRaisesRegex(CheckError, "feedback"):
+            router.request("review", PACKET, validate=validate, feedback=diagnose)
+        self.run_mock.assert_not_called()

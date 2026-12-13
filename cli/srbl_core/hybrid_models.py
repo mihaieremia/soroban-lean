@@ -46,7 +46,7 @@ def split(document, scan):
     return source, document["stateful"]
 
 
-def verify(item, scan, library, directory):
+def verify(item, scan, library, directory, *, inferred=False):
     directory.mkdir(parents=True)
     package = item["package"]
     project = scan["packages"][package]
@@ -75,6 +75,8 @@ def verify(item, scan, library, directory):
                    model_report=f"stateful/{directory.name}/binding/report.json",
                    dependencies_sha256=fingerprint(dict(lock=scan["lockfile"]["after_sha256"],
                                                          wasm=project["wasm"]["sha256"])))
+    if inferred:
+        summary.update(intent="inferred", locked=False)
     if "counterexample" in result:
         summary["counterexample"] = result["counterexample"]
     if not (artifact / "report.json").is_file():

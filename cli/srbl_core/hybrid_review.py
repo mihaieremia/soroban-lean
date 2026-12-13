@@ -1,6 +1,6 @@
 """Cited proposals and independent intent review. Neither stage grants proof credit.
 
-Only the original requirement and ABI cross the proposal boundary. The separate
+Retries add a bounded structural diagnostic to the requirement and ABI. The separate
 reviewer sees the compiled claim, without the proposal conversation, source
 implementation, proof status or compiler diagnostics. The caller must retain
 the original obligation and run the proof, axiom and replay checks separately.
@@ -123,6 +123,51 @@ def _compile(predicate, abi):
                 model_assumptions=goal["assumptions"], affected_keys=[])
 
 
+def _guarded(node, order=(), strict=()):
+    """Sufficient arithmetic coverage for explicit total u32 rules.
+
+    Facts are syntactic inequalities on the active path. Every intermediate
+    also has to fit. Unsupported implications stay open for a separate proof.
+    """
+    if not node.args:
+        return True
+    left, right = node.args[:2]
+    if not all(_guarded(arg, order, strict) for arg in (left, right)):
+        return False
+    a, b = left.text, right.text
+    if node.op in formula.COMPARE:
+        yes, no = node.args[2:]
+        forward, backward = ((a, b),), ((b, a),)
+        return (_guarded(yes, order + forward + (backward if node.op == "ifeq" else ()),
+                         strict + (forward if node.op == "iflt" else ())) and
+                _guarded(no, order + (backward if node.op != "ifeq" else ()),
+                         strict + (backward if node.op == "ifle" else ())))
+    if node.op == "sub":
+        return b == "0" or a == b or (b, a) in order
+    if node.op == "add":
+        # A strict upper bound by any other u32 leaves room for one.
+        return "0" in (a, b) or any((a, b) in ((lo, "1"), ("1", lo)) for lo, _ in strict)
+    if node.op == "mul":
+        return bool({"0", "1"}.intersection((a, b)))
+    return node.op in ("min", "max")
+
+
+def _scope(description, predicate, claim):
+    """Reject explicit scope conflicts before the independent language review."""
+    if not re.search(r"\b(?:all inputs|every input|any input)\b", description, re.I):
+        return
+    if re.search(r"\bsucceed and return\b", description, re.I):
+        require("fails" not in predicate.get("typed", {}), "proposal contradicts required success")
+    if claim["domain"] == "all":
+        return
+    if predicate.get("operation") == "expr":
+        # The formula compiler has already checked syntax and rendered bounds.
+        tokens = re.findall("[a-z]+|[0-9]+", "".join(predicate["formula"].split()))
+        if _guarded(formula.expression(tokens)):
+            return
+    raise CheckError("proposal narrows an explicit total domain")
+
+
 def _candidate(record, context, predicate):
     require(predicate is not None, "unable to translate the complete requirement")
     original = record.get("predicate")
@@ -144,14 +189,17 @@ def _candidate(record, context, predicate):
         known = None
     # Compare canonical operations only. Syntactically different binders in
     # a Lean statement cannot be compared to JSON by equality of the source.
-    require(known is None or "operation" not in known or known == predicate,
+    require(known is None or known == predicate or (original is not None and "operation" not in known),
             "claim conflicts with deterministic interpretation")
     if original is not None and "proposition" in original:
         shape(original, ("proposition",), "original proposition")
         require(record.get("status") == "ready" and string(original["proposition"]) and
                 "{root}" in original["proposition"], "invalid original proposition")
         return dict(domain="statement", statement=original["proposition"])
-    return _compile(predicate, abi)
+    claim = _compile(predicate, abi)
+    if original is None:
+        _scope(record["description"], predicate, claim)
+    return claim
 
 
 def propose(record, abi, router):
@@ -166,7 +214,9 @@ def propose(record, abi, router):
         claim = _candidate(record, context, response["predicate"])
         require(response["domain"] == claim["domain"], "proposal domain disagrees with compiled rule")
 
-    response = router.request("propose", dict(instruction=_PROPOSE, **context), validate=validate)
+    from .predicate_feedback import diagnose
+    response = router.request("propose", dict(instruction=_PROPOSE, **context), validate=validate,
+                              feedback=lambda draft, error: diagnose(draft, context["abi"], error))
     return response["predicate"]
 
 

@@ -33,29 +33,66 @@ cat > "$work/spec.json" <<'JSON'
   }]
 }
 JSON
-cat > "$work/responses.json" <<'JSON'
-[
-  {"steps":["rfl"]},
-  {"steps":[
-    "intro env x y", "unfold_root", "split", "all_simp",
-    "constructor", {"witness":{"mul":["y.val","y.val"]}}, "ring", "scalar_tac",
-    "constructor", {"witness":{"mul":["x.val","x.val"]}}, "ring", "scalar_tac"
-  ]}
-]
-JSON
-srbl run --workspace "$work/market/contract" --spec "$work/spec.json" \
-  --mode hybrid --auto-repair --attempts 2 --provider recorded \
-  --responses "$work/responses.json" --out "$work/result" --json > "$work/run.json"
-srbl replay --evidence "$work/result" --offline --out "$work/replay" --json
+for label in first reuse; do
+  srbl run --workspace "$work/market/contract" --spec "$work/spec.json" \
+    --mode offline --auto-repair --attempts 2 --knowledge "$work/strategies" \
+    --out "$work/$label" --json > "$work/$label.json"
+  jq '.obligations[].checks[] | {status, replay, knowledge}' "$work/$label.json"
+done
+srbl replay --evidence "$work/reuse" --offline --out "$work/replay" --json
 ```
 
-The recorded provider needs no credentials. The first suggestion tries
-reflexivity. The second supplies a distinct witness for each branch.
-Inspect the attempt logs in
-`result/source/proofs/matched-contract/0/proof-repair/` and the final
-status in `result/hybrid.json`. Replay checks saved evidence offline.
+This example uses no provider. With a fresh index the first run can solve
+the existential requirement using the local square lemma. The second run
+can select that proof program, check it against the current method and
+replay it in a clean project. Inspect `knowledge.rechecked` on a successful
+reuse. A strategy match alone never establishes the theorem. Keep the
+strategy directory outside the Cargo workspace and any synthetic root.
+Compatibility covers the normalized proposition, ABI types, assumptions,
+model imports, dependency pins and proof runtime. The strategy directory
+is optional and replay of a checked proof uses the saved candidate.
+
+## Diagnose an open proof
+
+After templates, basic search and applicable witness checks fail,
+`--auto-repair` enables a bounded sequence of attempts. For each frozen
+claim `--attempts N` permits up to `min(4, N)` indexed strategies, up to
+`N` local proposals, and up to `N` provider proposals when enabled. The
+provider queue separately enforces request and time budgets. The local
+search can stop early when it has no distinct proposal left.
+
+The next attempt receives bounded Lean feedback, including the first
+visible goal and a diagnostic category. Local edits can remove a redundant
+tactic, reverse a failed rewrite or switch arithmetic tactics. Stored
+cross-contract steps and their diagnostics are excluded from the provider
+packet. The verifier skips duplicate proposals and checks each new body
+against the original statement digest. Inspect `proof-repair/attempts.json`
+in the endpoint's proof directory for candidate hashes, origins and
+diagnostics. The source report records whether clean replay succeeded.
+
+To reproduce a redundant tactic failure followed by a successful local
+repair and fresh replay, run from a primed checkout
+
+```bash
+PYTHONPATH=cli python3 cli/test_iterative_repair.py OfflineLeanTests.test_adaptive_replay -v
+```
 
 ## Local helper lemmas
+
+Local repair ranks up to eight candidate programs at a time using the
+frozen signature and the last 3,000 characters of Lean diagnostics. It
+recognizes natural-number identities for balance conservation, partition
+by minimum and maximum, quotient and remainder, quadratic expansion and
+existential witnesses for additive gaps and squares. It can split branches,
+reduce successful result expressions, decompose conjunctions and try linear
+or nonlinear arithmetic. The attempt budget limits how many programs run.
+
+Each named helper introduces a local `have` with a proof and applies it to
+each goal. Lean must still prove any side conditions, including sufficient
+balance for a debit. The diagnostic text selects a strategy and never
+becomes executable code. Run `PYTHONPATH=cli python3 cli/test_tactic_search.py -v`
+in a primed checkout to check nine sample statements and replay the
+branch-sensitive existential proof without a provider.
 
 The provider returns a JSON object with a `steps` array. The verifier
 renders a restricted tactic language. For example, a local helper after

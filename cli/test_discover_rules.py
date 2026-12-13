@@ -123,3 +123,16 @@ class Discovery(unittest.TestCase):
         drafts = discover(plan, scan, sources, router)
         self.assertEqual([r["status"] for r in drafts["obligations"]], ["open", "ready"])
         self.assertEqual(router.summary()["requests"], 2)
+
+    def test_redraft_remains_inference(self):
+        plan = collect(SCAN, sources=SOURCES)
+        router = self.router(dict(ANSWER, domain="representable"), ANSWER, attempts=2)
+        with patch.object(router, "_response", wraps=router._response) as calls:
+            result = discover(plan, SCAN, SOURCES, router)
+        first, retry = [c.args[0]["packet"] for c in calls.call_args_list]
+        self.assertEqual(retry["rejection"]["code"], "domain")
+        self.assertEqual(first, {k: v for k, v in retry.items() if k != "rejection"})
+        row, = result["obligations"]
+        self.assertEqual(row["intent"], "inferred")
+        self.assertEqual(row["proof"], "open")
+        self.assertEqual(result, discover(plan, SCAN, SOURCES, Router(router.directory)))

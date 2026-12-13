@@ -19,8 +19,34 @@ cat "$work/example/check/report.md"
 The example binds three independent requirements to the same entrypoint.
 One comes from locked JSON. The design text supplies one recognized
 requirement and one unfamiliar wording. Only the unfamiliar line uses the
-recorded proposal and review. Lean checks all three statements independently.
-A recorded response exercises the integration without measuring a live model.
+recorded proposal and review. The first draft refers to an unknown ABI input.
+The second compiles and a separate reviewer checks it against the citation.
+Lean checks all three statements independently. Recorded responses exercise
+the integration without measuring a live model.
+
+### Repair an invalid draft
+
+Use `--attempts 2` for one initial request and one possible retry. Each
+attempt counts against the same global time and request limits. For a
+repairable rejection, the next request includes the original packet with a
+[structured diagnostic](typed_rule.md#diagnose-a-rejected-draft). It omits
+the rejected reply and raw compiler messages. The event keeps the logical
+`request_sha256` for budgeting and records the revised `dispatch_sha256`.
+Continuation preserves prior attempts and the latest diagnostic. Offline
+replay revalidates the cached answer without calling a provider.
+
+A cited rule with an existing predicate cannot be redrafted. A deterministic
+conflict, explicit abstention or unavailable interpretation leaves the
+requirement open. The checker screens explicit total-input clauses for
+extra preconditions. For example, a subtraction guarded by the correct
+operand order is allowed, but an unrestricted subtraction can underflow.
+This screening handles a limited arithmetic grammar. It cannot establish
+complete agreement with arbitrary prose.
+
+The reviewer sees the original requirement, ABI and compiled claim. It
+receives no author feedback. A dissenting judgment stays open and does
+not trigger another attempt. Repaired source discoveries retain inferred
+status and do not establish user intent.
 
 | Mode | Drafting and review |
 |---|---|

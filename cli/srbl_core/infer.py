@@ -30,8 +30,15 @@ _CLOSE = {"(": ")", "[": "]", "{": "}"}
 
 def _tokens(source):
     """Keep comment and literal contents out of method discovery."""
+    for token, _, _ in _spans(source):
+        yield token
+
+
+def _spans(source):
+    """Normalized Rust tokens with half-open character offsets."""
     i = 0
     while i < len(source):
+        start = i
         token = _TOKEN.match(source, i)[0]
         i += len(token)
         if token.isspace() or token.startswith("//"):
@@ -50,11 +57,11 @@ def _tokens(source):
             close = source.find(end, i)
             _check(close >= 0)
             i = close + len(end)
-            yield "<literal>"
+            yield "<literal>", start, i
         elif token.endswith(('"', "'")):
-            yield "<literal>"
+            yield "<literal>", start, i
         else:
-            yield token
+            yield token, start, i
 
 
 def method_parser(source: str, endpoint: str):

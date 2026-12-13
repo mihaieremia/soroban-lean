@@ -1,0 +1,129 @@
+"""Portable controls for repository diagnostics and CI evidence."""
+from argparse import ArgumentParser, Namespace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+from srbl_core import hybrid, hybrid_session, repository_report as views, workflow
+from srbl_core.evidence import fingerprint
+from srbl_core.execution import CheckError, digest, write_json
+from srbl_core.pipeline import read
+
+
+class RepositoryViews(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name).resolve()
+        self.row = dict(id="min", entrypoints=["p::cap"], source="design", intent="locked",
+                        citation="design#L2", predicate={"operation": "min"}, status="proved",
+                        replay="passed", correspondence="open")
+        self.report = dict(format=hybrid.FORMAT, exit_code=0, status="satisfied", mode="offline",
+                           repository=dict(inventory=["p::cap"], inferences=[]),
+                           assumptions=[], diagnostics=[], independent_judge=False,
+                           require_coverage=True, obligations=[self.row])
+
+    def render(self):
+        data, md, xml = views.render(self.out, self.report)
+        return read(data), md.read_text(), ET.parse(xml).getroot()
+
+    def test_interruption_preserves_repository_mode_and_new_receipt(self):
+        workspace = self.out / "project"
+        workspace.mkdir()
+        (workspace / "Cargo.toml").write_text("")
+        (workspace / "Cargo.lock").write_text("")
+        base = self.out / "run"
+        parser = ArgumentParser()
+        workflow.configure("repo", parser)
+        args = parser.parse_args(["--workspace", str(workspace), "--out", str(base)],
+                                 namespace=Namespace(command="repo"))
+        options = Namespace(command="continue", directory=base, attempts=3, jobs=None, timeout=None,
+                            budget=None, stop_after=None)
+
+        def finish(config, target):
+            self.assertTrue(config.repository and config.require_coverage and config.auto_repair)
+            self.assertEqual(config.attempts, 3)
+            self.assertEqual(config.provider, "offline")
+            self.report["artifacts"] = {p.name: digest(p) for p in views.render(target, self.report)}
+            self.report["sha256"] = fingerprint(self.report)
+            write_json(target / "hybrid.json", self.report)
+            return self.report
+
+        with patch.object(hybrid, "_inputs", return_value={"spec": None}), \
+                patch("srbl_core.routing._claude", side_effect=AssertionError):
+            with patch.object(hybrid, "_execute", side_effect=CheckError("interrupted")):
+                with self.assertRaises(CheckError):
+                    workflow.execute(args)
+            self.assertEqual(hybrid_session.load(base)["status"], "interrupted")
+            with patch.object(hybrid, "_execute", side_effect=finish):
+                workflow.execute(options)
+            self.assertEqual(hybrid_session.current(base), base / "restart-1")
+            self.assertEqual(hybrid._receipt(hybrid_session.current(base)), self.report)
+            self.assertEqual(workflow.execute(Namespace(command="report", directory=base, previous=None)),
+                             self.report)
+
+    def test_views_are_repeatable_and_checked_on_read(self):
+        paths = views.render(self.out, self.report)
+        pins = {p.name: digest(p) for p in paths}
+        self.report.update(artifacts=pins)
+        self.report["sha256"] = fingerprint(self.report)
+        write_json(self.out / "hybrid.json", self.report)
+        self.assertEqual(read(paths[0])["counts"], {"proved": 1})
+        self.assertEqual({p.name: digest(p) for p in views.render(self.out, self.report)}, pins)
+        self.assertEqual(hybrid._receipt(self.out), self.report)
+        paths[2].write_text("different")
+        with self.assertRaises(CheckError):
+            hybrid._receipt(self.out)
+
+    def test_advisory_cannot_cover_or_fail_requirements(self):
+        suggestion = dict(self.row, source="inferred", intent="inferred", status="open",
+                          entrypoints=["p::read"], id="badge", assumptions=["Live entry"],
+                          checks=[dict(assumptions=["Faithful codecs"])])
+        self.report["repository"]["inferences"].append(suggestion)
+        data, md, suite = self.render()
+        self.assertIn("Live entry", md)
+        self.assertIn("Faithful codecs", md)
+        self.assertEqual(data["counts"], {"proved": 1})
+        self.assertEqual(data["advisory"][0]["disposition"], "proof_open")
+        self.assertEqual(suite.get("skipped"), "1")
+        self.assertEqual(suite.get("failures"), "0")
+        self.report["repository"]["inventory"].append("p::read")
+        self.report.update(exit_code=3, status="incomplete")
+        data, _, suite = self.render()
+        self.assertEqual(data["uncovered"], ["p::read"])
+        self.assertEqual(suite.get("failures"), "1")
+
+    def test_open_reasons_and_refutations(self):
+        variants = [
+            (dict(entrypoints=[]), "endpoint_unresolved"),
+            (dict(predicate=None), "predicate_missing"),
+            (dict(intent="open"), "intent_open"),
+            (dict(replay=None), "replay_missing"),
+            (dict(status="open"), "proof_open"),
+            (dict(status="refuted"), "refuted"),
+            (dict(status="refuted_under_model"), "refuted")]
+        self.report.update(exit_code=1, status="failed", obligations=[
+            dict(self.row, id=reason, **fields) for fields, reason in variants])
+        data, _, suite = self.render()
+        self.assertEqual(data["counts"], {"endpoint_unresolved": 1, "predicate_missing": 1,
+                         "intent_open": 1, "replay_missing": 1, "proof_open": 1, "refuted": 2})
+        self.assertEqual(suite.get("failures"), str(len(variants)))
+
+    def test_review_issues_and_xml_escaping(self):
+        self.row.update(id="alpha & beta | <bad>", review={"issues": ["<details>\x01"]},
+                        checks=[{"diagnostics": ["problem"]}])
+        self.report.update(exit_code=3, status="incomplete", independent_judge=True)
+        data, md, suite = self.render()
+        self.assertEqual(data["requirements"][0]["diagnostics"], ["<details>\x01", "problem"])
+        self.assertIn("&#124; &lt;bad&gt;", md)
+        self.assertEqual(suite.find("testcase").get("name"), self.row["id"])
+        self.assertEqual(suite.find("testcase/failure").text, "<details>?\nproblem")
+
+    def test_model_scope_and_global_error(self):
+        self.row.update(source="transfer", status="checked_under_model")
+        self.report.update(exit_code=4, status="changed", diagnostics=["inputs changed"])
+        data, _, suite = self.render()
+        self.assertEqual(data["counts"], {"checked_under_model": 1})
+        self.assertEqual(suite.find("testcase/failure").text, "inputs changed")

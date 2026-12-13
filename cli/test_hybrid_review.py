@@ -181,3 +181,95 @@ class HybridReview(unittest.TestCase):
         self.assertEqual(fixed, resolved["obligations"][0])
         self.assertEqual(["max", "min"], [p["operation"] for p in to_spec(resolved)["properties"]])
         self.assertIsNone(open_item["predicate"])
+
+    def test_typed_redraft_uses_only_diagnostic_and_fresh_review(self):
+        bad = dict(DRAFT, predicate={"typed": {"ensures": [
+            {"eq": [{"result": True}, {"arg": "private_bad_input"}]}]}})
+        router = self.router(bad, DRAFT, MATCH)
+        router.limits["attempts"] = 2
+        original = deepcopy(self.record)
+        with patch.object(router, "_response", wraps=router._response) as calls:
+            rule = propose(self.record, self.abi, router)
+            report = review(self.record, self.abi, rule, router)
+        first, retry, judge = [c.args[0] for c in calls.call_args_list]
+        self.assertEqual(self.record, original)
+        self.assertEqual(report["status"], "matched")
+        self.assertEqual(MIN, rule)
+        self.assertNotIn("rejection", first["packet"])
+        feedback = retry["packet"]["rejection"]
+        self.assertEqual("argument", feedback["code"])
+        self.assertEqual(dict(first["packet"], rejection=feedback), retry["packet"])
+        self.assertNotIn("private_bad_input", str(retry))
+        self.assertNotIn("private_bad_input", str(router.summary()))
+        self.assertNotIn("rejection", judge["packet"])
+        self.assertNotIn("predicate", judge["packet"])
+        self.assertEqual(judge["packet"]["claim"], report["claim"])
+        events = router.summary()["events"]
+        self.assertEqual(feedback, events[0]["feedback"])
+        self.assertEqual(events[0]["request_sha256"], events[1]["request_sha256"])
+        self.assertEqual(fingerprint(retry), events[1]["dispatch_sha256"])
+        cached = Router(router.directory)
+        self.assertEqual(rule, propose(self.record, self.abi, cached))
+        self.assertEqual(report, review(self.record, self.abi, rule, cached))
+        self.assertEqual(3, cached.summary()["requests"])
+
+    def test_rejection_survives_timeout_and_continuation(self):
+        fixture = [dict(DRAFT, domain="unknown"), {"_error": "timeout"}, DRAFT]
+        router = self.router(*fixture)
+        router.limits["attempts"] = 2
+        with self.assertRaisesRegex(CheckError, "attempts"):
+            propose(self.record, self.abi, router)
+        with self.assertRaisesRegex(CheckError, "attempts"):
+            propose(self.record, self.abi, Router(router.directory))
+        limited = Router(router.directory, provider="recorded", responses=fixture, attempts=3, max_requests=2)
+        with self.assertRaisesRegex(CheckError, "budget"):
+            propose(self.record, self.abi, limited)
+        resumed = Router(router.directory, provider="recorded", responses=fixture, attempts=3)
+        self.assertEqual(MIN, propose(self.record, self.abi, resumed))
+        events = resumed.summary()["events"]
+        self.assertEqual(["failed", "timeout", "received"], [e["status"] for e in events])
+        self.assertEqual(events[1]["dispatch_sha256"], events[2]["dispatch_sha256"])
+
+    def test_terminal_conflict_and_abstention(self):
+        record = requirement(self.abi, description="cap: Return the larger input.")
+        for draft in (DRAFT, dict(DRAFT, predicate=None)):
+            router = self.router(draft, dict(DRAFT, predicate={"operation": "max"}))
+            for n in (2, 3):
+                router.limits["attempts"] = n
+                with self.assertRaises(CheckError):
+                    propose(record, self.abi, router)
+            self.assertEqual(1, router.summary()["requests"])
+            self.assertFalse(router.summary()["events"][0]["feedback"]["retryable"])
+
+    def test_total_rule_cannot_acquire_a_guard_or_failure(self):
+        record = requirement(self.abi, description="cap: On every input, succeed and return the lesser value.")
+        guard = {"gt": [{"arg": "limit"}, 0]}
+        post = {"eq": [{"result": True}, {"arg": "requested"}]}
+        for candidate in (dict(DRAFT, predicate={"operation": "sub"}, domain="representable"),
+                          dict(DRAFT, predicate={"typed": dict(requires=[guard], ensures=[post])}, domain="requires"),
+                          dict(DRAFT, predicate={"typed": dict(fails="panic")}),
+                          dict(DRAFT, predicate={"operation": "expr", "formula": "ifle(x,y,add(x,1),y)"},
+                               domain="representable")):
+            router = self.router(dict(DRAFT, domain="bad"), candidate, MATCH)
+            router.limits["attempts"] = 2
+            with self.assertRaises(CheckError):
+                propose(record, self.abi, router)
+            self.assertEqual("open", review(record, self.abi, candidate["predicate"], router)["status"])
+            self.assertEqual(2, router.summary()["requests"])
+
+    def test_arithmetic_covered_by_branch_conditions(self):
+        record = requirement(self.abi, description="cap: For all inputs, return the remaining allowance.")
+        for text in ("iflt(x,y,0,sub(x,y))", "ifle(x,y,sub(y,x),sub(x,y))",
+                     "iflt(x,y,add(x,1),y)", "ifeq(x,y,sub(y,x),y)"):
+            rule = dict(operation="expr", formula=text)
+            draft = dict(DRAFT, predicate=rule, domain="representable")
+            self.assertEqual(rule, propose(record, self.abi, self.router(draft)))
+
+    def test_dissent_stays_open_after_redraft(self):
+        dissent = dict(MATCH, status="open", issues=["omitted condition"])
+        router = self.router(dict(DRAFT, assumptions=["extra"]), DRAFT, dissent, MATCH)
+        router.limits["attempts"] = 4
+        rule = propose(self.record, self.abi, router)
+        for _ in range(2):
+            self.assertEqual("open", review(self.record, self.abi, rule, router)["status"])
+        self.assertEqual(3, router.summary()["requests"])

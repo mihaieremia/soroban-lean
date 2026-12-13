@@ -11,6 +11,7 @@ COMMANDS = {
     "design": "Draft cited source requirements from a local design document",
     "storage-invariant": "Check a storage model against scanned contract effects and prove its invariant",
     "setup": "Check the offline environment and create a source specification",
+    "repo": "Discover a trusted Cargo workspace, infer contracts and verify locally with bounded repair",
     "run": "Start a checkpointed local verification run",
     "status": "Inspect a checkpointed run",
     "continue": "Resume a checkpointed run",
@@ -58,8 +59,13 @@ def configure(name, sub):
         sub.add_argument("--soroban-lean", type=Path, default=Path(os.environ.get("SRBL_HOME", ".")))
         sub.add_argument("--out", type=Path, help="Default WORKSPACE/.srbl/source")
         return
-    if name == "run":
-        source_options(sub, mixed=True)
+    if name in ("run", "repo"):
+        if name == "repo":
+            from .repository import configure as configure_repo
+            configure_repo(sub)
+        else:
+            source_options(sub, mixed=True)
+        sub.add_argument("--knowledge", type=Path, help="Local reusable proof strategy index for --auto-repair")
         sub.add_argument("--mode", choices=("offline", "assisted", "hybrid"))
         sub.add_argument("--provider", choices=("offline", "recorded", "claude"), default="offline")
         sub.add_argument("--responses", type=Path)
@@ -73,6 +79,9 @@ def configure(name, sub):
         sub.add_argument("--out", type=Path, required=True)
     else:
         sub.add_argument("directory", type=Path)
+    if name == "repo":
+        sub.set_defaults(repository=True, mode="offline", auto_repair=True, require_coverage=True, max_requests=20)
+        return
     if name == "report":
         sub.add_argument("--previous", type=Path, help="Earlier source run to compare")
     if name in ("run", "continue", "reset"):
@@ -136,16 +145,21 @@ def execute(args):
                                            read(folder / "source.json"))
         return report
     from . import session
-    if args.command in ("run", "continue"):
+    if args.command in ("run", "repo", "continue"):
         require(all(v is None or v > 0 for v in (args.attempts, args.budget, args.timeout)),
                 "attempts, budget and timeout must be positive")
-    if args.command == "run":
+    if args.command in ("run", "repo"):
+        if args.command == "repo":
+            from .repository import discover
+            args.workspace = discover(args.workspace or Path.cwd())
+            if args.mode != "offline":
+                args.independent_judge = True
         args.workspace = args.workspace or Path.cwd()
         args.soroban_lean = args.soroban_lean or Path(os.environ.get("SRBL_HOME", "."))
         if args.mode:
             from .hybrid import start
             return start(args)
-        require(not any((args.responses, args.previous, args.synthetic_root, args.auto_repair,
+        require(not any((args.responses, args.previous, args.synthetic_root, args.auto_repair, args.knowledge,
                          args.independent_judge, args.provider != "offline", args.max_requests != 32, args.provider_max_usd is not None)),
                 "select --mode to use orchestration options")
         require(sum(bool(v) for v in (args.rules, args.spec, args.design)) <= 1,

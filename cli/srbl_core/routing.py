@@ -187,8 +187,15 @@ class Router:
                 len(_encode(answer)) <= LIMIT, "invalid provider response")
         return answer
 
-    def request(self, stage, packet, *, validate=None):
-        """Return a draft. Optional validate(draft) raises CheckError to request a retry."""
+    def request(self, stage, packet, *, validate=None, feedback=None):
+        """Check each draft. Only trusted, structured feedback can enter a retry.
+
+        The original request identifies the shared attempt budget and cache.
+        A retry additionally binds the actual outgoing packet in its event.
+        Feedback must never contain a raw response or compiler message.
+        """
+        require(feedback is None or (callable(feedback) and callable(validate) and stage in ("propose", "discover")),
+                "feedback requires proposal validation")
         require(isinstance(stage, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,63}", stage)
                 and isinstance(packet, dict), "expected stage and packet object")
         encoded = _encode(dict(stage=stage, packet=packet))
@@ -209,16 +216,25 @@ class Router:
             if previous and previous[-1]["status"] == "refused":
                 raise CheckError(failure or "provider refused request")
             try:
-                return self._attempt(state, request, key, len(previous), validate)
+                return self._attempt(state, request, key, previous, validate, feedback)
             except CheckError as error:
                 # A failed or skipped request must also replay with the same disposition.
                 state.setdefault("failures", {})[key] = str(error)
                 self._save(state)
                 raise
 
-    def _attempt(self, state, request, key, count, validate):
+    def _attempt(self, state, request, key, previous, validate, feedback):
         events, stage = state["events"], request["stage"]
-        for number in range(count + 1, self.limits["attempts"] + 1):
+        # A timeout during redrafting must not erase the earlier rejection.
+        rejection = next((e["feedback"] for e in reversed(previous) if "feedback" in e), None)
+        require(rejection is None or rejection["retryable"] is True, "proposal rejected without retry")
+        for number in range(len(previous) + 1, self.limits["attempts"] + 1):
+            dispatch = request
+            if rejection is not None:
+                require(feedback is not None and "rejection" not in request["packet"],
+                        "missing or conflicting proposal feedback")
+                dispatch = dict(request, packet=dict(request["packet"], rejection=rejection))
+                require(len(_encode(dispatch)) <= LIMIT, "oversize provider input")
             remaining = self.limits["budget"] - sum(e["elapsed"] for e in events)
             require(len(events) < self.limits["max_requests"] and remaining > 0,
                     "provider budget exhausted")
@@ -229,19 +245,21 @@ class Router:
                 allowance -= spent
             if self.provider == "claude":
                 require(Path(self.identity["root"]).is_dir() and
-                        self.permit(stage, deepcopy(request["packet"])) is True,
+                        self.permit(stage, deepcopy(dispatch["packet"])) is True,
                         "packet outside approved synthetic scope")
             limit = min(remaining, self.limits["timeout"])
             index = len(events)
             row = dict(stage=stage, request_sha256=key, attempt=number, elapsed=limit,
                        status="interrupted", limits=self.limits.copy(), estimated_usd=None)
+            if dispatch is not request:
+                row["dispatch_sha256"] = fingerprint(dispatch)
             events.append(row)
             self._save(state)  # Reserve the slot before any provider interaction.
             start = time.monotonic()
             deadline = start + limit
             try:
                 row["estimated_usd"] = 0
-                answer = self._response(request, index, deadline, row, allowance)
+                answer = self._response(dispatch, index, deadline, row, allowance)
                 row["response_sha256"] = fingerprint(answer)
                 if validate:
                     validate(deepcopy(answer))
@@ -254,9 +272,15 @@ class Router:
                 raise CheckError(str(error)) from error
             except subprocess.TimeoutExpired:
                 row.update(status="timeout")
-            except (CheckError, OSError, UnicodeError):
+            except (CheckError, OSError, UnicodeError) as error:
                 diagnostic = "candidate rejected" if "response_sha256" in row else "provider response unavailable"
                 row.update(status="failed", diagnostic=diagnostic)
+                if feedback and "response_sha256" in row and isinstance(error, CheckError):
+                    details = feedback(deepcopy(answer), error)
+                    require(isinstance(details, dict) and type(details.get("retryable")) is bool and
+                            len(_encode(details)) <= 4096, "invalid proposal feedback")
+                    rejection = row["feedback"] = _decode(_encode(details))
+                    require(rejection["retryable"], "proposal rejected without retry")
             finally:
                 if row["status"] not in ("timeout", "interrupted"):
                     row["elapsed"] = time.monotonic() - start

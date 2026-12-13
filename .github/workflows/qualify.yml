@@ -231,6 +231,7 @@ jobs:
             --bridge "$RUNNER_TEMP/storage-bridge.json" --out "$RUNNER_TEMP/stateful" --json |
             jq -e '.status == "checked" and (.drafts | length == 3)'
           bash scripts/compat/automatic.sh "$RUNNER_TEMP/auto"
+          bash scripts/compat/repository.sh "$RUNNER_TEMP/repository" "$RUNNER_TEMP/auto/project"
           rm -rf -- "$RUNNER_TEMP/auto/project/target"
           bash scripts/compat/formula.sh "$RUNNER_TEMP/formula"
           rm -rf -- "$RUNNER_TEMP/formula/target"

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import operator
 import re
 
-from .execution import require
+from .execution import CheckError, require
 
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -100,7 +100,19 @@ class _Compiler:
         require(hi - lo + 1 > sum(lo <= x <= hi for x in excluded), "empty typed rule domain")
         self.limits[left] = lo, hi
 
-    def expr(self, node, depth=0, guard=False):
+    def expr(self, node, path, depth=0, guard=False, expected=None):
+        """Locate the original failing JSON expression without changing its diagnostic."""
+        try:
+            term = self._expr(node, path, depth, guard)
+            if expected:
+                term.expect(expected)
+            return term
+        except CheckError as error:
+            if not hasattr(error, "typed_path"):
+                error.typed_path = path
+            raise
+
+    def _expr(self, node, path, depth, guard):
         self.nodes += 1
         require(depth <= 32 and self.nodes <= 512, "typed rule exceeds expression limits")
         if type(node) is int:
@@ -113,8 +125,9 @@ class _Compiler:
         op, value = next(iter(node.items()))
         require(isinstance(op, str), "expected operator name")
 
-        def child(item, conjunct=False):
-            return self.expr(item, depth + 1, guard and conjunct)
+        def child(item, index=None, conjunct=False, expected=None):
+            location = path + (op,) + (() if index is None else (index,))
+            return self.expr(item, location, depth + 1, guard and conjunct, expected)
 
         if op in ("arg", "old"):
             require(_name(value) in self.args, "unknown ABI argument")
@@ -134,46 +147,56 @@ class _Compiler:
         if op in ("forall", "exists"):
             require(isinstance(value, dict) and value.keys() == {"in", "as", "where"},
                     "expected in, as and where")
-            seq = child(value["in"])
+            seq = child(value["in"], "in")
             require(seq.sort in _COLLECTIONS, "expected a collection")
             name = _name(value["as"])
             require(name not in self.variables and name not in self.args, "variable shadows a name")
             symbol = f"q{len(self.variables)}"
             self.variables[name] = _observe(_COLLECTIONS[seq.sort][1], symbol)
-            predicate = child(value["where"]).expect("prop")
+            predicate = child(value["where"], "where", expected="prop").text
             require(name in self.used, "unused quantifier variable")
             self.used.remove(name)
             del self.variables[name]
             quant = "∀" if op == "forall" else "∃"
             return _Term("prop", f"({quant} {symbol} ∈ {seq.text}, {predicate})")
         if op in ("key", "value"):
-            entry = child(value).expect("entry")
+            entry = child(value, expected="entry").text
             return _observe("u32", entry + (".1" if op == "key" else ".2"))
         if op == "len":
             seq = child(value)
             require(seq.sort in _COLLECTIONS, "expected a collection")
             return _Term("int", f"({seq.text}.length : Int)")
         if op == "is_some":
-            return _Term("prop", f"({child(value).expect('option')}.isSome = true)")
+            return _Term("prop", f"({child(value, expected='option').text}.isSome = true)")
         if op in ("first", "last"):
-            seq = child(value).expect("vec")
+            seq = child(value, expected="vec").text
             return _Term("option", seq + (".head?" if op == "first" else ".getLast?"))
         if op == "not":
-            return _Term("prop", f"(¬ {child(value).expect('prop')})")
+            return _Term("prop", f"(¬ {child(value, expected='prop').text})")
         if op in ("and", "or"):
             require(isinstance(value, list) and 2 <= len(value) <= 512, "expected at least two predicates")
             sep = " ∧ " if op == "and" else " ∨ "
-            return _Term("prop", "(" + sep.join(child(v, op == "and").expect("prop") for v in value) + ")")
+            terms = (child(v, i, op == "and", "prop").text for i, v in enumerate(value))
+            return _Term("prop", "(" + sep.join(terms) + ")")
+        require(op in _COMPARE or op in _ARITH or op in ("at", "implies", "min", "max"),
+                "unsupported typed expression")
         require(isinstance(value, list) and len(value) == 2, "expected two operands")
-        a, b = map(child, value)
+
+        def operands(left, right):
+            return child(value[0], 0, expected=left).text, child(value[1], 1, expected=right).text
+
         if op == "at":
-            seq, index = a.expect("vec"), b.expect("int")
+            seq, index = operands("vec", "int")
             return _Term("option", f"(if {index} < 0 then none else {seq}[{index}.toNat]?)")
         if op == "implies":
-            return _Term("prop", f"({a.expect('prop')} → {b.expect('prop')})")
+            premise, conclusion = operands("prop", "prop")
+            return _Term("prop", f"({premise} → {conclusion})")
         if op in _COMPARE:
-            require(a.sort == b.sort and (a.sort == "int" or op in ("eq", "ne")),
-                    "incompatible comparison operands")
+            a, b = child(value[0], 0), child(value[1], 1)
+            if a.sort != b.sort or (a.sort != "int" and op not in ("eq", "ne")):
+                error = CheckError("incompatible comparison operands")
+                error.operand_sorts = (a.sort, b.sort)
+                raise error
             require(a != b, "identical comparison operands")
             if guard:
                 if all(type(v) in (int, bool) for v in value):
@@ -181,10 +204,9 @@ class _Compiler:
                 self.guard(op, a.text, value[1])
                 self.guard(_REVERSE.get(op, op), b.text, value[0])
             return _Term("prop", f"({a.text} {_COMPARE[op]} {b.text})")
-        x, y = a.expect("int"), b.expect("int")
+        x, y = operands("int", "int")
         if op in ("min", "max"):
             return _Term("int", f"({op} {x} {y})")
-        require(op in _ARITH, "unsupported typed expression")
         if op in ("div", "mod"):
             require(type(value[1]) is int and value[1] > 0, "expected a positive literal divisor")
         return _Term("int", f"({x} {_ARITH[op]} {y})")
@@ -218,7 +240,8 @@ def compile_rule(rule: dict, abi: dict) -> dict:
     call = " ".join(["{root}", "env"] + [f"a{i}" for i in range(len(args))])
     requires = rule.get("requires", [])
     require(isinstance(requires, list), "expected a list of preconditions")
-    conditions = [compiler.expr(item, guard=True).expect("prop") for item in requires]
+    conditions = [compiler.expr(item, ("requires", i), guard=True, expected="prop").text
+                  for i, item in enumerate(requires)]
     if "fails" in rule:
         require(rule["fails"] in _FAILURES, "unsupported Aeneas failure")
         conclusion = f"{call} = Result.fail .{rule['fails']}"
@@ -226,7 +249,8 @@ def compile_rule(rule: dict, abi: dict) -> dict:
         ensures = rule["ensures"]
         require(isinstance(ensures, list) and ensures, "expected nonempty postconditions")
         compiler.post = True
-        post = " ∧ ".join(compiler.expr(item).expect("prop") for item in ensures)
+        post = " ∧ ".join(compiler.expr(item, ("ensures", i), expected="prop").text
+                            for i, item in enumerate(ensures))
         require(compiler.result_used, "postcondition ignores the returned value")
         conclusion = f"{call} ⦃ r => {post} ⦄"
     body = " → ".join([*conditions, conclusion])

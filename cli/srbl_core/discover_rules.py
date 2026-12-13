@@ -70,7 +70,9 @@ def _draft(record, scan, inventory, sources, router):
         claim = hybrid_review._compile(answer["predicate"], abi)
         require(answer["domain"] == claim["domain"], "source discovery domain mismatch")
 
-    answer = router.request("discover", packet, validate=validate)
+    from .predicate_feedback import diagnose
+    answer = router.request("discover", packet, validate=validate,
+                            feedback=lambda draft, error: diagnose(draft, signature, error))
     resolution = dict(source="ai", previous_sha256=record["sha256"], citation=record["citation"],
                       method_sha256=fingerprint(rust), response_sha256=fingerprint(answer))
     candidate = dict(record, source="inferred", intent="inferred", citation=citation,

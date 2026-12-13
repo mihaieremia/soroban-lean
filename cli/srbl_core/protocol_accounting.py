@@ -1,0 +1,206 @@
+"""Infer conditional accounting checks from ordered effects and the scanned ABI.
+
+A complete package inventory is required for induction. A transfer is scoped
+to one invocation. No heuristic receives proof or user-intent credit here.
+"""
+from hashlib import sha256
+from itertools import combinations
+import re
+
+from . import slot_invariants, slot_model, storage_effects, storage_invariants, transfer
+from .evidence import fingerprint
+from .execution import CheckError, require
+from .infer import _spans, method_parser
+from .pipeline import ERRORS
+
+UNSIGNED = {"u32", "u64", "u128"}
+ASSUMPTIONS = [
+    "The selected ABI exhausts transitions and storage keys have distinct, faithful encodings.",
+    "Slots remain live after initialization with no external writes or expiration.",
+    "Unsigned arithmetic is checked and failed calls roll back atomically.",
+    "Source, SDK and host correspondence remain open.",
+]
+
+
+def _map_spec(effects):
+    """Classify roles by exact ordered effects, independent of method names."""
+    state = {k: v["type"] for k, v in effects["fields"].items()}
+    require(len(state) == 2, "expected a total and a map")
+    total, = [k for k, ty in state.items() if ty in UNSIGNED]
+    balances, = state.keys() - {total}
+    ty = state[total]
+    require(state[balances] == f"Map<Address,{ty}>", "different map value type")
+    initial, steps = [], {}
+    for method, row in sorted(effects["endpoints"].items()):
+        for role in ("init", "credit", "debit", "transfer"):
+            try:
+                storage_invariants._check_action(row, role, total, balances, ty)
+            except ERRORS:
+                continue
+            if role == "init":
+                initial.append(method)
+            else:
+                steps[method] = role
+            break
+        else:
+            raise CheckError("unknown accounting transition")
+    return dict(format="srbl-storage-invariant-v1", state=state, initializers=initial, transitions=steps,
+                predicate={"eq": [{"storage": total}, {"sum": {"storage": balances}}]})
+
+
+def _deltas(row):
+    """Recognize each write as a prior value updated by an unsigned argument."""
+    origins, changes = {}, {}
+    for item in row["effects"]:
+        op = item["op"]
+        if op == "get":
+            require(item["field"] not in changes, "read after write")
+            origins[item["bind"]] = (item["field"], None, 0)
+            continue
+        raw = item["value"]
+        if raw.startswith("(") and raw.endswith(")"):
+            raw = raw[1:-1]
+        binary = (re.fullmatch(r"(\w+)\.checked_(add|sub)\((\w+)\)\.unwrap\(\)", raw)
+                  or re.fullmatch(r"(\w+)([+-])(\w+)", raw))
+        if binary:
+            field, arg, _ = origins[binary[1]]
+            require(arg is None and binary[3] in row["inputs"], "unsupported delta")
+            term = field, binary[3], 1 if binary[2] in ("+", "add") else -1
+        else:
+            term = origins[raw]
+        if op == "let":
+            origins[item["bind"]] = term
+        else:
+            field, arg, sign = term
+            require(op == "set" and field == item["field"] and field not in changes, "nonlocal update")
+            changes[field] = (arg, sign)
+    return changes
+
+
+def _slot_spec(effects):
+    """Find a relation whose change cancels or is monotone for every input."""
+    fields = sorted(effects["fields"])
+    require(2 <= len(fields) <= 16, "slot inference requires two to sixteen fields")
+    # Validate expression types, storage operations and checked arithmetic first.
+    slot_model.generate(effects)
+    initial, steps, deltas = {}, [], []
+    for method, row in sorted(effects["endpoints"].items()):
+        if not row["reads"] and row["writes"] == fields:
+            values = {}
+            for item in row["effects"]:
+                literal = re.fullmatch(r"([0-9][0-9_]*)(?:u32|u64|u128)", item["value"])
+                require(item["op"] == "set" and literal and item["field"] not in values,
+                        "expected literal initialization")
+                values[item["field"]] = int(literal[1].replace("_", ""))
+            initial[method] = values
+        else:
+            steps.append(method)
+            changes = _deltas(row)
+            for arg in row["inputs"]:
+                deltas.append({key: sign if name == arg else 0 for key, (name, sign) in changes.items()})
+    require(initial and steps and deltas, "need initialization and updates")
+    state = {k: dict(type=v["type"], storage=v["storage"]) for k, v in effects["fields"].items()}
+    spec = dict(format=slot_invariants.FORMAT, state=state, initializers=list(initial), transitions=steps)
+    terms = {k: {"storage": k} for k in fields}
+    for a, b in combinations(fields, 2):
+        if not any(d.get(a) for d in deltas) or not any(d.get(b) for d in deltas):
+            continue
+        both = {"add": [terms[a], terms[b]]}
+        for total in fields:
+            if total in (a, b):
+                continue
+            if (all(s[a] + s[b] == s[total] for s in initial.values()) and
+                    all(d.get(a, 0) + d.get(b, 0) == d.get(total, 0) for d in deltas)):
+                return dict(spec, predicate={"eq": [terms[total], both]})
+        sums = {s[a] + s[b] for s in initial.values()}
+        if len(sums) == 1 and all(d.get(a, 0) + d.get(b, 0) == 0 for d in deltas):
+            return dict(spec, predicate={"eq": [both, sums.pop()]})
+    for a, b in combinations(fields, 2):
+        for low, high in ((a, b), (b, a)):
+            change = [d.get(high, 0) - d.get(low, 0) for d in deltas]
+            gap = min(s[high] - s[low] for s in initial.values())
+            if gap >= 0 and min(change) >= 0 and any(d.get(low) or d.get(high) for d in deltas):
+                lhs = {"add": [terms[low], gap]} if gap else terms[low]
+                equal = max(change) == 0 and all(s[high] - s[low] == gap for s in initial.values())
+                return dict(spec, predicate={"eq" if equal else "le": [lhs, terms[high]]})
+    raise CheckError("no supported linear relationship")
+
+
+def _storage(abi, text, key):
+    effects = storage_effects.extract(text, sorted(abi))
+    require(effects["status"] == "supported", "incomplete effects")
+    for name, row in effects["endpoints"].items():
+        args = [(k, "address" if v == "Address" else v) for k, v in row["inputs"].items()]
+        require(not abi[name]["outputs"] and
+                [(a["name"], a["type"]) for a in abi[name]["inputs"]] == args, "ABI drift")
+    if all(v["type"] in UNSIGNED for v in effects["fields"].values()):
+        spec = dict(_slot_spec(effects), id=key)
+        slot_invariants.check_effects(spec, effects)
+    else:
+        spec = dict(_map_spec(effects), id=key)
+        storage_invariants.check_effects(spec, effects)
+    return spec, effects
+
+
+def infer(scan, sources, selected=None):
+    """Return conditional, independently checkable hybrid stateful candidates."""
+    result = []
+    scope = None if selected is None else set(selected)
+    for package, project in sorted(scan["packages"].items()):
+        if package not in sources:
+            continue
+        text = sources[package]
+        methods = project["endpoints"]
+        abi = {ep["name"]: ep["abi"] for ep in methods}
+        if len(abi) != len(methods) or any(entry.get("name") != name for name, entry in abi.items()):
+            continue
+        targets = {name: package + "::" + name for name in sorted(abi)}
+        pin = sha256(text.encode()).hexdigest()
+
+        def emit(item, names, predicate, effects, description, assumptions):
+            endpoints = [targets[n] for n in names]
+            path = project.get("project", {}).get("source", package)
+            spans = list(_spans(text))
+            lines = {token: text.count("\n", 0, pos) + 1 for i, (token, pos, _) in enumerate(spans)
+                     if i and spans[i - 1][0] == "fn" and token in names}
+            anchors = ", ".join(f"{n}#L{lines[n]}" for n in names)
+            result.append(dict(id=item["id"], kind="accounting", entrypoints=endpoints, description=description,
+                               source="inferred", intent="inferred", locked=False, status="open", proof="open",
+                               correspondence="open", citation=f"{path} {anchors} sha256={pin}",
+                               assumptions=list(assumptions), predicate=predicate, stateful=item,
+                               dependencies=dict(source_sha256=pin, effects_sha256=fingerprint(effects),
+                                                 abi_sha256=fingerprint([abi[n] for n in names]))))
+
+        for name, target in targets.items():
+            if scope is not None and target not in scope:
+                continue
+            try:
+                effects = transfer.derive(text, abi[name])
+            except ERRORS:
+                continue
+            # derive checks the whole template, but its tokenizer erases
+            # literal contents. Check the template's unique hook symbol too.
+            tokens = method_parser(text, name).tokens
+            spans = list(_spans(text))
+            _, begin, end = spans[len(spans) - len(tokens) + tokens.index("<literal>")]
+            if text[begin:end] != '"check"':
+                continue
+            item = dict(kind="transfer", package=package, endpoint=name, id=f"accounting-transfer-{target}")
+            emit(item, [name], {"balance_conservation": effects["reads"]}, effects,
+                 "Preserve the two balances' sum and leave unrelated balances unchanged.", transfer.ASSUMPTIONS)
+        if scope is not None and not set(targets.values()) <= scope:
+            continue
+        key = f"accounting-storage-{package}"
+        try:
+            spec, effects = _storage(abi, text, key)
+        except ERRORS:
+            continue
+        item = dict(kind="storage", package=package, id=key, specification=spec)
+        description = ("Preserve the inferred linear relationship over reachable storage slots."
+                       if spec["format"] == slot_invariants.FORMAT else
+                       "Keep the stored total equal to the sum of all address balances.")
+        assumptions = list(ASSUMPTIONS)
+        if spec["format"] != slot_invariants.FORMAT:
+            assumptions.append("The map starts empty. Missing balances read as zero and addresses preserve equality.")
+        emit(item, list(targets), spec["predicate"], effects, description, assumptions)
+    return result

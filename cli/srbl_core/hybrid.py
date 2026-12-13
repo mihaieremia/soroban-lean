@@ -13,6 +13,7 @@ from .goals import PRIORITY, STATUS
 from .lean import PROOF_FILE, theorem_commands
 from .pipeline import ERRORS, read
 from .routing import Router
+from .strategy_provenance import Knowledge, validate_directory
 from .scan import scan_workspace
 
 FORMAT = "srbl-hybrid-v1"
@@ -44,10 +45,11 @@ def _receipt(folder):
     return report
 
 
-class Orchestration:
+class Orchestration(Knowledge):
     """Reuse a proof only as a candidate after elaborating the current goal."""
 
     def __init__(self, scan, args, router, previous):
+        super().__init__(args)
         self.scan = scan
         self.attempts = args.attempts
         self.proof_router = router if args.auto_repair and args.mode != "offline" else None
@@ -166,7 +168,7 @@ def _verdict(item, attempts, review, source, judge_required):
     result["checks"] = []
     for endpoint, row in attempts:
         check = {k: row[k] for k in ("root", "theorem", "status", "statement_sha256", "proof_sha256",
-                 "directory", "counterexample", "replay", "diagnostics", "candidate_origin") if k in row}
+                 "directory", "counterexample", "replay", "diagnostics", "candidate_origin", "knowledge") if k in row}
         if row.get("statement_sha256"):
             frozen = obligations.freeze(item, statement_sha256=row["statement_sha256"], root=row["root"],
                                         assumptions=source["assumptions"] + row.get("goal", {}).get("assumptions", [])
@@ -182,7 +184,7 @@ def _verdict(item, attempts, review, source, judge_required):
     return result
 
 
-def _finish(out, args, inputs, plan, reviews, source, router, models=()):
+def _finish(out, args, inputs, plan, reviews, source, router, models=(), repository=None):
     by_id = defaultdict(list)
     artifacts = [out / name for name in ("source/source.json", "resolved.json", "plan.json", "reviews.json")]
     if router.path.is_file():
@@ -198,17 +200,19 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=()):
     results = [_verdict(item, by_id[item["id"]], reviews.get(item["id"]), source,
                         args.independent_judge) for item in plan["obligations"]]
     codes = {source["exit_code"]}
-    if models:
+    if models or repository is not None:
+        artifacts.extend(p for p in (out / "stateful").rglob("*") if p.suffix in (".lean", ".json", ".log"))
         results += [item for item, _ in models]
         codes.update(code for _, code in models)
-        artifacts.extend(p for p in (out / "stateful").rglob("*") if p.suffix in (".lean", ".json", ".log"))
+        inventory = repository["inventory"] if repository is not None else plan["inventory"]
         covered = {target for r in results for target in r["entrypoints"]}
-        uncovered = sorted(set(plan["inventory"]) - covered)
+        uncovered = sorted(set(inventory) - covered)
         if args.require_coverage and uncovered:
             codes.add(3)
             source["diagnostics"].append("state and source scopes exclude endpoints")
-        source["coverage"].update(known_endpoints=len(plan["inventory"]), excluded=uncovered,
-                                  model_checks=len(models))
+        if models:
+            source["coverage"].update(known_endpoints=len(inventory), excluded=uncovered,
+                                      model_checks=len(models))
         for item, _ in models:
             source["assumptions"].extend(item["assumptions"])
     if not results or any(r["intent"] == "open" or r["status"] == "open" or
@@ -228,6 +232,11 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=()):
                   coverage=source["coverage"], assumptions=source["assumptions"],
                   diagnostics=source["diagnostics"], status=STATUS[code], exit_code=code,
                   artifacts={str(p.relative_to(out)): digest(p) for p in artifacts})
+    if repository is not None:
+        from .repository_report import render
+        report["repository"] = repository
+        for path in render(out, report):
+            report["artifacts"][str(path.relative_to(out))] = digest(path)
     report["sha256"] = fingerprint(report)
     write_json(out / "hybrid.json", report)
     _markdown(out, report)
@@ -292,6 +301,10 @@ def _execute(args, out, replay_from=None):
                              for ep in project["endpoints"]]
         for i, item in enumerate(targets):
             models.append(hybrid_models.verify(item, scan, args.soroban_lean, out / "stateful" / str(i)))
+    repo = None
+    if getattr(args, "repository", False):
+        from .repository import collect
+        repo = collect(scan, plan, models, args.soroban_lean, out)
     write_json(out / "plan.json", plan)
     write_json(out / "reviews.json", reviews)
     resolved = out / "resolved.json"
@@ -301,7 +314,7 @@ def _execute(args, out, replay_from=None):
                       coverage={}, exit_code=0)
         (out / "source").mkdir()
         write_json(out / "source/source.json", source)
-        return _finish(out, args, inputs, plan, reviews, source, router, models)
+        return _finish(out, args, inputs, plan, reviews, source, router, models, repo)
     write_json(resolved, obligations.to_spec(plan))
     from .hybrid_session import current
     previous = getattr(args, "previous_attempt", None)
@@ -312,10 +325,11 @@ def _execute(args, out, replay_from=None):
                        spec=resolved, rules=None, design=None, expect=None, storage_manifest=[],
                        require_coverage=args.require_coverage and not targets, jobs=args.jobs, out=out / "source")
     source = automatic.automatic(config, orchestration=ctx)
-    return _finish(out, args, inputs, plan, reviews, source, router, models)
+    return _finish(out, args, inputs, plan, reviews, source, router, models, repo)
 
 
 def start(args):
+    validate_directory(args)
     require(not (args.rules or args.storage_manifest or args.expect or args.stop_after),
             "orchestrated runs use --spec and/or --design and complete all stages")
     require(args.attempts <= 12, "maximum 12 attempts")
@@ -328,6 +342,7 @@ def start(args):
 
 def _comparison(report):
     return {k: report[k] for k in ("inputs", "mode", "status", "exit_code", "coverage", "assumptions")} | {
+        "repository": report.get("repository"),
         "obligations": [{k: row.get(k) for k in ("id", "status", "intent", "sha256", "review",
                           "dependencies_sha256", "predicate", "replay", "receipt", "theorem_types")} | {
             "checks": [{k: c.get(k) for k in ("endpoint", "root", "theorem", "status",
@@ -340,6 +355,7 @@ def replay(args):
     base = current_dir(args.evidence)
     old = _receipt(base)
     config = Namespace(**{k: Path(v) if v else None for k, v in old["config"].items()},
+                       repository="repository" in old,
                        mode=old["mode"], independent_judge=old["independent_judge"],
                        require_coverage=old["require_coverage"], auto_repair=old["auto_repair"],
                        jobs=args.jobs, previous=None, previous_attempt=base, timeout=600, attempts=old["provider"]["limits"]["attempts"])

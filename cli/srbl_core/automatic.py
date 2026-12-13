@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
+import subprocess
 
 from . import agents, formula, judge, scalar
 from .demo import new_run, offline
@@ -148,6 +149,16 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
     write_json(folder / "types.json", expected)
     audit = "\n" + theorem_commands([name], True) + "\n#assert_module_standard_axioms\n"
 
+    def current_model():
+        return {p.name: digest(p) for p in sorted((lean / MODULE).glob("*.lean"))}
+
+    frozen_model = current_model()
+
+    def check_subject():
+        require(path.read_text() == signature and current_model() == frozen_model and
+                model_inputs(folder / "signature-imports.log") == imports,
+                "signature or model changed during proof")
+
     def check(text):
         (lean / PROOF_FILE).write_text(text + audit)
         log = folder / "proof.log"
@@ -158,6 +169,7 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
         (lean / PROOF_FILE).write_bytes((folder / witness["proof"]).read_bytes())
         replay(lean, library, folder / "replay", witness["theorem"],
                {witness["theorem"]: witness["negation_sha256"]})
+        check_subject()
         row.update(status="refuted", statement_sha256=expected[name], counterexample=witness,
                    proof_sha256=digest(lean / PROOF_FILE), replay="passed")
         return 1
@@ -170,7 +182,7 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
         if proof is None:
             raise CheckError("needs proof search")
         check(proof)
-    except CheckError:
+    except (CheckError, subprocess.TimeoutExpired):
         if proof is not None:
             (folder / "proof.log").rename(folder / "initial.log")
         if supplied and "operation" in supplied:
@@ -182,24 +194,35 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
                 return refute(witness)
         try:
             check(repair(lean, folder, prop, path))
-        except CheckError:
+        except (CheckError, subprocess.TimeoutExpired):
             if supplied and "typed" in supplied and not collection:
                 from .typed_witness import counterexample
                 witness = counterexample(supplied["typed"], ep["abi"], root, path, expected, lean, folder)
                 if witness:
                     return refute(witness)
-            if not orchestration or not orchestration.proof_router:
+            if not orchestration or not orchestration.auto_repair:
                 raise
             from .proof_repair import repair as repair_proof
+            check_subject()
+            strategies = orchestration.knowledge_candidates(row, lean, expected[name], supplied, path)
             row["proof_repair"] = repair_proof(lean, folder, prop, path, expected, root,
                                                 orchestration.proof_router, check,
-                                                attempts=orchestration.attempts)
+                                                attempts=orchestration.attempts, local=True,
+                                                strategies=strategies)
     replay(lean, library, folder / "replay", name, expected)
-    require(path.read_text() == signature, "signature changed during proof")
-    row.update(status="checked_under_adapter" if collection else "proved_under_assumptions",
-               statement_sha256=expected[name],
-               proof_sha256=digest(lean / PROOF_FILE), replay="passed",
-               model={p.name: digest(p) for p in sorted((lean / MODULE).glob("*.lean"))})
+    check_subject()
+    if "proof_repair" in row:
+        require(digest(lean / PROOF_FILE) == row["proof_repair"]["attempts"][-1]["candidate_sha256"],
+                "repaired proof changed during replay")
+    checked = dict(status="checked_under_adapter" if collection else "proved_under_assumptions",
+                   statement_sha256=expected[name],
+                   proof_sha256=digest(lean / PROOF_FILE), replay="passed",
+                   model=frozen_model)
+    if "proof_repair" in row:
+        # Keep the original result open if dependency or replay validation fails.
+        orchestration.publish_knowledge(row | checked, lean, expected[name], supplied, path,
+                                        row["proof_repair"]["winning_proposal"])
+    row.update(checked)
     return 0
 
 
@@ -326,6 +349,8 @@ def automatic(args, *, orchestration=None):
         report["tools"] = doctor(library)
         require(all(t["ok"] for t in report["tools"].values()), "run srbl doctor in the primed checkout")
         report["dependencies_sha256"] = digest(library / "examples/fee-split/lean/lake-manifest.json")
+        if orchestration and getattr(orchestration, "knowledge", None):
+            orchestration.runtime = {k: report[k] for k in ("tools", "dependencies_sha256", "assumptions")}
         scan_args = Namespace(workspace=workspace, package=[], adapter=[], soroban_lean=library,
                               timeout=600, out=out / "scan")
         scan = orchestration.scan if orchestration else scan_workspace(scan_args)
@@ -389,6 +414,8 @@ def automatic(args, *, orchestration=None):
                                        directory=str(target.relative_to(out)))
                         row["properties"].append(attempt)
                     attempt["origin"] = "supplied" if supplied else "inferred"
+                    if orchestration and getattr(orchestration, "knowledge", None):
+                        attempt["abi"] = ep["abi"]
                     if spec and supplied:
                         attempt["property"] = {k: supplied[k] for k in ("id", "kind", "description", "locked")
                                                if k in supplied}

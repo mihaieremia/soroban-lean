@@ -10,7 +10,7 @@ from .pipeline import ERRORS, read
 from .session import _lock
 
 FORMAT = "srbl-hybrid-session-v1"
-PATHS = ("workspace", "soroban_lean", "spec", "design", "responses", "synthetic_root", "previous")
+PATHS = ("workspace", "soroban_lean", "spec", "design", "responses", "synthetic_root", "previous", "knowledge")
 OPTIONS = ("mode", "provider", "attempts", "budget", "timeout", "jobs", "max_requests",
            "auto_repair", "independent_judge", "require_coverage", "provider_max_usd")
 
@@ -69,8 +69,9 @@ def start(args):
     offline()
     base = new_run(args.out)
     config = {k: getattr(args, k) for k in OPTIONS}
+    config["repository"] = getattr(args, "repository", False)
     for key in PATHS:
-        value = getattr(args, key)
+        value = getattr(args, key, None)
         config[key] = str(value.resolve()) if value else None
     with _lock(base):
         state = dict(format=FORMAT, directory=str(base), config=config, attempts=[],
@@ -91,10 +92,14 @@ def resume(options):
             if getattr(options, key) is not None:
                 cfg[key] = getattr(options, key)
         require(1 <= cfg["attempts"] <= 12, "invalid attempt count")
+        cfg.setdefault("repository", False)
+        cfg.setdefault("knowledge", None)
         args = Namespace(**cfg)
         for key in PATHS:
             if cfg[key]:
                 setattr(args, key, Path(cfg[key]))
+        from .strategy_provenance import validate_directory
+        validate_directory(args)
         require(_inputs(args, base) == state["inputs"] and
                 (digest(args.responses) if args.responses else None) == state["responses"],
                 "session inputs changed, use a fresh run")

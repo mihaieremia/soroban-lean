@@ -141,3 +141,38 @@ Run the portable controls and the live Lean examples with a primed
 ```bash
 PYTHONPATH=cli python3 cli/test_typed_rule.py -v
 ```
+
+## Diagnose a rejected draft
+
+A [hybrid run](hybrid.md) can return a structured diagnostic to the draft
+author within the attempt and provider budgets. For example, an arithmetic
+expression might use a comparison as its second operand.
+
+```json
+{"typed":{"ensures":[
+  {"eq":[{"result":true},{"add":[{"arg":"x"},{"lt":[{"arg":"x"},5]}]}]}
+]}}
+```
+
+For a single u32 result and a u32 argument named `x`, the compiler identifies
+the offending expression with a JSON pointer relative to the draft envelope.
+The rejection in the provider event contains these fields.
+
+```json
+{
+  "code": "sort",
+  "path": "/predicate/typed/ensures/0/eq/1/add/1",
+  "expected": "int",
+  "found": "prop",
+  "hint": "Preserve the complete cited rule, domain and effects. Return null if unsupported.",
+  "retryable": true
+}
+```
+
+A domain mismatch reports the domain derived from the rejected predicate.
+That label describes the compiler's interpretation. The original requirement
+still determines which inputs must be covered. The author must preserve the
+requirement or abstain. A conflict with a known interpretation and a null
+predicate both stop redrafting. The independent reviewer sees the compiled
+claim without the rejection history. Every revised claim must still pass
+the normal verification and replay checks.

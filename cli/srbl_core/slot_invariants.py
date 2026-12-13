@@ -91,8 +91,7 @@ def compile_invariant(doc, effects, refute=None):
   unfold step_{name} at h
   split at h
   · cases h
-    simp only [Policy] at *
-    omega
+    simp only [Policy] at * <;> omega
   · contradiction""")
         if initial:
             zero = "⟨" + ", ".join(["0"] * len(effects["fields"])) + "⟩"
