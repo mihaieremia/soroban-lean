@@ -91,7 +91,7 @@ class Opaque:
     op = "opaque"
 
 
-OPAQUE_KINDS = ("guard", "event", "ttl", "external_call", "call", "value")
+OPAQUE_KINDS = ("guard", "event", "ttl", "external_call", "call", "value", "branch")
 
 
 @dataclass(frozen=True)

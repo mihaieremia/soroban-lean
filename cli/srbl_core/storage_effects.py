@@ -806,6 +806,69 @@ class _Extended(_Method):
             row["record_members"] = {f"{s}.{m}": t for (s, m), t in sorted(self.members.items())}
         return row
 
+    def frame_branch(self, tokens):
+        """Check `if C { A } [else …]` whose arms write no storage and mutate no tracked local."""
+        paths = []
+
+        def arm(body):
+            depth, statement = 0, []
+            for token in body + [";"]:
+                if token == ";" and not depth:
+                    if statement:
+                        if statement[:3] == ["let", "_", "="]:
+                            statement = statement[3:]
+                        if statement[:1] == ["if"]:
+                            walk(statement)
+                        else:
+                            _, helper_paths = self.opaque(statement, "call")
+                            paths.extend(p_ for p_ in helper_paths.split() if p_)
+                            for k, t in enumerate(statement):
+                                if k and statement[k - 1] == "." and statement[k + 1:k + 2] == ["("]:
+                                    for candidate in self.helpers.by_name.get(t, []):
+                                        # A method in an arm may not mutate a struct or write storage.
+                                        if self.helpers.receiver(candidate["path"]) == "&mut self":
+                                            raise _Unsupported(f"branch arm may mutate via `{t}`")
+                                        self.helpers.tag(candidate["path"])
+                    statement = []
+                    continue
+                depth += token in ("(", "[", "{")
+                depth -= token in (")", "]", "}")
+                statement.append(token)
+
+        def walk(tokens_):
+            _check(tokens_[:1] == ["if"] and "{" in tokens_)
+            depth, open_ = 0, None
+            for k, t in enumerate(tokens_):
+                if t == "{" and not depth:
+                    open_ = k
+                    break
+                depth += t in ("(", "[")
+                depth -= t in (")", "]")
+            _check(open_ is not None)
+            self.opaque(tokens_[1:open_], "guard")
+            close = self._group_in(tokens_, open_)
+            arm(tokens_[open_ + 1:close])
+            rest = tokens_[close + 1:]
+            if rest[:2] == ["else", "if"]:
+                walk(rest[1:])
+            elif rest[:1] == ["else"]:
+                _check(rest[1:2] == ["{"] and self._group_in(rest, 1) == len(rest) - 1)
+                arm(rest[2:-1])
+            else:
+                _check(not rest)
+
+        walk(tokens)
+        return " ".join(dict.fromkeys(paths))
+
+    def _group_in(self, tokens, open_index):
+        depth = 0
+        for i in range(open_index, len(tokens)):
+            depth += tokens[i] in ("(", "[", "{")
+            depth -= tokens[i] in (")", "]", "}")
+            if not depth:
+                return i
+        raise _Unsupported
+
     def opaque(self, tokens, kind):
         """Check an uninterpreted statement: no storage, assignment or mutation of tracked locals."""
         paths = []
@@ -889,6 +952,13 @@ class _Extended(_Method):
             p.i = end + 1
             self.effects.append(dict(op="token_call", token=call[0], method=call[1], args=",".join(call[2])))
             return True
+        if word == "__srbl_frame_branch" and tokens[1:3] == ["!", "("]:
+            text_tokens = tokens[3:-1]
+            helpers = self.frame_branch(text_tokens)
+            p.i = end + 1
+            self.effects.append(dict(op="opaque", kind="branch", text=_join(text_tokens),
+                                     **({"helpers": helpers} if helpers else {})))
+            return True
         if word == "__srbl_mutating_call" and tokens[1:3] == ["!", "("]:
             # A non-inlined call that mutates caller structs; the member writes follow it.
             kind, helpers = self.opaque(tokens[3:-1], "call")
@@ -941,6 +1011,7 @@ def extract(source: str, endpoints=None, *, address_keys=False, helpers=None) ->
         names = []
         errors.append(str(error) or "unsupported Rust source")
     for name in names:
+        cursor = None
         try:
             cursor = method_parser(source, name)
             parser = _Method(cursor, address_keys) if helpers is None else _Extended(cursor, address_keys, helpers)
@@ -951,7 +1022,14 @@ def extract(source: str, endpoints=None, *, address_keys=False, helpers=None) ->
             fields = merged
             methods[name] = method
         except (_Unsupported, ValueError) as error:
-            errors.append(f"{name}: {str(error) or 'unsupported storage method'}")
+            reason = str(error) or "unsupported storage method"
+            if not str(error) and helpers is not None and cursor is not None:
+                # Name where the extended parser stopped, so the reason is actionable.
+                at = cursor.i
+                before = _join(cursor.tokens[max(0, at - 8):at])
+                after = _join(cursor.tokens[at:at + 8])
+                reason = f"unsupported statement at `{before} ⟨here⟩ {after}`"
+            errors.append(f"{name}: {reason}")
             methods[name] = dict(status="blocked")
     for name, info in fields.items():
         if not info["type"]:

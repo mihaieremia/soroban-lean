@@ -33,6 +33,8 @@ ASSUMPTIONS = {
     "token_call": "Token-client calls resolve, by their Charon type path, to the SAC or OpenZeppelin "
                   "fungible interface. They cannot write this contract's storage, because Soroban rejects "
                   "contract re-entry.",
+    "branch": "Branches whose arms write no storage and mutate no tracked local are frames for the storage "
+              "drafts here; which arm runs is not modeled.",
     "ttl": "TTL extensions and events do not change stored values.",
     "event": "TTL extensions and events do not change stored values.",
     "inlined": "Inlined local helpers follow their cited, content-pinned sources. Library calls outside the "
@@ -417,8 +419,94 @@ LEG = ("The method runs one leg per batch entry ({leg}). The runner asserts that
        "the per-call draft for that market. Batch results and the batch event are not modeled.")
 
 
+def _base_assumptions():
+    return ["One successful call with live entries and no external modifications.",
+            "Storage codecs preserve key equality. Address arguments may coincide.",
+            "Numeric changes require checked arithmetic and a common accounting unit.",
+            "Only direct storage effects are considered. SDK, host and token balance "
+            "correspondence remain open."]
+
+
+PATHS = ("The leg splits at guard-clause early returns into complementary paths, so the paths are "
+         "exhaustive. Each draft holds on its stated path condition; conditions are source expressions and "
+         "are not otherwise interpreted.")
+
+
+def _path_rows(target, site, abi, pin, closure, leg, inlined, detail):
+    """Keyed-member drafts per path of a multi-path leg; coverage records every path.
+
+    Coverage is `complete` only if every path extracts and drafts; otherwise
+    `partial`, and the failing paths carry their reasons. Partial coverage is
+    never reported as settled for the method.
+    """
+    rows, report = [], []
+    name = abi["name"]
+    guards = site.get("guards", [])
+    count = len(leg["paths"])
+    for index, (analysis, conditions) in enumerate(leg["paths"]):
+        entry = dict(index=index, conditions=conditions, drafts=0)
+        report.append(entry)
+        if analysis["status"] != "supported":
+            entry.update(status="unsupported_effects", diagnostics=analysis["diagnostics"])
+            continue
+        row = analysis["endpoints"][name]
+        expected = [(arg["name"], _abi_type(arg["type"])) for arg in abi["inputs"]]
+        args = [(k, v if storage_effects._struct(v) else v.lower()) for k, v in row["inputs"].items()]
+        vectors = [(n, t) for n, t in expected if n not in dict(args)]
+        if not (len(vectors) == 1 and args == [(n, t) for n, t in expected if n in dict(args)]
+                + [("entry", leg["entry_type"])]):
+            entry.update(status="unsupported_or_mismatched_signature")
+            continue
+        deps = dict(abi_sha256=fingerprint(abi), method_sha256=pin, source_sha256=site["source_sha256"],
+                    effects_sha256=fingerprint(analysis), closure_status=closure.get("status", "open"),
+                    closure_sha256=closure.get("sha256"), inlined_helpers=inlined,
+                    batch_leg={k: leg[k] for k in ("leg", "runner", "unique_markets", "entry_type")},
+                    path=dict(index=index, of=count, conditions=conditions))
+        if guards:
+            deps["guards"] = [dict(attribute=g["attribute"], version=g["version"]) for g in guards]
+        goals = list(keyed_drafts.goals(row, analysis["fields"]))
+        entry["keyed_members"] = keyed_drafts.goals.reasons
+        entry["status"] = "drafted" if goals else "no_supported_update"
+        extra = opaque_assumptions(row, inlined) + [
+            LEG.format(leg=leg["leg"], citation=leg["unique_markets"]), PATHS]
+        for predicate, description in goals:
+            predicate["path"] = dict(index=index, of=count, conditions=conditions)
+            text = " and ".join(f"{'' if c['holds'] else 'not '}({c['condition']})" for c in conditions)
+            key = fingerprint([target, predicate["collection"], predicate["operation"], index, conditions])
+            item = dict(id=f"state-{predicate['operation']}-{key[:20]}", kind="accounting",
+                        entrypoints=[target], predicate=predicate,
+                        description=f"On path {index + 1}/{count} ({text or 'unconditional'}): {description}",
+                        citation=f"{site['file']}#L{site['line']} sha256={site['source_sha256']} → "
+                                 + " → ".join(h["citation"] for h in inlined),
+                        source="inferred", intent="inferred", locked=False, status="open", proof="open",
+                        correspondence="open", dependencies=deps, dependencies_sha256=fingerprint(deps),
+                        assumptions=[f"#[{g['attribute']}] ({g['assumption']}): {g['precondition']}. The macro "
+                                     f"check is outside the cited method; its {g['model']} correspondence is open."
+                                     for g in guards] + _base_assumptions()[:-1] + [
+                            "Inlined helper effects follow the cited sources. SDK, host and token balance "
+                            "correspondence remain open."] + extra)
+            item["sha256"] = fingerprint(item)
+            rows.append(item)
+            entry["drafts"] += 1
+    detail["paths"] = report
+    complete = all(e.get("status") == "drafted" for e in report)
+    detail["path_coverage"] = "complete" if complete else "partial"
+    detail["drafts"] = sum(e["drafts"] for e in report)
+    detail["status"] = ("drafted" if complete else "drafted_partial_paths" if detail["drafts"]
+                        else "unsupported_effects")
+    if not complete:
+        detail["diagnostics"] = [f"path {e['index'] + 1}/{count}: " + "; ".join(
+            e.get("diagnostics") or e.get("keyed_members") or [e.get("status", "")])
+            for e in report if e.get("status") != "drafted"]
+    return rows
+
+
 def extract_leg(source, name, closure, guarded):
-    """The per-entry leg of a batch endpoint: (leg info, analysis, inlined chain) or (None, None, None)."""
+    """The per-entry leg of a batch endpoint: (leg info, analysis, inlined chain) or (None, None, None).
+
+    A leg with several paths returns the analysis list [(analysis, conditions)] in info["paths"] and
+    analysis None.
+    """
     found = storage_helpers.batch_leg(source, name, closure)
     if found is None:
         return None, None, None
@@ -427,6 +515,11 @@ def extract_leg(source, name, closure, guarded):
     info = dict(info, entry_type=match[1] if match else None)
     analysis, chain = storage_helpers.extended(leg_source, name, closure, tokens=True, guarded=guarded,
                                                runner=info["runner"])
+    if analysis is None and chain and "path-sensitive analysis is required" in chain:
+        paths, chain = storage_helpers.extended_paths(leg_source, name, closure, tokens=True, guarded=guarded,
+                                                      runner=info["runner"])
+        if paths is not None:
+            return dict(info, paths=paths), None, chain
     if analysis is None:
         return dict(info, reason=chain or "leg expansion declined"), None, None
     return info, analysis, chain
@@ -438,7 +531,7 @@ def opaque_assumptions(row, inlined):
         kinds.add("token_call")
     if inlined:
         kinds.add("inlined")
-    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "value", "call", "external_call", "token_call", "ttl", "event")
+    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "branch", "value", "call", "external_call", "token_call", "ttl", "event")
                               if k in kinds))
 
 
@@ -490,6 +583,11 @@ def analyze(scan, resolutions, closures, selected=None):
         leg = None
         if analysis["status"] != "supported":
             leg, leg_analysis, leg_inlined = extract_leg(source, name, closure, bool(site.get("guards")))
+            if leg is not None and leg.get("paths"):
+                detail["leg"] = {k: v for k, v in leg.items() if k != "paths"}
+                detail["inlined_helpers"] = leg_inlined
+                rows.extend(_path_rows(target, site, abi, pin, closure, leg, leg_inlined, detail))
+                continue
             if leg_analysis is not None and leg_analysis["status"] == "supported":
                 analysis, inlined = leg_analysis, leg_inlined
                 detail["leg"] = leg
