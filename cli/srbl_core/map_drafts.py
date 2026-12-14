@@ -431,19 +431,52 @@ def reconcrete(prog, predicate, witness, values, tracked=None):
     if tracked is not None:
         require(type(tracked) is int and key in pre, "drafted tracked value needs the witness entry")
         pre[key] = (tracked, pre[key][1]) if prog["record"] else tracked
-    generic = {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}
+    generic = _opaque_choice(prog, args, dict(witness.get("opaque_values") or
+                                              {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}))
+    if generic is None:
+        return None  # No computed values pass the encoded guards with these arguments.
     zero = {n: 0 for n in prog["opaque"]}
     if not (_gap(prog, predicate, pre, dict(args, **generic), key) or 0):
         return None
     d0 = _gap(prog, predicate, pre, dict(args, **zero), key)
     unless = {n: _gap(prog, predicate, pre, {**args, **zero, n: 1}, key) - d0 for n in prog["opaque"]}
     unless = {n: a for n, a in unless.items() if a}
+    if unless and sum(a * generic[n] for n, a in unless.items()) == -d0:
+        return None  # The chosen computed values lie on the excluded plane.
     post = run_program(prog, pre, dict(args, **generic))
     out = dict(witness, arguments=args, pre=pre, post=post.get(key))
     out.pop("unless", None)
+    out.pop("opaque_values", None)
     if unless:
         out["unless"] = dict(coefficients=unless, equals=-d0)
+    if any(_atom_names(a) & set(prog["opaque"]) for a in prog.get("guards", [])):
+        # The Lean premises evaluate the guards at these values: they must hold for the new arguments.
+        out["opaque_values"] = generic
     return out
+
+
+def _opaque_choice(prog, args, previous):
+    """Computed values passing every encoded guard with these arguments, or None.
+
+    Candidates are the previous values and every bound a guard puts on a computed
+    local (the other operand's value, and one past it), tried in a fixed order.
+    """
+    names = list(prog["opaque"])
+    inner = [a for a in prog.get("guards", []) if _atom_names(a) & set(names)]
+    if not inner:
+        return dict(previous)
+    candidates = {n: [previous.get(n, 1)] for n in names}
+    for left, op, right in inner + [(a[2], _FLIP[a[1]], a[0]) for a in inner]:
+        if left[0] == "var" and left[1] in candidates and right[1] not in candidates:
+            bound = _operand_value(right, args) if right[0] != "addr" else None
+            if type(bound) is int:
+                candidates[left[1]] += [bound, bound + 1, bound - 1, bound * 2]
+    from itertools import product
+    for values in product(*(list(dict.fromkeys(candidates[n]))[:8] for n in names)):
+        choice = dict(zip(names, values))
+        if guards_hold(inner, dict(args, **choice)):
+            return choice
+    return None
 
 
 def counterexample(prog, predicate):

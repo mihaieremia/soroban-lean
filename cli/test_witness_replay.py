@@ -424,6 +424,17 @@ class Refinement(unittest.TestCase):
         self.assertIsNone(reason)
         self.assertEqual(used["arguments"]["amount_in"], 7)
 
+    def test_drafted_arguments_rechoose_computed_values_for_the_guards(self):
+        map_drafts, prog, row, witness = self._setup()
+        prog = dict(prog, opaque=["paid_out"],
+                    guards=[(("var", "paid_out"), ">=", ("var", "amount_out"))])
+        witness = dict(witness, opaque=["paid_out"], opaque_values={"paid_out": 11})
+        drafted = map_drafts.reconcrete(prog, row["predicate"], witness, {"amount_out": 7_500}, 10**12)
+        self.assertGreaterEqual(drafted["opaque_values"]["paid_out"], 7_500)  # Not the stale 11.
+        self.assertTrue(map_drafts.guards_hold(prog["guards"], dict(drafted["arguments"], **drafted["opaque_values"])))
+        impossible = dict(prog, guards=prog["guards"] + [(("var", "paid_out"), "<", ("lit", 0))])
+        self.assertIsNone(map_drafts.reconcrete(impossible, row["predicate"], witness, {"amount_out": 7_500}))
+
     def test_one_journaled_refinement_after_a_failed_replay(self):
         from unittest.mock import patch
         from srbl_core.routing import Router
