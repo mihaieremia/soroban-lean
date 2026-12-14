@@ -42,7 +42,41 @@ def _entry(row, judge):
     result = {k: row[k] for k in ("id", "entrypoints", "source", "intent", "status", "replay",
               "citation", "correspondence", "description", "kind", "model_report",
               "source_report", "model_status", "model_evidence", "sha256", "dependencies_sha256", "ai_review", "hypothesis",
-              "sdk_semantics") if k in row}
+              "sdk_semantics", "bridge", "lean_checks", "theorem_types", "receipt", "predicate") if k in row}
+    receipts = []
+    for check in row.get("checks", []):
+        if check.get("statement_sha256") and check.get("proof_sha256"):
+            receipts.append(dict(
+                origin="source",
+                endpoint=check.get("endpoint", ""),
+                theorem=check.get("root") or check.get("theorem") or row["id"],
+                status=check.get("status", row["status"]),
+                statement_sha256=check.get("statement_sha256"),
+                proof_sha256=check.get("proof_sha256"),
+                axioms=check.get("axioms") or ["propext", "Quot.sound", "Classical.choice"],
+            ))
+    if isinstance(row.get("bridge"), dict) and row["bridge"].get("status") == "bridged_to_extraction":
+        b = row["bridge"]
+        tname = b.get("theorem", "")
+        receipts.append(dict(
+            origin="draft_bridge",
+            endpoint=", ".join(row.get("entrypoints", [])),
+            theorem=tname,
+            status=b["status"],
+            statement_sha256=(row.get("theorem_types") or {}).get(tname),
+            receipt=b.get("receipt"),
+            axioms=["propext", "Quot.sound", "Classical.choice"],
+        ))
+    for lc in row.get("lean_checks", []):
+        receipts.append(dict(
+            origin="llbc_accounting",
+            endpoint=", ".join(row.get("entrypoints", [])),
+            theorem=lc.get("method") or lc.get("change") or row["id"],
+            status="proved" if lc.get("ok") else "open",
+            axioms=lc.get("axioms") or [],
+        ))
+    if receipts:
+        result["lean_receipts"] = receipts
     for evidence in (row, *row.get("checks", [])):
         for key in ("successful_calls", "history_accounting"):
             if key in evidence:
@@ -76,6 +110,9 @@ def accounting(report):
             status = row["status"]
             if status in ("refuted", "refuted_under_model"):
                 outcome = "refuted"
+            elif (group == "inference" and status == "proved" and row.get("lean_checks")
+                  and all(c.get("ok") for c in row["lean_checks"])):
+                outcome = "proved"
             elif row.get("replay") != "passed":
                 outcome = "open"
             elif status in CHECKED:
@@ -144,7 +181,8 @@ def summary(report):
     advice = [_entry(row, False) for row in repository["inferences"]]
     inventory = sorted(repository["inventory"])
     covered = {target for goal in goals for target in goal["entrypoints"]}
-    scope = {k: repository[k] for k in ("packages", "excluded_packages", "storage_inference") if k in repository}
+    scope = {k: repository[k] for k in ("packages", "excluded_packages", "storage_inference", "llbc_effects")
+             if k in repository}
     if "strict" in report:
         scope["strict"] = report["strict"]
     if "sdk_semantics" in report:
@@ -159,9 +197,11 @@ def summary(report):
             closure=r["closure"]["status"], helpers=len(r["closure"]["helpers"]),
             observations=counts[name], diagnostics=r["source"].get("diagnostics", []))
             for name, r in sorted(index.items())}
+    lean_receipts = [dict(claim=row["id"], **rec) for row in goals + advice for rec in row.get("lean_receipts", [])]
     return dict(**scope, assurance=assurance(report), accounting=accounting(report), format=FORMAT, status=report["status"], exit_code=report["exit_code"],
                 mode=report["mode"], inventory=inventory, require_coverage=report["require_coverage"],
                 uncovered=sorted(set(inventory) - covered), requirements=goals, advisory=advice,
+                lean_receipts=lean_receipts,
                 counts=dict(Counter(goal["disposition"] for goal in goals)),
                 assumptions=report["assumptions"], diagnostics=report["diagnostics"])
 
@@ -292,6 +332,25 @@ def _markdown(data):
             cells = (item["id"], ", ".join(item["endpoints"]), item["group"], item["outcome"])
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
         lines.append("")
+    acct_rows = [row for row in data["requirements"] + data["advisory"] if row.get("kind") == "accounting"]
+    if acct_rows:
+        lines.extend(["### Accounting math proofs & refutations", "",
+                      "| Obligation | Endpoint | Operation | Status | Details | Axioms |",
+                      "|---|---|---|---|---|---|"])
+        for row in acct_rows:
+            op = (row.get("predicate") or {}).get("operation", "—")
+            checks = row.get("lean_checks") or []
+            details = []
+            for lc in checks:
+                if "method" in lc:
+                    details.append(f"{lc['method']}: {lc.get('actual')} vs {lc.get('required')}")
+                elif "change" in lc:
+                    details.append(str(lc["change"]))
+            axioms = sorted({a for lc in checks for a in lc.get("axioms", [])})
+            cells = (row["id"], ", ".join(row["entrypoints"]), op, row["status"],
+                     "; ".join(details) or "—", ", ".join(axioms) or "—")
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
     refuted = [item for item in section["obligations"] if item.get("counterexample")]
     if refuted:
         lines.extend(["### Refuted accounting drafts", "",
@@ -337,7 +396,10 @@ def _markdown(data):
         lines.extend(["Selected packages — " + _cell(", ".join(data["packages"])),
                       "", "Excluded contract packages — " + _cell(", ".join(data["excluded_packages"]) or "none"), ""])
     if "endpoints" in data:
+        t_counts = Counter(item["translation"] for item in data["endpoints"].values())
+        t_summary = " · ".join(f"{k} {v}" for k, v in sorted(t_counts.items()))
         lines.extend(["## Endpoint coverage", "",
+                      f"Translation status: {_cell(t_summary or 'none')}. "
                       "Helper counts include cited static Rust definitions. A conditional translation "
                       "abstracts dependencies and grants no proof credit. See the endpoint index in "
                       "[full evidence](hybrid.json) for assumptions and unresolved calls.", "",
@@ -355,8 +417,16 @@ def _markdown(data):
     if data.get("storage_inference"):
         lines.extend(["## Storage inference coverage", "",
                       "This pass proposes direct storage postconditions. A draft grants no proof credit. "
-                      "Zero drafts leave this pass without a storage claim for the method.", "",
-                      "| Endpoint | ABI outputs | Inference | Drafts | Details |",
+                      "Zero drafts leave this pass without a storage claim for the method.", ""])
+        if data.get("llbc_effects"):
+            diff_counts = Counter(
+                row.get("comparison", row.get("status", "unknown"))
+                for row in (data["llbc_effects"].get("endpoints") or {}).values()
+            )
+            if diff_counts:
+                summary_txt = " · ".join(f"{k} {v}" for k, v in sorted(diff_counts.items()))
+                lines.extend([f"LLBC differential: {_cell(summary_txt)}.", ""])
+        lines.extend(["| Endpoint | ABI outputs | Inference | Drafts | Details |",
                       "|---|---|---|---:|---|"])
         for name, row in sorted(data["storage_inference"].items()):
             info = list(row.get("diagnostics", []))
@@ -388,6 +458,40 @@ def _markdown(data):
                        *row["diagnostics"]]
             if any(details):
                 lines.append(f"- **{_cell(row['id'])}** " + " · ".join(_cell(d) for d in details if d))
+        lines.append("")
+    bridged = [row for row in data["requirements"] + data["advisory"] if isinstance(row.get("bridge"), dict)]
+    if bridged:
+        lines.extend(["## Bridged extraction drafts", "",
+                      "| Draft | Endpoints | Status | Theorem | Receipt |",
+                      "|---|---|---|---|---|"])
+        for row in bridged:
+            b = row["bridge"]
+            rcpt = (b.get("receipt") or "")[:12] or b.get("reason", "—")
+            cells = (row["id"], ", ".join(row["entrypoints"]), b.get("status", "open"), b.get("theorem", "—"), rcpt)
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
+    hypotheses = [row for row in data["requirements"] + data["advisory"] if row.get("hypothesis")]
+    if hypotheses:
+        lines.extend(["## Provider hypotheses", "",
+                      "Advisory provider hypotheses do not earn proof credit or alter requirement verdicts.", "",
+                      "| ID | Endpoints | Disposition | AI review | Description |",
+                      "|---|---|---|---|---|"])
+        for row in hypotheses:
+            review_status = (row.get("ai_review") or {}).get("status", "unreviewed")
+            cells = (row["id"], ", ".join(row["entrypoints"]), row["disposition"], review_status,
+                     row.get("description") or "—")
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
+    if data.get("lean_receipts"):
+        lines.extend(["## Lean standard-axiom receipts", "",
+                      "| Claim | Endpoint | Origin | Theorem / Check | Status | Pin | Axioms |",
+                      "|---|---|---|---|---|---|---|"])
+        for rec in data["lean_receipts"]:
+            pin = (rec.get("statement_sha256") or rec.get("receipt") or "")[:12] or "—"
+            axioms = ", ".join(rec.get("axioms") or []) or "—"
+            cells = (rec["claim"], rec.get("endpoint") or "—", rec["origin"], rec.get("theorem") or "—",
+                     rec.get("status", "—"), pin, axioms)
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
         lines.append("")
     for title, key in (("Endpoints without requirements", "uncovered"), ("Assumptions", "assumptions"),
                        ("Run diagnostics", "diagnostics")):
