@@ -12,12 +12,15 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
+import subprocess
 
 from . import freeform_proof, reviewed_replay
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, require, write_json
-from .pipeline import ERRORS, read
+from .pipeline import read
+
+FAILURES = (CheckError, OSError, subprocess.TimeoutExpired)
 
 FORMAT = "srbl-open-proofs-v1"
 
@@ -88,7 +91,12 @@ def _subject(folder):
     """The frozen statement and SRBL's rendered prelude, cross-checked against their pins."""
     frozen = read(folder / "frozen.json")
     inputs = read(folder / "lean" / "inputs.json")
-    require(frozen.get("format") == "srbl-frozen-functional-claim-v1", "unexpected frozen claim")
+    require(isinstance(frozen, dict) and frozen.get("format") == "srbl-frozen-functional-claim-v1"
+            and all(isinstance(frozen.get(k), str) for k in ("statement", "statement_sha256", "target", "sha256"))
+            and isinstance(frozen.get("bindings"), dict), "unexpected frozen claim")
+    require(isinstance(inputs, dict) and isinstance(inputs.get("prelude"), str)
+            and isinstance(inputs.get("statements"), dict) and len(inputs["statements"]) == 1,
+            "expected one frozen statement and its prelude")
     (name, statement), = inputs["statements"].items()
     require(statement == frozen["statement"] and
             sha256(statement.encode()).hexdigest() == frozen["statement_sha256"],
@@ -105,7 +113,7 @@ def _attempt(library, folder, frozen, name, statement, prelude, router, attempts
     try:
         expected = reviewed_replay.freeze(library, folder / "statement", prelude=prelude,
                                           statements={name: statement})
-    except ERRORS as error:
+    except FAILURES as error:
         # No provider request for a statement that does not elaborate.
         return dict(row, status="statement_blocked", reason=str(error)[:600])
     row["statement_type_sha256"] = expected[name]
@@ -116,7 +124,7 @@ def _attempt(library, folder, frozen, name, statement, prelude, router, attempts
         try:
             receipt = reviewed_replay.check(library, directory, prelude=prelude,
                                             statements={name: statement}, proofs={name: "by\n" + body})
-        except ERRORS as error:
+        except FAILURES as error:
             log = next((directory / s / "lean.log" for s in ("replay", "proof", "freeze")
                         if (directory / s / "lean.log").is_file()), None)
             text = log.read_text(errors="replace") if log else ""
@@ -140,7 +148,7 @@ def _attempt(library, folder, frozen, name, statement, prelude, router, attempts
                 final["statement_text_sha256"][name] == frozen["statement_sha256"],
                 "replayed statement differs from the frozen statement")
         reviewed_replay.validate(final)
-    except ERRORS as error:
+    except FAILURES as error:
         return dict(row, reason="clean replay failed: " + str(error)[:500])
     return dict(row, status="proved_by_provider", proof_sha256=final["proof_sha256"],
                 replay="passed", receipt=final)
@@ -162,7 +170,7 @@ def execute(args):
             frozen, name, statement, prelude = _subject(folder)
             write_json(work / "frozen.json", frozen)
             row = _attempt(library, work, frozen, name, statement, prelude, router, args.attempts)
-        except ERRORS as error:
+        except FAILURES as error:
             row = dict(claim=folder.name, status="error", reason=str(error)[:600])
         row["template_proved"] = proved
         rows.append(row)

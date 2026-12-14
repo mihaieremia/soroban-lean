@@ -197,6 +197,21 @@ tries local tactics without sending code to a provider.
 Use `srbl prove --help` for bounded tactic attempts. The command keeps a
 passing candidate separate from the original proof.
 
+### Experimental: provider-written proof bodies
+
+By default a provider in the proof stage only picks whitelisted tactic keys.
+Two opt-in paths let it return Lean tactic text for a frozen statement:
+`--freeform-proofs` on `srbl run`/`srbl repo` (after the tactic phases of
+`--auto-repair`) and `srbl prove-open --reviewed DIR`, which retries frozen
+claims of a `prove-reviewed` run and writes a separate `open-proofs.json`.
+Provider text never touches the statement. It is screened first (no `sorry`,
+`admit`, `axiom`, `opaque`, `unsafe`, `implemented_by`, `set_option`,
+commands, declarations, strings or block comments), then Lean checks it in a
+fresh process, the theorem and module axiom audits admit only `propext`,
+`Quot.sound` and `Classical.choice`, the elaborated statement type must equal
+the frozen one, and a clean replay from scratch must pass before credit. A
+rejected or failing body leaves the claim open with the Lean error.
+
 Use `srbl statements --manifest srbl.json --out .srbl/review` to check the Lean types before locking them. Once reviewed, put the candidate `theorems.lock.json` in your project and set `"statement_lock": "theorems.lock.json"` in the manifest. Changing a theorem’s type then fails the check. The lock covers its elaborated type. The report tracks other proof inputs separately.
 
 ## Require a reviewed evidence record
