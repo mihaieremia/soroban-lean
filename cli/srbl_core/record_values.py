@@ -72,33 +72,92 @@ def render(model, prefix="a"):
     return f"({{ {fields} }} : T_{identifier(model['value_type'])})"
 
 
-def sufficient(writer, expression):
-    """Select a proof attempt. Only replayed Lean theorems count as evidence."""
+def _combine(left, right, factor):
+    """Add a scaled affine form, keeping a single coefficient per Rust input."""
+    constant, terms = left
+    other, extra = right
+    result = terms.copy()
+    for key, coefficient in extra.items():
+        result[key] = result.get(key, 0) + factor * coefficient
+        if not result[key]:
+            del result[key]
+    return constant + factor * other, result
+
+
+def _affine(expr, fields):
+    if type(expr) is int:
+        return expr, {}
+    if not isinstance(expr, dict) or len(expr) != 1:
+        return None
+    op, parts = next(iter(expr.items()))
+    if op == "field":
+        f = fields.get(parts["field"])
+        if not f:
+            return None
+        if "literal" in f:
+            return f["literal"], {}
+        return 0, {(f["index"], f["source"]): 1}
+    if op not in ("add", "sub", "mul"):
+        return None
+    left, right = (_affine(item, fields) for item in parts)
+    if left is None or right is None:
+        return None
+    if op == "mul":
+        # Lean's omega supports numeral coefficients, not arbitrary products.
+        if type(parts[0]) is int:
+            return _combine((0, {}), right, parts[0])
+        if type(parts[1]) is int:
+            return _combine((0, {}), left, parts[1])
+        return None
+    return _combine(left, right, 1 if op == "add" else -1)
+
+
+def numeric_fields(writer, schema):
     fields = {f["name"]: f for f in writer.get("record_fields", [])}
+    if not fields and "value_slot" in writer and writer["operation"] == "set":
+        # Each component of a record argument is an independent variable.
+        for record in schema["types"]:
+            if record["kind"] == "struct" and record["name"] == writer["value_type"]:
+                fields = {f["name"]: dict(index=f["name"], source=f["type"]) for f in record["fields"]
+                          if isinstance(f["type"], str) and f["type"] in TYPES}
+    return fields
+
+
+def sufficient(writer, expression, schema):
+    """Select a proof attempt. Only replayed Lean theorems count as evidence."""
+    fields = numeric_fields(writer, schema)
     if not fields:
         return False
 
-    def entails(expr):
+    def entails(expr, positive=True):
+        if type(expr) is bool:
+            return expr == positive
         if not isinstance(expr, dict) or len(expr) != 1:
             return False
         op, parts = next(iter(expr.items()))
-        if op == "and":
-            return all(entails(part) for part in parts)
-        if op not in ("ge", "gt", "le", "lt", "eq", "ne"):
+        if op == "not":
+            return entails(parts, not positive)
+        if op in ("and", "or"):
+            combine = all if (op == "and") == positive else any
+            return combine(entails(part, positive) for part in parts)
+        if op == "implies":
+            combine = any if positive else all
+            return combine((entails(parts[0], not positive), entails(parts[1], positive)))
+        opposite = {"ge": "lt", "gt": "le", "le": "gt", "lt": "ge", "eq": "ne", "ne": "eq"}
+        if op not in opposite:
             return False
-        left, n = parts
-        if not isinstance(left, dict) or "field" not in left or type(n) is not int:
+        left, right = (_affine(item, fields) for item in parts)
+        if left is None or right is None:
             return False
-        f = fields.get(left["field"]["field"])
-        if not f:
-            return False
-        if "literal" in f:
-            lo = hi = f["literal"]
-        elif f["source"] in ("u32", "u64"):
-            lo, hi = limits(f["source"])
-        else:
-            return False
-        return {"ge": lo >= n, "gt": lo > n, "le": hi <= n, "lt": hi < n,
-                "eq": lo == hi == n, "ne": n < lo or hi < n}[op]
+        constant, terms = _combine(left, right, -1)
+        lo = hi = constant
+        for (_, ty), coefficient in terms.items():
+            low, high = limits(ty)
+            if coefficient < 0:
+                low, high = high, low
+            lo += coefficient * low
+            hi += coefficient * high
+        return {"ge": lo >= 0, "gt": lo > 0, "le": hi <= 0, "lt": hi < 0,
+                "eq": lo == hi == 0, "ne": 0 < lo or hi < 0}[op if positive else opposite[op]]
 
     return entails(expression)

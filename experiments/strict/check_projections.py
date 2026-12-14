@@ -28,7 +28,7 @@ def dispatch_controls(dest):
     run(["lake", "env", "lean", f"--root={dest}", source], ROOT, dest / "dispatch-controls.log", timeout=180)
 
 
-def replay(root, fixture, out):
+def replay(root, fixture, out, *, arithmetic=False):
     src = root / "src/lib.rs"
     require(digest(src) == digest(HERE / fixture), "different Rust fixture")
     wasm = root / "wasm/strict_registry.wasm"
@@ -61,7 +61,7 @@ def replay(root, fixture, out):
         subject = transition_report._subject(schema, trace, models)
         policy = None
         if name == "position":
-            spec = transition_report.read(HERE / "KeyedStorage.json")
+            spec = transition_report.read(HERE / ("RecordArithmetic.json" if arithmetic else "KeyedStorage.json"))
             keys = sorted(index)
             row = dict(source="invariant", predicate=spec, sha256=transition_report.fingerprint(spec),
                        entrypoints=keys)
@@ -131,8 +131,11 @@ if __name__ == "__main__":
     parser.add_argument("--write-ttl", type=Path)
     parser.add_argument("--keyed", type=Path)
     parser.add_argument("--constructed", type=Path)
+    parser.add_argument("--arithmetic", action="store_true", help="use RecordArithmetic.json with --only constructed")
     parser.add_argument("--only", choices=["branch", "operations", "ttl", "write-ttl", "keyed", "constructed"])
     args = parser.parse_args()
+    if args.arithmetic and args.only != "constructed":
+        parser.error("--arithmetic requires --only constructed")
     with codec_replay.session():
         for path, label, fixture in ((args.branch, "branch", "BranchRegistry.rs"),
                                      (args.operations, "operations", "StorageOperations.rs"),
@@ -144,4 +147,5 @@ if __name__ == "__main__":
                 continue
             root = path.resolve() if path else build(args.out.resolve() / label, fixture)
             dest = args.out.resolve()
-            replay(root, fixture, dest / "constructed-proofs" if label == "constructed" else dest)
+            replay(root, fixture, dest / "constructed-proofs" if label == "constructed" else dest,
+                   arithmetic=args.arithmetic)

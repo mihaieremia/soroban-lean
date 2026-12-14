@@ -34,6 +34,22 @@ class KeyedStorage(unittest.TestCase):
         with self.assertRaisesRegex(UnsupportedTransition, "different storage operation ABI"):
             tr.plan(dict(schema=schema, transition=model))
 
+    def test_direct_record_numeric_bounds_keep_removal_open(self):
+        models = {n: tr.project(self.doc, src, n) for n, src in self.sources.items()}
+        subject = tr._subject(self.schema, models["position"], models)
+        spec = tr.read(Path(__file__).resolve().parents[1] / "experiments/strict/KeyedStorage.json")
+        subject["record_policy"] = spec
+        expr = spec["expression"]["and"]
+        expr[0]["ge"][1] = -(2**127)
+        expr[1]["le"][1] = 2**64 - 1
+        plan = tr.plan(subject)
+        for i in [1, 2]:
+            self.assertIn(f"RecordProof.Ledger.History.policy_input_{i}", plan["theorems"])
+        self.assertNotIn("RecordProof.Ledger.History.policy_input_0", plan["theorems"])
+        self.assertNotIn("RecordProof.Ledger.History.policy_all_edits", plan["theorems"])
+        expr[0]["ge"][1] += 1
+        self.assertNotIn("RecordProof.Ledger.History.policy_input_1", tr.plan(subject)["theorems"])
+
     def test_history_binding(self):
         models = {n: tr.project(self.doc, src, n) for n, src in self.sources.items()}
         subject = tr._subject(self.schema, models["position"], models)

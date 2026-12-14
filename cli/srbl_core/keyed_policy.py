@@ -88,11 +88,16 @@ theorem {name} (ctx : Context){params}{binders} (s t : State)
   rw [key, ite_eq_left rfl] at post
   exact post
 """)
-        if record_values.sufficient(writer, subject["record_policy"]["expression"]):
+        if record_values.sufficient(writer, subject["record_policy"]["expression"], subject["schema"]):
             claim = f"policy_input_{i}"
             claims.append(claim)
             bounds = [f"  have bound{j} := w{j}.toNat_lt" for j, ty in enumerate(writer["inputs"])
                       if ty in ("u32", "u64")]
+            if "value_slot" in writer:
+                for j, (field, info) in enumerate(record_values.numeric_fields(writer, subject["schema"]).items()):
+                    if info["source"] in ("u32", "u64"):
+                        term = f"w{writer['value_slot']}.f_{_identifier(field)}"
+                        bounds.append(f"  have fieldBound{j} := {term}.toNat_lt")
             reductions.append(f"""
 theorem {claim}{binders} : {expected} := by
 {chr(10).join(bounds)}
@@ -288,7 +293,7 @@ def replayed(metadata, subject, statements):
     writers = []
     for i, (writer, row) in enumerate(zip(subject["writers"], metadata["writers"], strict=True)):
         theorem = f"RecordProof.Ledger.History.policy_input_{i}"
-        if record_values.sufficient(writer, subject["record_policy"]["expression"]):
+        if record_values.sufficient(writer, subject["record_policy"]["expression"], subject["schema"]):
             require(theorem in statements, "missing constructed input proof")
             row = dict(row, status="checked_under_model", theorem=theorem)
         writers.append(row)

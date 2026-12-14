@@ -1,0 +1,20 @@
+{
+  "name": "position_arithmetic",
+  "kind": "invariant",
+  "scope": "contract",
+  "expression": {
+    "and": [
+      {"ge": [{"field": {"storage": "position", "field": "balance"}}, 0]},
+      {"le": [{"field": {"storage": "position", "field": "updated_at"}}, 4294967295]},
+      {"le": [{"add": [
+        {"mul": [2, {"field": {"storage": "position", "field": "balance"}}]},
+        {"field": {"storage": "position", "field": "updated_at"}}
+      ]}, 36893488151714070525]},
+      {"ge": [{"sub": [
+        {"field": {"storage": "position", "field": "balance"}},
+        {"field": {"storage": "position", "field": "updated_at"}}
+      ]}, -4294967295]}
+    ]
+  },
+  "preserve": {"endpoints": "*", "on_success": true, "on_failure": true}
+}

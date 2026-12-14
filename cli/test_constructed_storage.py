@@ -75,6 +75,19 @@ class ConstructedStorage(unittest.TestCase):
         self.assertNotIn("RecordProof.Ledger.History.policy_local_history", plan["theorems"])
         self.assertIn("(write : ∀", plan["source"].split("theorem policy_history ")[1])
 
+    def test_arithmetic_limits(self):
+        spec = tr.read(Path(__file__).resolve().parents[1] / "experiments/strict/RecordArithmetic.json")
+        _, _, plan = self.bind(spec)
+        automatic = "RecordProof.Ledger.History.policy_all_edits"
+        self.assertIn(automatic, plan["theorems"])
+        for index, op, delta in [(2, "le", -1), (3, "ge", 1)]:
+            stricter = copy.deepcopy(spec)
+            stricter["expression"]["and"][index][op][1] += delta
+            _, _, plan = self.bind(stricter)
+            self.assertNotIn(automatic, plan["theorems"])
+            self.assertNotIn("RecordProof.Ledger.History.policy_input_0", plan["theorems"])
+            self.assertIn("RecordProof.Ledger.History.policy_input_1", plan["theorems"])
+
     def test_reject_changed_destination(self):
         doc = copy.deepcopy(self.doc)
         fn = doc["translated"]["fun_decls"][self.models["deposit"]["declaration"]]
