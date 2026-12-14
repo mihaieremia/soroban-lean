@@ -10,6 +10,7 @@ import time
 
 from .build_repair import _snapshot
 from .evidence import fingerprint
+from . import diverging_calls
 from .execution import CheckError, digest, require, write_json
 from .extraction import call_graph, link_sources, source_inventory
 from .native_extract import _cargo_args
@@ -87,7 +88,9 @@ def _baseline(project):
             continue
         stage = attempt["stages"][0]
         if stage["stage"] == "charon" and stage["status"] == "passed":
-            return Path(stage["log"]).parent / "contract.llbc", attempt
+            path = Path(stage["log"]).parent / "contract.llbc"
+            diverging_calls.recorded(path)
+            return path, attempt
     raise CheckError("no original dispatcher inventory")
 
 
@@ -156,6 +159,7 @@ def recover_boundaries(workspace, package, project, rows, out, *, budget=60):
         for row, identity in batch:
             try:
                 entry = _verified(row, identity, scoped, index, declarations, attempt.get("compatibility"))
+                entry = diverging_calls.merge(entry, dest / "contract.llbc")
                 report["translations"][row["name"]] = dict(entry, batch=number + 1)
             except _ERRORS as exc:
                 errors[row["name"]] = str(exc)

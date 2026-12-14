@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 
 from . import effect_records
+from . import diverging_calls
 from .effect_records import Get, RequireAuth, Set
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
@@ -195,6 +196,7 @@ def check(item, scan, library, folder, predicate):
             Path(project["wasm"]["path"]): project["wasm"]["sha256"],
             workspace / "Cargo.lock": scan["lockfile"]["after_sha256"],
             source: item["dependencies"]["rust_sources"][target]}
+    pins.update(diverging_calls.pins(funs.parent.parent / "contract.llbc"))
     for rel in ("Host/StrKey.lean", "ProofAudit.lean"):
         path = library / "SorobanLean" / rel
         pins[path] = digest(path)
@@ -213,7 +215,8 @@ def check(item, scan, library, folder, predicate):
     require(receipts[0] == receipts[1] and all(pin == digest(path) for path, pin in pins.items()),
             "address proof replay mismatch")
     return dict(root=root, theorem_types=receipts[0], proof_sha256=digest(path),
-                status="checked_under_model", replay="passed", assumptions=ASSUMPTIONS,
+                status="checked_under_model", replay="passed",
+                assumptions=ASSUMPTIONS + diverging_calls.evidence(funs.parent.parent / "contract.llbc").get("assumptions", []),
                 predicate=predicate, obligation_sha256=item["sha256"],
                 inputs={p.name: v for p, v in pins.items() if p.suffix != ".llbc"})
 

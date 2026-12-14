@@ -12,6 +12,7 @@ import shutil
 import tempfile
 
 from . import hybrid, obligations
+from . import diverging_calls
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import digest, require, write_json
@@ -57,7 +58,8 @@ def _inventory(run, out, supplement):
         for evidence in ep.get("evidence", []):
             if evidence["mode"] == "native":
                 artifact = Path(evidence["artifact"]).resolve()
-                for path in (artifact, artifact.parent.parent / "contract.llbc"):
+                llbc = artifact.parent.parent / "contract.llbc"
+                for path in (artifact, llbc, *diverging_calls.pins(llbc)):
                     require(path.is_relative_to(run) and
                             str(path.relative_to(run)) in report["artifacts"], "unbound native extraction")
     plan_path, plan = _plan(run, scan, supplement)

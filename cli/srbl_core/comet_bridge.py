@@ -8,6 +8,7 @@ from pathlib import Path
 from textwrap import indent
 
 from . import comet_codec, reviewed_claims, unit_recovery
+from . import diverging_calls
 from .execution import digest, require
 
 _PREFIX = """theorem fromBind {α β : Type} {x : Result α} {f : α → Result β} {v : β} :
@@ -197,6 +198,7 @@ def _initialization(scan, endpoint):
             and "--opaque" not in argv, "unrecognized factory init extraction")
     pin = attempt["artifacts"]["contract.llbc"]
     require(pin == digest(path), "changed factory init LLBC")
+    diverging_calls.recorded(path)
     modules, bindings = unit_recovery.generate(path, pin)
     require(bindings["modules_sha256"] == "baf44592fe9090ae6c235949b5f29273f06f07fdabbf98d15c166ec679e8eaf7"
             and bindings["funs_sha256"] == "f81e17fb87ae0b10f6413234c320372451e65e022977d3ff3055b3e0f462557c"

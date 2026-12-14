@@ -9,6 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
+from . import diverging_calls
 from .evidence import fingerprint
 from .execution import digest, require
 
@@ -264,6 +265,7 @@ def candidates(scan, target, record, endpoint):
     bindings = dict(zip(_HASHES, map(_hash, modules)))
     bindings["llbc_sha256"] = sha256(checked("contract.llbc")).hexdigest()
     require(_pin(endpoint, bindings) == _PINNED[target], "no pinned binding for this Blend revision")
+    diverging_calls.bind(bindings, artifact.parent.parent / "contract.llbc")
     workspace = Path(scan["workspace"]).resolve(strict=True)
     for site in [endpoint["source"], *graph["helpers"]]:
         source = (workspace / site["file"]).resolve(strict=True)
@@ -286,7 +288,7 @@ def candidates(scan, target, record, endpoint):
     statement, proof, coverage = builder(method, *args)
     prelude = _interface(*modules)
     bindings["prelude_sha256"] = _hash(prelude)
-    assumptions = [
+    assumptions = diverging_calls.evidence(artifact.parent.parent / "contract.llbc").get("assumptions", []) + [
         "Uses the native Aeneas Result translation with the extraction-only ethnum compatibility patch.",
         "External types use distinct nominal handles. The theorem quantifies over SDK operations "
         "and assumes only the successful call results in the statement.",

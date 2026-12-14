@@ -6,6 +6,7 @@ external calls, including local helpers marked opaque by the boundary pass.
 from pathlib import Path
 import re
 
+from . import diverging_calls
 from .blend_proofs import _FILES, _HASHES, _hash, _interface
 from .evidence import fingerprint
 from .execution import digest, require
@@ -157,7 +158,8 @@ def candidates(scan, target, record, endpoint):
     statement, proof, coverage = _projection(name)
     bindings = dict(zip(_HASHES, _PINS), prelude_sha256=_hash(prelude), llbc_sha256=pins["contract.llbc"],
                     boundary_sha256=fingerprint(boundary))
-    assumptions = [
+    diverging_calls.bind(bindings, batch / "contract.llbc")
+    assumptions = diverging_calls.evidence(batch / "contract.llbc").get("assumptions", []) + [
         "Only the extracted wrapper and its TTL constants are checked. Local helper bodies are opaque.",
         "The abstract SDK and helper operations satisfy the successful result premises of the theorem.",
         "No physical ledger change, actual event, host or compiled execution equivalence follows.",

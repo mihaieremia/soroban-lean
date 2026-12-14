@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from .evidence import fingerprint
+from . import diverging_calls
 from .execution import CheckError, require
 from .scan import scan_dispatchers, scan_dispatched_roots
 
@@ -40,6 +41,7 @@ def _load(project):
     require(path.resolve() == expected, "unexpected native LLBC location")
     raw = path.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == pin, "native LLBC digest mismatch")
+    diverging_calls.recorded(path)
     data = json.loads(raw)["translated"]
     options = data.get("options", {})
     require(not any(value for name, value in options.items() if name.startswith("start_from")),

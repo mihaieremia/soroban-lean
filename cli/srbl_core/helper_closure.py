@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .evidence import fingerprint
+from . import diverging_calls
 from .execution import CheckError, digest, require
 from .extraction import source_inventory
 from .infer import _tokens, _Unsupported
@@ -45,6 +46,8 @@ def _inventory(project):
     path, pin = candidates[0]
     before = digest(path)
     require(pin is None or pin == before, "changed native Charon inventory")
+    # The inventory may come from a rewritten LLBC; only unreachable calls differ.
+    diverging_calls.recorded(path)
     rows = source_inventory(path, scan_metadata=True)
     require(before == digest(path), "changed native Charon inventory")
     functions = {row["id"]: row for row in rows}

@@ -12,6 +12,7 @@ import tempfile
 
 from . import (automatic, discover_rules, extraction, helper_closure, hybrid,
                obligations, repository, source_resolution)
+from . import diverging_calls
 from .evidence import fingerprint
 from .execution import digest, require
 from .manifest import string_list
@@ -97,6 +98,7 @@ def _native(target, ep, endpoint, scan, bindings):
     require(bindings["funs_sha256"] == pins["EndpointScan/Funs.lean"] == digest(artifact) and
             bindings["llbc_sha256"] == pins["contract.llbc"] == digest(artifact.parent.parent / "contract.llbc"),
             "changed native extraction")
+    diverging_calls.recorded(artifact.parent.parent / "contract.llbc")
 
 
 def _attempt(attempt, folder, pin, root, *, generated=None, funs_pin=None):
@@ -107,6 +109,7 @@ def _attempt(attempt, folder, pin, root, *, generated=None, funs_pin=None):
     require(llbc.resolve(strict=True) == llbc and llbc.name == "contract.llbc" and llbc.parent.parent == folder and
             digest(llbc) == attempt["artifacts"]["contract.llbc"] == pin,
             "different conditional input LLBC")
+    diverging_calls.recorded(llbc)
     if generated is None:
         functions = extraction.source_inventory(llbc, scan_metadata=True)
     else:

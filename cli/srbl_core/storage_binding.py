@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from . import diverging_calls
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
 from .lean import statement_hashes, theorem_commands
@@ -527,6 +528,7 @@ def _subject(scan, project, ep, graph):
             wasm.parent / "native/contract.llbc": graph["llbc_sha256"]}
     typed = funs.with_name("Types.lean")
     pins[typed] = attempt["artifacts"]["EndpointScan/Types.lean"]
+    pins.update(diverging_calls.pins(llbc))
     require(all(pin == digest(file) for file, pin in pins.items()), "changed storage proof inputs")
     # Span matches can survive edits of the same length. Check the actual
     # source captured by both the original and selected Charon passes.
@@ -627,8 +629,11 @@ def bind(scan: dict, library: Path, out: Path) -> dict:
                             "mismatched closure target")
                     extra["types"] = funs.with_name("Types.lean").read_text()
                 program, names, binding = compiler(text, root, ep["abi"], schema, **extra)
+                rewrite = diverging_calls.evidence(funs.parent.parent / "contract.llbc")
                 row.update(binding=binding, assumptions=ASSUMPTIONS + binding.get("assumptions", []) +
-                           ep.get("codec_translation", {}).get("assumptions", []))
+                           ep.get("codec_translation", {}).get("assumptions", []) + rewrite.get("assumptions", []))
+                if rewrite:
+                    row["llbc_rewrite"] = rewrite["llbc_rewrite"]
                 for mod in modules:
                     src = library / "SorobanLean" / (mod.replace(".", "/") + ".lean")
                     pins[src] = digest(src)

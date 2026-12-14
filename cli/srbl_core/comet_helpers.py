@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
+from . import diverging_calls
 from .comet_proofs import _definitions
 from .evidence import fingerprint
 from .execution import digest, require
@@ -334,6 +335,7 @@ def _bind(scan, name, endpoint):
     retry, = retries
     llbc = Path(retry["stages"][-1]["log"]).resolve().parent / "contract.llbc"
     require(llbc.parent.parent == folder and llbc.parent.name.startswith("codec-"), "different LLBC directory")
+    diverging_calls.recorded(boundary / "batch-1/contract.llbc")
     modules, b = unit_recovery.generate(llbc, retry["artifacts"]["contract.llbc"])
     require(fingerprint([endpoint["abi_sha256"], endpoint["source"], endpoint["closure"]["sha256"],
                          fingerprint(modules)]) == _PINS[name], "unrecognized recovered Comet definitions")

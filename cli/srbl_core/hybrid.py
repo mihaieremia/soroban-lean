@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 import os
 
-from . import address_slot, automatic, obligations, parallelism
+from . import address_slot, automatic, diverging_calls, obligations, parallelism
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, write_json
@@ -41,6 +41,9 @@ def _rows(source):
 def _translation_artifacts(out):
     """Pin original discovery evidence separately from regenerated proof inputs."""
     for pattern in ("scan/report.json", "scan/*/*/contract.llbc",
+                    "scan/*/*/contract.charon.llbc", "scan/*/*/contract.rewrite.json",
+                    "translation-repair/*/boundary/batch-*/contract.charon.llbc",
+                    "translation-repair/*/boundary/batch-*/contract.rewrite.json",
                     "scan/*/*/rust-inventory.json", "scan/*/*/EndpointScan/**/*.lean",
                     "translation-repair/*/boundary/report.json",
                     "translation-repair/*/boundary/batch-*/contract.llbc",
@@ -189,11 +192,13 @@ def _verdict(item, attempts, review, source, judge_required):
     result["checks"] = []
     for endpoint, row in attempts:
         check = {k: row[k] for k in ("root", "theorem", "status", "statement_sha256", "proof_sha256",
-                 "directory", "counterexample", "replay", "diagnostics", "candidate_origin", "knowledge") if k in row}
+                 "directory", "counterexample", "replay", "diagnostics", "candidate_origin", "knowledge",
+                 "llbc_rewrite") if k in row}
         if row.get("statement_sha256"):
             frozen = obligations.freeze(item, statement_sha256=row["statement_sha256"], root=row["root"],
                                         assumptions=source["assumptions"] + row.get("goal", {}).get("assumptions", [])
-                                        + row.get("adapter", {}).get("assumptions", []),
+                                        + row.get("adapter", {}).get("assumptions", [])
+                                        + row.get("assumptions", []),
                                         dependencies={"inputs": result["dependencies_sha256"]})
             check["frozen_sha256"] = frozen["sha256"]
         check["scope"] = "adapter" if row.get("adapter") or row["status"] == "checked_under_adapter" else "source"
@@ -217,6 +222,9 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
             directory = out / "source" / row["directory"]
             artifacts.extend([directory / "Signatures.lean", directory / "lean" / PROOF_FILE,
                               directory / "replay" / PROOF_FILE, directory / "replay/proof.log"])
+            llbc = directory / "lean" / "contract.llbc"
+            if llbc.is_file():
+                artifacts.extend([llbc, *diverging_calls.pins(llbc)])
             for project in ("lean", "replay"):
                 artifacts.extend(module_sources(directory / project))
     results = [_verdict(item, by_id[item["id"]], reviews.get(item["id"]), source,

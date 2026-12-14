@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from . import effect_records, slot_invariants, storage_effects, storage_invariants
+from . import diverging_calls
 from .automatic import workspace_inputs
 from .demo import new_run, offline
 from .evidence import fingerprint
@@ -40,6 +41,7 @@ def _binding(ep, method, role, source, root, fields, *, slots=False):
             f"{name}: unresolved source binding")
     artifact = Path(origin["artifact"])
     llbc = artifact.parent.parent / "contract.llbc"
+    diverging_calls.recorded(llbc)
     decls = json.loads(llbc.read_bytes())["translated"]["fun_decls"]
     functions = [f for f in decls if f and f["def_id"] == origin["llbc_id"]]
     require(len(functions) == 1 and functions[0]["body"], f"{name}: missing native body")

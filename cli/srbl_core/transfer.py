@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 
+from . import diverging_calls
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
@@ -237,6 +238,7 @@ def check(scan: dict, library: Path, out: Path, package=None, endpoint="transfer
     pins = {funs: artifacts["EndpointScan/Funs.lean"], llbc: artifacts["contract.llbc"],
             Path(project["wasm"]["path"]): project["wasm"]["sha256"],
             workspace / "Cargo.lock": scan["lockfile"]["before_sha256"], source: method["source_sha256"]}
+    pins.update(diverging_calls.pins(llbc))
     template = library / "tests/transfer/HostBridge.lean"
     pins[template] = digest(template)
     for file in ("Host/Transfer.lean", "Host/TransferFrame.lean", "Host/StrKey.lean", "ProofAudit.lean"):
@@ -282,7 +284,7 @@ def check(scan: dict, library: Path, out: Path, package=None, endpoint="transfer
     require(all(pin == digest(path) for path, pin in pins.items()), "changed transfer inputs")
     report = dict(format="srbl-transfer-v1", status="checked_under_model", correspondence="open",
                   package=package, endpoint=endpoint, root=root, span=origin["span"], effects=effects,
-                  opaque_callees=origin["opaque_callees"], assumptions=ASSUMPTIONS,
+                  opaque_callees=origin["opaque_callees"], assumptions=ASSUMPTIONS + diverging_calls.evidence(llbc).get("assumptions", []),
                   inputs=inputs,
                   host_frame=dict(status="checked_under_model", bridge_sha256=digest(frame),
                                   observations=["success", "committed balances"],

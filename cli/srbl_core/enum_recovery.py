@@ -8,6 +8,7 @@ temporary copy. It cannot grant native translation credit.
 from pathlib import Path
 
 from . import blend_proofs as b, unit_recovery
+from . import diverging_calls
 from .evidence import fingerprint
 from .execution import digest, require
 from .extraction import source_inventory
@@ -38,6 +39,7 @@ def _attempt(project):
     require(path.name == "contract.llbc" and path.resolve(strict=True) == path and
             path.parent.parent == Path(project["wasm"]["path"]).resolve().parent and digest(path) == pin,
             "changed original accept_admin LLBC")
+    diverging_calls.recorded(path)
     return path, pin
 
 
