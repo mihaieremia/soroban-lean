@@ -91,7 +91,7 @@ def check(doc):
     schema = json.loads((HERE.parent / "sdk-record-extraction/schema.json").read_bytes())
     reader.pop("source")
     proof = plan(_subject(schema, reader, {"init": model}))
-    require(len(proof["theorems"]) == 12, "missing read or chain theorem")
+    require(len(proof["theorems"]) == 14, "missing read or chain theorem")
 
     literal = next(s["kind"]["Assign"][1]["Use"][0]["Const"]["Untagged"][0]["Integer"]["Signed"]
                    for s in zero["body"]["Structured"]["body"]["statements"] if "Assign" in s["kind"])

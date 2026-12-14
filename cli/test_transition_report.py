@@ -74,6 +74,16 @@ class TransitionTests(unittest.TestCase):
         source = report["repository"]["endpoint_index"]["strict-registry::read"]["source"]
         doc = tr.read(folder / "correspondence/0/transitions/contract.llbc")
         model = tr.project(doc, source, "read")
+        schema = tr.read(folder / "correspondence/0/schema.json")
+        fn = next(fn for fn in schema["functions"] if fn["name"] == "read")
+        subject = tr._subject(schema, model, {})
+        self.assertIn("RecordProof.Ledger.abi_return", tr.plan(subject)["theorems"])
+        for field, changed in (("outputs", ["Address"]), ("inputs", [{"name": "owner", "type": "i128"}])):
+            original = fn[field]
+            fn[field] = changed
+            with self.assertRaisesRegex(CheckError, "read ABI does not match"):
+                tr.plan(subject)
+            fn[field] = original
         self.assertEqual(model["key"], ("strict_registry::DataKey", "Accounts"))
         self.assertEqual(model["record"], "strict_registry::Position")
         init = tr.project(doc, report["repository"]["endpoint_index"]["strict-registry::initialize"]["source"],
@@ -117,8 +127,9 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(read["status"], "checked_under_model")
         self.assertEqual(read["writes"], 0)
         self.assertEqual(set(read["statements"]), {"RecordProof.Ledger." + name for name in
-                                                   tr.map_read_transition.NAMES + ["Chain0.after_commit",
-                                                                                   "Chain0.after_failure"]})
+                                                   tr.map_read_transition.NAMES + [
+                                                       "Chain0.after_commit", "Chain0.after_failure",
+                                                       "Chain0.return_commit", "Chain0.return_failure"]})
         self.assertEqual(read["chains"], ["strict_registry::Registry::initialize"])
         self.assertTrue(all(r["transition"]["correspondence"] == "open" for r in rows.values()))
         self.assertTrue(all("production host" in r["open"] for r in rows.values()))

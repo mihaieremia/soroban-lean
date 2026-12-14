@@ -73,14 +73,14 @@ def final_values(writes):
     return "\n".join(lines) + "\n"
 
 
-def generate(reader, writers):
+def generate(reader, writers, arg_codec, ret_codec):
     names, sections = [], []
     for i, writer in enumerate(writers):
         slot = matching_slot(writer, reader)
         if slot is None:
             raise ValueError("unmatched readback producer")
         ns = f"Chain{i}"
-        names += [ns + ".after_commit", ns + ".after_failure"]
+        names += [ns + "." + law for law in ("after_commit", "after_failure", "return_commit", "return_failure")]
         body = render(writer["writes"], writer["endpoint"].split("::")[0])
         body = body.split("namespace RecordProof.Ledger\n", 1)[1].split("end RecordProof.Ledger")[0]
         writes = writer["writes"]
@@ -100,6 +100,26 @@ theorem after_failure (ctx : Context) (s t : State) (owner : StellarAsset.Addres
     readLedger ctx t owner = readLedger ctx s owner := by
   unfold readLedger
   rw [read_after_failure (outerAccounts ctx) bad]
+
+theorem return_commit (ctx : Context) (s t : State) (owner : StellarAsset.Address)
+    (ok : runTx (initializeLedger ctx) s = (.ok (), t))
+    (f : GuestAbi.Frame) (arg : Value.Word) (decoded : {arg_codec}.fromGuest f arg = .ok owner) :
+    invokeRead ctx t f arg = .returned Value.fromVoid f ∧
+      {ret_codec}.fromGuest f Value.fromVoid = .ok none := by
+  have enc : GuestAbi.encode f ({ret_codec}.encode none) = .ok (Value.fromVoid, f) := rfl
+  obtain ⟨back, ext⟩ := {ret_codec}.guest_roundtrip none enc
+  exact ⟨(abi_return ctx t f f arg Value.fromVoid).mpr
+    ⟨owner, none, decoded, after_commit ctx s t owner ok, enc, back, ext,
+      fun _ later => {ret_codec}.fromGuest_export none enc later⟩, back⟩
+
+theorem return_failure (ctx : Context) (s t : State) (e : HostError)
+    (bad : runTx (initializeLedger ctx) s = (.error e, t))
+    (f : GuestAbi.Frame) (arg : Value.Word) :
+    invokeRead ctx t f arg = invokeRead ctx s f arg := by
+  have same : readLedger ctx t = readLedger ctx s :=
+    funext fun owner => after_failure ctx s t owner e bad
+  unfold invokeRead
+  rw [same]
 end {ns}
 """)
     return names, "\n".join(sections)

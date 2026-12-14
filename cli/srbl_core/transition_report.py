@@ -136,7 +136,7 @@ def plan(subject):
         require(all(slots), "missing read ABI codec")
         laws = map_read_transition.laws(model, *slots)
         if subject.get("writers"):
-            extra, chained = transition_chain.generate(model, subject["writers"])
+            extra, chained = transition_chain.generate(model, subject["writers"], *slots)
             generated = "import SorobanLean.SDK.WriteSequence\n" + generated
             names = names + extra
             laws += chained
