@@ -56,7 +56,9 @@ _EVENT_TRAIT_PUBLISH = "soroban_sdk::events::Event::publish"
 _DEPLOY = "soroban_sdk::deploy::"
 _DEPLOY_BUILDERS = (_DEPLOY + "{soroban_sdk::deploy::Deployer}::with_current_contract",
                     _DEPLOY + "{soroban_sdk::deploy::Deployer}::with_address",
-                    _DEPLOY + "{soroban_sdk::deploy::Deployer}::with_stellar_asset")
+                    _DEPLOY + "{soroban_sdk::deploy::Deployer}::with_stellar_asset",
+                    _DEPLOY + "{soroban_sdk::deploy::DeployerWithAddress}::deployed_address",
+                    _DEPLOY + "{soroban_sdk::deploy::DeployerWithAsset}::deployed_address")
 _DEPLOY_OPS = (_DEPLOY + "{soroban_sdk::deploy::Deployer}::update_current_contract",
                _DEPLOY + "{soroban_sdk::deploy::Deployer}::update_current_contract_wasm",
                _DEPLOY + "{soroban_sdk::deploy::DeployerWithAddress}::deploy_contract",

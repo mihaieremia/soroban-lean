@@ -419,7 +419,7 @@ class LlbcEffectsTest(unittest.TestCase):
 
             with mock.patch.object(helper_graph, "_load", return_value=(fake_inv, "pin")), \
                  mock.patch.object(scan_mod, "scan_dispatched_roots", return_value=[]), \
-                 mock.patch.object(scan_mod, "run", return_value={"stdout": json.dumps({"packages": []})}), \
+                 mock.patch.object(scan_mod, "cargo_metadata", return_value={"packages": []}), \
                  mock.patch.object(scan_mod, "_retry_package_endpoints", side_effect=fake_retry):
                 scan_mod.retry_endpoints(scan_doc, {"pkg::needed_ep"})
 
