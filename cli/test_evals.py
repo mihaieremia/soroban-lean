@@ -1,5 +1,7 @@
 """The eval runner validates cases, materializes pinned sources and scores verdicts offline."""
 import importlib.util
+from contextlib import redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -71,6 +73,27 @@ class Cases(unittest.TestCase):
             self.assertIn('name = "map-ledger"', Path(tmp, "fixed/Cargo.lock").read_text())
             self.assertNotEqual(fixed["sha256"], stale["sha256"])
             self.assertEqual(fixed, run_evals.materialize(cases["map-alias-fresh-read"], Path(tmp, "again")))
+
+    def test_only_selected_cases_are_validated(self):
+        base = json.loads((HERE / "evals/cases/map-alias-fresh-read.json").read_text())
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SRBL_PRIVATE_EVALS=tmp):
+            Path(tmp, "cases").mkdir()
+            Path(tmp, "cases/good.json").write_text(json.dumps(dict(base, id="good", tags=["t:a"])))
+            Path(tmp, "cases/bad.json").write_text(json.dumps(dict(base, id="bad", expect=dict(future_key=1))))
+            Path(tmp, "cases/broken.json").write_text("{not json")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual([c["id"] for c in run_evals.discover("private", {"good"})], ["good"])
+                self.assertEqual([c["id"] for c in run_evals.discover("private", set(), tags={"t:a"})], ["good"])
+                self.assertEqual(run_evals.discover("private", set(), tags={"t:none"}), [])
+            warning = err.getvalue()
+            self.assertIn("bad: bad: invalid expectation block", warning)
+            self.assertIn("broken.json", warning)
+            self.assertEqual(warning.count("\n"), 3)  # One line per discovery.
+            with self.assertRaises(run_evals.EvalError):
+                run_evals.discover("private", {"bad"})
+            with self.assertRaises(run_evals.EvalError):
+                run_evals.discover("private", set())  # The default selection includes the bad case.
 
     def test_rejects_runner_flags_and_reserved_env(self):
         base = json.loads((HERE / "evals/cases/map-alias-fresh-read.json").read_text())
