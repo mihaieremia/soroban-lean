@@ -2,9 +2,12 @@
 //!
 //! Injects explicit guard calls (`enforce_owner_auth`, `enforce_admin_auth`,
 //! `when_not_paused`, `when_paused`, `ensure_role`, `has_role`) at the start of
-//! functions whose first argument is `e: &Env` or `e: &mut Env`, falling back
-//! safely to passthrough on trait declarations or complex signatures so Charon
-//! and Aeneas can extract every guarded entrypoint without external macro crates.
+//! functions whose first argument is `e: Env`, `e: &Env` or `e: &mut Env`, so
+//! Charon and Aeneas can extract every guarded entrypoint without external
+//! macro crates. As in OpenZeppelin's `parse_env_arg`, a by-value `Env` is
+//! passed as `&e`. Every other shape (trait declarations, missing or unnamed
+//! `Env`, malformed role arguments) is a `compile_error!`: a guard is never
+//! dropped by passing the item through unchanged.
 
 extern crate proc_macro;
 use proc_macro::{Delimiter, Group, Ident, Literal, Span, TokenStream, TokenTree};
@@ -151,11 +154,34 @@ struct ParsedFn {
     tokens: Vec<TokenTree>,
     params: Vec<Vec<TokenTree>>,
     env_ident: Ident,
+    env_is_ref: bool,
     body_stream: TokenStream,
     body_span: Span,
 }
 
-fn parse_fn_with_ref_env(item: &TokenStream) -> Option<ParsedFn> {
+impl ParsedFn {
+    /// The `&Env` expression for the guard call: `e` for references, `&e` by value.
+    fn env_arg(&self) -> String {
+        if self.env_is_ref {
+            self.env_ident.to_string()
+        } else {
+            format!("&{}", self.env_ident)
+        }
+    }
+}
+
+/// Emit a compile error at the attribute and keep the item so the build reports
+/// only this cause. The build still fails, so the guard cannot be lost.
+fn reject(macro_name: &str, reason: &str, item: TokenStream) -> TokenStream {
+    let message = format!("#[{macro_name}] (stellar-macros-aeneas-shim): {reason}");
+    let mut out: TokenStream = format!("::core::compile_error!({message:?});")
+        .parse()
+        .expect("compile_error! invocation");
+    out.extend(item);
+    out
+}
+
+fn parse_fn_with_env(item: &TokenStream) -> Option<ParsedFn> {
     let tokens: Vec<TokenTree> = item.clone().into_iter().collect();
     if tokens.len() < 4 {
         return None;
@@ -219,15 +245,13 @@ fn parse_fn_with_ref_env(item: &TokenStream) -> Option<ParsedFn> {
     let params = split_top_level_commas(params_group.stream());
     let first_param = params.first()?;
     let (env_ident, env_ty) = parse_typed_param(first_param)?;
-    let is_ref = is_ref_to_type_named(env_ty, "Env")?;
-    if !is_ref {
-        return None;
-    }
+    let env_is_ref = is_ref_to_type_named(env_ty, "Env")?;
 
     Some(ParsedFn {
         tokens,
         params,
         env_ident,
+        env_is_ref,
         body_stream,
         body_span,
     })
@@ -259,17 +283,32 @@ fn prepend_to_fn_body(parsed: ParsedFn, prefix_code: &str) -> Option<TokenStream
     Some(out.into_iter().collect())
 }
 
-fn inject_env_guard(item: TokenStream, call_template: &str, discard_result: bool) -> TokenStream {
-    let Some(parsed) = parse_fn_with_ref_env(&item) else {
-        return item;
+const FN_SHAPE: &str = "expected a function with a body whose first parameter is `name: Env`, \
+                        `name: &Env` or `name: &mut Env`";
+
+fn inject_env_guard(
+    macro_name: &str,
+    attr: TokenStream,
+    item: TokenStream,
+    call_template: &str,
+    discard_result: bool,
+) -> TokenStream {
+    if !attr.is_empty() {
+        return reject(macro_name, "this macro does not accept any arguments", item);
+    }
+    let Some(parsed) = parse_fn_with_env(&item) else {
+        return reject(macro_name, FN_SHAPE, item);
     };
-    let env_name = parsed.env_ident.to_string();
+    let env_arg = parsed.env_arg();
     let stmt = if discard_result {
-        format!("let _ = {call_template}({env_name});")
+        format!("let _ = {call_template}({env_arg});")
     } else {
-        format!("{call_template}({env_name});")
+        format!("{call_template}({env_arg});")
     };
-    prepend_to_fn_body(parsed, &stmt).unwrap_or(item)
+    match prepend_to_fn_body(parsed, &stmt) {
+        Some(out) => out,
+        None => reject(macro_name, "could not inject the guard call", item),
+    }
 }
 
 fn is_string_literal(lit: &Literal) -> bool {
@@ -277,10 +316,18 @@ fn is_string_literal(lit: &Literal) -> bool {
     s.starts_with('"') && s.ends_with('"')
 }
 
-fn inject_single_role_guard(attr: TokenStream, item: TokenStream, require_auth: bool) -> TokenStream {
+const ROLE_ADDRESS: &str = "the named account must be a parameter of type `Address` or `&Address`";
+
+fn inject_single_role_guard(
+    macro_name: &str,
+    attr: TokenStream,
+    item: TokenStream,
+    require_auth: bool,
+) -> TokenStream {
     let attr_tokens: Vec<TokenTree> = attr.into_iter().collect();
+    let shape = "expected `(account, \"role\")`";
     if attr_tokens.len() != 3 {
-        return item;
+        return reject(macro_name, shape, item);
     }
     let (account_ident, role_lit) = match (&attr_tokens[0], &attr_tokens[1], &attr_tokens[2]) {
         (TokenTree::Ident(id), TokenTree::Punct(p), TokenTree::Literal(lit))
@@ -288,16 +335,16 @@ fn inject_single_role_guard(attr: TokenStream, item: TokenStream, require_auth: 
         {
             (id.to_string(), lit.to_string())
         }
-        _ => return item,
+        _ => return reject(macro_name, shape, item),
     };
 
-    let Some(parsed) = parse_fn_with_ref_env(&item) else {
-        return item;
+    let Some(parsed) = parse_fn_with_env(&item) else {
+        return reject(macro_name, FN_SHAPE, item);
     };
     let Some(is_addr_ref) = find_address_param_is_ref(&parsed.params, &account_ident) else {
-        return item;
+        return reject(macro_name, ROLE_ADDRESS, item);
     };
-    let env_name = parsed.env_ident.to_string();
+    let env_name = parsed.env_arg();
     let addr_arg = if is_addr_ref {
         account_ident.clone()
     } else {
@@ -311,13 +358,22 @@ fn inject_single_role_guard(attr: TokenStream, item: TokenStream, require_auth: 
     let prefix = format!(
         "::stellar_oz_aeneas_shim::access_control::ensure_role({env_name}, &::stellar_oz_aeneas_shim::Symbol::new({env_name}, {role_lit}), {addr_arg}); {auth_stmt}"
     );
-    prepend_to_fn_body(parsed, &prefix).unwrap_or(item)
+    match prepend_to_fn_body(parsed, &prefix) {
+        Some(out) => out,
+        None => reject(macro_name, "could not inject the guard call", item),
+    }
 }
 
-fn inject_any_role_guard(attr: TokenStream, item: TokenStream, require_auth: bool) -> TokenStream {
+fn inject_any_role_guard(
+    macro_name: &str,
+    attr: TokenStream,
+    item: TokenStream,
+    require_auth: bool,
+) -> TokenStream {
     let attr_tokens: Vec<TokenTree> = attr.into_iter().collect();
+    let shape = "expected `(account, [\"role\", ...])` with at least one string literal role";
     if attr_tokens.len() != 3 {
-        return item;
+        return reject(macro_name, shape, item);
     }
     let (account_ident, roles_group) = match (&attr_tokens[0], &attr_tokens[1], &attr_tokens[2]) {
         (TokenTree::Ident(id), TokenTree::Punct(p), TokenTree::Group(g))
@@ -325,31 +381,31 @@ fn inject_any_role_guard(attr: TokenStream, item: TokenStream, require_auth: boo
         {
             (id.to_string(), g)
         }
-        _ => return item,
+        _ => return reject(macro_name, shape, item),
     };
 
     let role_items = split_top_level_commas(roles_group.stream());
     if role_items.is_empty() {
-        return item;
+        return reject(macro_name, shape, item);
     }
     let mut role_lits: Vec<String> = Vec::with_capacity(role_items.len());
     for entry in role_items {
         if entry.len() != 1 {
-            return item;
+            return reject(macro_name, shape, item);
         }
         match &entry[0] {
             TokenTree::Literal(lit) if is_string_literal(lit) => role_lits.push(lit.to_string()),
-            _ => return item,
+            _ => return reject(macro_name, shape, item),
         }
     }
 
-    let Some(parsed) = parse_fn_with_ref_env(&item) else {
-        return item;
+    let Some(parsed) = parse_fn_with_env(&item) else {
+        return reject(macro_name, FN_SHAPE, item);
     };
     let Some(is_addr_ref) = find_address_param_is_ref(&parsed.params, &account_ident) else {
-        return item;
+        return reject(macro_name, ROLE_ADDRESS, item);
     };
-    let env_name = parsed.env_ident.to_string();
+    let env_name = parsed.env_arg();
     let addr_arg = if is_addr_ref {
         account_ident.clone()
     } else {
@@ -373,13 +429,18 @@ fn inject_any_role_guard(attr: TokenStream, item: TokenStream, require_auth: boo
     let prefix = format!(
         "if !({cond}) {{ ::stellar_oz_aeneas_shim::access_control::fail_unauthorized({env_name}); }} {auth_stmt}"
     );
-    prepend_to_fn_body(parsed, &prefix).unwrap_or(item)
+    match prepend_to_fn_body(parsed, &prefix) {
+        Some(out) => out,
+        None => reject(macro_name, "could not inject the guard call", item),
+    }
 }
 
 /// Enforces owner authorization via `stellar_oz_aeneas_shim::ownable::enforce_owner_auth(e)`.
 #[proc_macro_attribute]
-pub fn only_owner(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn only_owner(attr: TokenStream, item: TokenStream) -> TokenStream {
     inject_env_guard(
+        "only_owner",
+        attr,
         item,
         "::stellar_oz_aeneas_shim::ownable::enforce_owner_auth",
         true,
@@ -388,8 +449,10 @@ pub fn only_owner(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Enforces admin authorization via `stellar_oz_aeneas_shim::access_control::enforce_admin_auth(e)`.
 #[proc_macro_attribute]
-pub fn only_admin(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn only_admin(attr: TokenStream, item: TokenStream) -> TokenStream {
     inject_env_guard(
+        "only_admin",
+        attr,
         item,
         "::stellar_oz_aeneas_shim::access_control::enforce_admin_auth",
         true,
@@ -399,31 +462,33 @@ pub fn only_admin(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Enforces role membership and `account.require_auth()` before executing the body.
 #[proc_macro_attribute]
 pub fn only_role(attr: TokenStream, item: TokenStream) -> TokenStream {
-    inject_single_role_guard(attr, item, true)
+    inject_single_role_guard("only_role", attr, item, true)
 }
 
 /// Enforces role membership without calling `account.require_auth()`.
 #[proc_macro_attribute]
 pub fn has_role(attr: TokenStream, item: TokenStream) -> TokenStream {
-    inject_single_role_guard(attr, item, false)
+    inject_single_role_guard("has_role", attr, item, false)
 }
 
 /// Enforces membership in at least one listed role and calls `account.require_auth()`.
 #[proc_macro_attribute]
 pub fn only_any_role(attr: TokenStream, item: TokenStream) -> TokenStream {
-    inject_any_role_guard(attr, item, true)
+    inject_any_role_guard("only_any_role", attr, item, true)
 }
 
 /// Enforces membership in at least one listed role without calling `account.require_auth()`.
 #[proc_macro_attribute]
 pub fn has_any_role(attr: TokenStream, item: TokenStream) -> TokenStream {
-    inject_any_role_guard(attr, item, false)
+    inject_any_role_guard("has_any_role", attr, item, false)
 }
 
 /// Enforces unpaused state via `stellar_oz_aeneas_shim::pausable::when_not_paused(e)`.
 #[proc_macro_attribute]
-pub fn when_not_paused(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn when_not_paused(attr: TokenStream, item: TokenStream) -> TokenStream {
     inject_env_guard(
+        "when_not_paused",
+        attr,
         item,
         "::stellar_oz_aeneas_shim::pausable::when_not_paused",
         false,
@@ -432,8 +497,10 @@ pub fn when_not_paused(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Enforces paused state via `stellar_oz_aeneas_shim::pausable::when_paused(e)`.
 #[proc_macro_attribute]
-pub fn when_paused(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn when_paused(attr: TokenStream, item: TokenStream) -> TokenStream {
     inject_env_guard(
+        "when_paused",
+        attr,
         item,
         "::stellar_oz_aeneas_shim::pausable::when_paused",
         false,

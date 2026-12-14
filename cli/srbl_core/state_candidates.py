@@ -208,6 +208,11 @@ def analyze(scan, resolutions, closures, selected=None):
         detail["status"] = "no_supported_update"
         if chain:
             deps["helper_calls"] = chain
+        guards = site.get("guards", [])
+        if guards:
+            # The literal method omits guard checks that run before it.
+            deps["guards"] = [dict(attribute=g["attribute"], version=g["version"]) for g in guards]
+            detail["assumptions"] = site["assumptions"]
         for predicate, description in _goals(row, analysis["fields"]):
             if row["output"] is not None:
                 predicate["result"] = dict(abi=abi["outputs"], expressions=row.get("result_expressions"))
@@ -223,6 +228,9 @@ def analyze(scan, resolutions, closures, selected=None):
                                      "Numeric changes require checked arithmetic and a common accounting unit.",
                                      "Only direct storage effects are considered. SDK, host and token balance "
                                      "correspondence remain open."])
+            item["assumptions"][:0] = [f"#[{g['attribute']}] ({g['assumption']}): {g['precondition']}. "
+                                       f"The macro check is outside the cited method; its {g['model']} "
+                                       "correspondence is open." for g in guards]
             if chain:
                 item["citation"] += " → " + " → ".join(h["citation"] for h in chain)
                 item["assumptions"][-1] = ("Forwarded arguments follow the cited direct calls. "

@@ -4082,6 +4082,26 @@ pub mod _macro_compile_smoke {
             pausable::pause(e);
         }
 
+        // OpenZeppelin passes a by-value `Env` to the guard as `&env`. These
+        // must keep their guards exactly like the reference forms above.
+        #[only_owner]
+        pub fn owner_action_by_value(env: Env, x: u32) -> u32 {
+            let _ = &env;
+            x + 1
+        }
+
+        #[when_not_paused]
+        pub fn unpaused_action_by_value(env: Env, v: i128) -> i128 {
+            let _ = &env;
+            v
+        }
+
+        #[only_role(caller, "minter")]
+        pub fn role_action_by_value(env: Env, caller: Address) -> u32 {
+            let _ = (&env, &caller);
+            7
+        }
+
         #[has_any_role(caller, ["auditor", "viewer"])]
         pub fn format_token_uri(e: &Env, caller: &Address, token_id: u32) -> String {
             let _ = caller;
@@ -4150,6 +4170,19 @@ mod tests {
     fn only_admin_and_when_not_paused_macros_inject_guards() {
         let env = Env::default();
         let _ = SmokeOzContract::admin_unpaused_action(&env, 42);
+    }
+
+    #[test]
+    #[should_panic(expected = "host function")]
+    fn by_value_env_only_owner_keeps_guard() {
+        // A pass-through expansion would return 6 without touching the host.
+        let _ = SmokeOzContract::owner_action_by_value(Env::default(), 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "host function")]
+    fn by_value_env_when_not_paused_keeps_guard() {
+        let _ = SmokeOzContract::unpaused_action_by_value(Env::default(), 42);
     }
 
     #[test]

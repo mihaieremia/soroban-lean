@@ -77,6 +77,8 @@ def main():
     baseline = json.loads(BASELINE.read_text())
     run("cargo", "check", "--workspace", "--all-features", "--manifest-path", BRIDGE)
     run(sys.executable, "aeneas-bridge/scripts/test_check_standins.py")
+    run("cargo", "test", "--manifest-path", BRIDGE, "-p", "stellar-oz-aeneas-shim")
+    run(sys.executable, "aeneas-bridge/scripts/test_guard_macros.py")
     run(sys.executable, "cli/test_srbl.py", "CliTests.test_scan_ethnum_override_copies_only_the_resolved_dependency")
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp)

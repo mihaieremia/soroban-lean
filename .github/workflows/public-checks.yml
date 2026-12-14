@@ -37,6 +37,10 @@ jobs:
         run: cargo check --manifest-path aeneas-bridge/rust/Cargo.toml
       - name: Check aeneas-bridge stand-in checker fixture
         run: python3 aeneas-bridge/scripts/test_check_standins.py
+      - name: Check OpenZeppelin guard macro stand-ins
+        run: |
+          cargo test --manifest-path aeneas-bridge/rust/Cargo.toml -p stellar-oz-aeneas-shim
+          python3 aeneas-bridge/scripts/test_guard_macros.py
       - name: Fetch Mathlib cache and build aeneas-bridge
         run: |
           (cd aeneas-bridge && lake exe cache get) || true
