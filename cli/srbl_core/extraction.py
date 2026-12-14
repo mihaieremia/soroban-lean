@@ -180,6 +180,13 @@ def source_inventory(llbc, scan_metadata=False):
     return list(functions.values())
 
 
+def _closure_body(decl, depth):
+    """A closure's call method nested directly under a function: `…::{impl}::call*`."""
+    tail = decl["item_meta"]["name"][depth:]
+    return (len(tail) == 2 and "Impl" in tail[0]
+            and tail[1].get("Ident", [None])[0] in ("call", "call_mut", "call_once"))
+
+
 def _references(data, functions):
     """Functions a body passes as values: fn items (`FnDef` types) and the closures it defines.
 
@@ -205,9 +212,12 @@ def _references(data, functions):
             elif isinstance(node, list):
                 pending.extend(node)
         prefix = names[ident][:-1] + ","
-        # Closures defined in the body: nested items named under this function's path.
+        own = len(decls[ident]["item_meta"]["name"])
+        # Closures defined in the body: nested items named under this function's path whose own
+        # name is a closure body (`{impl}::call|call_mut|call_once`). Other nested items, such as
+        # Charon's `{Builtin}` shims for key constructions, are not passed values.
         nested = {other for other, name in names.items() if other != ident and name.startswith(prefix)
-                  and functions.get(other, {}).get("local")}
+                  and functions.get(other, {}).get("local") and _closure_body(decls[other], own)}
         refs.discard(ident)
         row["refs"] = sorted(refs)
         row["closures"] = sorted(nested)
