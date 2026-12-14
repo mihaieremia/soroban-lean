@@ -219,6 +219,10 @@ def _markdown(data):
                 obligation = ("Exclude successful removals of this key." if writer["operation"] == "remove" else
                               "Show that the stored input satisfies the predicate.")
                 lines.append(f"- {_cell(writer['endpoint'])} · {obligation}")
+            if policy.get("initialization", {}).get("status") == "checked_under_model":
+                lines.append("A successful matching write establishes the predicate even for an absent record. "
+                             "Installed histories still require preservation across snapshot changes and "
+                             "same-contract calls. The initial state before that write remains open.")
             lines.append("Also open · " + ", ".join(_cell(x.replace("_", " ")) for x in policy["premises"]))
         lines.extend(["", "See `correspondence/report.json` for dependencies and assumptions.", ""])
     for row in data["requirements"]:

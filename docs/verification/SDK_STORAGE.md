@@ -705,7 +705,17 @@ can reach 4294967295.
 
 `policy_local_history` proves preservation for any finite list of the
 modeled writes starting with a valid position. It does not prove that a
-position exists at deployment. Installed histories additionally require
-valid snapshots and preservation across same-contract invocations.
-The 46 replayed claims cover the extracted transition model. Rust
+position exists at deployment.
+
+For an arbitrary starting state, including a missing position,
+`policy_initialized_history` requires a successful write to the queried
+key, followed by any finite list of modeled writes.
+`policy_initialized_installed` requires that the installed step return a
+successful write receipt for that key. The remaining script may branch on
+results. It requires preservation across snapshot changes and same-contract
+invocations. Neither theorem guarantees that the first write will succeed.
+The report retains the initial-state obligation for histories without
+this first write and credits initialization only after both claims replay.
+
+The 48 replayed claims cover the extracted transition model. Rust
 translation correctness and production host correspondence remain separate.

@@ -42,12 +42,19 @@ class ConstructedStorage(unittest.TestCase):
         with self.assertRaisesRegex(CheckError, "missing constructed input proof"):
             tr.keyed_policy.replayed(metadata, subject, {})
         self.assertIn("RecordProof.Ledger.History.policy_local_history", plan["theorems"])
+        evidence = tr.keyed_policy.replayed(metadata, subject, plan["theorems"])
+        self.assertIn("initial", evidence["premises"])
+        self.assertEqual(len(evidence["initialization"]["theorems"]), 2)
+        for claim in evidence["initialization"]["theorems"]:
+            with self.assertRaisesRegex(CheckError, "missing initialization proof"):
+                tr.keyed_policy.replayed(metadata, subject, set(plan["theorems"]) - {claim})
         self.assertNotIn("(write : ∀", plan["source"].split("theorem policy_history ")[1])
 
     def test_stricter_policy_retains_input_obligation(self):
         spec = copy.deepcopy(self.spec)
         spec["expression"]["and"][1]["le"][1] -= 1
-        _, _, plan = self.bind(spec)
+        subject, metadata, plan = self.bind(spec)
+        self.assertNotIn("initialization", tr.keyed_policy.replayed(metadata, subject, plan["theorems"]))
         self.assertNotIn("RecordProof.Ledger.History.policy_input_0", plan["theorems"])
         self.assertIn("RecordProof.Ledger.History.policy_input_1", plan["theorems"])
         self.assertNotIn("RecordProof.Ledger.History.policy_local_history", plan["theorems"])

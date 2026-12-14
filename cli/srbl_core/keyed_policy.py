@@ -108,7 +108,7 @@ theorem {claim}{binders} : {expected} := by
     if len(proved) == len(subject["writers"]):
         write_param = ""
         evidence = f"(fun ctx a _ _ => policy_all_edits ctx{args} a)"
-        claims += ["policy_all_edits", "policy_local_history"]
+        claims += ["policy_all_edits", "policy_local_history", "policy_initialized_history"]
         automatic = f"""
 theorem policy_all_edits (ctx : Context){params} (a : Call) :
     policy (.ok (edit ctx{args} a).value) := by
@@ -119,6 +119,45 @@ theorem policy_local_history (ctx : Context){params} (xs : List Call) (s : State
     (initial : policy (({query}).read s)) :
     policy ((operation ctx{args}).run (KeyedHistory.execute (action ctx) xs s).2).1 :=
   preserves ctx{args} s xs policy initial (fun a _ _ _ _ _ => policy_all_edits ctx{args} a)
+
+theorem policy_initialized_history (ctx : Context){params} (a : Call) (s t : State)
+    (xs : List Call)
+    (same : ({query}).key = (edit ctx{args} a).key)
+    (ok : runTx (action ctx a) s = (.ok (), t)) :
+    policy ((operation ctx{args}).run (KeyedHistory.execute (action ctx) xs t).2).1 := by
+  apply policy_local_history ctx{args} xs t
+  apply (policy_committed ctx{args} a s t ok).mpr
+  rw [same, ite_eq_left rfl]
+  exact policy_all_edits ctx{args} a
+"""
+    conditions = f"""    (boundary : ∀ pre post, .boundary pre post ∈ rs →
+      policy ((target pre.ctx{args}).read pre.state) → policy ((target post.ctx{args}).read post.state))
+{write_param}    (same : ∀ ctx i recover pre r post, .call (.external i recover) (.external r) ∈ rs →
+      ctx.contractId = i.contract → runInstalled ctx{args} i recover pre = (some r, post) →
+      policy (({query}).read pre) → policy (({query}).read post))"""
+    installed = ""
+    if automatic:
+        claims.append("policy_initialized_installed")
+        installed = f"""
+theorem policy_initialized_installed {params} (a : Call) (pre s t : Snapshot)
+    (xs : SorobanLean.SDK.PinnedDispatch.History.Script Call T_{record})
+    (rs : List (SorobanLean.SDK.PinnedDispatch.History.Receipt Call T_{record}))
+    (matching : (target pre.ctx{args}).key = (edit pre.ctx{args} a).key)
+    (first : installedStep{args} (.write a) pre = (.write (.ok ()), s))
+    (ran : SorobanLean.SDK.PinnedDispatch.History.execute (installedStep{args}) xs s = (rs, t))
+{conditions} :
+    policy ((target t.ctx{args}).read t.state) := by
+  refine policy_history{args} xs s t rs ran ?_ boundary same
+  simp only [installedStep, runStep] at first
+  split at first
+  · cases h : runTx (action pre.ctx a) pre.state with
+    | mk r post =>
+      rw [h] at first
+      cases first
+      apply (policy_committed pre.ctx{args} a pre.state post h).mpr
+      rw [matching, ite_eq_left rfl]
+      exact policy_all_edits pre.ctx{args} a
+  · cases first
 """
     return ["History." + n for n in claims], f"""
 namespace History
@@ -156,18 +195,14 @@ theorem policy_history {params}
     (rs : List (SorobanLean.SDK.PinnedDispatch.History.Receipt Call T_{record}))
     (ran : SorobanLean.SDK.PinnedDispatch.History.execute (installedStep{args}) xs s = (rs, t))
     (initial : policy ((target s.ctx{args}).read s.state))
-    (boundary : ∀ pre post, .boundary pre post ∈ rs →
-      policy ((target pre.ctx{args}).read pre.state) → policy ((target post.ctx{args}).read post.state))
-{write_param}    (same : ∀ ctx i recover pre r post, .call (.external i recover) (.external r) ∈ rs →
-      ctx.contractId = i.contract → runInstalled ctx{args} i recover pre = (some r, post) →
-      policy (({query}).read pre) → policy (({query}).read post)) :
+{conditions} :
     policy ((target t.ctx{args}).read t.state) := by
   have checked := installed_history{args} xs s
   rw [ran] at checked
   change Checked (installedSpec{args}) s rs t at checked
   unfold installedSpec at checked
   exact checked.preserve policy initial boundary {evidence} same
-
+{installed}
 end History
 """
 
@@ -183,4 +218,11 @@ def replayed(metadata, subject, statements):
             require(theorem in statements, "missing constructed input proof")
             row = dict(row, status="checked_under_model", theorem=theorem)
         writers.append(row)
+    if writers and all(w["status"] == "checked_under_model" for w in writers):
+        claims = ["RecordProof.Ledger.History.policy_initialized_" + suffix
+                  for suffix in ("history", "installed")]
+        require(all(name in statements for name in claims), "missing initialization proof")
+        metadata = dict(metadata, initialization=dict(
+            status="checked_under_model", theorems=claims,
+            requires=["successful_matching_write", "snapshot_changes", "same_contract_calls"]))
     return dict(metadata, writers=writers)
