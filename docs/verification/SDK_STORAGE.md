@@ -367,3 +367,26 @@ prior total matches the initial field sum, agreement after the write holds
 exactly when the external change equals the computed delta. This does not
 prove that any endpoint reads or updates an external total. Numeric field
 coverage includes timestamps and does not infer economic intent.
+
+### Reconciling an independently stored integer
+
+Run `python3 experiments/strict/check_sequence.py --accounting /tmp/srbl-accounting`
+with a new directory. The synthetic registry initializes a persistent
+Accounts map and a separate i128 TotalSupply cell, then exposes a nested
+map writer and a reader. SRBL links the map writer to compatible
+initializers and uses the last persistent write to each key. Temporary
+writes and overwritten integer cells are excluded.
+
+The generated initializer theorem reads both cells after commit. A second
+theorem proves the map write leaves the integer cell unchanged using
+distinct encoded keys. For each direct numeric record field, the
+reconciliation theorem assumes a canonical starting map, an initially
+matching stored integer and a successful guest write. The resulting
+integer read agrees with the resulting field sum exactly when the
+independently computed net change is zero.
+
+This is a preservation criterion. It leaves the zero-change obligation
+open for arbitrary assignments. A comparison with TotalSupply does not
+identify a field as the protocol balance or establish an external token
+balance. The model covers a single map save, with no simultaneous integer
+write in the update method.

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import codec_generator, codec_replay, map_builder_transition, map_read_transition, transition_chain, transition_dispatch
+from . import codec_generator, codec_replay, ledger_accounting, map_builder_transition, map_read_transition, transition_chain, transition_dispatch
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
 from .lean import theorem_commands
@@ -144,6 +144,14 @@ def plan(subject):
             generated = "import SorobanLean.SDK.TypedMapAccounting\n" + generated
             names += sums
             laws += accounting
+            for index, init in enumerate(subject.get("writers", [])):
+                related, proof = ledger_accounting.generate(model, init, index, inputs, sums)
+                names += related
+                laws += proof
+            if subject.get("writers"):
+                generated = "import SorobanLean.SDK.LazyMapRead\n" + generated
+                assumption += (" Ledger comparisons use extracted persistent i128 cells. "
+                               "Their relationship to each field is conditional on prior agreement.")
             assumption += (" Field sums use mathematical integers over canonical records. "
                            "Reconciliation requires separately established external totals.")
     elif model["format"] == "srbl-map-read-v1":
@@ -200,6 +208,10 @@ def plan(subject):
 
 def _subject(schema, model, projections):
     subject = dict(schema=schema, transition=model)
+    if model["format"] == "srbl-map-builder-v1":
+        initializers = [w for _, w in sorted(projections.items()) if ledger_accounting.matching_cells(w, model)[1]]
+        if initializers:
+            subject["writers"] = [{k: v for k, v in w.items() if k != "source"} for w in initializers]
     if model["format"] == "srbl-map-read-v1":
         writers = [w for _, w in sorted(projections.items()) if transition_chain.matching_slot(w, model) is not None]
         if writers:

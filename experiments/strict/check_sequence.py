@@ -16,9 +16,15 @@ from srbl_core.execution import digest, require, run, write_json
 from srbl_core.extraction import inventory
 
 
-def discover(workspace, wasm, package, replace=False):
+def endpoints(replace, accounting):
+    if accounting:
+        return ["initialize", "read", "replace"]
+    return ["read", "replace"] if replace else ["initialize", "read"]
+
+
+def discover(workspace, wasm, package, replace=False, accounting=False):
     functions = inventory(wasm)
-    require(sorted(f["name"] for f in functions) == (["read", "replace"] if replace else ["initialize", "read"]), "different fixture ABI")
+    require(sorted(f["name"] for f in functions) == endpoints(replace, accounting), "different fixture ABI")
     project = dict(project=dict(contract="Cargo.toml", source="src/lib.rs", features=[], feature_flags=[]),
                    endpoints=[dict(name=f["name"], abi=f) for f in functions])
     resolved = source_resolution.resolve(dict(workspace=str(workspace), packages={package: project}))
@@ -26,7 +32,9 @@ def discover(workspace, wasm, package, replace=False):
     return project, {key: dict(source=source_resolution.receipt(row)) for key, row in resolved.items()}
 
 
-def fixture(replace, update, helpers):
+def fixture(replace, update, helpers, accounting):
+    if accounting:
+        return "AccountingRegistry.rs"
     if helpers:
         return "UpdateHelpers.rs"
     if update:
@@ -34,14 +42,15 @@ def fixture(replace, update, helpers):
     return "ReplaceRegistry.rs" if replace else "SequenceRegistry.rs"
 
 
-def main(out, replace=False, update=False, helpers=False):
+def main(out, replace=False, update=False, helpers=False, accounting=False):
+    helpers = helpers or accounting
     update = update or helpers
     replace = replace or update
     out.mkdir(parents=True, exist_ok=False)
     workspace = out / "contract"
     (workspace / "src").mkdir(parents=True)
     for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"),
-                     (fixture(replace, update, helpers), "src/lib.rs")):
+                     (fixture(replace, update, helpers, accounting), "src/lib.rs")):
         shutil.copyfile(HERE / src, workspace / dst)
     inputs = dict(sources={f: digest(workspace / f) for f in ("Cargo.toml", "src/lib.rs")},
                   lock=digest(workspace / "Cargo.lock"))
@@ -52,10 +61,11 @@ def main(out, replace=False, update=False, helpers=False):
     run(["stellar", "contract", "build", "--locked", "--package", package, "--optimize=false",
          "--out-dir", base], workspace, out / "build.log", env=os.environ.copy(), timeout=600)
     wasm = base / "strict_registry.wasm"
-    project, index = discover(workspace, wasm, package, replace)
+    project, index = discover(workspace, wasm, package, replace, accounting)
     version = "srbl-replace-check-v1" if replace else "srbl-sequence-check-v2"
     version = "srbl-update-check-v1" if update else version
-    report = dict(format="srbl-update-helpers-v1" if helpers else version, inputs=inputs, wasm=digest(wasm),
+    version = "srbl-update-helpers-v1" if helpers else version
+    report = dict(format="srbl-accounting-check-v1" if accounting else version, inputs=inputs, wasm=digest(wasm),
                   repository=dict(inventory=sorted(index), endpoint_index=index))
     schema = type_compiler.extract(wasm, crate=workspace)
     write_json(base / "schema.json", schema)
@@ -87,23 +97,23 @@ def check_paths(trace):
 
 def verify(out, report):
     package = "strict-registry"
-    helpers = report["format"] == "srbl-update-helpers-v1"
+    accounting = report["format"] == "srbl-accounting-check-v1"
+    helpers = accounting or report["format"] == "srbl-update-helpers-v1"
     update = helpers or report["format"] == "srbl-update-check-v1"
     replace = update or report["format"] == "srbl-replace-check-v1"
     require(replace or report["format"] in ("srbl-sequence-check-v1", "srbl-sequence-check-v2"), "unknown sequence receipt")
     rows = report["strict"]["endpoints"]
     require(sorted(rows) == report["repository"]["inventory"] ==
-            (["strict-registry::read", "strict-registry::replace"] if replace else
-             ["strict-registry::initialize", "strict-registry::read"]), "different endpoint inventory")
+            [package + "::" + name for name in endpoints(replace, accounting)], "different endpoint inventory")
     for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"),
-                     (fixture(replace, update, helpers), "src/lib.rs")):
+                     (fixture(replace, update, helpers, accounting), "src/lib.rs")):
         pin = report["inputs"]["lock"] if dst == "Cargo.lock" else report["inputs"]["sources"][dst]
         require(digest(HERE / src) == digest(out / "contract" / dst) == pin, "different source fixture")
     for rel, pin in report["artifacts"].items():
         file = (out / rel).resolve()
         require(file.is_relative_to(out) and digest(file) == pin, "changed artifact " + rel)
     base = out / "correspondence/0"
-    _, index = discover(out / "contract", base / "strict_registry.wasm", package, replace)
+    _, index = discover(out / "contract", base / "strict_registry.wasm", package, replace, accounting)
     recorded = report["repository"]["endpoint_index"]
     if report["format"] == "srbl-sequence-check-v1":
         fields = ("file", "source_sha256", "line", "end_line", "status")
@@ -133,7 +143,9 @@ def verify(out, report):
         reader = rows["strict-registry::read"]["transition"]
         require(writer["status"] == reader["status"] == "checked_under_model" and
                 writer["correspondence"] == reader["correspondence"] == "open", "incorrect builder scope")
-        require(reader["chains"] == ["strict_registry::Registry::replace"], "missing map writer")
+        init = ["strict_registry::Registry::initialize"] if accounting else []
+        require(reader["chains"] == init + ["strict_registry::Registry::replace"], "missing map writer")
+        chain = "RecordProof.Ledger.Chain" + str(len(init)) + "."
         trace = json.loads((base / "transitions" / writer["directory"] / "trace.json").read_bytes())
         if helpers:
             check_paths(trace)
@@ -145,16 +157,31 @@ def verify(out, report):
         expected = ["populated", "failed_save", "abi_commit", "abi_post", "abi_build_failure",
                     "abi_save_failure", "abi_export", "abi_export_full", "sum_balance", "sum_rewards", "sum_updated_at",
                     *[f"reject_input_{i}" for i in range(4)]]
+        if accounting:
+            initializer = rows["strict-registry::initialize"]["transition"]
+            require(initializer["status"] == "checked_under_model" and initializer["writes"] == 2
+                    and initializer["correspondence"] == "open" and writer["chains"] == init,
+                    "missing initializer evidence")
+            slot_trace = json.loads((base / "transitions" / initializer["directory"] / "trace.json").read_bytes())
+            book, supply = slot_trace["writes"]
+            require(book["key"] == write["key"] and book["value"] == [write["value"][0], "empty"]
+                    and supply["key"] == ["strict_registry::DataKey", "TotalSupply"]
+                    and supply["value"] == ["i128", 0]
+                    and book["durability"] == supply["durability"] == "persistent",
+                    "different initial map or supply cell")
+            expected.extend("Initializer0." + law for law in (
+                "cell1_initial", "cell1_frame", "reconcile_TotalSupply_balance",
+                "reconcile_TotalSupply_rewards", "reconcile_TotalSupply_updated_at"))
         if update:
             require(trace["loaded"] == write["key"], "different map source")
             expected.extend(["missing_map", "load_failure", "untouched", "raw_post"])
-            require({"RecordProof.Ledger.Chain0.raw_post", "RecordProof.Ledger.Chain0.after_raw_write"}
+            require({chain + "raw_post", chain + "after_raw_write"}
                     <= reader["statements"].keys(), "missing raw readback")
         else:
             require("loaded" not in trace, "unexpected initial map")
         require(set(writer["statements"]) == {"RecordProof.Ledger." + n for n in expected}
-                and "RecordProof.Ledger.Chain0.after_guest_write" in reader["statements"]
-                and "RecordProof.Ledger.Chain0.return_populated" in reader["statements"],
+                and chain + "after_guest_write" in reader["statements"]
+                and chain + "return_populated" in reader["statements"],
                 "missing map readback")
         print("Two ordered map assignments and chained guest return checked under the model.")
         return
@@ -191,6 +218,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--inspect", action="store_true", help="check the saved evidence without rebuilding")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--accounting", action="store_true", help="compare sums to initialized i128 storage")
     mode.add_argument("--helpers", action="store_true", help="update through nested mutable helpers")
     mode.add_argument("--update", action="store_true", help="load and update a persistent map")
     mode.add_argument("--replace", action="store_true", help="build the populated map fixture")
@@ -199,4 +227,4 @@ if __name__ == "__main__":
     if args.inspect:
         verify(folder, json.loads((folder / "report.json").read_bytes()))
     else:
-        main(folder, args.replace, args.update, args.helpers)
+        main(folder, args.replace, args.update, args.helpers, args.accounting)

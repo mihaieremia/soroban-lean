@@ -37,6 +37,21 @@ class TransitionTests(unittest.TestCase):
         self.assertIsNone(tr.transition_chain.matching_slot(dict(writes=writes), reader))
         self.assertEqual(tr.transition_chain.matching_slot(dict(writes=[accounts]), reader), 0)
 
+    def test_reconciliation_cells(self):
+        accounts = ("crate::Key", "Accounts")
+        total = ("crate::Key", "TotalSupply")
+        writer = dict(format="srbl-map-builder-v1", loaded=accounts, record="crate::Position")
+        book = dict(key=accounts, durability="persistent",
+                    value=(("map", "soroban_sdk::address::Address", writer["record"]), "empty"))
+        supply = dict(key=total, durability="persistent", value=("i128", 42))
+        init = dict(format="srbl-storage-transition-v1", writes=[supply, book, dict(supply, value=("i128", 0)),
+                                                                dict(supply, durability="temporary")])
+        self.assertEqual(tr.ledger_accounting.matching_cells(init, writer), (1, [2]))
+        init["writes"].append(dict(book, key=total))
+        self.assertEqual(tr.ledger_accounting.matching_cells(init, writer), (1, []))
+        init["writes"].append(dict(supply, key=accounts))
+        self.assertEqual(tr.ledger_accounting.matching_cells(init, writer), (None, []))
+
     def test_source_required(self):
         for source in ({"status": "open"}, {"status": "resolved", "trait_impl": True}):
             with self.assertRaisesRegex(tr.UnsupportedTransition, "resolved inherent"):
@@ -89,7 +104,7 @@ class TransitionTests(unittest.TestCase):
             tr.plan(dict(schema=schema, transition=model))
         fn = doc["translated"]["fun_decls"][model["declaration"]]
         ops = fn["body"]["Structured"]["body"]["statements"]
-        if report["format"] == "srbl-update-helpers-v1":
+        if report["format"] in ("srbl-update-helpers-v1", "srbl-accounting-check-v1"):
             decls = doc["translated"]["fun_decls"]
             helpers = [c for c in model["calls"] if "definition" in c]
             _, apply, put, again, _ = helpers
