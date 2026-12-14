@@ -192,6 +192,32 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(json.loads(opts["input"].splitlines()[-1]), {"stage": "propose", "packet": PACKET})
         self.assertEqual([e["status"] for e in router.summary()["events"]], ["failed", "received"])
 
+    def test_isolated_mock_codex(self):
+        with self.assertRaisesRegex(CheckError, "no cost estimate"):
+            Router(self.directory, provider="codex", permit=lambda s, p: True, synthetic_root=self.root, max_usd=1)
+        with self.assertRaisesRegex(CheckError, "isolated synthetic"):
+            Router(self.directory, provider="codex", permit=lambda s, p: True)
+
+        def answer(cmd, **opts):
+            Path(cmd[cmd.index("--output-last-message") + 1]).write_text(json.dumps(DRAFT))
+            usage = dict(input_tokens=10, output_tokens=2, label="x")
+            return subprocess.CompletedProcess(cmd, 0, "noise\n" + json.dumps(dict(type="turn.completed", usage=usage)))
+        self.run_mock.side_effect = answer
+        router = Router(self.directory, provider="codex", permit=lambda s, p: True, synthetic_root=self.root)
+        with patch.dict("os.environ", OPENAI_API_KEY="never pass"):
+            self.assertEqual(router.request("propose", PACKET), DRAFT)
+        cmd, = self.run_mock.call_args.args
+        opts = self.run_mock.call_args.kwargs
+        for flag in ("--ephemeral", "--ignore-user-config", "--ignore-rules"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
+        self.assertNotIn("OPENAI_API_KEY", opts["env"])
+        self.assertFalse(Path(opts["cwd"]).exists())
+        event, = router.summary()["events"]
+        self.assertEqual(event["tokens"], dict(input_tokens=10, output_tokens=2))
+        self.assertIsNone(router.summary()["estimated_usd"])
+        self.assertEqual(router.summary()["provider"], "codex")
+
     def test_unreported_usage_stops_budgeted_provider(self):
         auth = dict(loggedIn=True, authMethod="claude.ai", apiProvider="firstParty", subscriptionType="max")
         self.run_mock.side_effect = [

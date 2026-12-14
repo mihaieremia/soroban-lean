@@ -77,7 +77,7 @@ def configure(name, sub):
             source_options(sub, mixed=True)
         sub.add_argument("--knowledge", type=Path, help="Local reusable proof strategy index for --auto-repair")
         sub.add_argument("--mode", choices=("offline", "assisted", "hybrid"))
-        sub.add_argument("--provider", choices=("offline", "recorded", "claude"), default="offline")
+        sub.add_argument("--provider", choices=("offline", "recorded", "claude", "codex"), default="offline")
         sub.add_argument("--responses", type=Path)
         sub.add_argument("--synthetic-root", type=Path)
         sub.add_argument("--previous", type=Path, help="Reuse matching proof candidates after fresh checks")

@@ -287,7 +287,7 @@ def _router(args, out, previous=None):
     if getattr(args, "authorization", None):
         from . import provider_authorization
         authorization = provider_authorization.load(args, out)
-    if args.provider == "claude" and authorization is None:
+    if args.provider in ("claude", "codex") and authorization is None:
         require(root and root.is_dir(), "supply an isolated --synthetic-root")
         root = root.resolve()
         require(not args.soroban_lean.resolve().is_relative_to(root) and
