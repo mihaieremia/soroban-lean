@@ -452,3 +452,21 @@ in the underlying joint request. The direct projection requires an Env,
 u32 arguments, a unit return and a single SDK extension call. Keyed requests
 require a local unit enum key. Computed parameters, multiple operations,
 production metering and compiled execution remain open.
+
+### Write followed by data TTL renewals
+
+Run `python3 -B experiments/strict/check_projections.py .srbl/write-ttl --only write-ttl`
+in a fresh output directory. The fixture has a persistent write followed by a
+threshold renewal and a limited renewal, plus a temporary write followed by
+two threshold renewals. The compiler projection requires an Env, an i128
+input, u32 arguments, a unit return and one direct write followed by one or
+more renewals of the same unit enum key and durability. Arguments can be
+reordered or reused.
+
+Under the restored-ledger model, successful transactions read back the
+input, preserve unrelated ordinary slots and fold deadlines in call order.
+Failure restores both storage projections and identifies either a failed
+write or the failing extension after a successful prefix. The guest theorem
+reports the rolled-back state from that prefix. This projection does not
+cover dynamic keys, instance writes, arbitrary intervening calls, metering
+or production host correspondence.

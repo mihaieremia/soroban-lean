@@ -47,8 +47,39 @@ class Ttl(Initializer):
         return ("ttl", None)
 
 
+class WriteTtl(Ttl):
+    def call(self, item, local, stmt):
+        result = super().call(item, local, stmt)
+        if result == ("ttl", None):
+            require(self.writes and self.durability != "instance" and
+                    self.writes[0]["key"] == self.key and self.writes[0]["durability"] == self.durability,
+                    "expected renewal of the written data key")
+            self.writes.append(dict(self.calls[-1], operation=self.operation, durability=self.durability,
+                                    key=self.key, value=("ttl", self.slots)))
+            return ("unit", None)
+        require(result in (("storage", None), ("store", "persistent"), ("store", "temporary")) or
+                (result == ("unit", None) and len(self.writes) == 1 and
+                 self.writes[0]["value"] == ("i128", "input")), "expected one ABI write before renewals")
+        return result
+
+
 def project(doc, fn):
     env, *inputs = fn["signature"]["inputs"]
+    if (len(inputs) >= 2 and inputs[0] == {"Untagged": {"Scalar": {"Integer": {"Signed": "I128"}}}}
+            and all(t == U32 for t in inputs[1:])):
+        scope = WriteTtl(doc)
+        require(scope.ty(env) == "soroban_sdk::env::Env", "expected Env")
+        scope.frames = [fn["def_id"]]
+        result = scope.run(fn, arguments=[("env", None), ("i128", "input"),
+                                          *(("u32", i) for i in range(1, len(inputs)))])
+        out = fn["signature"]["output"]["Untagged"]["Adt"]
+        require(result == ("unit", None) and len(scope.writes) >= 2 and
+                out["builtin"] == "Tuple" and not out["generics"]["types"], "expected write and renewal")
+        model = dict(format="srbl-ttl-v1", endpoint=scope.method(fn), declaration=fn["def_id"],
+                     operation="set_and_extend", durability=scope.durability, key=scope.key,
+                     inputs=len(inputs), slots=[w["arguments"] for w in scope.writes[1:]],
+                     calls=scope.calls, writes=scope.writes, status="projection")
+        return dict(model, source=render(model))
     if not inputs or not all(t == U32 for t in inputs):
         return None
     scope = Ttl(doc)
@@ -68,11 +99,32 @@ def project(doc, fn):
 
 def parameters(model):
     names = " ".join(f"a{i}" for i in range(model["inputs"]))
+    if model["operation"] == "set_and_extend":
+        return f"(a0 : BitVec 128) ({names.split(' ', 1)[1]} : UInt32)", names
     return f"({names} : UInt32)", names
 
 
 def render(model):
     params, _ = parameters(model)
+    if model["operation"] == "set_and_extend":
+        key, variant = model["key"]
+        ty = "T_" + identifier(key.split("::", 1)[1])
+        extensions = []
+        for w in model["writes"][1:]:
+            tag = "threshold" if w["operation"] == "extend_ttl" else "limited"
+            extensions.append("." + tag + " " + " ".join(f"a{i}" for i in w["arguments"]))
+        return f"""import CodecProof
+import SorobanLean.SDK.TypedTtlSequence
+namespace RecordProof.Ledger
+open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK
+open SorobanLean.SDK.TypedStorage SorobanLean.SDK.StorageCodecs SrblTypes
+
+def target (ctx : Context) : Cell {ty} (BitVec 128) :=
+  ⟨ctx, .{model['durability']}, {ty}.codec.toKeyCodec, ValCodec.i128Bits, .v_{identifier(variant)}⟩
+
+def extensions {params.split(') ', 1)[1]} : List ContractTtl.Extension := [{', '.join(extensions)}]
+end RecordProof.Ledger
+"""
     tag = "threshold" if model["operation"] == "extend_ttl" else "limited"
     ext = "." + tag + " " + " ".join(f"a{i}" for i in model["slots"])
     cell = ""
@@ -106,8 +158,12 @@ def plan(model, schema, codecs):
     name = model["endpoint"].split("::")[-1]
     functions = [f for f in schema["functions"] if f["name"] == name]
     count = model["inputs"]
+    batch = model["operation"] == "set_and_extend"
+    types = ["u32"] * count
+    if batch:
+        types[0] = "i128"
     bindings = codecs["abi_codecs"]
-    require(len(functions) == 1 and [a["type"] for a in functions[0]["inputs"]] == ["u32"] * count
+    require(len(functions) == 1 and [a["type"] for a in functions[0]["inputs"]] == types
             and functions[0]["outputs"] == [], "different TTL ABI")
     output = bindings[f"{name}::output:0"]
     params, args = parameters(model)
@@ -121,6 +177,9 @@ def plan(model, schema, codecs):
         effect = f"""InstanceTtl.Extended ctx.time {ext}
       (projectStorage s.contractTtl s.store (target ctx).slot) (t.store (target ctx).slot) :=
   (target ctx).extend_deadline (commit_run ok)"""
+    if batch:
+        ext = f"(extensions {args.split(' ', 1)[1]})"
+        run = f"runTx ((target ctx).setAndExtend a0 {ext}) s"
     words = " ".join(f"w{i}" for i in range(count))
     admission, cases, rejected = [], [], []
     names = ["ttl_exact", "ttl_deadline", "ttl_failure", "ttl_return", "ttl_guest_failure"]
@@ -132,7 +191,7 @@ def plan(model, schema, codecs):
                       f"{indent}| .ok a{i} =>"])
         law = f"ttl_reject_{i}"
         names.append(law)
-        prior = " ".join(f"(a{j} : UInt32)" for j in range(i))
+        prior = " ".join(f"(a{j} : {'BitVec 128' if types[j] == 'i128' else 'UInt32'})" for j in range(i))
         rejected.append(f"""
 theorem {law} (ctx : Context) (s : State) (f : GuestAbi.Frame) ({words} : Value.Word)
     {prior} {' '.join(admission)} (e : HostError) (bad : {decode} = .error e) :
@@ -149,6 +208,40 @@ theorem {law} (ctx : Context) (s : State) (f : GuestAbi.Frame) ({words} : Value.
 namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK SorobanLean.SDK.TypedStorage SrblTypes
 
+"""
+    if batch:
+        laws += f"""
+theorem ttl_exact (ctx : Context) (s t : State) {params}
+    (ok : {run} = (.ok (), t)) :
+    (target ctx).read t = .ok (some a0) ∧
+    ∀ q, refOfSlot q = none → q ≠ (target ctx).slot → t.store q = s.store q := by
+  obtain ⟨read, _, frame⟩ := (target ctx).setAndExtend_commit (by rfl) ok
+  exact ⟨read, frame⟩
+
+theorem ttl_deadline (ctx : Context) (s t : State) {params}
+    (ok : {run} = (.ok (), t)) :
+    ∃ old, (s.store (target ctx).slot).elim (ctx.storage.ttlForNewEntry (target ctx).d)
+        SorobanLean.Host.Storage.Entry.liveUntilLedger = some old ∧
+      ctx.time.sequence.toNat ≤ old.toNat ∧
+      old.toNat ≤ ({ext}.foldl (InstanceTtl.deadline ctx.time) old).toNat ∧
+      t.store (target ctx).slot = some ⟨(target ctx).vc.encode a0,
+        some ({ext}.foldl (InstanceTtl.deadline ctx.time) old)⟩ :=
+  ((target ctx).setAndExtend_commit (by rfl) ok).2.1
+
+theorem ttl_failure (ctx : Context) (s t : State) {params} (e : HostError)
+    (bad : {run} = (.error e, t)) :
+    t.store = s.store ∧ t.contractTtl = s.contractTtl ∧
+      (((target ctx).put a0 s = .error e ∧ t = rollbackChild s s) ∨
+       ∃ mid staged prior ext suffix, (target ctx).put a0 s = .ok mid ∧
+         {ext} = prior ++ ext :: suffix ∧
+         ((target ctx).extendMany prior).run mid = (.ok (), staged) ∧
+         FrameTtl.step ctx staged (.data (target ctx).d
+           ((target ctx).kc.encode (target ctx).key) ext) = .error e ∧
+         t = rollbackChild s staged) :=
+  (target ctx).setAndExtend_rollback bad
+"""
+    else:
+        laws += f"""
 theorem ttl_exact (ctx : Context) (s : State) {params} :
     {run} = match FrameTtl.step ctx s (request ctx {ext}) with
     | .ok t => (.ok (), t)
@@ -171,6 +264,12 @@ theorem ttl_failure (ctx : Context) (s t : State) {params} (e : HostError)
   obtain ⟨rfl, rfl⟩ := bad
   exact ⟨rfl, rfl, unchanged⟩
 
+"""
+    failed_state = "t" if batch else "rollbackChild s s"
+    rollback = ("have unchanged := failed_storage bad" if batch else
+                f"obtain ⟨_, state, unchanged⟩ := ttl_failure ctx s t {args} e bad")
+    rewrite = "" if batch else ", state"
+    laws += f"""
 inductive Failure where
   | input (slot : Nat) (e : HostError)
   | step (e : HostError)
@@ -191,11 +290,12 @@ theorem ttl_return {signature}
 
 theorem ttl_guest_failure {signature}
     (e : HostError) (bad : {run} = (.error e, t)) :
-    invokeTtl ctx s f {words} = (.error (.step e), rollbackChild s s) ∧
+    invokeTtl ctx s f {words} = (.error (.step e), {failed_state}) ∧
     t.store = s.store ∧ t.contractTtl = s.contractTtl := by
-  obtain ⟨_, state, unchanged⟩ := ttl_failure ctx s t {args} e bad
+  {rollback}
   refine ⟨?_, unchanged⟩
-  simp only [invokeTtl, {hs}, bad, state]
+  simp only [invokeTtl, {hs}, bad{rewrite}]
 """
     return render(model), names, laws, (
+        "Modeled i128 write and ordered data renewals on a restored ledger." if batch else
         "Modeled u32 guest admission, restored ledger and modeled TTL step. Instance requests target both instance and code.")

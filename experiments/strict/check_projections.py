@@ -35,6 +35,8 @@ def replay(root, fixture, out):
     models, gaps = transition_report._projections(transition_report.read(llbc), sorted(index), index, dispatch)
     if fixture == "BranchRegistry.rs":
         expected = {"read", "replace"}
+    elif fixture == "WriteTtl.rs":
+        expected = {"save_and_renew", "save_temp"}
     elif fixture == "TtlOperations.rs":
         expected = {"renew", "renew_code", "renew_instance", "renew_temp", "renew_limited"}
     else:
@@ -53,8 +55,15 @@ def replay(root, fixture, out):
             durability = ("instance" if name in ("renew_instance", "renew_code") else
                           "temporary" if name == "renew_temp" else "persistent")
             require(trace["slots"] == slots and trace["durability"] == durability, "different TTL flow")
+        if fixture == "WriteTtl.rs":
+            temp = name == "save_temp"
+            slots = [[2, 1], [1, 1]] if temp else [[1, 2], [2, 3, 4]]
+            require(trace["slots"] == slots and trace["durability"] == ("temporary" if temp else "persistent")
+                    and [w["callee"].split("::")[-1] for w in trace["writes"]] ==
+                    ["set", "extend_ttl", "extend_ttl" if temp else "extend_ttl_with_limits"], "wrong renewals")
+        if fixture in ("TtlOperations.rs", "WriteTtl.rs"):
             required = ["ttl_exact", "ttl_deadline", "ttl_failure", "ttl_return", "ttl_guest_failure",
-                        *(f"ttl_reject_{i}" for i in range(len(slots)))]
+                        *(f"ttl_reject_{i}" for i in range(model["inputs"]))]
             require(set(proof["statements"]) == {"RecordProof.Ledger." + n for n in required},
                     "different TTL claim inventory")
         if name == "read":
@@ -73,12 +82,14 @@ if __name__ == "__main__":
     parser.add_argument("--branch", type=Path)
     parser.add_argument("--operations", type=Path)
     parser.add_argument("--ttl", type=Path)
-    parser.add_argument("--only", choices=["branch", "operations", "ttl"])
+    parser.add_argument("--write-ttl", type=Path)
+    parser.add_argument("--only", choices=["branch", "operations", "ttl", "write-ttl"])
     args = parser.parse_args()
     with codec_replay.session():
         for path, label, fixture in ((args.branch, "branch", "BranchRegistry.rs"),
                                      (args.operations, "operations", "StorageOperations.rs"),
-                                     (args.ttl, "ttl", "TtlOperations.rs")):
+                                     (args.ttl, "ttl", "TtlOperations.rs"),
+                                     (args.write_ttl, "write-ttl", "WriteTtl.rs")):
             if args.only and args.only != label:
                 continue
             root = path.resolve() if path else build(args.out.resolve() / label, fixture)

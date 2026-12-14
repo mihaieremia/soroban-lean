@@ -55,5 +55,34 @@ class TtlTransition(unittest.TestCase):
             args[:] = old
 
 
+@unittest.skipUnless(os.getenv("SRBL_WRITE_TTL_RUN"), "requires a write and renew fixture capture")
+class WriteTtlTransition(unittest.TestCase):
+    def test_key_and_value_binding(self):
+        from unittest.mock import patch
+        from srbl_core.ttl_transition import WriteTtl
+        root = Path(os.environ["SRBL_WRITE_TTL_RUN"]).resolve()
+        doc = tr.read(root / "capture/contract.llbc")
+        src = root / "src/lib.rs"
+        source = dict(file="src/lib.rs", source_sha256=tr.digest(src), line=9, end_line=14, status="resolved")
+        model = tr.project(doc, source, "save_and_renew")
+        self.assertEqual(model["slots"], [[1, 2], [2, 3, 4]])
+        original = WriteTtl.call
+
+        def replace_key(scope, item, local, stmt):
+            result = original(scope, item, local, stmt)
+            if len(scope.writes) == 2:
+                scope.writes[0]["key"] = ("strict_registry::DataKey", "Other")
+            return result
+
+        with patch.object(WriteTtl, "call", replace_key):
+            with self.assertRaisesRegex(UnsupportedTransition, "written data key"):
+                tr.project(doc, source, "save_and_renew")
+        schema = type_compiler.extract(root / "wasm/strict_registry.wasm", crate=root)
+        fn = next(fn for fn in schema["functions"] if fn["name"] == "save_and_renew")
+        fn["inputs"][0]["type"] = "u128"
+        with self.assertRaisesRegex(UnsupportedTransition, "different TTL ABI"):
+            tr.plan(dict(schema=schema, transition=model))
+
+
 if __name__ == "__main__":
     unittest.main()
