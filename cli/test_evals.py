@@ -59,6 +59,33 @@ class Cases(unittest.TestCase):
                 for arm, goal in cases[name]["arm_goal"].items():
                     self.assertEqual(goal["obligations"][0]["reason"]["disposition"], want, (name, arm))
 
+    def test_receipt_rows_explain_the_catch(self):
+        source = dict(id="d", predicate=dict(operation="storage_reconciliation",
+                                             observations=[dict(key="a", amount="x", sign=1)]),
+                      source="inferred", intent="inferred", correspondence="open", model_report="m/report.json",
+                      receipt="ab" * 32, reachability="replayed", assumptions=["One call."],
+                      counterexample=dict(arguments=dict(a=1, x=3), aliases=[["a", "b"]], key=1, pre={"1": 5}, post=4),
+                      witness_substitution=dict(source="replay_setup", arguments=["x"], tracked=True),
+                      witness_replay=dict(status="confirmed", reachability="replayed", command=["cargo"],
+                                          observed=dict(post_state="4", return_value="3"),
+                                          setup=dict(stage="replay_setup", status="drafted", provider="codex",
+                                                     response_sha256="cd" * 32, reason="ignored")))
+        record = dict(id="d", status="refuted_under_model", entrypoints=["p::m"], diagnostics=[])
+        row, = run_evals.rows_from(dict(repository=dict(inferences=[source])), dict(advisory=[record]))
+        self.assertEqual(row["witness_replay"]["setup"], dict(stage="replay_setup", status="drafted",
+                                                             provider="codex", response_sha256="cd" * 32))
+        self.assertNotIn("command", row["witness_replay"])
+        self.assertEqual(row["assumptions"], ["One call."])
+        unavailable = dict(source, witness_replay=dict(status="unavailable", reason="/tmp/x build failed"))
+        row2, = run_evals.rows_from(dict(repository=dict(inferences=[unavailable])), dict(advisory=[record]))
+        self.assertNotIn("reason", row2["witness_replay"])  # Scratch paths never enter receipts.
+        text = run_evals.catch_markdown([dict(case="c", arm="codex", goal=dict(met=True), rows=[row],
+                                              provider=dict(provider="codex", requests=2))])
+        for needle in ("reachability **replayed**", "srbl inference", "Native replay: **confirmed**",
+                       "setup drafted by codex", "Host correspondence: **open**", "Assumption: One call.",
+                       "rechecked in the model and in Lean"):
+            self.assertIn(needle, text)
+
     def test_journal_arm_replays_offline(self):
         from argparse import Namespace
         flags = run_evals.arm_flags("journal", Namespace(), Path("/w/root"))

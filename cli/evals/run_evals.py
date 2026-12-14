@@ -439,6 +439,7 @@ def rows_from(result, repository):
                 row["review"] = review[0]
             if source.get("reachability"):
                 row["reachability"] = source["reachability"]
+            row.update(catch_evidence(source, rec))
             if "unchecked_counterexample" in source:
                 row["unchecked"] = True
             if "counterexample" in source:
@@ -475,6 +476,120 @@ def sdk_failures(expected, packages, rows):
             if got.get("assumption") not in row.get("sdk_assumptions", []):
                 failures.append(f"sdk {package}: row {row['id']} lacks the SDK assumption")
     return failures
+
+
+_REPLAY_KEYS = ("status", "reachability", "observed", "input_sha256", "source_sha256", "lock_sha256",
+                "replay_lock_sha256")
+
+
+def catch_evidence(source, record):
+    """What a receipt needs to explain a verdict on its own, deterministically.
+
+    Provider stage and response digests, the Lean report digest, the native replay
+    (its reason only when it did not merely fail to build), the substituted witness
+    and every assumption, including the stated host correspondence.
+    """
+    out = {}
+    for key in ("source", "intent", "correspondence", "model_report", "receipt", "theorem_types",
+                "witness_substitution", "provenance", "resolution"):
+        value = source.get(key, record.get(key))
+        if value not in (None, {}, []):
+            out[key] = value
+    assumptions = source.get("assumptions") or record.get("assumptions")
+    if assumptions:
+        out["assumptions"] = list(assumptions)
+    replay = source.get("witness_replay")
+    if isinstance(replay, dict):
+        evidence = {k: replay[k] for k in _REPLAY_KEYS if k in replay}
+        if replay.get("status") == "not_reached":
+            evidence["reason"] = replay.get("reason")
+        setup = replay.get("setup")
+        if isinstance(setup, dict):
+            evidence["setup"] = {k: setup[k] for k in ("stage", "status", "provider", "packet_sha256",
+                                                      "response_sha256") if k in setup}
+        out["witness_replay"] = evidence
+    if "unchecked_counterexample" in source:
+        out["unchecked_counterexample"] = source["unchecked_counterexample"]
+    return out
+
+
+def _caught(row):
+    return row["status"] in ("refuted", "refuted_under_model") or row.get("unchecked")
+
+
+def catch_markdown(receipts):
+    """How each refutation was reached, from the receipts alone."""
+    lines = ["# How it was caught", ""]
+    found = False
+    for r in sorted(receipts, key=lambda r: (r["case"], r["arm"])):
+        rows = sorted((row for row in r["rows"] if _caught(row)),
+                      key=lambda row: (row["status"] not in ("refuted", "refuted_under_model"), row["id"]))
+        if not rows:
+            continue
+        found = True
+        goal = "-" if r["goal"] is None else "met" if r["goal"]["met"] else "unmet"
+        lines += [f"## {r['case']} ({r['arm']}, goal {goal})", ""]
+        provider = r.get("provider") or {}
+        if provider.get("provider"):
+            lines.append(f"Provider `{provider['provider']}`"
+                         + (f" model `{provider['model']}`" if provider.get("model") else "")
+                         + f", {provider.get('requests', 0)} requests"
+                         + (f", journal replayed `{r['replayed_journal_sha256'][:16]}`"
+                            if r.get("replayed_journal_sha256") else "") + ".")
+            lines.append("")
+        for row in rows:
+            lines += _catch_row(row)
+    if not found:
+        lines.append("No refutation in these receipts.")
+    return "\n".join(lines) + "\n"
+
+
+def _catch_row(row):
+    predicate = row.get("predicate") or {}
+    lines = [f"### `{row['id']}` on {', '.join(f'`{e}`' for e in row['entrypoints'])}", "",
+             f"- Status: **{row['status']}**" + (f", reachability **{row['reachability']}**"
+                                                  if row.get("reachability") else ""),
+             ("- Proposed by: srbl inference from the extracted effects (deterministic, no provider)"
+              if row.get("source") == "inferred" else
+              f"- Proposed by: {row.get('source', '?')} (intent {row.get('intent', '?')})")
+             + (f", provider {row['provenance'].get('provider')} stage {row['provenance'].get('stage')} "
+                f"response `{str(row['provenance'].get('response_sha256'))[:16]}`"
+                if isinstance(row.get("provenance"), dict) else "")]
+    if predicate:
+        observed = "; ".join(f"{o.get('key')} {'+' if o.get('sign', 1) > 0 else '-'}{o.get('amount')}"
+                             for o in predicate.get("observations", []))
+        lines.append(f"- Draft: `{predicate.get('operation')}`" + (f" ({observed})" if observed else ""))
+    witness = row.get("counterexample") or row.get("unchecked_counterexample")
+    if witness:
+        lines.append(f"- Lean refutation: report `{row.get('model_report', '-')}`, receipt "
+                     f"`{str(row.get('receipt', '-'))[:16]}`; witness arguments `{json.dumps(witness.get('arguments'), sort_keys=True)}`, "
+                     f"aliases `{json.dumps(witness.get('aliases'))}`, key {witness.get('key')}, "
+                     f"pre `{json.dumps(witness.get('pre'), sort_keys=True)}`, post `{json.dumps(witness.get('post'))}`"
+                     + (f", unless `{json.dumps(witness['unless'], sort_keys=True)}`" if witness.get("unless") else ""))
+    if row.get("witness_substitution"):
+        sub = row["witness_substitution"]
+        lines.append(f"- Witness values drafted at stage `{sub.get('source')}` for {', '.join(sub.get('arguments') or [])}"
+                     + (" and the tracked pre value" if sub.get("tracked") else "")
+                     + "; rechecked in the model and in Lean on these exact values.")
+    replay = row.get("witness_replay")
+    if replay:
+        setup = replay.get("setup") or {}
+        text = f"- Native replay: **{replay.get('status')}**"
+        if replay.get("observed"):
+            text += (f", observed post `{replay['observed'].get('post_state')}`, "
+                     f"return `{replay['observed'].get('return_value')}`")
+        if replay.get("reason"):
+            text += f", reason: {replay['reason']}"
+        if setup:
+            text += (f"; setup {setup.get('status')} by {setup.get('provider', '-')} at `{setup.get('stage')}`, "
+                     f"response `{str(setup.get('response_sha256', '-'))[:16]}`")
+        lines.append(text)
+    lines.append(f"- Host correspondence: **{row.get('correspondence', 'not stated')}**"
+                 " (a refutation under the model is evidence about the extracted model; host faithfulness "
+                 "is an assumption unless this says proved).")
+    for assumption in row.get("assumptions", []):
+        lines.append(f"  - Assumption: {assumption}")
+    return lines + [""]
 
 
 def resolve(obj, path):
@@ -1042,7 +1157,8 @@ def main(argv=None):
     timing["total_seconds"] = round(time.monotonic() - started, 3)
     summary = summarize(receipts, environment)
     write(out / "summary.json", summary)
-    write(out / "summary.md", markdown(summary))
+    write(out / "summary.md", markdown(summary) + "\n" + catch_markdown(receipts))
+    write(out / "caught.md", catch_markdown(receipts))
     write(out / "junit.xml", junit(receipts))
     write(out / "timing.json", timing)
     print(markdown(summary))
