@@ -130,6 +130,10 @@ def plan(subject):
         names = ["populated", "failed_save"]
         laws = map_builder_transition.laws(model)
         assumption = "Decoded arguments and ordered Map.set calls. Readback assumes successful population and save."
+        if "loaded" in model:
+            names += ["missing_map", "load_failure", "untouched"]
+            laws += map_builder_transition.loaded_laws(model)
+            assumption += " Successful updates require a present canonical map at the same key."
     elif model["format"] == "srbl-map-read-v1":
         generated = map_read_transition.render(model)
         names = map_read_transition.NAMES
@@ -166,6 +170,8 @@ def plan(subject):
         names.append("final_values")
         laws += transition_chain.final_values(writes)
         assumption = "Ordered decoded writes projected from Wasm-target rlib LLBC."
+    if any("loaded" in w for w in subject.get("writers", [])):
+        assumption += " Loaded writer chains assume a canonical initial map and successful update and save."
     result["theorems"] = ["RecordProof.Ledger." + name for name in names]
     header, body = generated.split("namespace RecordProof.Ledger", 1)
     result["source"] = "\n".join([header.replace("import CodecProof\n", ""),

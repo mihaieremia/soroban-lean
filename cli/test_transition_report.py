@@ -58,6 +58,29 @@ class TransitionTests(unittest.TestCase):
             tr.plan(dict(schema=schema, transition=model))
         fn = doc["translated"]["fun_decls"][model["declaration"]]
         ops = fn["body"]["Structured"]["body"]["statements"]
+        if report["format"] == "srbl-update-check-v1":
+            self.assertEqual(model["loaded"], model["writes"][0]["key"])
+            scope = tr.Initializer(doc)
+            ref = next(op["kind"]["Assign"][1]["Use"][0]["Read"]["kind"]["Global"]
+                       for op in ops if "Assign" in op["kind"] and
+                       "Read" in op["kind"]["Assign"][1].get("Use", [{}])[0])
+            callee = scope.decl("global", ref["id"])["value"]["Untagged"][0]["Call"][0]["kind"]["Fun"]
+            constant = scope.decl("fun", callee)["body"]["Structured"]["body"]["statements"]
+            variant = next(op["kind"]["Assign"][1]["Aggregate"][0]["Adt"] for op in constant
+                           if "Assign" in op["kind"] and "Aggregate" in op["kind"]["Assign"][1])
+            self.assertEqual(variant[1], 0)
+            variant[1] = 1
+            with self.assertRaisesRegex(tr.UnsupportedTransition, "loaded and saved keys differ"):
+                tr.project(doc, source, "replace")
+            variant[1] = 0
+            unwrap = next(c["statement"] for c in model["calls"] if c["callee"].endswith("Option::unwrap"))
+            call = next(op["kind"]["Call"]["call"] for op in ops if op["id"] == unwrap)
+            place = call["args"][0]["Move"]["kind"]
+            original = place["Local"]
+            place["Local"] = 1
+            with self.assertRaisesRegex(tr.UnsupportedTransition, "unwrap does not consume loaded map"):
+                tr.project(doc, source, "replace")
+            place["Local"] = original
         sites = [c["statement"] for c in model["calls"] if c["callee"].endswith("Map::set")]
         calls = [op["kind"]["Call"]["call"] for op in ops if op["id"] in sites]
         types = calls[-1]["func"]["Regular"]["generics"]["types"]

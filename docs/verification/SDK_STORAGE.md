@@ -282,3 +282,19 @@ Failed saves preserve the previous map read. Extraction of this writer
 shape currently requires direct calls on one fresh map with one persistent
 save. Conversion implementations, compiler refinement and production
 host execution remain separate obligations.
+
+### Updating a loaded map
+
+Use `python3 experiments/strict/check_sequence.py --update /tmp/srbl-update`
+to compile the loaded-map fixture and independently replay its proofs.
+The supported Rust flow is a persistent `get`, an `Option::unwrap`, one
+or more direct `set` calls on that map and a persistent save to the same
+key. The loader distinguishes failed reads, absent maps and failed map
+mutations. The missing-map case models unwrap failure before the save.
+
+Successful readback assumes a canonical initial map and successful
+preparation and save. The `untouched` theorem preserves every prior lookup
+outside the written keys. The chained guest result starts with the prior
+lookup function and applies each assignment in compiler order. Mutation
+of a map with malformed unrelated records, production panic lowering,
+metering and correspondence with executable Rust remain open.

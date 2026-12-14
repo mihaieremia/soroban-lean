@@ -1,4 +1,4 @@
-"""Straight-line fresh map population from typed endpoint arguments."""
+"""Straight-line fresh or loaded map population from typed endpoint arguments."""
 from .storage_transition import Initializer, identifier, require
 
 ADDRESS = "soroban_sdk::address::Address"
@@ -23,16 +23,35 @@ class Builder(Initializer):
         fn = self.decl("fun", fid)
         require(not fn["item_meta"]["is_local"], "unresolved builder helper")
         name = self.method(fn)
-        if name != "soroban_sdk::map::Map::set":
-            result = super().call(item, local, stmt)
-            if name == "soroban_sdk::map::Map::new":
-                require(self.entries is None and not self.writes, "multiple maps")
-                self.entries = []
-                return result[0], self.entries
-            return result
         unwind = item["on_unwind"]["statements"]
         require(unwind[-1]["kind"] == "UnwindResume" and all(
             "StorageDead" in s["kind"] for s in unwind[:-1]), "effectful unwind")
+        if name in ("soroban_sdk::storage::Persistent::get", "core::option::Option::unwrap"):
+            args = [local[a["Move"]["kind"]["Local"]] for a in item["call"]["args"]]
+            types = target["generics"]["types"]
+            actual = ["Never" if t == {"Untagged": "Never"} else self.ty(t) for t in types]
+            ty = ("map", ADDRESS, self.record)
+            self.calls.append(dict(callee=name, declaration=fid, statement=stmt["id"],
+                                   span=stmt["span"]["Untagged"]["data"]))
+            require(self.entries is None and not self.writes, "multiple maps")
+            if name.endswith("::get"):
+                receiver, key = args
+                require(self.loaded is None and receiver == ("store", "persistent") and
+                        actual == [key[0], ty, "Never", "soroban_env_common::val::ConversionError", "Never"],
+                        "unexpected persistent map load")
+                self.loaded = key
+                return ("loaded", key)
+            require(self.loaded is not None and args == [("loaded", self.loaded)] and actual == [ty],
+                    "unwrap does not consume loaded map")
+            self.entries = []
+            return ty, self.entries
+        if name != "soroban_sdk::map::Map::set":
+            result = super().call(item, local, stmt)
+            if name == "soroban_sdk::map::Map::new":
+                require(self.loaded is None and self.entries is None and not self.writes, "multiple maps")
+                self.entries = []
+                return result[0], self.entries
+            return result
         receiver, key, value = [local.pop(a["Move"]["kind"]["Local"]) for a in item["call"]["args"]]
         require(receiver[0] == "receiver" and not self.writes, "unexpected set receiver or order")
         ty, entries = local[receiver[1]]
@@ -61,12 +80,16 @@ class Builder(Initializer):
                 "unknown record namespace")
         self.frames = [fn["def_id"]]
         self.entries = None
+        self.loaded = None
         args = [("env", None), *[(t, i) for i, t in enumerate(self.types)]]
         require(self.run(fn, arguments=args) == ("unit", None), "non-unit builder")
         require(self.entries and len(self.writes) == 1 and self.writes[0]["value"][1] is self.entries
                 and self.writes[0]["durability"] == "persistent", "expected one populated persistent map")
         model = dict(format="srbl-map-builder-v1", endpoint=endpoint, declaration=fn["def_id"],
                      calls=self.calls, writes=self.writes, record=self.record, inputs=self.types, status="projection")
+        if self.loaded is not None:
+            require(self.loaded == self.writes[0]["key"], "loaded and saved keys differ")
+            model["loaded"] = self.loaded
         return dict(model, source=render(model))
 
 
@@ -80,6 +103,19 @@ def render(model):
     args = " ".join(f"(a{i} : {'StellarAsset.Address' if t == ADDRESS else record})"
                     for i, t in enumerate(model["inputs"]))
     pairs = ", ".join(f"(a{i}, a{j})" for i, j in w["value"][1])
+    prepare = "" if "loaded" not in model else f"""
+inductive Failure where
+  | storage (error : HostError)
+  | missing
+  | mutation (error : Map.Error Empty)
+
+def prepare (ctx : Context) (s : State) (updates : List (StellarAsset.Address × {record})) :
+    Except Failure CollectionAbi.Entries :=
+  match (target ctx).read s with
+  | .error e => .error (.storage e)
+  | .ok none => .error .missing
+  | .ok (some xs) => (StoredMap.populate schema xs updates).mapError Failure.mutation
+"""
     return f"""import CodecProof
 import SorobanLean.SDK.MapBuilder
 import SorobanLean.SDK.CollectionProjection
@@ -92,7 +128,7 @@ def target (ctx : Context) : TypedStorage.Cell {key} CollectionAbi.Entries :=
   ⟨ctx, .persistent, {key}.codec.toKeyCodec, StoredMap.outer, .v_{identifier(variant)}⟩
 def schema := OrderedMap.schema ValCodec.address {record}.codec
 def pairs {args} : List (StellarAsset.Address × {record}) := [{pairs}]
-end RecordProof.Ledger
+{prepare}end RecordProof.Ledger
 """
 
 
@@ -104,19 +140,43 @@ def binders(model):
     return args, inputs
 
 
+def initial(model):
+    if "loaded" not in model:
+        return "", "[]", "(fun _ => none)", "(StoredMap.empty schema)", ""
+    record = "T_" + identifier(model["record"].split("::")[-1])
+    entries = f"(OrderedMap.entries ValCodec.address {record}.codec xs)"
+    assumptions = (f"    (xs : OrderedMap ValCodec.address {record})\n"
+                   f"    (initial : (target ctx).read s = .ok (some {entries}))\n")
+    return (assumptions, entries, "(fun k => xs.val.lookup k)",
+            f"(OrderedMap.represents ValCodec.address {record}.codec xs)", "xs initial ")
+
+
 def laws(model):
     args, inputs = binders(model)
+    premise, start, previous, rep, extra = initial(model)
+    operation = "prepare ctx s" if premise else "StoredMap.populate schema []"
+    proof = f"""⟨(target ctx).set_readback (commit_run saved),
+    StoredMap.populate_sound schema _ {rep} built⟩"""
+    if premise:
+        proof = f"""by
+  simp only [prepare, initial] at built
+  cases result : StoredMap.populate schema {start} (pairs {inputs}) with
+  | error e => simp [result, Except.mapError] at built
+  | ok output =>
+    simp [result, Except.mapError] at built
+    subst output
+    exact ⟨(target ctx).set_readback (commit_run saved),
+      StoredMap.populate_sound schema _ {rep} result⟩"""
     return f"""
 namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK SorobanLean.SDK.Invocation
 open SorobanLean.SDK.TypedStorage SorobanLean.SDK.StorageCodecs SrblTypes
 theorem populated {args} (ctx : Context) (s t : State) (m : CollectionAbi.Entries)
-    (built : StoredMap.populate schema [] (pairs {inputs}) = .ok m)
+{premise}    (built : {operation} (pairs {inputs}) = .ok m)
     (saved : runTx ((target ctx).set m) s = (.ok (), t)) :
     (target ctx).read t = .ok (some m) ∧
-    StoredMap.Represents schema m ((pairs {inputs}).foldl StoredMap.replaceAt (fun _ => none)) :=
-  ⟨(target ctx).set_readback (commit_run saved),
-    StoredMap.populate_sound schema _ (StoredMap.empty schema) built⟩
+    StoredMap.Represents schema m ((pairs {inputs}).foldl StoredMap.replaceAt {previous}) :=
+  {proof}
 
 theorem failed_save (ctx : Context) (s t : State) (m : CollectionAbi.Entries) (e : HostError)
     (failed : runTx ((target ctx).set m) s = (.error e, t)) :
@@ -126,25 +186,60 @@ theorem failed_save (ctx : Context) (s t : State) (m : CollectionAbi.Entries) (e
 
 def chain(model, ns, arg_codec, ret_codec):
     args, inputs = binders(model)
+    premise, start, previous, rep, extra = initial(model)
+    operation = "prepare ctx s" if premise else "StoredMap.populate schema []"
     body = render(model).split("namespace RecordProof.Ledger\n")[1].split("end RecordProof.Ledger")[0]
     proof = laws(model).split("namespace RecordProof.Ledger\n")[1]
-    view = f"((pairs {inputs}).foldl StoredMap.replaceAt (fun _ => none)) owner"
+    view = f"((pairs {inputs}).foldl StoredMap.replaceAt {previous}) owner"
     return f"""
 namespace {ns}
 {body}
 {proof}
 theorem return_populated {args} (ctx : Context) (s t : State) (m : CollectionAbi.Entries)
-    (built : StoredMap.populate schema [] (pairs {inputs}) = .ok m)
+{premise}    (built : {operation} (pairs {inputs}) = .ok m)
     (saved : runTx ((target ctx).set m) s = (.ok (), t))
     (owner : StellarAsset.Address) (f : GuestAbi.Frame) (arg : Value.Word)
     (decoded : {arg_codec}.fromGuest f arg = .ok owner)
     (capacity : {view} = none ∨ (f.objects.length < 2^31 ∧ f.relative.length < 2^31)) :
     ∃ w g, invokeRead ctx t f arg = .returned w g ∧
       {ret_codec}.fromGuest g w = .ok ({view}) := by
-  obtain ⟨load, rep⟩ := populated {inputs} ctx s t m built saved
+  obtain ⟨load, rep⟩ := populated {inputs} ctx s t m {extra}built saved
   change (outerAccounts ctx).read t = .ok (some m) at load
   apply abi_readback ctx t owner _ _ f arg decoded capacity
   simp only [readLedger, load]
   exact congrArg Except.ok (rep.2 owner)
 end {ns}
+"""
+
+def loaded_laws(model):
+    record = "T_" + identifier(model["record"].split("::")[-1])
+    args, inputs = binders(model)
+    premise = initial(model)[0]
+    return f"""
+theorem missing_map (ctx : Context) (s : State) (updates : List (StellarAsset.Address × {record}))
+    (h : (target ctx).read s = .ok none) :
+    prepare ctx s updates = .error .missing := by simp only [prepare, h]
+
+theorem load_failure (ctx : Context) (s : State) (updates : List (StellarAsset.Address × {record}))
+    (e : HostError) (h : (target ctx).read s = .error e) :
+    prepare ctx s updates = .error (.storage e) := by simp only [prepare, h]
+
+theorem untouched {args} (ctx : Context) (s t : State) (m : CollectionAbi.Entries)
+{premise}    (built : prepare ctx s (pairs {inputs}) = .ok m)
+    (saved : runTx ((target ctx).set m) s = (.ok (), t))
+    (q : StellarAsset.Address) (outside : ∀ p ∈ pairs {inputs}, q ≠ p.1) :
+    Map.get StoredMap.cmp {record}.codec.decode m (ValCodec.address.encode q) =
+      .ok (xs.val.lookup q) := by
+  have preserve : ∀ (ps : List (StellarAsset.Address × {record})) (v : StoredMap.View StellarAsset.Address {record}),
+      (∀ p ∈ ps, q ≠ p.1) → (ps.foldl StoredMap.replaceAt v) q = v q := by
+    intro ps
+    induction ps with
+    | nil => intros; rfl
+    | cons p rest ih =>
+      intro v miss
+      rw [List.foldl_cons, ih _ (fun x mem => miss x (List.mem_cons_of_mem _ mem))]
+      simp [StoredMap.replaceAt, miss p (by simp)]
+  have found := (populated {inputs} ctx s t m xs initial built saved).2.2 q
+  rw [preserve _ _ outside] at found
+  exact found
 """

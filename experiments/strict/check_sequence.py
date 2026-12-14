@@ -26,12 +26,19 @@ def discover(workspace, wasm, package, replace=False):
     return project, {key: dict(source=source_resolution.receipt(row)) for key, row in resolved.items()}
 
 
-def main(out, replace=False):
+def fixture(replace, update):
+    if update:
+        return "UpdateRegistry.rs"
+    return "ReplaceRegistry.rs" if replace else "SequenceRegistry.rs"
+
+
+def main(out, replace=False, update=False):
+    replace = replace or update
     out.mkdir(parents=True, exist_ok=False)
     workspace = out / "contract"
     (workspace / "src").mkdir(parents=True)
     for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"),
-                     ("ReplaceRegistry.rs" if replace else "SequenceRegistry.rs", "src/lib.rs")):
+                     (fixture(replace, update), "src/lib.rs")):
         shutil.copyfile(HERE / src, workspace / dst)
     inputs = dict(sources={f: digest(workspace / f) for f in ("Cargo.toml", "src/lib.rs")},
                   lock=digest(workspace / "Cargo.lock"))
@@ -43,7 +50,8 @@ def main(out, replace=False):
          "--out-dir", base], workspace, out / "build.log", env=os.environ.copy(), timeout=600)
     wasm = base / "strict_registry.wasm"
     project, index = discover(workspace, wasm, package, replace)
-    report = dict(format="srbl-replace-check-v1" if replace else "srbl-sequence-check-v2", inputs=inputs, wasm=digest(wasm),
+    version = "srbl-replace-check-v1" if replace else "srbl-sequence-check-v2"
+    report = dict(format="srbl-update-check-v1" if update else version, inputs=inputs, wasm=digest(wasm),
                   repository=dict(inventory=sorted(index), endpoint_index=index))
     schema = type_compiler.extract(wasm, crate=workspace)
     write_json(base / "schema.json", schema)
@@ -60,14 +68,15 @@ def main(out, replace=False):
 
 def verify(out, report):
     package = "strict-registry"
-    replace = report["format"] == "srbl-replace-check-v1"
+    update = report["format"] == "srbl-update-check-v1"
+    replace = update or report["format"] == "srbl-replace-check-v1"
     require(replace or report["format"] in ("srbl-sequence-check-v1", "srbl-sequence-check-v2"), "unknown sequence receipt")
     rows = report["strict"]["endpoints"]
     require(sorted(rows) == report["repository"]["inventory"] ==
             (["strict-registry::read", "strict-registry::replace"] if replace else
              ["strict-registry::initialize", "strict-registry::read"]), "different endpoint inventory")
     for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"),
-                     ("ReplaceRegistry.rs" if replace else "SequenceRegistry.rs", "src/lib.rs")):
+                     (fixture(replace, update), "src/lib.rs")):
         pin = report["inputs"]["lock"] if dst == "Cargo.lock" else report["inputs"]["sources"][dst]
         require(digest(HERE / src) == digest(out / "contract" / dst) == pin, "different source fixture")
     for rel, pin in report["artifacts"].items():
@@ -111,7 +120,13 @@ def verify(out, report):
                 write["durability"] == "persistent" and write["value"] == [
                     ["map", "soroban_sdk::address::Address", "strict_registry::Position"], [[0, 1], [2, 3]]],
                 "different map assignment order")
-        require(set(writer["statements"]) == {"RecordProof.Ledger.populated", "RecordProof.Ledger.failed_save"}
+        expected = ["populated", "failed_save"]
+        if update:
+            require(trace["loaded"] == write["key"], "different map source")
+            expected.extend(["missing_map", "load_failure", "untouched"])
+        else:
+            require("loaded" not in trace, "unexpected initial map")
+        require(set(writer["statements"]) == {"RecordProof.Ledger." + n for n in expected}
                 and "RecordProof.Ledger.Chain0.return_populated" in reader["statements"],
                 "missing map readback")
         print("Two ordered map assignments and chained guest return checked under the model.")
@@ -148,10 +163,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--inspect", action="store_true", help="check the saved evidence without rebuilding")
-    parser.add_argument("--replace", action="store_true", help="build the populated map fixture")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--update", action="store_true", help="load and update a persistent map")
+    mode.add_argument("--replace", action="store_true", help="build the populated map fixture")
     args = parser.parse_args()
     folder = args.out.resolve()
     if args.inspect:
         verify(folder, json.loads((folder / "report.json").read_bytes()))
     else:
-        main(folder, args.replace)
+        main(folder, args.replace, args.update)
