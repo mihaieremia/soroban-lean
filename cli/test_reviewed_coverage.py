@@ -127,6 +127,27 @@ class Coverage(unittest.TestCase):
         with self.assertRaisesRegex(CheckError, "unresolved helper"):
             coverage._native("example::a", ep, endpoint, self.scan, {})
 
+    def test_native_conditional_law_binds_native_extraction_only(self):
+        root = dict(file="src/lib.rs", line=10, path="example::a")
+        ep = dict(status="translated", generated_roots=[root], evidence=[
+            dict(mode="native", rust=root["path"], file=root["file"], line=root["line"],
+                 missing_function_ids=[], unresolved_calls=1)])
+        endpoint = dict(translation="translated", closure=dict(status="partial", root=root))
+        bindings = dict(funs_sha256="a"*64, llbc_sha256="b"*64)
+        with patch.object(coverage, "_native") as native:
+            coverage._conditional("example::a", ep, endpoint, self.scan, bindings, self.run, {})
+            native.assert_called_once_with("example::a", ep, endpoint, self.scan, bindings, premises=True)
+            for key in ("normalized_llbc_sha256", "recovered_llbc_sha256", "codec_llbc_sha256", "modules_sha256"):
+                with self.assertRaisesRegex(CheckError, "derivative extraction"):
+                    coverage._conditional("example::a", ep, endpoint, self.scan,
+                                          dict(bindings, **{key: "c"*64}), self.run, {})
+            with self.assertRaisesRegex(CheckError, "derivative extraction"):
+                coverage._conditional("example::a", ep, dict(endpoint, boundary_translation={}),
+                                      self.scan, bindings, self.run, {})
+        # Source credit still refuses the same partial graph.
+        with self.assertRaisesRegex(CheckError, "unresolved helper"):
+            coverage._native("example::a", ep, endpoint, self.scan, bindings)
+
     def test_receipt_requires_same_frozen_file_and_lean_dependencies(self):
         folder = self.root / "claim-001/lean"
         folder.mkdir(parents=True)

@@ -61,3 +61,18 @@ translation. The native Lean now includes the bodies those claims treated as
 opaque, so each needs a new reviewed template and a fresh replay before it can
 count again. Until then those endpoints report no claim for those
 properties.
+
+Progress: the 19 Blend `BlendCalls` success laws (one template) are restated
+over the native extractions as conditional claims. Only the endpoint body is
+unfolded and every helper result stays a premise. They remain conditional
+because each helper graph is partial (cross-contract clients and the
+`get_persistent_default` closure). 13 replay. Six remain open because the full
+generated modules do not elaborate in the shared prelude yet:
+`backstop::distribute`, `pool::submit` and `pool::submit_with_allowance` hit a
+self-referencing `impl_def` whose `ne := trait_default` leaves a kernel free
+variable, and `pool::bad_debt`, `pool::flash_loan` and `pool::set_reserve`
+hit a `pool` binder that shadows the `pool` namespace during field
+projection. The other 22 Blend claims need six more templates (codec getters,
+codec setters, status with a backstop client, declaration links to model
+claims, recovered arithmetic bodies and the former unit or enum recoveries).
+The 36 Comet claims are not yet surveyed.

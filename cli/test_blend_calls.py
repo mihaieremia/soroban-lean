@@ -12,7 +12,16 @@ class BlendCalls(TestCase):
         self.assertEqual(len(targets), 19)
         self.assertEqual(targets, set(calls._PINS))
         self.assertEqual(calls.candidates({}, "pool::deposit", {}, {"boundary_translation": {}}), [])
-        self.assertEqual(calls.candidates({}, "pool::claim", {}, {"translation": "translated"}), [])
+        self.assertEqual(calls.candidates({}, "pool::get_config", {}, {"translation": "translated"}), [])
+        self.assertEqual(set(calls._NATIVE_PINS), targets)
+
+    def test_native_restatement_requires_exact_binding(self):
+        bindings = dict(zip(calls.blend_proofs._HASHES, "abcd"))
+        native = ("", "", "", ""), bindings, {}, None, "pool.contract.PoolContract.Insts.PoolContractPool.claim"
+        endpoint = dict(translation="translated", abi_sha256="0" * 64, source={}, closure={})
+        with patch.object(calls.blend_proofs, "native", return_value=native):
+            with self.assertRaisesRegex(CheckError, "different native Blend binding"):
+                calls.candidates({}, "pool::claim", {}, endpoint)
         for package, names in calls._METHODS.items():
             for name in names:
                 _, checks, result, coverage, _ = calls._law(package, name)

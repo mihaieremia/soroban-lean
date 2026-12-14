@@ -158,19 +158,7 @@ def _projection(package, name, modules):
                     if m[1] in needed]
     subset = f"open {package}\n\n" + "\n\n".join(declarations)
     prelude = blend_codec.interface(types_external, types, subset, local)
-    args = body.split(" := do")[0].split(": Result")[0]
-    params = re.findall(r"\(([^():]+?) : ([^()]+?)\)", " ".join(args.split()))
-    require(params and params[0] == ("e", "soroban_sdk.env.Env"), "unexpected method signature")
-    binders, checks, value, coverage, tail = _law(package, name)
-    inputs = " ".join(f"({arg} : {typ})" for arg, typ in params)
-    invocation = method + " " + " ".join(arg for arg, _ in params)
-    prop = f"∀ [host : SDK] {inputs} {' '.join(binders)},\n" + " →\n".join(checks + [invocation + " = " + value])
-    hypotheses = [f"h{i}" for i in range(len(checks))]
-    variables = [arg for arg, _ in params] + [n for b in binders for n in b[1:].split(" : ")[0].split()]
-    proof = "by\n  intro host " + " ".join([*variables, *hypotheses]) + "\n  "
-    if name.startswith("submit"):
-        proof += "cases different <;> "
-    proof += f"simp only [bind_ok, {method}, {', '.join(hypotheses)}]" + tail
+    prop, proof, coverage = _statement(method, body, package, name)
     return dict(prelude=prelude, statement=prop, proof=proof, coverage=coverage,
                 name="BlendCalls." + package + "." + name, scope="conditional")
 
@@ -199,8 +187,77 @@ _PINS = {
 }
 
 
+def _statement(method, body, package, name):
+    """The independently specified law applied to the exact endpoint signature."""
+    args = body.split(" := do")[0].split(": Result")[0]
+    params = re.findall(r"\(([^():]+?) : ([^()]+?)\)", " ".join(args.split()))
+    require(params and params[0] == ("e", "soroban_sdk.env.Env"), "unexpected method signature")
+    binders, checks, value, coverage, tail = _law(package, name)
+    inputs = " ".join(f"({arg} : {typ})" for arg, typ in params)
+    invocation = method + " " + " ".join(arg for arg, _ in params)
+    prop = f"∀ [host : SDK] {inputs} {' '.join(binders)},\n" + " →\n".join(checks + [invocation + " = " + value])
+    hypotheses = [f"h{i}" for i in range(len(checks))]
+    variables = [arg for arg, _ in params] + [n for b in binders for n in b[1:].split(" : ")[0].split()]
+    proof = "by\n  intro host " + " ".join([*variables, *hypotheses]) + "\n  "
+    if name.startswith("submit"):
+        proof += "cases different <;> "
+    proof += f"simp only [bind_ok, {method}, {', '.join(hypotheses)}]" + tail
+    return prop, proof, coverage
+
+
+# The same laws over the native endpoint extraction. Each pin freezes the
+# method, helper graph, ABI and all four generated modules of one scan.
+_NATIVE_PINS = {
+    "backstop::add_reward": "6db3bde56127856a8330a12b7c764b5e6a1c2d7ab96b57d91a1bd6be4fbbb267",
+    "backstop::claim": "4e622e2842968ec4e9f4a7d6c9df199b047d2b90d060e217d6097196436dc2ca",
+    "backstop::deposit": "fee375fe9ad08dcbed9ead9bcb148640ff7d8d245332fa225dfac068f9ec744e",
+    "backstop::dequeue_withdrawal": "e4f36adb607ec9a3c8ac81559bcfa81d4a88c05d586d13c6f94a68dc49839c88",
+    "backstop::distribute": "d35c2213ea50f1074796119b0493111229330ef940047131d6179fbab30c851f",
+    "backstop::donate": "8bfbe0819343008cf6ada21671f0b9c3e0b3589b0e7d2cc155169be07c70827c",
+    "backstop::draw": "6f13a1dabe4eb0d457c0b9f28f2cbb18057d9f35560da6ddad27eeb15e16805f",
+    "backstop::gulp_emissions": "79bd508a8dc00b2c6c7e30daf4b10b78c8d54cd3b9fd675d20472e9c7becf2a6",
+    "backstop::queue_withdrawal": "ac33b5fef39850e8f8951d3a7b1441bcfa6de5ddcd58e0b71836abec35c54eab",
+    "backstop::remove_reward": "492c1b7fbf3d8be9af9b9219350b04c10d54330fc84ed185e51b29812c340e50",
+    "backstop::withdraw": "8a9d8a6d6f7212b77cfa43d3c4ad90ab097e60ec77cd1e05702c86e61bdeeac4",
+    "pool::bad_debt": "f0b7389cb7d2164c398a6933541c8cc1a131fc98dfd360fc3f76fdb51927ab1c",
+    "pool::claim": "eda086f3a179c03c04a80bb939252282a90fde372f2dcc49e9ca05177f05fa5e",
+    "pool::flash_loan": "82eeca0bfbfc5411b9e0998dcfde34b5860b8cff6a1cb0bfd77ca5194565a412",
+    "pool::gulp_emissions": "7ac3ba7459d0fa1af872f959f4217f42c12180c9dac38a1c3c18905c011c3e0e",
+    "pool::set_emissions_config": "6a6e4c5bbc3c17567c42a194bfb29e8350b9bbda1996113522451c41214006de",
+    "pool::set_reserve": "f358720f1d2894d90a8a6383d59a418ba559a6355bab2e1d58f08c175558cb55",
+    "pool::submit": "c23d8272b72e06abeb20c5723aeb302a21d3573b0398ce4feaaac05010db969a",
+    "pool::submit_with_allowance": "eddc1117b634efd217d9628df2ca78fe87d7c9ae41a81607c5c7b9e0aa91e2fc",
+}
+
+
+def _native(scan, target, endpoint):
+    package, name = target.split("::")
+    modules, bindings, ev, llbc, method = blend_proofs.native(scan, target, endpoint)
+    require(blend_proofs._pin(endpoint, bindings) == _NATIVE_PINS[target], "different native Blend binding")
+    diverging_calls.bind(bindings, llbc)
+    relative = method.split(".", 1)[1]
+    body = _definition(modules[-1], relative)
+    statement, proof, coverage = _statement(method, body, package, name)
+    prelude = blend_proofs._interface(*modules)
+    bindings["prelude_sha256"] = blend_proofs._hash(prelude)
+    graph = endpoint["closure"]
+    assumptions = diverging_calls.evidence(llbc).get("assumptions", []) + [
+        "Conditional law over the native translation with the extraction-only ethnum compatibility patch. "
+        "Only the endpoint body is unfolded. Every helper result is an explicit premise.",
+        f"The helper graph is {graph['status']} with {len(graph['unresolved'])} unresolved or generated "
+        "dependencies, so helper premises are not discharged from source.",
+        "External types use distinct nominal handles. The theorem quantifies over SDK operations. "
+        "It does not establish ledger effects, host behavior or Wasm correspondence.",
+    ]
+    return [dict(name="BlendCalls." + package + "." + name, statement=statement, proof=proof,
+                 coverage=coverage, scope="conditional", prelude=prelude, assumptions=assumptions,
+                 bindings=bindings)]
+
+
 def candidates(scan, target, record, endpoint):
-    """Elaborate one trusted method from its exact boundary extraction."""
+    """Elaborate one trusted method from its exact boundary or native extraction."""
+    if endpoint.get("translation") == "translated":
+        return _native(scan, target, endpoint) if target in _NATIVE_PINS else []
     if target not in _PINS or "boundary_translation" not in endpoint:
         return []
     package, name = target.split("::")

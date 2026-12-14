@@ -8,7 +8,9 @@ from .pipeline import ERRORS
 def _modules(target, endpoint):
     package, name = target.split("::")
     if endpoint["translation"] == "translated":
-        return ()
+        # Native restatements of retired conditional laws, bound by exact pins.
+        from .blend_calls import _NATIVE_PINS
+        return ("blend_calls",) if target in _NATIVE_PINS else ()
     if target == "factory::init":
         return ("comet_bridge",)
     if package in ("pool", "pool-factory", "backstop"):

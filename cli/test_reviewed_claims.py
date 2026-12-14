@@ -69,6 +69,21 @@ class FrozenClaims(unittest.TestCase):
             with self.assertRaises(CheckError):
                 claims.freeze(changed, self.endpoint, **self.fields)
 
+    def test_only_empty_counter_scenarios_reach_a_projection(self):
+        for scenarios, expected in (([], 1), (["owner equals spender"], 0)):
+            changed = deepcopy(self.record)
+            hypothesis = dict(changed["hypothesis"], scenarios=scenarios)
+            changed["hypothesis"] = hypothesis
+            for key in ("response_sha256", "claim_sha256"):
+                changed["resolution"][key] = fingerprint(hypothesis)
+            changed = obligations._seal(changed)
+            with patch.dict(claims._REVIEWED, {TARGET: fingerprint(hypothesis)}):
+                if expected:
+                    self.assertEqual(len(claims.models(changed, self.endpoint)), 1)
+                else:
+                    with self.assertRaisesRegex(CheckError, "projection inputs|hypothesis"):
+                        claims.models(changed, self.endpoint)
+
     def test_review_pins_citations_and_typed_abi(self):
         for key in ("context_sha256", "claim_sha256", "response_sha256", "review_sha256"):
             changed = deepcopy(self.record)

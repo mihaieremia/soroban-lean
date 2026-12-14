@@ -35,11 +35,18 @@ set_option maxRecDepth 8192
 set_option linter.all false
 def Blend.ten : Std.U32 := 10#u32
 def Blend.zero : Std.I128 := 0#i128"""]
-    for typ in re.finditer(r"^axiom (\S+)(.*) : Type$", types_template, re.M):
-        name, param = typ.groups()
-        require(param in ("", " (T : Type _)"), "unsupported external type")
-        result = name + (" T" if param else "")
+    # External types may span lines and take type or value parameters, such as
+    # Map (K V : Type _) or BytesN (N : Std.Usize). Each becomes a nominal handle.
+    for typ in re.finditer(r"^axiom (\S+)((?:\s+\([^()]*\))*)\s*:\s*Type$", types_template, re.M):
+        name, params = typ.groups()
+        binders = re.findall(r"\(([^()]*)\)", params)
+        parsed = [re.fullmatch(r"([A-Za-z_]\w*) : (Type _|[A-Za-z_][\w.]*)", b) for b in binders]
+        require(all(parsed), "unsupported external type")
+        param = "".join(f" ({m[1]} : {m[2]})" for m in parsed)
+        result = " ".join([name, *(m[1] for m in parsed)])
         lines.append(f"inductive {name}{param} where | token : Nat → {result}")
+    declared = len(re.findall(r"^axiom \S+", types_template, re.M))
+    require(declared == len(lines) - 1, "unsupported external type")
     lines.append(_body(types, "namespace "))
     lines.append(re.search(r"^open \w+$", funs_template, re.M).group())
     lines.append("class SDK where")
@@ -53,9 +60,14 @@ def Blend.zero : Std.I128 := 0#i128"""]
             signature = signature.replace(": T → Result U → T → Result U", ": (T → Result U) → T → Result U")
         params = " ".join(re.findall(r"(?:^|\s)[({](\w+) :", signature))
         lines.append(f"  op{index} {signature}")
-        aliases.append(f"abbrev {name} [s : SDK] {signature} := @SDK.op{index} s {params}".rstrip())
+        # A dotted alias name opens its own namespace prefixes, where an external
+        # handle such as soroban_env_common.val.Bool would shadow the root Bool.
+        alias = re.sub(r"(?<![\w.])Bool\b", "_root_.Bool", signature)
+        aliases.append(f"abbrev {name} [s : SDK] {alias} := @SDK.op{index} s {params}".rstrip())
     lines.extend(aliases)
-    lines.extend(["section", "variable [SDK]", _body(funs, "noncomputable section"), "end", "end"])
+    # SDK operations are monomorphic in Type, so generated definitions are too.
+    lines.extend(["section", "variable [SDK]", _body(funs, "noncomputable section").replace("Type _", "Type"),
+                  "end", "end"])
     return "\n".join(lines) + "\n"
 
 
@@ -233,10 +245,8 @@ def _resolve_default(target, graph, funs):
     return fingerprint(dict(dictionary=dictionary, invocation=invocation, module_sha256=_hash(funs)))
 
 
-def candidates(scan, target, record, endpoint):
-    """Only native methods with their original helper definitions earn source scope."""
-    if target not in _BUILDERS or endpoint.get("translation") != "translated":
-        return []
+def native(scan, target, endpoint):
+    """Bind the unique native extraction of one Blend endpoint and its current sources."""
     package, name = target.split("::")
     project = scan["packages"][package]
     rows = [e for e in project["endpoints"] if e["name"] == name]
@@ -267,8 +277,6 @@ def candidates(scan, target, record, endpoint):
     modules = [checked(f"EndpointScan/{file}.lean").decode() for file in _FILES]
     bindings = dict(zip(_HASHES, map(_hash, modules)))
     bindings["llbc_sha256"] = sha256(checked("contract.llbc")).hexdigest()
-    require(_pin(endpoint, bindings) == _PINNED[target], "no pinned binding for this Blend revision")
-    diverging_calls.bind(bindings, artifact.parent.parent / "contract.llbc")
     workspace = Path(scan["workspace"]).resolve(strict=True)
     for site in [endpoint["source"], *graph["helpers"]]:
         source = (workspace / site["file"]).resolve(strict=True)
@@ -280,6 +288,19 @@ def candidates(scan, target, record, endpoint):
     require(namespace == package.replace("-", "_") and re.fullmatch(r"[a-zA-Z_]\w*(?:\.\w+)+", method)
             and method.endswith("." + name) and "def " + relative + " " in " ".join(funs.split()),
             "unexpected Lean method")
+    return modules, bindings, ev, artifact.parent.parent / "contract.llbc", method
+
+
+def candidates(scan, target, record, endpoint):
+    """Only native methods with their original helper definitions earn source scope."""
+    if target not in _BUILDERS or endpoint.get("translation") != "translated":
+        return []
+    package, name = target.split("::")
+    modules, bindings, ev, llbc, method = native(scan, target, endpoint)
+    require(_pin(endpoint, bindings) == _PINNED[target], "no pinned binding for this Blend revision")
+    diverging_calls.bind(bindings, llbc)
+    graph = endpoint["closure"]
+    funs = modules[-1]
     builder, *args = _BUILDERS[target]
     if builder in (_drop, _list):
         require(ev["unresolved_calls"] == 1, "unexpected call count")
@@ -291,7 +312,7 @@ def candidates(scan, target, record, endpoint):
     statement, proof, coverage = builder(method, *args)
     prelude = _interface(*modules)
     bindings["prelude_sha256"] = _hash(prelude)
-    assumptions = diverging_calls.evidence(artifact.parent.parent / "contract.llbc").get("assumptions", []) + [
+    assumptions = diverging_calls.evidence(llbc).get("assumptions", []) + [
         "Uses the native Aeneas Result translation with the extraction-only ethnum compatibility patch.",
         "External types use distinct nominal handles. The theorem quantifies over SDK operations "
         "and assumes only the successful call results in the statement.",
