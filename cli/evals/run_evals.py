@@ -479,7 +479,8 @@ def sdk_failures(expected, packages, rows):
 
 
 _REPLAY_KEYS = ("status", "reachability", "observed", "input_sha256", "source_sha256", "lock_sha256",
-                "replay_lock_sha256")
+                "replay_lock_sha256", "refined")
+_REFINEMENT_KEYS = ("first_response_sha256", "failure", "revised_response_sha256", "revised_status")
 
 
 def catch_evidence(source, record):
@@ -506,7 +507,10 @@ def catch_evidence(source, record):
         setup = replay.get("setup")
         if isinstance(setup, dict):
             evidence["setup"] = {k: setup[k] for k in ("stage", "status", "provider", "packet_sha256",
-                                                      "response_sha256") if k in setup}
+                                                      "response_sha256", "refined") if k in setup}
+        refinement = replay.get("refinement")
+        if isinstance(refinement, dict):
+            evidence["refinement"] = {k: refinement[k] for k in _REFINEMENT_KEYS if k in refinement}
         out["witness_replay"] = evidence
     if "unchecked_counterexample" in source:
         out["unchecked_counterexample"] = source["unchecked_counterexample"]
@@ -584,6 +588,14 @@ def _catch_row(row):
             text += (f"; setup {setup.get('status')} by {setup.get('provider', '-')} at `{setup.get('stage')}`, "
                      f"response `{str(setup.get('response_sha256', '-'))[:16]}`")
         lines.append(text)
+        refinement = replay.get("refinement")
+        if isinstance(refinement, dict):
+            first_sha = str(refinement.get("first_response_sha256") or "-")[:16]
+            rev_sha = str(refinement.get("revised_response_sha256") or "-")[:16]
+            rev_status = refinement.get("revised_status") or "-"
+            failure = refinement.get("failure") or "-"
+            lines.append(f"- Setup refinement: first response `{first_sha}` failed (`{failure}`), "
+                         f"revised setup {rev_status} response `{rev_sha}`.")
     lines.append(f"- Host correspondence: **{row.get('correspondence', 'not stated')}**"
                  " (a refutation under the model is evidence about the extracted model; host faithfulness "
                  "is an assumption unless this says proved).")

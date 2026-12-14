@@ -85,6 +85,17 @@ class Cases(unittest.TestCase):
                        "setup drafted by codex", "Host correspondence: **open**", "Assumption: One call.",
                        "rechecked in the model and in Lean"):
             self.assertIn(needle, text)
+        refined = dict(source, witness_replay=dict(
+            source["witness_replay"], refined=True,
+            setup=dict(source["witness_replay"]["setup"], refined=True),
+            refinement=dict(first_response_sha256="11" * 32, failure="call aborted: x",
+                            revised_response_sha256="cd" * 32, revised_status="drafted")))
+        row3, = run_evals.rows_from(dict(repository=dict(inferences=[refined])), dict(advisory=[record]))
+        self.assertTrue(row3["witness_replay"]["refined"])
+        self.assertEqual(row3["witness_replay"]["refinement"]["failure"], "call aborted: x")
+        refined_text = run_evals.catch_markdown([dict(case="c", arm="codex", goal=dict(met=True), rows=[row3])])
+        self.assertIn("Setup refinement: first response `1111111111111111` failed (`call aborted: x`), "
+                      "revised setup drafted response `cdcdcdcdcdcdcdcd`.", refined_text)
 
     def test_journal_arm_replays_offline(self):
         from argparse import Namespace
