@@ -215,9 +215,10 @@ This section inventories `cli/srbl_core/sdk_lines.json`, `aeneas-bridge/rust/sor
 - **Recognized**:
   - `Env`: `storage`, `events`, `ledger`, `crypto`, `logs`, `deployer`, `prng`, `current_contract_address`, `invoke_contract`, `try_invoke_contract`, `panic_with_error`.
   - `Storage` & durability buckets (`Persistent`, `Temporary`, `Instance`): `get`, `has`, `set`, `remove`, `update`, `try_update`, `extend_ttl`, `extend_ttl_with_limits` (SDK 26+), `bump`, `Storage::max_ttl`.
-  - `Events`: `publish`, `publish_event` (SDK 23+/26+).
+  - `Events`: `publish`, `publish_event` (SDK 23+/26+), `soroban_sdk::events::Event::publish` (`#[contractevent]` trait).
   - `Address`: `require_auth`, `require_auth_for_args`.
-  - `TokenClient` / `Client` / `StellarAssetClient`: `new`, `transfer`, `transfer_from`, `approve`, `balance`, `allowance`, `spendable_balance`, `burn`, `burn_from`, `mint`, `decimals`, `name`, `symbol`, `admin`, `set_admin`, `authorized`, `set_authorized`, `clawback`, `trust`.
+  - `TokenClient` / `Client` / `StellarAssetClient`: `new`, `transfer`, `transfer_from`, `approve`, `balance`, `allowance`, `spendable_balance`, `burn`, `burn_from`, `mint`, `decimals`, `name`, `symbol`, `admin`, `set_admin`, `authorized`, `set_authorized`, `clawback`, `trust`, plus `try_*` variants.
+  - `Deployer` / `DeployerWithAddress` / `DeployerWithAsset`: `with_current_contract`, `with_address`, `with_stellar_asset`, `update_current_contract`, `update_current_contract_wasm`, `deploy`, `deploy_v2`, `deploy_contract`.
   - `Map`: `new`, `get`, `get_unchecked`, `try_get`, `try_get_unchecked`, `contains_key`, `set`, `remove`, `remove_unchecked`, `len`, `is_empty`, `keys`, `values`.
   - Closures (`FnOnce::call_once`, `FnMut::call_mut`, `Fn::call`), identity conversions (`clone`, `into_val`, `from_val`, `into`, `from`, `to_owned`, `borrow`, `deref`), `Option`/`Result` unwraps, and panics.
 - **Fail-closed boundary**: Any unrecognized call under `_EFFECTFUL` (`soroban_sdk::storage::`, `soroban_sdk::events::`, `soroban_sdk::token::`, `soroban_sdk::deploy::`, `soroban_sdk::prng::`, `soroban_sdk::env::internal::`, `soroban_env_host::`, `soroban_env_common::env::`, etc.) emits an `opaque` effect with `may_write=True` rather than silently dropping effects.

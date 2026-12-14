@@ -255,6 +255,48 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual([e["effect"] for e in effects], ["ttl", "event", "token"])
         self.assertEqual(effects[2]["method"], "allowance")
 
+    def test_event_trait_publish_try_token_and_deploy_ops(self):
+        types = [
+            {"def_id": 401, "item_meta": {"name": [_ident("soroban_sdk"), _ident("env"), _ident("Env")]},
+             "kind": {"Struct": []}},
+            {"def_id": 402, "item_meta": {"name": [_ident("soroban_sdk"), _ident("token"), _ident("TokenClient")]},
+             "kind": {"Struct": []}},
+            {"def_id": 403, "item_meta": {"name": [_ident("soroban_sdk"), _ident("deploy"), _ident("Deployer")]},
+             "kind": {"Struct": []}},
+            {"def_id": 404, "item_meta": {"name": [_ident("soroban_sdk"), _ident("deploy"), _ident("DeployerWithAddress")]},
+             "kind": {"Struct": []}},
+        ]
+
+        def impl_fn(fid, ty_id, mod_parts, method):
+            return _fun(fid, [], is_local=False, name_override=[
+                *[_ident(p) for p in mod_parts], {"Impl": {"Ty": {"skip_binder": {"Adt": {"id": ty_id}}}}}, _ident(method)])
+
+        funs = [
+            _fun(10, ["soroban_sdk", "events", "Event", "publish"], arg_count=2, is_local=False),
+            impl_fn(11, 402, ["soroban_sdk", "token"], "new"),
+            impl_fn(12, 402, ["soroban_sdk", "token"], "try_decimals"),
+            impl_fn(13, 401, ["soroban_sdk", "env"], "deployer"),
+            impl_fn(14, 403, ["soroban_sdk", "deploy"], "with_current_contract"),
+            impl_fn(15, 404, ["soroban_sdk", "deploy"], "deploy_contract"),
+            _fun(1, ["contract", "deploy_and_emit"], arg_count=3, statements=[
+                _call_stmt(4, 10, [_copy(3), _copy(1)]),            # Event::publish(&ev, &env)
+                _call_stmt(5, 11, [_copy(1), _copy(2)]),            # TokenClient::new
+                _call_stmt(6, 12, [_copy(5)]),                      # .try_decimals()
+                _call_stmt(7, 13, [_copy(1)]),                      # env.deployer()
+                _call_stmt(8, 14, [_copy(7), _copy(3)]),            # .with_current_contract(salt)
+                _call_stmt(0, 15, [_copy(8), _copy(3), _copy(2)]),  # .deploy_contract(...)
+                _ret(),
+            ]),
+        ]
+        res = llbc_effects.extract_llbc(self._base_llbc(funs, types), {"deploy_and_emit": 1})
+        ep = res["deploy_and_emit"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+        effects = ep["paths"][0]["effects"]
+        self.assertEqual([e["effect"] for e in effects], ["event", "token", "external_call"])
+        self.assertEqual(effects[1]["method"], "try_decimals")
+        self.assertEqual(effects[2]["function"], "deploy_contract")
+
     def test_missing_body_returns_unavailable(self):
         funs = [_fun(1, ["contract", "opaque_ep"], arg_count=1, statements=None)]
         res = llbc_effects.extract_llbc(self._base_llbc(funs), {"opaque_ep": 1})
