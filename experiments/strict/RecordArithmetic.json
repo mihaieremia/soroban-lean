@@ -13,7 +13,18 @@
       {"ge": [{"sub": [
         {"field": {"storage": "position", "field": "balance"}},
         {"field": {"storage": "position", "field": "updated_at"}}
-      ]}, -4294967295]}
+      ]}, -4294967295]},
+      {"le": [{"mul": [
+        {"field": {"storage": "position", "field": "balance"}},
+        {"field": {"storage": "position", "field": "updated_at"}}
+      ]}, 79228162495817593515539431425]},
+      {"ge": [{"mul": [
+        {"sub": [
+          {"field": {"storage": "position", "field": "balance"}},
+          {"field": {"storage": "position", "field": "updated_at"}}
+        ]},
+        {"field": {"storage": "position", "field": "updated_at"}}
+      ]}, -18446744065119617025]}
     ]
   },
   "preserve": {"endpoints": "*", "on_success": true, "on_failure": true}

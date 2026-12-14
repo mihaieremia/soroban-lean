@@ -24,7 +24,18 @@ class AffineInputs(unittest.TestCase):
         self.assertTrue(self.selected({"ge": [delta, 1 - 2**32]}))
         self.assertFalse(self.selected({"ge": [delta, 2 - 2**32]}))
         self.assertTrue(self.selected({"not": {"gt": [delta, 2**32 - 1]}}))
-        self.assertFalse(self.selected({"le": [{"mul": [self.x, self.y]}, 2**64]}))
+
+    def test_signed_and_nested_products(self):
+        product = {"mul": [self.x, self.y]}
+        top = 2**32 - 1
+        self.assertTrue(self.selected({"le": [product, top**2]}))
+        self.assertFalse(self.selected({"le": [product, top**2 - 1]}))
+        self.writer["record_fields"][0]["source"] = "i32"
+        self.assertTrue(self.selected({"ge": [product, -(2**31)*top]}))
+        self.assertFalse(self.selected({"ge": [product, -(2**31)*top + 1]}))
+        nested = {"mul": [product, self.y]}
+        self.assertTrue(self.selected({"ge": [nested, -(2**31)*top**2]}))
+        self.assertFalse(self.selected({"ge": [nested, -(2**31)*top**2 + 1]}))
 
     def test_boolean_polarity(self):
         possible = {"eq": [self.x, 3]}

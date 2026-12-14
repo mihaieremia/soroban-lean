@@ -80,7 +80,7 @@ class ConstructedStorage(unittest.TestCase):
         _, _, plan = self.bind(spec)
         automatic = "RecordProof.Ledger.History.policy_all_edits"
         self.assertIn(automatic, plan["theorems"])
-        for index, op, delta in [(2, "le", -1), (3, "ge", 1)]:
+        for index, op, delta in [(2, "le", -1), (3, "ge", 1), (4, "le", -1), (5, "ge", 1)]:
             stricter = copy.deepcopy(spec)
             stricter["expression"]["and"][index][op][1] += delta
             _, _, plan = self.bind(stricter)

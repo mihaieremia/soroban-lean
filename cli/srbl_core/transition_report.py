@@ -141,8 +141,10 @@ def plan(subject):
             names += extra
             laws += history
             if subject.get("record_policy"):
-                claims, policy = keyed_policy.generate(subject)
+                claims, uses_products, policy = keyed_policy.generate(subject)
                 generated = "import SorobanLean.SDK.InstalledInvariant\n" + generated
+                if uses_products:
+                    generated = "import SorobanLean.SDK.RecordBounds\n" + generated
                 names += claims
                 laws += policy
                 if "History.policy_all_edits" in claims:

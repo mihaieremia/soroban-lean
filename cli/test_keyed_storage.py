@@ -42,7 +42,13 @@ class KeyedStorage(unittest.TestCase):
         expr = spec["expression"]["and"]
         expr[0]["ge"][1] = -(2**127)
         expr[1]["le"][1] = 2**64 - 1
+        x, y = expr[0]["ge"][0], expr[1]["le"][0]
+        product = {"mul": [{"mul": [x, y]}, y]}
+        expr.extend([{"ge": [product, -(2**127)*(2**64-1)**2]},
+                     {"le": [product, (2**127-1)*(2**64-1)**2]}])
         plan = tr.plan(subject)
+        self.assertIn("import SorobanLean.SDK.RecordBounds", plan["source"])
+        self.assertIn("SorobanLean.SDK.RecordBounds.product", plan["source"])
         for i in [1, 2]:
             self.assertIn(f"RecordProof.Ledger.History.policy_input_{i}", plan["theorems"])
         self.assertNotIn("RecordProof.Ledger.History.policy_input_0", plan["theorems"])

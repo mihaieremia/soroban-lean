@@ -84,7 +84,18 @@ def _combine(left, right, factor):
     return constant + factor * other, result
 
 
-def _affine(expr, fields):
+def _range(form):
+    lo, terms = form
+    hi = lo
+    for (_, low, high), coefficient in terms.items():
+        if coefficient < 0:
+            low, high = high, low
+        lo += coefficient * low
+        hi += coefficient * high
+    return lo, hi
+
+
+def _affine(expr, fields, products):
     if type(expr) is int:
         return expr, {}
     if not isinstance(expr, dict) or len(expr) != 1:
@@ -96,10 +107,10 @@ def _affine(expr, fields):
             return None
         if "literal" in f:
             return f["literal"], {}
-        return 0, {(f["index"], f["source"]): 1}
+        return 0, {(f["index"], *limits(f["source"])): 1}
     if op not in ("add", "sub", "mul"):
         return None
-    left, right = (_affine(item, fields) for item in parts)
+    left, right = (_affine(item, fields, products) for item in parts)
     if left is None or right is None:
         return None
     if op == "mul":
@@ -108,7 +119,12 @@ def _affine(expr, fields):
             return _combine((0, {}), right, parts[0])
         if type(parts[1]) is int:
             return _combine((0, {}), left, parts[1])
-        return None
+        # Bound inner products first. Each product is a new atom for omega.
+        x, y = _range(left), _range(right)
+        corners = [a * b for a in x for b in y]
+        interval = min(corners), max(corners)
+        products.append((parts, x, y, interval))
+        return 0, {(("product", len(products)), *interval): 1}
     return _combine(left, right, 1 if op == "add" else -1)
 
 
@@ -123,8 +139,9 @@ def numeric_fields(writer, schema):
     return fields
 
 
-def sufficient(writer, expression, schema):
+def sufficient(writer, expression, schema, products=None):
     """Select a proof attempt. Only replayed Lean theorems count as evidence."""
+    products = [] if products is None else products
     fields = numeric_fields(writer, schema)
     if not fields:
         return False
@@ -146,17 +163,10 @@ def sufficient(writer, expression, schema):
         opposite = {"ge": "lt", "gt": "le", "le": "gt", "lt": "ge", "eq": "ne", "ne": "eq"}
         if op not in opposite:
             return False
-        left, right = (_affine(item, fields) for item in parts)
+        left, right = (_affine(item, fields, products) for item in parts)
         if left is None or right is None:
             return False
-        constant, terms = _combine(left, right, -1)
-        lo = hi = constant
-        for (_, ty), coefficient in terms.items():
-            low, high = limits(ty)
-            if coefficient < 0:
-                low, high = high, low
-            lo += coefficient * low
-            hi += coefficient * high
+        lo, hi = _range(_combine(left, right, -1))
         return {"ge": lo >= 0, "gt": lo > 0, "le": hi <= 0, "lt": hi < 0,
                 "eq": lo == hi == 0, "ne": 0 < lo or hi < 0}[op if positive else opposite[op]]
 

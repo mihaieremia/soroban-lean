@@ -70,6 +70,7 @@ def generate(subject):
     params, args = parameters(subject["transition"])
     query = "target ctx" + args
     claims = ["policy_committed", "policy_failed", "policy_history"]
+    uses_products = False
     reductions = []
     proved = []
     for i, writer in enumerate(subject["writers"]):
@@ -88,7 +89,8 @@ theorem {name} (ctx : Context){params}{binders} (s t : State)
   rw [key, ite_eq_left rfl] at post
   exact post
 """)
-        if record_values.sufficient(writer, subject["record_policy"]["expression"], subject["schema"]):
+        products = []
+        if record_values.sufficient(writer, subject["record_policy"]["expression"], subject["schema"], products):
             claim = f"policy_input_{i}"
             claims.append(claim)
             bounds = [f"  have bound{j} := w{j}.toNat_lt" for j, ty in enumerate(writer["inputs"])
@@ -98,6 +100,15 @@ theorem {name} (ctx : Context){params}{binders} (s t : State)
                     if info["source"] in ("u32", "u64"):
                         term = f"w{writer['value_slot']}.f_{_identifier(field)}"
                         bounds.append(f"  have fieldBound{j} := {term}.toNat_lt")
+            uses_products |= bool(products)
+            projection = f"(RecordPolicy.project {record_values.render(writer, 'w')})"
+            for j, (parts, x, y, interval) in enumerate(products):
+                terms = [_Projection().expr(p, "int", state=projection) for p in parts]
+                corners = " ".join(f"({v})" for v in (*x, *y, *interval))
+                tactic = "(by simp [RecordPolicy.project, BitVec.toInt] <;> omega)"
+                bounds.append(f"  have product{j} := SorobanLean.SDK.RecordBounds.product "
+                              f"{terms[0]} {terms[1]} {corners} {tactic} {tactic} (by decide +kernel)")
+                bounds.append(f"  simp [RecordPolicy.project, BitVec.toInt] at product{j}")
             reductions.append(f"""
 theorem {claim}{binders} : {expected} := by
 {chr(10).join(bounds)}
@@ -238,7 +249,7 @@ theorem policy_snapshot_initialized {params} (a : Call) (pre s t : Snapshot)
     policy ((target t.ctx{args}).read t.state) :=
   policy_initialized_installed{args} a pre s t xs rs matching first ran (policy_checked_boundaries{args} s rs ok)
 """
-    return ["History." + n for n in claims], f"""
+    return ["History." + n for n in claims], uses_products, f"""
 namespace History
 open KeyedHistory SorobanLean.SDK.PinnedDispatch.History
 

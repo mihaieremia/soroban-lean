@@ -753,20 +753,26 @@ translation correctness and production host correspondence remain separate.
 
 Run `python3 -B experiments/strict/check_projections.py .srbl/record/arithmetic-run --only constructed --arithmetic`
 with a fresh directory to replay `RecordArithmetic.json`. This specification
-keeps both original field bounds and adds two tight integer bounds.
+keeps both original field bounds and adds four tight integer bounds.
 
 - `2 * balance + updated_at ≤ 36893488151714070525`
 - `balance - updated_at ≥ -4294967295`
+- `balance * updated_at ≤ 79228162495817593515539431425`
+- `(balance - updated_at) * updated_at ≥ -18446744065119617025`
 
 The selector combines terms referring to the same Rust input before
 computing bounds. Separate fields of a directly supplied record have
 independent ranges from the ABI. It handles addition, subtraction and
 multiplication by integer literals on either side. Boolean combinations
 use sufficient conditions, so a valid implication may remain open.
-Products of two variable fields receive no range-based proof attempt.
+For products of variable expressions, the generator recursively bounds
+each operand. Lean checks the operand bounds and all four endpoint
+products using `SorobanLean.SDK.RecordBounds.product`. This works with
+negative operands and nested products. The interval calculation can lose
+correlations between factors, so it may leave valid properties open.
 The arithmetic describes mathematical integers after decoding. It does
 not establish that equivalent Rust arithmetic would avoid overflow.
 
 The 52 statements replayed for this stronger policy overlap the previous
-fixture's coverage. Tightening either arithmetic bound by one leaves the
+fixture's coverage. Tightening any arithmetic bound by one leaves the
 deposit premise open while reset still satisfies the predicate.
