@@ -1,5 +1,6 @@
 """Native reachability replay for unchecked map-draft counterexamples."""
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -399,6 +400,81 @@ class DraftedValues(unittest.TestCase):
                         dict(SETUP, target=dict(extra=1))):
                 with self.assertRaises(Exception):
                     witness_replay.setup_plan(bad, pkg, "swap")
+
+
+class Refinement(unittest.TestCase):
+    def _setup(self):
+        from srbl_core import map_drafts
+        prog = map_drafts.program(METHOD, FIELDS, "balances", "balance")
+        predicate = dict(operation="storage_reconciliation", collection=dict(kind="map"),
+                         observations=[dict(key="asset_in", amount="amount_in", sign=1),
+                                       dict(key="asset_out", amount="amount_out", sign=-1)])
+        row = dict(predicate=predicate)
+        return map_drafts, prog, row, map_drafts.counterexample(prog, predicate)
+
+    def test_drafted_targets_failing_an_encoded_guard_are_rejected(self):
+        map_drafts, prog, row, witness = self._setup()
+        self.assertTrue(prog.get("guards"), "the fixture's assert!(amount_in>0) is an encoded guard")
+        bad = dict(SETUP, target=dict(arguments={"amount_in": "-5"}))
+        kept, reason = map_drafts._drafted_witness(row, prog, witness, {}, bad)
+        self.assertIs(kept, witness)
+        self.assertIn("encoded guard", reason)
+        good = dict(SETUP, target=dict(arguments={"amount_in": "7"}))
+        used, reason = map_drafts._drafted_witness(row, prog, witness, {}, good)
+        self.assertIsNone(reason)
+        self.assertEqual(used["arguments"]["amount_in"], 7)
+
+    def test_drafted_arguments_rechoose_computed_values_for_the_guards(self):
+        map_drafts, prog, row, witness = self._setup()
+        prog = dict(prog, opaque=["paid_out"],
+                    guards=[(("var", "paid_out"), ">=", ("var", "amount_out"))])
+        witness = dict(witness, opaque=["paid_out"], opaque_values={"paid_out": 11})
+        drafted = map_drafts.reconcrete(prog, row["predicate"], witness, {"amount_out": 7_500}, 10**12)
+        self.assertGreaterEqual(drafted["opaque_values"]["paid_out"], 7_500)  # Not the stale 11.
+        self.assertTrue(map_drafts.guards_hold(prog["guards"], dict(drafted["arguments"], **drafted["opaque_values"])))
+        impossible = dict(prog, guards=prog["guards"] + [(("var", "paid_out"), "<", ("lit", 0))])
+        self.assertIsNone(map_drafts.reconcrete(impossible, row["predicate"], witness, {"amount_out": 7_500}))
+
+    def test_one_journaled_refinement_after_a_failed_replay(self):
+        from unittest.mock import patch
+        from srbl_core.routing import Router
+        map_drafts, prog, row, witness = self._setup()
+        first = dict(SETUP, target=dict(arguments={"amount_in": "7"}))
+        second = dict(SETUP, target=dict(arguments={"amount_in": "9"}))
+        verdicts = [dict(status="not_reached", reason="call aborted: x"), dict(status="confirmed")]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "ws").mkdir()
+            scan = workspace(root / "ws")
+            scan["packages"]["neutral-ledger"]["endpoints"].append(dict(name="init", abi=INIT_ABI))
+            router = Router(root / "queue", provider="recorded", responses=[first, second])
+            with patch.object(witness_replay, "replay", side_effect=lambda *a, **k: dict(verdicts.pop(0))):
+                used, evidence = map_drafts._replay_with_refinement(
+                    row, prog, witness, CLOSURE, scan, "neutral-ledger", ABI, METHOD, FIELDS, "balances", {},
+                    root, router)
+            events = router.summary()["events"]
+            journal = json.loads((root / "queue/router.json").read_text())
+        self.assertEqual(evidence["status"], "confirmed")
+        self.assertTrue(evidence["refined"])
+        self.assertEqual(evidence["refinement"]["failure"], "call aborted: x")
+        self.assertNotEqual(evidence["refinement"]["first_response_sha256"],
+                            evidence["refinement"]["revised_response_sha256"])
+        self.assertEqual(used["arguments"]["amount_in"], 9)
+        self.assertEqual([e["stage"] for e in events], ["replay_setup", "replay_setup"])
+        self.assertEqual(len(journal["events"]), 2)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "ws").mkdir()
+            scan = workspace(root / "ws")
+            scan["packages"]["neutral-ledger"]["endpoints"].append(dict(name="init", abi=INIT_ABI))
+            router = Router(root / "queue", provider="recorded", responses=[first, second])
+            verdicts = [dict(status="not_reached", reason="a"), dict(status="not_reached", reason="b")]
+            with patch.object(witness_replay, "replay", side_effect=lambda *a, **k: dict(verdicts.pop(0))):
+                _, evidence = map_drafts._replay_with_refinement(
+                    row, prog, witness, CLOSURE, scan, "neutral-ledger", ABI, METHOD, FIELDS, "balances", {},
+                    root, router)
+            self.assertEqual(evidence["status"], "not_reached")
+            self.assertEqual(router.summary()["requests"], 2)  # Capped at one refinement.
 
 
 class JournalReplay(unittest.TestCase):

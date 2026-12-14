@@ -345,6 +345,76 @@ def _gap(prog, predicate, pre, args, k):
     return _tracked(post.get(k), record) - _tracked(pre.get(k), record) - delta
 
 
+def _drafted_witness(row, prog, witness, closure, setup):
+    """Substitute a drafted setup's target values; return (witness, None) or (witness, rejection reason).
+
+    Encoded guards whose operands are all concrete arguments are checked here,
+    before any native run: drafted values that fail one are rejected, never used.
+    """
+    target_values = (setup or {}).get("target") or {}
+    if not target_values:
+        return witness, None
+    values = {n: int(v) for n, v in (target_values.get("arguments") or {}).items()}
+    tracked = target_values.get("tracked")
+    substituted = reconcrete(prog, row["predicate"], witness, values, None if tracked is None else int(tracked))
+    if substituted is None:
+        return witness, "drafted target values give no model counterexample"
+    if substituted.get("unless") and not _conditional_reachable(prog, substituted, closure)[0]:
+        return witness, "drafted target values meet the excluded equation"
+    concrete = {k: v for k, v in substituted["arguments"].items() if type(v) is int}
+    for atom in prog.get("guards", []):
+        if _atom_names(atom) <= set(concrete) and not guards_hold([atom], concrete):
+            return witness, "drafted target values fail the encoded guard " + _lean_atom(atom)
+    row["witness_substitution"] = dict(source="replay_setup", arguments=sorted(values), tracked=tracked is not None)
+    return substituted, None
+
+
+def _refined(evidence, first, failure, revised):
+    """Name the refinement round: first setup, the failure it met, the revised setup."""
+    if first is None:
+        return evidence
+    return dict(evidence, refined=True, refinement=dict(
+        first_response_sha256=first.get("response_sha256"), failure=failure,
+        revised_response_sha256=(revised or {}).get("response_sha256"),
+        revised_status=(revised or {}).get("status")))
+
+
+def _replay_with_refinement(row, prog, witness, closure, scan, package, abi, method, fields, field, sources,
+                            out, router):
+    """Draft a setup, replay, and on failure refine the draft once with the failure and the guard labels.
+
+    Every provider exchange goes through the router, so an offline journal
+    replay reproduces both rounds exactly.
+    """
+    from . import witness_replay
+    original, drafted, failure, first = witness, None, None, None
+    guards = [e["text"] for e in prog.get("skipped_effects", []) if e["kind"] == "guard"][:16]
+    for attempt in (0, 1):
+        if router is not None:
+            refine = None if attempt == 0 else dict(previous=drafted[0], failure=failure, guards=guards)
+            if attempt:
+                first = drafted[1]
+            drafted = witness_replay.draft_setup(router, scan, package, abi, method, field, fields, sources,
+                                                 original, refine=refine)
+            row.pop("witness_substitution", None)
+            witness, rejected = _drafted_witness(row, prog, original, closure, drafted[0])
+            if rejected:
+                failure = rejected
+                evidence = dict(status="not_reached", reason=rejected, setup=drafted[1])
+                if attempt == 0 and drafted[0] is not None:
+                    continue
+                return witness, _refined(evidence, first, failure if attempt else None, drafted[1])
+        evidence = witness_replay.replay(scan, package, abi, method, fields, field, witness, closure,
+                                         out / "witness-replay", router=router, sources=sources, drafted=drafted)
+        if attempt:
+            evidence = _refined(evidence, first, failure, drafted[1])
+        if (evidence.get("status") != "not_reached" or router is None or drafted is None
+                or drafted[0] is None or attempt):
+            return witness, evidence
+        failure = evidence.get("reason") or "not reached"
+    return witness, evidence
+
+
 def reconcrete(prog, predicate, witness, values, tracked=None):
     """The witness with drafted integer arguments and tracked pre value, if still a violation.
 
@@ -361,19 +431,52 @@ def reconcrete(prog, predicate, witness, values, tracked=None):
     if tracked is not None:
         require(type(tracked) is int and key in pre, "drafted tracked value needs the witness entry")
         pre[key] = (tracked, pre[key][1]) if prog["record"] else tracked
-    generic = {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}
+    generic = _opaque_choice(prog, args, dict(witness.get("opaque_values") or
+                                              {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}))
+    if generic is None:
+        return None  # No computed values pass the encoded guards with these arguments.
     zero = {n: 0 for n in prog["opaque"]}
     if not (_gap(prog, predicate, pre, dict(args, **generic), key) or 0):
         return None
     d0 = _gap(prog, predicate, pre, dict(args, **zero), key)
     unless = {n: _gap(prog, predicate, pre, {**args, **zero, n: 1}, key) - d0 for n in prog["opaque"]}
     unless = {n: a for n, a in unless.items() if a}
+    if unless and sum(a * generic[n] for n, a in unless.items()) == -d0:
+        return None  # The chosen computed values lie on the excluded plane.
     post = run_program(prog, pre, dict(args, **generic))
     out = dict(witness, arguments=args, pre=pre, post=post.get(key))
     out.pop("unless", None)
+    out.pop("opaque_values", None)
     if unless:
         out["unless"] = dict(coefficients=unless, equals=-d0)
+    if any(_atom_names(a) & set(prog["opaque"]) for a in prog.get("guards", [])):
+        # The Lean premises evaluate the guards at these values: they must hold for the new arguments.
+        out["opaque_values"] = generic
     return out
+
+
+def _opaque_choice(prog, args, previous):
+    """Computed values passing every encoded guard with these arguments, or None.
+
+    Candidates are the previous values and every bound a guard puts on a computed
+    local (the other operand's value, and one past it), tried in a fixed order.
+    """
+    names = list(prog["opaque"])
+    inner = [a for a in prog.get("guards", []) if _atom_names(a) & set(names)]
+    if not inner:
+        return dict(previous)
+    candidates = {n: [previous.get(n, 1)] for n in names}
+    for left, op, right in inner + [(a[2], _FLIP[a[1]], a[0]) for a in inner]:
+        if left[0] == "var" and left[1] in candidates and right[1] not in candidates:
+            bound = _operand_value(right, args) if right[0] != "addr" else None
+            if type(bound) is int:
+                candidates[left[1]] += [bound, bound + 1, bound - 1, bound * 2]
+    from itertools import product
+    for values in product(*(list(dict.fromkeys(candidates[n]))[:8] for n in names)):
+        choice = dict(zip(names, values))
+        if guards_hold(inner, dict(args, **choice)):
+            return choice
+    return None
 
 
 def counterexample(prog, predicate):
@@ -1124,26 +1227,10 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
                         for helper in ((closures or {}).get(f"{package}::{ep}") or {}).get("helpers", [])[:8]:
                             if isinstance(helper.get("path"), str) and isinstance(helper.get("source"), str):
                                 sources[f"{label}:{helper['path']}"] = helper["source"]
-                drafted = None
-                if router is not None:
-                    drafted = witness_replay.draft_setup(router, scan, package, endpoints[0], method, field, fields,
-                                                         sources, witness)
-                    target_values = (drafted[0] or {}).get("target") or {}
-                    if target_values:
-                        values = {n: int(v) for n, v in (target_values.get("arguments") or {}).items()}
-                        tracked = target_values.get("tracked")
-                        substituted = reconcrete(prog, row["predicate"], witness, values,
-                                                 None if tracked is None else int(tracked))
-                        if substituted is not None and substituted.get("unless"):
-                            if not _conditional_reachable(prog, substituted, closure)[0]:
-                                substituted = None
-                        if substituted is not None:
-                            row["witness_substitution"] = dict(source=witness_replay.SETUP_STAGE,
-                                                               arguments=sorted(values), tracked=tracked is not None)
-                            witness = substituted
-                replay_evidence = witness_replay.replay(
-                    scan, package, endpoints[0], method, fields, field, witness, closure,
-                    out / "witness-replay", router=router, sources=sources, drafted=drafted)
+                original = witness
+                witness, replay_evidence = _replay_with_refinement(
+                    row, prog, original, closure, scan, package, endpoints[0], method, fields, field, sources,
+                    out, router)
                 row["witness_replay"] = replay_evidence
                 if replay_evidence.get("status") != "confirmed":
                     reason = replay_evidence.get("reason") or "native replay produced no reason"

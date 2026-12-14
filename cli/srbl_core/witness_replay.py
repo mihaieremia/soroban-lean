@@ -49,7 +49,9 @@ target endpoint. Optionally add
  "target":{"arguments":{"<integer argument of the target>":"decimal"},"tracked":"decimal"}
 with realistic values under which the target call, made with the listed argument aliases, passes its own
 checks (amount, slippage, price and ratio limits): tracked is the value of the record member named in
-tracked_member that the aliased key holds right before the call, normally its initialized value."""
+tracked_member that the aliased key holds right before the call, normally its initialized value.
+If a refine object is present, the previous setup was executed and failed: revise it, keeping what
+worked, so that the target call passes every listed guard (watch fees and rounding at the limits)."""
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,23}")
 _DECIMAL = re.compile(r"-?\d{1,40}")
 _RANGES = {"i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1), "i64": (-2**63, 2**63 - 1), "u64": (0, 2**64 - 1),
@@ -366,7 +368,7 @@ def setup_plan(setup, package, target):
     return names, lines, calls
 
 
-def setup_packet(package_name, package, abi, record=None, sources=None, aliases=None):
+def setup_packet(package_name, package, abi, record=None, sources=None, aliases=None, refine=None):
     """Interface, initializer and target sources for the setup draft. No counterexample values."""
     endpoints = [dict(name=row["abi"]["name"], doc=row["abi"].get("doc", ""), inputs=row["abi"].get("inputs", []),
                       outputs=row["abi"].get("outputs", [])) for row in package.get("endpoints", [])]
@@ -376,6 +378,9 @@ def setup_packet(package_name, package, abi, record=None, sources=None, aliases=
         packet["record"] = record
     if aliases:
         packet["aliases"] = aliases
+    if refine:
+        packet["refine"] = dict(previous=refine.get("previous"), failure=str(refine.get("failure"))[:500],
+                                guards=[str(g)[:300] for g in refine.get("guards", [])][:16])
     if sources:
         packet["sources"] = {k: v[:6000] for k, v in sorted(sources.items())[:20]}
     return packet
@@ -733,7 +738,7 @@ def _result(marker, source_sha, command, input_sha):
                 command=command, reason=parts[2])
 
 
-def draft_setup(router, scan, package, abi, method, field, fields, sources=None, witness=None):
+def draft_setup(router, scan, package, abi, method, field, fields, sources=None, witness=None, refine=None):
     """Ask the provider for an initializer setup. Returns (setup or None, provenance)."""
     project = scan["packages"][package]
     record = None
@@ -749,14 +754,14 @@ def draft_setup(router, scan, package, abi, method, field, fields, sources=None,
         except (CheckError, OSError):
             record = None
     packet = setup_packet(package, project, abi, record, sources,
-                          [list(a) for a in (witness or {}).get("aliases", [])] or None)
+                          [list(a) for a in (witness or {}).get("aliases", [])] or None, refine)
     provenance = dict(stage=SETUP_STAGE, packet_sha256=fingerprint(packet))
     try:
         answer = router.request(SETUP_STAGE, packet, validate=lambda a: setup_plan(a, project, abi["name"]))
     except CheckError as error:
         return None, dict(provenance, status="unavailable", reason=str(error)[:500])
     return answer, dict(provenance, status="drafted", provider=router.summary()["origin"],
-                        response_sha256=fingerprint(answer))
+                        response_sha256=fingerprint(answer), **({"refined": True} if refine else {}))
 
 
 def _crate_pin(source):
