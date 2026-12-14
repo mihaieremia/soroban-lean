@@ -313,9 +313,11 @@ def _reserve_replay_setup(args, scan, router, index):
     drafts, _ = state_candidates.analyze(scan, index["resolved"], index["closures"])
     needed = sum(1 for _ in map_drafts.drafts_for(drafts, index["resolved"], index["closures"]))
     limit = router.limits["max_requests"]
-    granted = router.reserve("replay_setup", min(needed, limit // 2), f"{needed} map drafts may need native replay")
+    # One draft and at most one refinement per map draft.
+    granted = router.reserve("replay_setup", min(2 * needed, limit // 2),
+                             f"{needed} map drafts may need native replay, one refinement each")
     endpoints = sum(len(project["endpoints"]) for project in scan["packages"].values())
-    if needed > granted or endpoints + granted > limit:
+    if 2 * needed > granted or endpoints + granted > limit:
         router.notes.append(f"provider budget: {limit} requests cannot cover discovery of {endpoints} endpoints "
                             f"and {needed} replay setups; raise --max-requests to replay every refutation")
 

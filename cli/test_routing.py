@@ -210,13 +210,13 @@ class RoutingTests(unittest.TestCase):
                 patch("srbl_core.map_drafts.drafts_for", return_value=iter([1, 2])):
             router = self.fake([DRAFT], max_requests=20)
             hybrid._reserve_replay_setup(args, scan, router, index)
-        self.assertEqual(router.reserved, {"replay_setup": 2})
+        self.assertEqual(router.reserved, {"replay_setup": 4})  # One draft and one refinement each.
         self.assertTrue(any("cannot cover discovery of 30 endpoints and 2 replay setups" in n for n in router.notes))
         with patch("srbl_core.state_candidates.analyze", return_value=([], {})), \
                 patch("srbl_core.map_drafts.drafts_for", return_value=iter([1])):
             roomy = Router(self.root / "roomy", provider="recorded", responses=[DRAFT], max_requests=90)
             hybrid._reserve_replay_setup(args, scan, roomy, index)
-        self.assertEqual(roomy.reserved, {"replay_setup": 1})
+        self.assertEqual(roomy.reserved, {"replay_setup": 2})
         self.assertFalse(any("cannot cover" in n for n in roomy.notes))
 
     def test_isolated_mock_subscription(self):
