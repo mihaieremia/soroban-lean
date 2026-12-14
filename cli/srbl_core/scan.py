@@ -249,6 +249,28 @@ EVENT_ASSUMPTION = ("#[contractevent] topic and data encodings (Event::topics, E
                     "Emitted event contents are not modeled.")
 
 
+def _replay(failed):
+    """The scoping flags of a failed attempt: start points, opaque items and included crates."""
+    flags = failed["flags"]["charon"]
+    pick = lambda name: [flags[i + 1] for i, f in enumerate(flags) if f == name and i + 1 < len(flags)]
+    return dict(start_from=pick("--start-from"), opaque=pick("--opaque"), includes=pick("--include"))
+
+
+def member_dependency_crates(metadata, package):
+    """Library crate names of the workspace members this package depends on (normal path dependencies)."""
+    members = {p["name"]: p for p in metadata["packages"] if p["id"] in metadata["workspace_members"]}
+    crates = set()
+    for dep in package.get("dependencies", []):
+        member = members.get(dep.get("name"))
+        if dep.get("kind") not in (None, "normal") or not dep.get("path") or member is None \
+                or member["name"] == package["name"]:
+            continue
+        libs = [t["name"] for t in member["targets"] if {"lib", "rlib", "cdylib"} & set(t["kind"])]
+        if libs:
+            crates.add(libs[0].replace("-", "_"))
+    return sorted(crates)
+
+
 def _retry_eta(root, out, metadata, failed, timeout, cargo_args):
     """Repeat a failed scoped extraction in a copy with the rejected function items eta-expanded."""
     llbc = out.parent / Path(failed["stages"][0]["log"]).parent.name / "contract.llbc"
@@ -261,13 +283,9 @@ def _retry_eta(root, out, metadata, failed, timeout, cargo_args):
     except (OSError, ValueError, CheckError) as error:
         failed["eta_error"] = str(error)
         return None
-    flags = failed["flags"]["charon"]
-    selectors = [flags[i + 1] for i, f in enumerate(flags) if f == "--start-from"]
-    opaque = [flags[i + 1] for i, f in enumerate(flags) if f == "--opaque"]
     # Reuse the original build cache; the copy differs only in the edited files.
     shared = ["--config", "build.target-dir=" + json.dumps(str(metadata["target_directory"]))]
-    attempt, functions = scan_extract("native", copy, out, timeout, [*cargo_args, *shared],
-                                      start_from=selectors, opaque=opaque)
+    attempt, functions = scan_extract("native", copy, out, timeout, [*cargo_args, *shared], **_replay(failed))
     attempt["source_copy"] = str(copy)
     attempt["source_rewrite"] = {k: record[k] for k in ("name", "edits", "files")}
     return attempt, functions
@@ -284,11 +302,8 @@ def _retry_keys(root, directory, cache, failed, timeout, cargo_args, out):
     if "error" in cache:
         failed["keys_error"] = cache["error"]
         return None
-    flags = failed["flags"]["charon"]
-    selectors = [flags[i + 1] for i, f in enumerate(flags) if f == "--start-from"]
-    opaque = [flags[i + 1] for i, f in enumerate(flags) if f == "--opaque"]
     attempt, functions = scan_extract("native", root, out, timeout, [*cargo_args, *cache["args"]],
-                                      start_from=selectors, opaque=opaque)
+                                      **_replay(failed))
     attempt["macro_crate"] = str(cache["crate"])
     attempt["macro_override"] = macro_keys.summary(cache["record"])
     return attempt, functions
@@ -333,10 +348,11 @@ def _codec_evidence(original, functions, endpoint):
                              "Generated Lean only. External calls and SDK semantics remain unverified."])
 
 
-def _retry_codec(report, row, original, root, out, timeout, cargo_args, selector, siblings, compatibility):
+def _retry_codec(report, row, original, root, out, timeout, cargo_args, selector, siblings, compatibility,
+                 includes=()):
     """One bounded code generation attempt, with no Rust or LLBC edits."""
     attempt, _ = scan_extract("codec", root, out, timeout, cargo_args, start_from=selector,
-                              opaque=[*siblings, CODEC_SELECTOR, *EVENT_SELECTORS])
+                              opaque=[*siblings, CODEC_SELECTOR, *EVENT_SELECTORS], includes=list(includes))
     attempt.update(endpoint=row["name"], selector=selector, opaque_entrypoints=siblings,
                    opaque_codec=CODEC_SELECTOR, opaque_events=list(EVENT_SELECTORS))
     report["attempts"].append(attempt)
@@ -548,7 +564,12 @@ def scan_workspace(args):
         if getattr(args, "strict_preflight", False):
             report["dependency_preflight"] = dependency_preflight(
                 root, directory / "preflight", args.timeout, cargo_args)
-        attempt, functions = scan_extract("native", root, directory / "native", args.timeout, cargo_args)
+        # Translate workspace-member dependency crates (e.g. a shared `common`) with
+        # bodies in the full native inventory, so cross-crate helpers are not opaque.
+        members = member_dependency_crates(metadata, pkg)
+        attempt, functions = scan_extract("native", root, directory / "native", args.timeout, cargo_args,
+                                          includes=members)
+        attempt["included_crates"] = members
         apply(report, attempt, functions)
         if scan_ethnum_error(attempt):
             if not compatibility:
@@ -560,7 +581,8 @@ def scan_workspace(args):
             if "args" in compatibility:
                 cargo_args.extend(compatibility["args"])
                 attempt, functions = scan_extract("native", root, directory / "native-compatible", args.timeout,
-                                                  cargo_args)
+                                                  cargo_args, includes=members)
+                attempt["included_crates"] = members
                 attempt["compatibility"] = compatibility["evidence"]
                 apply(report, attempt, functions)
             else:
@@ -634,7 +656,7 @@ def scan_workspace(args):
                     if row["status"] != "adapter_required":
                         continue
                     if _codec_failure(body):
-                        retry = root_fn["selector"], opaque
+                        retry = root_fn["selector"], opaque, _replay(body)["includes"]
                 dispatchers = scan_dispatchers(endpoint, functions)
                 if len(dispatchers) != 1:
                     row["diagnostics"].append({"mode": "native", "reason": "no unique SDK dispatcher for isolated retry"})
@@ -659,10 +681,12 @@ def scan_workspace(args):
                         apply(report, keys_attempt, keys_functions, endpoints={endpoint})
                 if row["status"] == "adapter_required" and endpoint not in external:
                     if not retry and _codec_failure(scoped):
-                        retry = dispatchers[0]["path"], []
+                        retry = dispatchers[0]["path"], [], _replay(scoped)["includes"]
                     if retry:
+                        selector, siblings, includes = retry
                         _retry_codec(report, row, functions, root, directory / f"codec-{index + 1}",
-                                     args.timeout, cargo_args, *retry, attempt.get("compatibility"))
+                                     args.timeout, cargo_args, selector, siblings, attempt.get("compatibility"),
+                                     includes=includes)
         if shim and any(row["status"] == "adapter_required" for row in report["endpoints"]):
             scratch = directory / "shim"
             unresolved = {row["name"] for row in report["endpoints"] if row["status"] == "adapter_required"}
