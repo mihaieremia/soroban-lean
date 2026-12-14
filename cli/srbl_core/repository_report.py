@@ -223,6 +223,9 @@ def _markdown(data):
                 lines.append("A successful matching write establishes the predicate even for an absent record. "
                              "Recognized same-contract writers preserve it. Snapshot changes and "
                              "the initial state before that write remain open.")
+            if policy.get("snapshots", {}).get("status") == "conditional_under_model":
+                lines.append("Lean proved preservation when every snapshot passes checkBoundaries. "
+                             "No concrete ledger receipts were checked by this report.")
             lines.append("Also open · " + ", ".join(_cell(x.replace("_", " ")) for x in policy["premises"]))
         lines.extend(["", "See `correspondence/report.json` for dependencies and assumptions.", ""])
     for row in data["requirements"]:

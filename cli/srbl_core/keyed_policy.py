@@ -180,7 +180,8 @@ theorem policy_same_contract (ctx : Context){params} (i : Dispatch.Target) (reco
       policy ((target pre.ctx{args}).read pre.state) → policy ((target post.ctx{args}).read post.state)){chr(10) + write_param + same_param if same_param else ""}"""
     installed = ""
     if automatic:
-        claims.append("policy_initialized_installed")
+        claims += ["policy_initialized_installed", "policy_checked_boundaries",
+                   "policy_snapshot_history", "policy_snapshot_initialized"]
         installed = f"""
 theorem policy_initialized_installed {params} (a : Call) (pre s t : Snapshot)
     (xs : SorobanLean.SDK.PinnedDispatch.History.Script Call T_{record})
@@ -201,6 +202,36 @@ theorem policy_initialized_installed {params} (a : Call) (pre s t : Snapshot)
       rw [matching, ite_eq_left rfl]
       exact policy_all_edits pre.ctx{args} a
   · cases first
+
+theorem policy_checked_boundaries {params} (s : Snapshot)
+    (rs : List (SorobanLean.SDK.PinnedDispatch.History.Receipt Call T_{record}))
+    (ok : checkBoundaries (target s.ctx{args}) rs = true) :
+    ∀ pre post, .boundary pre post ∈ rs →
+      policy ((target pre.ctx{args}).read pre.state) → policy ((target post.ctx{args}).read post.state) := by
+  intro pre post mem before
+  have eq : (target post.ctx{args}).read post.state = (target pre.ctx{args}).read pre.state :=
+    boundaries_read (target s.ctx{args}) rs ok pre post mem
+  rw [eq]
+  exact before
+
+theorem policy_snapshot_history {params}
+    (xs : SorobanLean.SDK.PinnedDispatch.History.Script Call T_{record}) (s t : Snapshot)
+    (rs : List (SorobanLean.SDK.PinnedDispatch.History.Receipt Call T_{record}))
+    (ran : SorobanLean.SDK.PinnedDispatch.History.execute (installedStep{args}) xs s = (rs, t))
+    (initial : policy ((target s.ctx{args}).read s.state))
+    (ok : checkBoundaries (target s.ctx{args}) rs = true) :
+    policy ((target t.ctx{args}).read t.state) :=
+  policy_history{args} xs s t rs ran initial (policy_checked_boundaries{args} s rs ok)
+
+theorem policy_snapshot_initialized {params} (a : Call) (pre s t : Snapshot)
+    (xs : SorobanLean.SDK.PinnedDispatch.History.Script Call T_{record})
+    (rs : List (SorobanLean.SDK.PinnedDispatch.History.Receipt Call T_{record}))
+    (matching : (target pre.ctx{args}).key = (edit pre.ctx{args} a).key)
+    (first : installedStep{args} (.write a) pre = (.write (.ok ()), s))
+    (ran : SorobanLean.SDK.PinnedDispatch.History.execute (installedStep{args}) xs s = (rs, t))
+    (ok : checkBoundaries (target s.ctx{args}) rs = true) :
+    policy ((target t.ctx{args}).read t.state) :=
+  policy_initialized_installed{args} a pre s t xs rs matching first ran (policy_checked_boundaries{args} s rs ok)
 """
     return ["History." + n for n in claims], f"""
 namespace History
@@ -267,7 +298,12 @@ def replayed(metadata, subject, statements):
         require(all(name in statements for name in claims), "missing initialization proof")
         same = "RecordProof.Ledger.History.policy_same_contract"
         require(same in statements, "missing same-contract proof")
+        snapshots = ["RecordProof.Ledger.History.policy_" + suffix for suffix in
+                     ("checked_boundaries", "snapshot_history", "snapshot_initialized")]
+        require(all(name in statements for name in snapshots), "missing snapshot proof")
         metadata = dict(metadata, same_contract_theorem=same,
+                        snapshots=dict(status="conditional_under_model", theorems=snapshots,
+                                       requires="checkBoundaries", concrete_receipts_checked=False),
                         premises=[p for p in metadata["premises"] if p != "same_contract_calls"])
         metadata = dict(metadata, initialization=dict(
             status="checked_under_model", theorems=claims,

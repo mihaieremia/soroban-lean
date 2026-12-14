@@ -161,6 +161,7 @@ import SorobanLean.SDK.KeyedRecovery
 import SorobanLean.SDK.PinnedDispatch
 import SorobanLean.SDK.InstalledHistory
 import SorobanLean.SDK.InstalledInvariant
+import SorobanLean.SDK.SnapshotRead
 import SorobanLean.SDK.LazyMapRead
 import SorobanLean.SDK.VecConstruction
 

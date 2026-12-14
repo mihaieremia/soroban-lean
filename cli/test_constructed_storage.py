@@ -44,6 +44,12 @@ class ConstructedStorage(unittest.TestCase):
         self.assertIn("RecordProof.Ledger.History.policy_local_history", plan["theorems"])
         evidence = tr.keyed_policy.replayed(metadata, subject, plan["theorems"])
         self.assertIn("initial", evidence["premises"])
+        self.assertIn("snapshot_changes", evidence["premises"])
+        self.assertFalse(evidence["snapshots"]["concrete_receipts_checked"])
+        self.assertEqual(len(evidence["snapshots"]["theorems"]), 3)
+        for claim in evidence["snapshots"]["theorems"]:
+            with self.assertRaisesRegex(CheckError, "missing snapshot proof"):
+                tr.keyed_policy.replayed(metadata, subject, set(plan["theorems"]) - {claim})
         self.assertNotIn("same_contract_calls", evidence["premises"])
         self.assertNotIn("(same : ∀", plan["source"].split("theorem policy_history ")[1])
         with self.assertRaisesRegex(CheckError, "missing same-contract proof"):
@@ -60,6 +66,7 @@ class ConstructedStorage(unittest.TestCase):
         subject, metadata, plan = self.bind(spec)
         evidence = tr.keyed_policy.replayed(metadata, subject, plan["theorems"])
         self.assertNotIn("initialization", evidence)
+        self.assertNotIn("snapshots", evidence)
         self.assertIn("same_contract_calls", evidence["premises"])
         self.assertNotIn("same_contract_theorem", evidence)
         self.assertIn("(same : ∀", plan["source"].split("theorem policy_history ")[1])

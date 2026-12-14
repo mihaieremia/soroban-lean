@@ -725,5 +725,26 @@ failure, including recovered errors. Unrecognized or unpinned calls are
 rejected by this model. This does not cover arbitrary VM execution or
 establish that a particular reentrant call is permitted.
 
-The 49 replayed claims cover the extracted transition model. Rust
+### Checking restored snapshot boundaries
+
+`policy_snapshot_history` and `policy_snapshot_initialized` replace the
+abstract preservation premise with the executable `checkBoundaries` test.
+It examines every boundary receipt in the modeled script. Ordinary call
+receipts are covered by the installed execution proof. A script without
+boundaries passes the test automatically.
+
+For each boundary, the contract ID must stay fixed, the ledger sequence
+must not decrease, and the queried slot must remain readable with the
+same encoded payload. Other slots, read permissions elsewhere and the
+entry deadline may change. For temporary and persistent storage the
+post-state entry must have a deadline at or after the new sequence. For
+instance storage the entry must be present in the supplied restored frame.
+This check does not authenticate snapshots or derive restoration and
+instance availability from a ledger close. It is sufficient for read
+preservation. A rejected boundary may still preserve the user predicate.
+
+Run `lake env lean tests/host/SnapshotRead.lean` for executable examples.
+The report leaves snapshot changes open until concrete evidence is supplied.
+
+The 52 replayed claims cover the extracted transition model. Rust
 translation correctness and production host correspondence remain separate.

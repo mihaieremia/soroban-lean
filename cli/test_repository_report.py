@@ -65,6 +65,16 @@ class RepositoryViews(unittest.TestCase):
         self.assertIn("Exclude successful removals of this key", md)
         self.assertIn("exclude_matching_removal", ET.tostring(xml, encoding="unicode"))
 
+    def test_snapshot_condition_is_not_a_checked_ledger(self):
+        policy = dict(status="open", writers=[], premises=["snapshot_changes"],
+                      snapshots=dict(status="conditional_under_model", concrete_receipts_checked=False))
+        entry = dict(transition=dict(status="checked_under_model", record_policy=policy),
+                     storage_status="open", dependencies=dict(unresolved=0), open=["production host"])
+        self.report["strict"] = dict(status="incomplete", packages={}, endpoints={"p::cap": entry})
+        _, md, xml = self.render()
+        self.assertIn("No concrete ledger receipts were checked", md)
+        self.assertIn("snapshot_changes", ET.tostring(xml, encoding="unicode"))
+
     def test_source_gate_requires_every_selected_endpoint_and_claim(self):
         pin = "b" * 64
         self.row.update(source_report="source/source.json", checks=[

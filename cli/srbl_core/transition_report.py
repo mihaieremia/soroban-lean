@@ -146,6 +146,7 @@ def plan(subject):
                 names += claims
                 laws += policy
                 if "History.policy_all_edits" in claims:
+                    generated = "import SorobanLean.SDK.SnapshotRead\n" + generated
                     assumption += (" The record slot denotes the same-named getter. Absence and decoding failure "
                                    "do not satisfy the policy. Local writers and their installed same-contract calls are checked. "
                                    "Initial and snapshot preservation premises remain open.")
