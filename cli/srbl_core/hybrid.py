@@ -252,6 +252,7 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
                                       model_checks=len(models))
         for item, _ in models:
             source["assumptions"].extend(item["assumptions"])
+    source["diagnostics"].extend(n for n in getattr(router, "notes", []) if n not in source["diagnostics"])
     if not results or any(r["intent"] == "open" or r["status"] == "open" or
                           (args.independent_judge and r["intent"] != "matched") for r in results):
         codes.add(3)
@@ -295,6 +296,27 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
     write_json(out / "hybrid.json", report)
     _markdown(out, report)
     return report
+
+
+def _reserve_replay_setup(args, scan, router, index):
+    """Reserve one replay_setup request per map draft that may need a native replay.
+
+    Discovery runs first and would otherwise spend the whole request budget, leaving
+    every refutation that depends on skipped guards unreplayed. The count is an upper
+    bound from the deterministic drafts; when the budget cannot also cover one
+    discovery request per endpoint, the run says so.
+    """
+    if index is None or args.mode == "offline" or router.provider == "offline":
+        return
+    from . import map_drafts, state_candidates
+    drafts, _ = state_candidates.analyze(scan, index["resolved"], index["closures"])
+    needed = sum(1 for _ in map_drafts.drafts_for(drafts, index["resolved"], index["closures"]))
+    limit = router.limits["max_requests"]
+    granted = router.reserve("replay_setup", min(needed, limit // 2), f"{needed} map drafts may need native replay")
+    endpoints = sum(len(project["endpoints"]) for project in scan["packages"].values())
+    if needed > granted or endpoints + granted > limit:
+        router.notes.append(f"provider budget: {limit} requests cannot cover discovery of {endpoints} endpoints "
+                            f"and {needed} replay setups; raise --max-requests to replay every refutation")
 
 
 def _router(args, out, previous=None):
@@ -390,6 +412,7 @@ def _execute(args, out, replay_from=None):
     else:
         if targets and document is None:
             document = dict(format="srbl-spec-v1", infer=True)
+        _reserve_replay_setup(args, scan, router, index)
         plan, reviews = _draft(args, scan, router, document=document, index=index)
     models = []
     if targets:

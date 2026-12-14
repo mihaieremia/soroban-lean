@@ -162,6 +162,8 @@ class Router:
         self.limits = dict(attempts=attempts, budget=budget, timeout=timeout,
                            max_requests=max_requests, max_usd=max_usd)
         self.permit = permit
+        self.reserved = {}
+        self.notes = []
         require(skills in skill_library.MODES, "unknown skills mode")
         require(model is None or (provider == "codex" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", model)),
                 "a provider model applies to Codex only")
@@ -247,6 +249,20 @@ class Router:
         row["skills"] = dict(loaded=[s["name"] for s in record["loaded"]], sha256=record["sha256"])
         return PROMPT + skill_library.render(selected) + _encode(dispatch)
 
+    def reserve(self, stage, count, reason=""):
+        """Keep `count` requests of this run for `stage`: no other stage may spend them.
+
+        A reservation is per process and spent by the stage's own attempts. It
+        bounds what earlier stages may use, so a late stage is not starved.
+        """
+        require(isinstance(stage, str) and type(count) is int and count >= 0, "invalid provider reservation")
+        count = min(count, self.limits["max_requests"])
+        self.reserved[stage] = count
+        if count:
+            self.notes.append(f"provider budget: {count} of {self.limits['max_requests']} requests reserved for "
+                              f"{stage}" + (f" ({reason})" if reason else ""))
+        return count
+
     def _response(self, request, index, deadline, row, allowance):
         if self.provider == "recorded":
             self._prompt(request, row)  # Record the skills a live provider would receive.
@@ -326,8 +342,14 @@ class Router:
                 dispatch = dict(request, packet=dict(request["packet"], rejection=rejection))
                 require(len(_encode(dispatch)) <= LIMIT, "oversize provider input")
             remaining = self.limits["budget"] - sum(e["elapsed"] for e in events)
+            held = sum(n for s, n in self.reserved.items() if s != stage)
             require(len(events) < self.limits["max_requests"] and remaining > 0,
                     "provider budget exhausted")
+            require(len(events) < self.limits["max_requests"] - held,
+                    f"provider budget exhausted: {held} remaining requests are reserved for "
+                    + ", ".join(sorted(s for s, n in self.reserved.items() if s != stage and n)))
+            if self.reserved.get(stage):
+                self.reserved[stage] -= 1
             allowance = self.limits["max_usd"]
             if allowance is not None:
                 spent = _estimate(events)
