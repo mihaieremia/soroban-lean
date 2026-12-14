@@ -9,16 +9,15 @@ generates Lean obligations and refutations directly over
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 
-from . import witness_replay
 from .evidence import fingerprint
-from .execution import CheckError, require
+from .execution import require
+from .llbc_paths import _walk
 
 STANDARD_AXIOMS = frozenset({"propext", "Quot.sound", "Classical.choice"})
 
@@ -116,17 +115,6 @@ def _term_text(term):
     if "opaque" in term:
         return f"<opaque:{term['opaque']}>"
     return json.dumps(term, sort_keys=True)
-
-
-def _walk_terms(node):
-    """Yield every Term dict nested inside an IR node."""
-    if isinstance(node, dict):
-        yield node
-        for v in node.values():
-            yield from _walk_terms(v)
-    elif isinstance(node, list):
-        for v in node:
-            yield from _walk_terms(v)
 
 
 def _parse_fixed_call(term):
@@ -554,7 +542,7 @@ def infer(ir_endpoints, aeneas_bridge_dir=None, check_lean=True, selected=None):
             if path.get("outcome", "ok") != "ok":
                 continue
             p_idx = path.get("index", 0)
-            for term in _walk_terms(path):
+            for term in _walk(path):
                 parsed = _parse_fixed_call(term)
                 if parsed is None:
                     continue

@@ -12,7 +12,6 @@ and normalized through `llbc_effects.records` when available.
 """
 import argparse
 import json
-import sys
 from pathlib import Path
 
 
