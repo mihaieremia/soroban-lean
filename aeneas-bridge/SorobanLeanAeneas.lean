@@ -2,6 +2,7 @@ import SorobanLean
 import SorobanLeanAeneas.Audit
 import SorobanLeanAeneas.CoreModels
 import SorobanLeanAeneas.SdkModels
+import SorobanLeanAeneas.Int256Specs
 import SorobanLeanAeneas.Rounding
 import SorobanLeanAeneas.Discriminant
 import SorobanLeanAeneas.Types
