@@ -1,0 +1,208 @@
+"""Unit tests for the LLBC effect extractor (SPEC: srbl-llbc-effects-v1)."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from srbl_core import effect_records, llbc_effects
+
+
+def _ident(name):
+    return {"Ident": [name, 0]}
+
+
+def _impl_name(crate, ty_name, method):
+    return [_ident(crate), {"Impl": {"Ty": {"Adt": {"id": 10}}}}, _ident(method)]
+
+
+def _fun(def_id, path_parts, arg_count=1, statements=None, is_local=True, name_override=None):
+    name = name_override if name_override is not None else [_ident(p) for p in path_parts]
+    locals_list = [{"index": i, "name": f"arg{i}" if i > 0 else "ret"} for i in range(arg_count + 1)]
+    body = ({"Structured": {"locals": {"arg_count": arg_count, "locals": locals_list},
+                            "body": {"statements": statements or []}}}
+            if statements is not None else "Opaque")
+    return {
+        "def_id": def_id,
+        "item_meta": {"name": name, "is_local": is_local, "span": {"Untagged": {"data": {}}}},
+        "body": body,
+    }
+
+
+def _place(local_idx):
+    return {"kind": {"Local": local_idx}, "ty": {"Literal": "Unit"}}
+
+
+def _copy(local_idx):
+    return {"Copy": [_place(local_idx)]}
+
+
+def _const_int(val, ty="I128"):
+    return {"Const": {"Value": [0, [{"Literal": {"Scalar": {"Signed": [ty, str(val)]}}}, {"Literal": "Int"}]]}}
+
+
+def _call_stmt(dest, fid, args):
+    return {"kind": {"Call": {"dest": _place(dest), "call": {"func": {"Regular": {"kind": {"Fun": fid}}}, "args": args}}}}
+
+
+def _assign(dest, rvalue):
+    return {"kind": {"Assign": [_place(dest), rvalue]}}
+
+
+def _ret():
+    return {"kind": "Return"}
+
+
+class LlbcEffectsTest(unittest.TestCase):
+    def _base_llbc(self, funs, types=None):
+        return {
+            "files": [],
+            "type_decls": types or [],
+            "global_decls": [],
+            "trait_impls": [],
+            "fun_decls": funs,
+        }
+
+    def test_storage_token_auth_event_and_to_records(self):
+        types = [
+            {"def_id": 100, "item_meta": {"name": [_ident("contract"), _ident("DataKey")]},
+             "kind": {"Enum": [{"name": "Balance", "fields": [{"name": "0"}]}]}},
+            {"def_id": 101, "item_meta": {"name": [_ident("soroban_sdk"), _ident("storage"), _ident("Storage")]},
+             "kind": {"Struct": []}},
+            {"def_id": 102, "item_meta": {"name": [_ident("soroban_sdk"), _ident("storage"), _ident("Persistent")]},
+             "kind": {"Struct": []}},
+            {"def_id": 103, "item_meta": {"name": [_ident("soroban_sdk"), _ident("env"), _ident("Env")]},
+             "kind": {"Struct": []}},
+            {"def_id": 104, "item_meta": {"name": [_ident("soroban_sdk"), _ident("address"), _ident("Address")]},
+             "kind": {"Struct": []}},
+            {"def_id": 105, "item_meta": {"name": [_ident("soroban_sdk"), _ident("token"), _ident("TokenClient")]},
+             "kind": {"Struct": []}},
+            {"def_id": 106, "item_meta": {"name": [_ident("soroban_sdk"), _ident("events"), _ident("Events")]},
+             "kind": {"Struct": []}},
+        ]
+        def impl_fn(fid, ty_id, mod_parts, method):
+            return _fun(fid, [], is_local=False, name_override=[
+                *[_ident(p) for p in mod_parts], {"Impl": {"Ty": {"skip_binder": {"Adt": {"id": ty_id}}}}}, _ident(method)])
+
+        funs = [
+            impl_fn(10, 103, ["soroban_sdk", "env"], "storage"),
+            impl_fn(11, 101, ["soroban_sdk", "storage"], "persistent"),
+            impl_fn(12, 102, ["soroban_sdk", "storage"], "get"),
+            impl_fn(13, 102, ["soroban_sdk", "storage"], "set"),
+            impl_fn(14, 102, ["soroban_sdk", "storage"], "extend_ttl"),
+            impl_fn(15, 104, ["soroban_sdk", "address"], "require_auth"),
+            impl_fn(16, 105, ["soroban_sdk", "token"], "new"),
+            impl_fn(17, 105, ["soroban_sdk", "token"], "transfer"),
+            impl_fn(18, 103, ["soroban_sdk", "env"], "current_contract_address"),
+            impl_fn(19, 103, ["soroban_sdk", "env"], "events"),
+            impl_fn(20, 106, ["soroban_sdk", "events"], "publish"),
+            # Endpoint: deposit(env=1, token=2, user=3, amount=4)
+            _fun(1, ["contract", "deposit"], arg_count=4, statements=[
+                _call_stmt(5, 15, [_copy(3)]),                                  # user.require_auth()
+                _call_stmt(6, 10, [_copy(1)]),                                  # env.storage()
+                _call_stmt(7, 11, [_copy(6)]),                                  # .persistent()
+                _assign(8, {"Aggregate": [{"Adt": [{"id": 100}, 0, []]}, [_copy(3)]]}),  # DataKey::Balance(user)
+                _call_stmt(9, 12, [_copy(7), _copy(8)]),                        # get -> read 0
+                _assign(10, {"CheckedBinaryOp": [{"Add": "Checked"}, _copy(9), _copy(4)]}),
+                _call_stmt(11, 13, [_copy(7), _copy(8), _copy(10)]),            # set
+                _call_stmt(12, 14, [_copy(7), _copy(8), _const_int(100), _const_int(200)]),  # extend_ttl
+                _call_stmt(13, 16, [_copy(1), _copy(2)]),                       # TokenClient::new
+                _call_stmt(14, 18, [_copy(1)]),                                 # current_contract_address
+                _call_stmt(15, 17, [_copy(13), _copy(3), _copy(14), _copy(4)]), # transfer(user, @pool, amount)
+                _call_stmt(16, 19, [_copy(1)]),                                 # env.events()
+                _call_stmt(17, 20, [_copy(16), _const_int(1), _copy(4)]),       # publish
+                _ret(),
+            ]),
+        ]
+        # Name args nicely
+        for idx, nm in enumerate(("ret", "env", "token", "user", "amount")):
+            funs[-1]["body"]["Structured"]["locals"]["locals"][idx]["name"] = nm
+
+        res = llbc_effects.extract_llbc(self._base_llbc(funs, types), {"deposit": 1})
+        ep = res["endpoints"]["deposit"] if "endpoints" in res else res["deposit"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+        self.assertEqual(len(ep["paths"]), 1)
+        recs = llbc_effects.to_records(ep, ep["paths"][0])
+        effect_records.validate([effect_records.to_dict(r) for r in recs])
+        ops = [r.op for r in recs]
+        self.assertEqual(ops, ["require_auth", "get", "set", "opaque", "token_call", "opaque"])
+        self.assertEqual(recs[1], effect_records.Get(field="Balance", address="user", bind="r1"))
+        self.assertEqual(recs[2], effect_records.Set(field="Balance", address="user", value="r1.checked_add(amount).unwrap()"))
+        self.assertEqual(recs[4], effect_records.TokenCall(token="token", method="transfer", args="user,@pool,amount"))
+
+    def test_branch_and_panic_filtering(self):
+        funs = [
+            _fun(1, ["contract", "guarded"], arg_count=1, statements=[
+                {"kind": {"Switch": {
+                    "data": {"scrutinee": {"Value": _copy(1)}, "branches": [[[{"Literal": {"Bool": True}}, None], 0]], "fallback": 1},
+                    "branches": [
+                        {"statements": [_assign(0, _const_int(1)), _ret()]},
+                        {"statements": [{"kind": "Panic"}]},
+                    ],
+                }}},
+            ]),
+        ]
+        res = llbc_effects.extract_llbc(self._base_llbc(funs), {"guarded": 1})
+        ep = res["guarded"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["panicking_paths"], 1)
+        self.assertEqual(len(ep["paths"]), 1)
+        self.assertEqual(ep["paths"][0]["conditions"], [{"term": {"arg": "arg1"}, "equals": 1}])
+
+    def test_closure_and_map_ops(self):
+        types = [
+            {"def_id": 200, "item_meta": {"name": [_ident("contract"), _ident("closure")]},
+             "src": {"Closure": {"info": {"closure_body": {"id": 2}, "kind": "FnOnce"}}},
+             "kind": {"Struct": [{"name": "0"}]}},
+            {"def_id": 201, "item_meta": {"name": [_ident("soroban_sdk"), _ident("map"), _ident("Map")]},
+             "kind": {"Struct": []}},
+        ]
+        funs = [
+            _fun(2, ["contract", "closure_body"], arg_count=2, statements=[
+                _assign(0, {"BinaryOp": [{"Add": "Panic"}, _copy(1), _copy(2)]}),
+                _ret(),
+            ]),
+            _fun(3, [], is_local=False, name_override=[
+                _ident("core"), _ident("ops"), _ident("function"), _ident("FnOnce"), _ident("call_once")]),
+            _fun(4, [], is_local=False, name_override=[
+                _ident("soroban_sdk"), _ident("map"), {"Impl": {"Ty": {"skip_binder": {"Adt": {"id": 201}}}}}, _ident("new")]),
+            _fun(5, [], is_local=False, name_override=[
+                _ident("soroban_sdk"), _ident("map"), {"Impl": {"Ty": {"skip_binder": {"Adt": {"id": 201}}}}}, _ident("set")]),
+            _fun(1, ["contract", "use_closure"], arg_count=2, statements=[
+                _assign(3, {"Aggregate": [{"Adt": [{"id": 200}, 0, []]}, [_copy(1)]]}),
+                _call_stmt(4, 3, [_copy(3), _copy(2)]),
+                _call_stmt(5, 4, [_copy(1)]),
+                _assign(6, {"Ref": {"place": _place(5), "kind": "Mut"}}),
+                _call_stmt(0, 5, [_copy(6), _copy(1), _copy(4)]),
+                _ret(),
+            ]),
+        ]
+        res = llbc_effects.extract_llbc(self._base_llbc(funs, types), {"use_closure": 1})
+        ep = res["use_closure"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+
+    def test_loop_fails_closed(self):
+        funs = [_fun(1, ["contract", "loopy"], arg_count=0, statements=[{"kind": "Loop"}])]
+        res = llbc_effects.extract_llbc(self._base_llbc(funs), {"loopy": 1})
+        self.assertEqual(res["loopy"]["status"], "unsupported")
+        self.assertEqual(res["loopy"]["issues"], ["loop"])
+
+    def test_funs_names_parser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "Funs.lean"
+            p.write_text(
+                '/-- [contract::{contract::Pool}::deposit]: Source ... -/\n'
+                '@[rust_fun "contract::{contract::Pool}::deposit"]\n'
+                'def contract.Pool.deposit (env : Env) : Result Unit := .ok ()\n\n'
+                '@[rust_fun\n'
+                '  "soroban_sdk::storage::{soroban_sdk::storage::Persistent}::get"]\n'
+                'axiom soroban_sdk.storage.Persistent.get : Result Unit\n'
+            )
+            names = llbc_effects.funs_names(p)
+            self.assertEqual(names["contract::{contract::Pool}::deposit"], "contract.Pool.deposit")
+            self.assertEqual(names["soroban_sdk::storage::{soroban_sdk::storage::Persistent}::get"],
+                             "soroban_sdk.storage.Persistent.get")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -751,14 +751,12 @@ def extract(scan):
     """IR for every scanned endpoint whose native LLBC and dispatcher root resolve."""
     from . import helper_graph
     from .scan import scan_dispatchers, scan_dispatched_roots
-    from .execution import CheckError
+    from .execution import CheckError, require
     out = {}
     for package, project in scan["packages"].items():
         try:
-            # Older SDK lines translate only in Charon's compatible mode; it is the same full,
-            # unscoped, digest-pinned inventory.
-            inventory, pin = helper_graph._load(project, ("native", "native-compatible"))
-        except (CheckError, KeyError, TypeError, ValueError, OSError) as error:
+            inventory, pin = helper_graph._load(project)
+        except (CheckError, OSError) as error:
             for ep in project.get("endpoints", []):
                 out[f"{package}::{ep['name']}"] = dict(status="unavailable", issues=[str(error)], paths=None)
             continue
@@ -767,11 +765,14 @@ def extract(scan):
         for ep in project.get("endpoints", []):
             key = f"{package}::{ep['name']}"
             try:
-                dispatcher, = scan_dispatchers(ep["name"], rows)
-                root, = scan_dispatched_roots(ep["name"], [inventory.node(dispatcher["id"]) if r["id"] == dispatcher["id"]
-                                                         else r for r in rows])
-                row = endpoint(program, root["id"])
-            except (ValueError, KeyError, TypeError, IndexError) as error:
+                dispatchers = scan_dispatchers(ep["name"], rows)
+                require(len(dispatchers) == 1, "missing or ambiguous dispatcher")
+                dispatcher = dispatchers[0]
+                roots = scan_dispatched_roots(
+                    ep["name"], [inventory.node(dispatcher["id"]) if r["id"] == dispatcher["id"] else r for r in rows])
+                require(len(roots) == 1, "missing or ambiguous dispatcher target")
+                row = endpoint(program, roots[0]["id"])
+            except CheckError as error:
                 row = dict(status="unavailable", issues=[f"root: {error}"], paths=None)
             row["llbc_sha256"] = pin
             out[key] = row
