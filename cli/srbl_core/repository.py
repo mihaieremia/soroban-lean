@@ -25,6 +25,9 @@ def configure(sub):
     sub.add_argument("--scan-timeout", type=int, default=SCAN_TIMEOUT,
                      help=f"Seconds per scan stage: build, extraction and translation (default {SCAN_TIMEOUT})")
     sub.add_argument("--jobs", type=int, choices=range(1, 25), help=parallelism.HELP)
+    sub.add_argument("--effects", choices=("text", "llbc"), default="text",
+                     help="Effect source: the source-text reader (default) or the LLBC extractor, "
+                          "which also writes effects-llbc.json and a differential against the text reader")
     sub.set_defaults(stop_after=None, storage_manifest=[], expect=None, rules=None)
 
 
@@ -77,7 +80,7 @@ def _endpoint_index(scan, index):
     return table
 
 
-def collect(scan, plan, models, library, out, *, index=None, router=None):
+def collect(scan, plan, models, library, out, *, index=None, router=None, effects="text"):
     """Protocol observations can earn model evidence, never user intent or source credit."""
     from . import protocol
     root = Path(scan["workspace"])
@@ -122,7 +125,16 @@ def collect(scan, plan, models, library, out, *, index=None, router=None):
                 row["sha256"] = fingerprint(row)
                 observations.append(row)
         observations.extend(protocol_flows.infer(scan, resolved, closures, sorted(selected)))
-        drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
+        if effects == "llbc":
+            from . import llbc_effects
+            from .execution import write_json
+            ir = llbc_effects.extract(scan)
+            write_json(out / "effects-llbc.json", ir)
+            extra["llbc_effects"] = llbc_effects.differential(ir, scan, resolved, closures, sorted(selected))
+            drafts, extra["storage_inference"] = llbc_effects.analyze(
+                scan, resolved, closures, sorted(selected), ir=ir)
+        else:
+            drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
         from . import map_drafts
         map_drafts.discharge(drafts, resolved, out, library, closures, scan, router=router)
         from . import keyed_drafts

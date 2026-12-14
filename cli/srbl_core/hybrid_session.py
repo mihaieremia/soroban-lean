@@ -73,6 +73,7 @@ def start(args):
     config["strict"] = getattr(args, "strict", False)
     config["repo_packages"] = getattr(args, "repo_packages", [])
     config["repository"] = getattr(args, "repository", False)
+    config["effects"] = getattr(args, "effects", None) or "text"
     for key in PATHS:
         value = getattr(args, key, None)
         config[key] = str(value.resolve()) if value else None
@@ -97,6 +98,7 @@ def resume(options):
                 cfg[key] = getattr(options, key)
         require(1 <= cfg["attempts"] <= 12, "invalid attempt count")
         cfg.setdefault("repository", False)
+        cfg.setdefault("effects", "text")
         cfg.setdefault("knowledge", None)
         cfg.setdefault("authorization", None)
         args = Namespace(**cfg)

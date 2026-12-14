@@ -1,0 +1,1154 @@
+"""Endpoint effects derived from the pinned native Charon LLBC (SPEC: srbl-llbc-effects-v1).
+
+The extractor symbolically executes each endpoint's LLBC body: local functions
+and closures are inlined, SDK calls are recognized only by their exact
+impl-qualified LLBC paths (`SDK`), and every branch forks a path. Values are
+terms over endpoint parameters, constants and earlier storage reads. Anything
+unrecognized becomes an Opaque term or effect with a reason; nothing is guessed.
+"""
+import copy
+import json
+import re
+from pathlib import Path
+
+from . import effect_records, extraction
+from .evidence import fingerprint
+
+FORMAT = "srbl-llbc-effects-v1"
+MAX_PATHS = 16
+MAX_STATES = 256
+MAX_DEPTH = 16
+
+
+class Unsupported(Exception):
+    pass
+
+
+def _opaque(reason):
+    return {"opaque": reason}
+
+
+# ---------------------------------------------------------------------------
+# SDK table: exact LLBC callee paths (impl self types rendered by name).
+
+_STORAGE = "soroban_sdk::storage::"
+_DURABILITY = {_STORAGE + "{soroban_sdk::storage::Persistent}": "persistent",
+               _STORAGE + "{soroban_sdk::storage::Temporary}": "temporary",
+               _STORAGE + "{soroban_sdk::storage::Instance}": "instance"}
+_HANDLES = {_STORAGE + "{soroban_sdk::storage::Storage}::" + d: d for d in ("persistent", "temporary", "instance")}
+_ENV = "soroban_sdk::env::{soroban_sdk::env::Env}::"
+_ENV_STORAGE = _ENV + "storage"
+_ENV_EVENTS = "soroban_sdk::env::{soroban_sdk::env::Env}::events"
+_TOKEN_CLIENTS = ("soroban_sdk::token::{soroban_sdk::token::TokenClient}",
+                  "soroban_sdk::token::{soroban_sdk::token::StellarAssetClient}")
+_TOKEN_METHODS = ("transfer", "transfer_from", "approve", "balance", "burn", "burn_from", "mint")
+_ADDRESS = "soroban_sdk::address::{soroban_sdk::address::Address}::"
+_EVENTS = "soroban_sdk::events::{soroban_sdk::events::Events}::publish"
+_MAP = "soroban_sdk::map::{soroban_sdk::map::Map}::"
+_FN_TRAITS = ("core::ops::function::FnOnce::call_once",
+              "core::ops::function::FnMut::call_mut",
+              "core::ops::function::Fn::call")
+_IDENTITY = ("::clone", "::into_val", "::from_val", "::into", "::from", "::to_owned", "::borrow", "::deref")
+_UNWRAPS = {"unwrap": "unwrap", "expect": "expect", "unwrap_optimized": "unwrap",
+            "unwrap_or": "unwrap_or", "unwrap_or_default": "unwrap_or", "unwrap_or_else": "unwrap_or_else"}
+# Host modules whose calls change state or reach other contracts. A call into one that the
+# table above does not recognize is an opaque effect that may write.
+_EFFECTFUL = ("soroban_sdk::storage::", "soroban_sdk::events::", "soroban_sdk::token::",
+              "soroban_sdk::deploy::", "soroban_sdk::prng::",
+              "soroban_sdk::env::{soroban_sdk::env::Env}::invoke_contract",
+              "soroban_sdk::env::{soroban_sdk::env::Env}::try_invoke_contract",
+              "soroban_sdk::address::{soroban_sdk::address::Address}::require_auth",
+              "soroban_sdk::env::internal::", "soroban_env_host::", "soroban_env_common::env::")
+_PANICS = ("core::panicking::", "soroban_sdk::env::{soroban_sdk::env::Env}::panic_with_error",
+           "std::panicking::", "core::panic")
+
+
+class _Program:
+    """The pinned LLBC of one package: declarations, names and constant tables."""
+
+    def __init__(self, data):
+        self.data = data
+        self.table, _ = extraction._hash_consed(data)
+        self.consts = {}
+        pending = [data]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, dict):
+                value = node.get("Const")
+                if isinstance(value, dict) and "Value" in value and isinstance(value["Value"], list):
+                    self.consts.setdefault(value["Value"][0], value["Value"][1])
+                pending.extend(node.values())
+            elif isinstance(node, list):
+                pending.extend(node)
+        self.types = {t["def_id"]: t for t in filter(None, data.get("type_decls", []))}
+        self.closure_types = {k: t for k, t in self.types.items()
+                              if isinstance(t.get("src"), dict) and "Closure" in t["src"]}
+        self.type_names = {i: "::".join(p["Ident"][0] for p in t["item_meta"]["name"] if "Ident" in p)
+                           for i, t in self.types.items()}
+        self.funs = {f["def_id"]: f for f in filter(None, data["fun_decls"])}
+        self.globals = {g["def_id"]: g for g in filter(None, data.get("global_decls", []))}
+        self.impls = {t["def_id"]: t for t in filter(None, data.get("trait_impls", []))}
+        trait_selves = {i: (impl["impl_trait"]["generics"]["types"] or [None])[0] for i, impl in self.impls.items()}
+        self.paths = {i: extraction.item_path(f["item_meta"]["name"], self.type_names, self.table, trait_selves)
+                      for i, f in self.funs.items()}
+        self.refs = {}
+        for node in _walk(data):
+            value = node.get("Value")
+            if (isinstance(value, list) and len(value) == 2 and isinstance(value[1], dict)
+                    and "trait_decl_ref" in value[1] and "kind" in value[1]):
+                self.refs.setdefault(value[0], value[1])
+
+    def body(self, fid):
+        fun = self.funs.get(fid)
+        if fun and isinstance(fun["body"], dict) and "Structured" in fun["body"]:
+            return fun["body"]["Structured"]
+        return None
+
+    def local(self, fid):
+        return bool(self.funs.get(fid, {}).get("item_meta", {}).get("is_local"))
+
+    def callee(self, func):
+        """The def_id a call targets, resolving trait methods through their impls."""
+        regular = func.get("Regular") if isinstance(func, dict) else None
+        kind = (regular or {}).get("kind")
+        if isinstance(kind, dict) and isinstance(kind.get("Fun"), int):
+            return kind["Fun"]
+        if isinstance(kind, dict) and "Trait" in kind:
+            ref, index = kind["Trait"][0], kind["Trait"][1]
+            if "Deduplicated" in ref:
+                ref = self.refs.get(ref["Deduplicated"], {})
+            elif "Value" in ref:
+                ref = ref["Value"][1]
+            impl_kind = ref.get("kind")
+            if isinstance(impl_kind, dict) and "TraitImpl" in impl_kind:
+                impl = self.impls.get(impl_kind["TraitImpl"]["id"])
+                if impl and isinstance(index, int) and index < len(impl["methods"]) and impl["methods"][index]:
+                    return impl["methods"][index]["skip_binder"]["id"]
+                if impl and isinstance(index, str):
+                    for name, method in impl.get("methods", []) if impl and isinstance(impl.get("methods"), dict) else []:
+                        pass
+        return None
+
+    def ty(self, node):
+        return extraction._ty(node, self.table)
+
+    def adt(self, ty):
+        ty = self.ty(ty)
+        adt = ty.get("Adt") if isinstance(ty, dict) else None
+        if isinstance(adt, dict) and isinstance(adt.get("id"), int):
+            return adt["id"]
+        return None
+
+    def variant(self, adt, index):
+        """(variant name or None, [field names]) of an ADT."""
+        decl = self.types.get(adt)
+        kind = decl.get("kind") if decl else None
+        if isinstance(kind, dict) and "Enum" in kind:
+            v = kind["Enum"][index]
+            return v["name"], [f.get("name") or str(k) for k, f in enumerate(v.get("fields", []))]
+        if isinstance(kind, dict) and "Struct" in kind:
+            return None, [f.get("name") or str(k) for k, f in enumerate(kind["Struct"])]
+        return None, []
+
+
+def _walk(value):
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            yield item
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+# ---------------------------------------------------------------------------
+# Symbolic state.
+
+class _State:
+    def __init__(self):
+        self.memory = {}       # cell -> term
+        self.cells = 0
+        self.effects = []
+        self.conditions = []
+        self.issues = []
+        self.outcome = None    # None (running), "return", "panic", "break", "continue"
+        self.ret = None
+
+    def fork(self):
+        other = copy.copy(self)
+        other.memory = dict(self.memory)
+        other.effects = list(self.effects)
+        other.conditions = list(self.conditions)
+        other.issues = list(self.issues)
+        return other
+
+    def alloc(self, term=None):
+        self.cells += 1
+        self.memory[self.cells] = term
+        return self.cells
+
+
+def _get(term, field):
+    """Project a field from a term: from a constructor, an update, or symbolically."""
+    while isinstance(term, dict) and "with" in term:
+        if term["field"] == field:
+            return term["value"]
+        term = term["with"]
+    if isinstance(term, dict) and "ctor" in term:
+        fields = term.get("fields") or {}
+        if field in fields:
+            return fields[field]
+    if isinstance(term, dict) and "closure" in term:
+        caps = term.get("captures") or []
+        if str(field).isdigit() and int(field) < len(caps):
+            return caps[int(field)]
+    if isinstance(term, dict) and "ref" in term:
+        return None
+    return {"field": field, "of": term}
+
+
+def _set(term, path, value):
+    if not path:
+        return value
+    head, rest = path[0], path[1:]
+    inner = _set(_get(term, head), rest, value) if rest else value
+    if isinstance(term, dict) and "ctor" in term and head in (term.get("fields") or {}):
+        fields = dict(term["fields"])
+        fields[head] = inner
+        return dict(term, fields=fields)
+    return {"with": term, "field": head, "value": inner}
+
+
+class _Frame:
+    def __init__(self, fid, locals_):
+        self.fid = fid
+        self.locals = locals_  # index -> cell
+
+
+class Extractor:
+    def __init__(self, program):
+        self.p = program
+        self.globals = {}
+
+    # -- places ---------------------------------------------------------------
+    def _place(self, place, frame, state):
+        """(cell, [field path]) that a place denotes, following references."""
+        kind = place["kind"]
+        if "Local" in kind:
+            index = kind["Local"]
+            if index not in frame.locals:
+                frame.locals[index] = state.alloc()
+            return frame.locals[index], []
+        if "Global" in kind:
+            gid = kind["Global"]["id"]
+            cell = state.alloc(self._global(gid))
+            return cell, []
+        if "Projection" in kind:
+            base, proj = kind["Projection"]
+            cell, path = self._place(base, frame, state)
+            if proj == "Deref" or (isinstance(proj, dict) and "Deref" in proj):
+                term = self._read_path(state, cell, path)
+                if isinstance(term, dict) and "ref" in term:
+                    return term["ref"][0], list(term["ref"][1])
+                # A reference we do not track: dereferencing it yields the referent term.
+                return cell, path
+            if isinstance(proj, dict) and "Field" in proj:
+                kind_, index = proj["Field"]
+                name = self._field_name(base, kind_, index, state)
+                return cell, path + [name]
+            if isinstance(proj, dict) and "PtrMetadata" in proj:
+                return cell, path + ["#meta"]
+        raise Unsupported(f"place {json.dumps(kind)[:80]}")
+
+    def _field_name(self, base, kind_, index, state):
+        ty = self.p.ty(base.get("ty"))
+        if isinstance(kind_, dict) and "Adt" in kind_:
+            adt, variant = kind_["Adt"]
+            _, names = self.p.variant(adt, variant or 0)
+            if index < len(names):
+                return names[index]
+        adt = self.p.adt(ty) if ty is not None else None
+        if adt is not None:
+            _, names = self.p.variant(adt, 0)
+            if index < len(names):
+                return names[index]
+        return str(index)
+
+    def _read_path(self, state, cell, path):
+        term = state.memory.get(cell)
+        for field in path:
+            if isinstance(term, dict) and "ref" in term:
+                term = self._read_path(state, term["ref"][0], list(term["ref"][1]))
+            term = _get(term, field)
+        return term
+
+    def _read(self, place, frame, state):
+        cell, path = self._place(place, frame, state)
+        return self._read_path(state, cell, path)
+
+    def _write(self, place, term, frame, state):
+        cell, path = self._place(place, frame, state)
+        state.memory[cell] = _set(state.memory.get(cell), path, term)
+
+    def _deref(self, term, state):
+        while isinstance(term, dict) and "ref" in term:
+            term = self._read_path(state, term["ref"][0], list(term["ref"][1]))
+        return term
+
+    # -- operands and rvalues -------------------------------------------------
+    def _const(self, const):
+        if isinstance(const, dict) and "Deduplicated" in const:
+            const = self.p.consts.get(const["Deduplicated"])
+        elif isinstance(const, dict) and "Value" in const:
+            const = const["Value"][1]
+        if isinstance(const, list) and const:
+            kind = const[0]
+            if isinstance(kind, dict) and ("Integer" in kind or "Bool" in kind):
+                kind = {"Literal": {"Scalar": kind["Integer"]} if "Integer" in kind else {"Bool": kind["Bool"]}}
+            if isinstance(kind, dict) and "Literal" in kind:
+                lit = kind["Literal"]
+                if "Scalar" in lit:
+                    scalar = lit["Scalar"]
+                    if isinstance(scalar, dict) and "Integer" in scalar:
+                        scalar = scalar["Integer"]
+                    for sign in ("Signed", "Unsigned"):
+                        if isinstance(scalar, dict) and sign in scalar:
+                            return {"const": int(scalar[sign][1]), "ty": scalar[sign][0]}
+                if "Bool" in lit:
+                    return {"const": bool(lit["Bool"]), "ty": "bool"}
+                return {"const": json.dumps(lit)[:60]}
+            if isinstance(kind, dict) and "Adt" in kind:
+                variant, ops = kind["Adt"]
+                adt = self.p.adt(const[1])
+                name, names = self.p.variant(adt, variant or 0) if adt is not None else (None, [])
+                fields = {names[k] if k < len(names) else str(k): self._const(o) for k, o in enumerate(ops)}
+                return {"ctor": self.p.type_names.get(adt, "?"), "variant": name, "fields": fields}
+            if isinstance(kind, dict) and "Ref" in kind:
+                inner = kind["Ref"][0] if isinstance(kind["Ref"], list) else kind["Ref"]
+                return self._const(inner)
+        if isinstance(const, dict) and "Literal" in const:
+            return self._const([const, None])
+        return _opaque("constant")
+
+    def _operand(self, operand, frame, state):
+        if "Copy" in operand or "Move" in operand or "Read" in operand:
+            place = operand.get("Copy") or operand.get("Move") or operand.get("Read")
+            if isinstance(place, list):
+                place = place[0]
+            return self._read(place, frame, state)
+        if "Const" in operand:
+            return self._const(operand["Const"])
+        return _opaque("operand")
+
+    def _rvalue(self, rvalue, frame, state):
+        tag = next(iter(rvalue))
+        value = rvalue[tag]
+        if tag == "Use":
+            return self._operand(value[0] if isinstance(value, list) else value, frame, state)
+        if tag == "Ref":
+            place = value["place"] if isinstance(value, dict) else value[0]
+            cell, path = self._place(place, frame, state)
+            borrow = value.get("kind") if isinstance(value, dict) else (value[1] if len(value) > 1 else None)
+            return {"ref": [cell, path], "mut": borrow not in ("Shared", "Shallow", None)}
+        if tag in ("BinaryOp", "CheckedBinaryOp"):
+            op, left, right = value
+            mode = None
+            if isinstance(op, dict):
+                (op, mode), = op.items()
+            return {"op": op.lower(), "args": [self._deref(self._operand(left, frame, state), state),
+                                               self._deref(self._operand(right, frame, state), state)],
+                    "overflow": (mode or "wrap").lower()}
+        if tag == "UnaryOp":
+            op, arg = value
+            op = next(iter(op)) if isinstance(op, dict) else op
+            return {"op": str(op).lower(), "args": [self._deref(self._operand(arg, frame, state), state)]}
+        if tag == "Aggregate":
+            kind, operands = value
+            terms = [self._operand(o, frame, state) for o in operands]
+            if isinstance(kind, dict) and "Adt" in kind:
+                ref, variant, _ = kind["Adt"]
+                adt = ref.get("id") if isinstance(ref, dict) else None
+                if (ref or {}).get("builtin") == "Tuple" or adt is None:
+                    return {"ctor": "tuple", "variant": None, "fields": {str(k): t for k, t in enumerate(terms)}}
+                if adt in self.p.closure_types:
+                    info = self.p.closure_types[adt]["src"]["Closure"]["info"]
+                    target_id = (info.get("closure_body") or {}).get("id")
+                    return {"closure": target_id, "captures": terms}
+                name, names = self.p.variant(adt, variant or 0)
+                return {"ctor": self.p.type_names.get(adt, "?"), "variant": name,
+                        "fields": {names[k] if k < len(names) else str(k): t for k, t in enumerate(terms)}}
+            return {"ctor": "array", "variant": None, "fields": {str(k): t for k, t in enumerate(terms)}}
+        if tag == "Discriminant":
+            place = value[0] if isinstance(value, list) else value
+            return {"discriminant": self._deref(self._read(place, frame, state), state)}
+        return _opaque(f"rvalue {tag}")
+
+    def _global(self, gid):
+        if gid in self.globals:
+            return self.globals[gid]
+        self.globals[gid] = _opaque("global")
+        decl = self.p.globals.get(gid)
+        value = decl.get("value") if decl else None
+        call = None
+        if isinstance(value, dict) and "Value" in value:
+            payload = value["Value"][1]
+            if isinstance(payload, list) and payload and isinstance(payload[0], dict) and "Call" in payload[0]:
+                call = payload[0]["Call"][0].get("kind", {}).get("Fun")
+        if isinstance(call, int) and self.p.body(call) is not None:
+            states = self._call_function(call, [], _State(), 0, [])
+            done = [s for s in states if s.outcome == "return"]
+            if len(done) == 1:
+                term = self._deref(done[0].ret, done[0])
+                self.globals[gid] = _close(term, done[0])
+        return self.globals[gid]
+
+    # -- statements -----------------------------------------------------------
+    def _block(self, block, frame, states, depth, stack):
+        for statement in block["statements"]:
+            running = [s for s in states if s.outcome is None]
+            if not running:
+                break
+            out = [s for s in states if s.outcome is not None]
+            for state in running:
+                out.extend(self._statement(statement, frame, state, depth, stack))
+            if len(out) > MAX_STATES:
+                raise Unsupported("too many paths")
+            states = out
+        return states
+
+    def _statement(self, statement, frame, state, depth, stack):
+        kind = statement["kind"]
+        tag = next(iter(kind)) if isinstance(kind, dict) else kind
+        if tag in ("StorageLive", "StorageDead", "Borrowck", "Nop", "Drop", "UnwindResume",
+                   "UnwindTerminate", "SetDiscriminant", "Deinit", "PlaceMention"):
+            return [state]
+        if tag == "Assign":
+            place, rvalue = kind["Assign"]
+            self._write(place, self._rvalue(rvalue, frame, state), frame, state)
+            return [state]
+        if tag == "Call":
+            call = kind["Call"]
+            inner = call.get("call", call)
+            return self._call(inner, call["dest"], frame, state, depth, stack)
+        if tag == "Return":
+            state.outcome = "return"
+            return [state]
+        if tag in ("Panic", "Abort", "UndefinedBehavior"):
+            state.outcome = "panic"
+            return [state]
+        if tag == "Assert":
+            assertion = kind["Assert"]["assert"]
+            cond = self._deref(self._operand(assertion["cond"], frame, state), state)
+            ok = state
+            fail = state.fork()
+            ok.conditions.append({"term": cond, "equals": assertion["expected"]})
+            fail.conditions.append({"term": cond, "equals": not assertion["expected"]})
+            fail.outcome = "panic"
+            return [ok, fail]
+        if tag == "Switch":
+            return self._switch(kind["Switch"], frame, state, depth, stack)
+        if tag == "Loop":
+            raise Unsupported("loop")
+        if tag in ("Break", "Continue"):
+            raise Unsupported("loop")
+        raise Unsupported(f"statement {tag}")
+
+    def _switch(self, switch, frame, state, depth, stack):
+        data, blocks = switch["data"], switch["branches"]
+        scrutinee = data["scrutinee"]
+        if "Discriminant" in scrutinee:
+            term = self._deref(self._read(scrutinee["Discriminant"], frame, state), state)
+            subject = {"discriminant": term}
+        else:
+            operand = scrutinee.get("Value", scrutinee) if isinstance(scrutinee, dict) else scrutinee
+            term = self._deref(self._operand(operand, frame, state), state)
+            subject = term
+        cases = []
+        for value, index in data["branches"]:
+            cases.append((self._case(value), index))
+        known = _known_variant(term) if "Discriminant" in scrutinee else _known_value(term)
+        out = []
+        taken = [c for c, _ in cases]
+        arms = [(c, i) for c, i in cases]
+        if data.get("fallback") is not None:
+            arms.append((None, data["fallback"]))
+        for case, index in arms:
+            if known is not None:
+                if (case is None and known in taken) or (case is not None and case != known):
+                    continue
+            branch = state.fork() if len(arms) > 1 else state
+            if known is None:
+                if case is None:
+                    branch.conditions.append({"term": subject, "not_in": taken})
+                else:
+                    branch.conditions.append({"term": subject, "equals": case})
+            out.extend(self._block(blocks[index], frame, [branch], depth, stack))
+        return out
+
+    def _case(self, value):
+        if isinstance(value, dict) and "Value" in value:
+            value = value["Value"][1]
+        elif isinstance(value, dict) and "Deduplicated" in value:
+            value = self.p.consts.get(value["Deduplicated"])
+        if isinstance(value, list) and value:
+            head = value[0]
+            if isinstance(head, dict) and "Discriminant" in head:
+                adt, variant = head["Discriminant"]
+                name, _ = self.p.variant(adt["id"], variant)
+                return name if name is not None else variant
+            if isinstance(head, dict) and "Literal" in head:
+                term = self._const([head, value[1]])
+                return term.get("const")
+        return json.dumps(value)[:40]
+
+    # -- calls ----------------------------------------------------------------
+    def _call(self, call, dest, frame, state, depth, stack):
+        fid = self.p.callee(call["func"])
+        args = [self._operand(a, frame, state) for a in call["args"]]
+        if fid is None or self.p.paths.get(fid, "").startswith(_FN_TRAITS):
+            callee_val = self._deref(args[0], state) if args else None
+            if isinstance(callee_val, dict) and isinstance(callee_val.get("closure"), int):
+                fid = callee_val["closure"]
+        if fid is None:
+            state.effects.append({"effect": "opaque", "reason": "unresolved call", "may_write": True})
+            self._write(dest, _opaque("unresolved call"), frame, state)
+            return [state]
+        path = self.p.paths.get(fid, "")
+        sdk = self._sdk(path, args, state, depth, stack)
+        if sdk is not None:
+            kind, value = sdk
+            if kind == "panic":
+                state.outcome = "panic"
+                return [state]
+            self._write(dest, value, frame, state)
+            return [state]
+        if self.p.local(fid) and self.p.body(fid) is not None:
+            if depth >= MAX_DEPTH or fid in stack:
+                state.effects.append({"effect": "opaque", "reason": f"recursion or depth at {path}",
+                                      "may_write": True, "callee": path})
+                self._write(dest, _opaque("recursion"), frame, state)
+                return [state]
+            out = []
+            for done in self._call_function(fid, args, state, depth + 1, stack + [fid]):
+                if done.outcome == "return":
+                    done.outcome = None
+                    self._write(dest, done.ret, frame, done)
+                out.append(done)
+            return out
+        # External, outside the SDK table: a value computed by a named function. A host module
+        # with effects that the table does not cover is an opaque, possibly writing, effect.
+        if any(path.startswith(m) for m in _EFFECTFUL):
+            state.effects.append({"effect": "opaque", "reason": f"unrecognized SDK call {path}",
+                                  "may_write": True, "callee": path})
+        values = [self._deref(a, state) for a in args]
+        if args and any(path.endswith(s) for s in _IDENTITY):
+            value = values[0]
+        else:
+            value = {"call": path, "args": values}
+        # A `&mut` argument may be changed by the callee: it becomes the call's term.
+        for k, arg in enumerate(args):
+            if isinstance(arg, dict) and arg.get("ref") and arg.get("mut"):
+                cell, at = arg["ref"]
+                state.memory[cell] = _set(state.memory.get(cell), list(at),
+                                          {"call": path, "args": values, "mutated": k})
+        self._write(dest, value, frame, state)
+        return [state]
+
+    def _call_function(self, fid, args, state, depth, stack):
+        body = self.p.body(fid)
+        frame = _Frame(fid, {})
+        frame.locals[0] = state.alloc()
+        for k, arg in enumerate(args, 1):
+            frame.locals[k] = state.alloc(arg)
+        states = self._block(body["body"], frame, [state], depth, stack)
+        for s in states:
+            if s.outcome in ("return", None):
+                s.outcome = "return"
+                s.ret = s.memory.get(frame.locals[0])
+        return states
+
+    def _sdk(self, path, raw_args, state, depth=0, stack=()):
+        """(kind, value) for a recognized SDK operation, else None."""
+        args = [self._deref(a, state) for a in raw_args]
+        if path == _ENV_STORAGE:
+            return "value", {"handle": "storage"}
+        if path in _HANDLES:
+            return "value", {"handle": _HANDLES[path]}
+        if path == _ENV_EVENTS:
+            return "value", {"handle": "events"}
+        if path == _ENV + "current_contract_address":
+            return "value", {"current_contract": True}
+        if path.startswith(_MAP):
+            op = path[len(_MAP):]
+            if op == "new":
+                return "value", {"map_new": True}
+            if op in ("get", "get_unchecked") and len(args) >= 2:
+                return "value", {"map_get": args[0], "key": args[1]}
+            if op == "contains_key" and len(args) >= 2:
+                return "value", {"map_has": args[0], "key": args[1]}
+            if op == "set" and len(args) >= 3:
+                updated = {"map_set": args[0], "key": args[1], "value": args[2]}
+                if isinstance(raw_args[0], dict) and raw_args[0].get("ref"):
+                    cell, at = raw_args[0]["ref"]
+                    state.memory[cell] = _set(state.memory.get(cell), list(at), updated)
+                return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+            if op == "remove" and len(args) >= 2:
+                updated = {"map_remove": args[0], "key": args[1]}
+                if isinstance(raw_args[0], dict) and raw_args[0].get("ref"):
+                    cell, at = raw_args[0]["ref"]
+                    state.memory[cell] = _set(state.memory.get(cell), list(at), updated)
+                return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+        for prefix, durability in _DURABILITY.items():
+            if path.startswith(prefix + "::"):
+                op = path[len(prefix) + 2:]
+                if op in ("get", "has"):
+                    effect = {"effect": "read", "op": op, "durability": durability, "key": args[1],
+                              "id": len(state.effects)}
+                    state.effects.append(effect)
+                    return "value", {"read": effect["id"]}
+                if op in ("set", "remove"):
+                    effect = {"effect": "write", "op": op, "durability": durability, "key": args[1]}
+                    if op == "set":
+                        effect["value"] = args[2]
+                    state.effects.append(effect)
+                    return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+                if op in ("extend_ttl", "bump"):
+                    state.effects.append({"effect": "ttl", "durability": durability,
+                                          "key": args[1] if durability != "instance" else None,
+                                          "args": args[2:] if durability != "instance" else args[1:]})
+                    return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+                if op in ("update", "try_update") and len(args) >= 3:
+                    closure = args[2]
+                    if isinstance(closure, dict) and isinstance(closure.get("closure"), int):
+                        cid = closure["closure"]
+                        if depth < MAX_DEPTH and cid not in stack and self.p.body(cid) is not None:
+                            read_eff = {"effect": "read", "op": "get", "durability": durability,
+                                        "key": args[1], "id": len(state.effects)}
+                            state.effects.append(read_eff)
+                            done = self._call_function(cid, [closure, {"read": read_eff["id"]}],
+                                                       state, depth + 1, list(stack) + [cid])
+                            if len(done) == 1 and done[0].outcome in ("return", None):
+                                val = self._deref(done[0].ret, done[0])
+                                state.effects.append({"effect": "write", "op": "set", "durability": durability,
+                                                      "key": args[1], "value": val})
+                                return "value", val
+                state.effects.append({"effect": "opaque", "reason": f"storage operation {op}",
+                                      "may_write": True, "callee": path})
+                return "value", _opaque(f"storage {op}")
+        for client in _TOKEN_CLIENTS:
+            if path.startswith(client + "::"):
+                op = path[len(client) + 2:]
+                if op == "new":
+                    return "value", {"token_client": args[1] if len(args) > 1 else _opaque("client")}
+                if op in _TOKEN_METHODS:
+                    token = (args[0] or {}).get("token_client") if isinstance(args[0], dict) else None
+                    effect = {"effect": "token", "method": op, "token": token or _opaque("client"),
+                              "args": args[1:], "id": len(state.effects)}
+                    state.effects.append(effect)
+                    return "value", {"token_result": effect["id"]}
+        if path in (_ENV + "invoke_contract", _ENV + "try_invoke_contract"):
+            effect = {"effect": "external_call", "contract": args[1] if len(args) > 1 else None,
+                      "function": args[2] if len(args) > 2 else None, "args": args[3:], "id": len(state.effects),
+                      "fallible": path.endswith("try_invoke_contract")}
+            state.effects.append(effect)
+            return "value", {"external_result": effect["id"]}
+        if path.startswith(_ADDRESS + "require_auth"):
+            state.effects.append({"effect": "auth", "address": args[0], "args": args[1:]})
+            return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+        if path == _EVENTS:
+            state.effects.append({"effect": "event", "topics": args[1] if len(args) > 1 else None,
+                                  "data": args[2] if len(args) > 2 else None})
+            return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+        if any(path.startswith(p) for p in _PANICS):
+            return "panic", None
+        if path.startswith("core::option::") or path.startswith("core::result::"):
+            name = path.rsplit("::", 1)[-1]
+            if name in _UNWRAPS:
+                kind = _UNWRAPS[name]
+                term = {"unwrap": args[0], "kind": kind}
+                if kind == "unwrap_or" and len(args) > 1:
+                    term["default"] = args[1]
+                return "value", term
+        return None
+
+
+def _known_variant(term):
+    if isinstance(term, dict) and "ctor" in term:
+        return term.get("variant")
+    return None
+
+
+def _known_value(term):
+    if isinstance(term, dict) and "const" in term and isinstance(term["const"], (int, bool)):
+        return int(term["const"]) if isinstance(term["const"], bool) else term["const"]
+    return None
+
+
+def _close(term, state, depth=0):
+    """Replace references inside a term by the terms they point to."""
+    if depth > 64:
+        return _opaque("deep term")
+    if isinstance(term, dict):
+        if "ref" in term:
+            cell, path = term["ref"]
+            inner = state.memory.get(cell)
+            for field in path:
+                inner = _get(inner, field)
+            return _close(inner, state, depth + 1)
+        return {k: _close(v, state, depth + 1) for k, v in term.items()}
+    if isinstance(term, list):
+        return [_close(v, state, depth + 1) for v in term]
+    return term
+
+
+# ---------------------------------------------------------------------------
+# Endpoints.
+
+def _params(program, fid):
+    body = program.body(fid)
+    count = body["locals"]["arg_count"]
+    out = []
+    for local in body["locals"]["locals"][1:count + 1]:
+        out.append(local.get("name") or f"arg{local['index']}")
+    return out
+
+
+def endpoint(program, fid):
+    """The IR for one endpoint root function."""
+    extractor = Extractor(program)
+    params = _params(program, fid)
+    state = _State()
+    args = [{"arg": name} for name in params]
+    try:
+        states = extractor._call_function(fid, args, state, 0, [fid])
+    except Unsupported as error:
+        return dict(root=dict(def_id=fid, llbc_path=program.paths.get(fid)), params=params,
+                    status="unsupported", issues=[str(error)], paths=None)
+    paths, panics = [], 0
+    for s in states:
+        if s.outcome == "panic":
+            panics += 1
+            continue
+        effects = [_close(e, s) for e in s.effects]
+        paths.append(dict(conditions=[_close(c, s) for c in s.conditions], effects=effects,
+                          result=_close(s.ret, s)))
+    issues = sorted({e["reason"] for p in paths for e in p["effects"] if e.get("effect") == "opaque"})
+    status = "extracted" if len(paths) <= MAX_PATHS else "too_many_paths"
+    for k, p in enumerate(paths):
+        p["index"] = k
+    return dict(root=dict(def_id=fid, llbc_path=program.paths.get(fid)), params=params, status=status,
+                issues=issues, panicking_paths=panics, paths=paths if status == "extracted" else None)
+
+
+def extract_llbc(data, roots):
+    """{name: Endpoint} for root function ids {name: def_id} of one LLBC document."""
+    program = _Program(data)
+    return {name: endpoint(program, fid) for name, fid in roots.items()}
+
+
+def extract(scan):
+    """IR for every scanned endpoint whose native LLBC and dispatcher root resolve."""
+    from . import helper_graph
+    from .scan import scan_dispatchers, scan_dispatched_roots
+    from .execution import CheckError, require
+    out = {}
+    for package, project in scan["packages"].items():
+        try:
+            inventory, pin = helper_graph._load(project)
+        except (CheckError, OSError) as error:
+            for ep in project.get("endpoints", []):
+                out[f"{package}::{ep['name']}"] = dict(status="unavailable", issues=[str(error)], paths=None)
+            continue
+        program = _Program(inventory.data)
+        rows = list(inventory.functions.values())
+        for ep in project.get("endpoints", []):
+            key = f"{package}::{ep['name']}"
+            try:
+                dispatchers = scan_dispatchers(ep["name"], rows)
+                require(len(dispatchers) == 1, "missing or ambiguous dispatcher")
+                dispatcher = dispatchers[0]
+                roots = scan_dispatched_roots(
+                    ep["name"], [inventory.node(dispatcher["id"]) if r["id"] == dispatcher["id"] else r for r in rows])
+                require(len(roots) == 1, "missing or ambiguous dispatcher target")
+                row = endpoint(program, roots[0]["id"])
+            except CheckError as error:
+                row = dict(status="unavailable", issues=[f"root: {error}"], paths=None)
+            row["llbc_sha256"] = pin
+            out[key] = row
+    return dict(format=FORMAT, endpoints=out, sha256=fingerprint(out))
+
+
+# ---------------------------------------------------------------------------
+# Aeneas Funs.lean name lookup (SPEC §6).
+
+_RUST_FUN_ATTR = re.compile(r'@\[rust_fun\s+"([^"]+)"\]')
+_DOCSTRING_PATH = re.compile(r'/--\s*\[([^\]]+)\]:')
+_LEAN_DEF = re.compile(r'^(?:def|axiom)\s+([^\s:(]+)')
+
+
+def funs_names(funs_lean_path):
+    """Map {llbc_path: funs_name} from an Aeneas Funs.lean or FunsExternal.lean file."""
+    path = Path(funs_lean_path)
+    if not path.is_file():
+        return {}
+    mapping, pending = {}, None
+    lines = path.read_text().splitlines()
+    for i, line in enumerate(lines):
+        m = _RUST_FUN_ATTR.search(line)
+        if not m and line.strip() == "@[rust_fun" and i + 1 < len(lines):
+            m = re.search(r'"([^"]+)"\]', lines[i + 1])
+        if m:
+            pending = m.group(1)
+            continue
+        dm = _DOCSTRING_PATH.search(line)
+        if dm and pending is None:
+            pending = dm.group(1)
+            continue
+        lm = _LEAN_DEF.match(line.strip())
+        if lm and pending is not None:
+            mapping[pending] = lm.group(1)
+            pending = None
+    return mapping
+
+
+# ---------------------------------------------------------------------------
+# Adapter to effect_records (SPEC §4).
+
+_OP_SYM = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
+
+
+def _term_str(term, reads=None):
+    reads = reads or {}
+    if not isinstance(term, dict):
+        return str(term)
+    if "arg" in term:
+        return term["arg"]
+    if "current_contract" in term:
+        return effect_records.POOL
+    if "const" in term:
+        val, ty = term["const"], (term.get("ty") or "").lower()
+        if isinstance(val, bool):
+            return "true" if val else "false"
+        return f"{val}{ty}" if ty in ("i32", "i64", "i128", "u32", "u64", "u128") else str(val)
+    if "read" in term:
+        return reads.get(term["read"], f"r{term['read']}")
+    if "token_result" in term:
+        return f"t{term['token_result']}"
+    if "external_result" in term:
+        return f"ext{term['external_result']}"
+    if "token_client" in term:
+        return _term_str(term["token_client"], reads)
+    if "unwrap" in term:
+        inner = _term_str(term["unwrap"], reads)
+        kind = term.get("kind", "unwrap")
+        if kind == "unwrap_or" and "default" in term:
+            return f"{inner}.unwrap_or({_term_str(term['default'], reads)})"
+        return f"{inner}.{kind}()"
+    if "op" in term and "args" in term:
+        op, args = term["op"], term["args"]
+        if len(args) == 2:
+            a, b = _term_str(args[0], reads), _term_str(args[1], reads)
+            if term.get("overflow") == "checked" and op in ("add", "sub"):
+                return f"{a}.checked_{op}({b}).unwrap()"
+            if op in _OP_SYM:
+                return f"({a}{_OP_SYM[op]}{b})"
+        return f"{op}({', '.join(_term_str(a, reads) for a in args)})"
+    if "map_get" in term:
+        return f"{_term_str(term['map_get'], reads)}.get({_term_str(term['key'], reads)})"
+    if "field" in term and "of" in term:
+        return f"{_term_str(term['of'], reads)}.{term['field']}"
+    if "ctor" in term:
+        variant = term.get("variant") or term["ctor"]
+        fields = term.get("fields") or {}
+        if not fields:
+            return variant
+        return f"{variant}({', '.join(_term_str(v, reads) for v in fields.values())})"
+    if "call" in term:
+        return f"{term['call']}({', '.join(_term_str(a, reads) for a in term.get('args', []))})"
+    if "opaque" in term:
+        return f"opaque({term['opaque']})"
+    return json.dumps(term, sort_keys=True)
+
+
+def _key_parts(key):
+    """(field_name, address_str_or_None) for a storage key term."""
+    if isinstance(key, dict) and "ctor" in key:
+        field = key.get("variant") or key["ctor"].rsplit("::", 1)[-1]
+        fields = key.get("fields") or {}
+        if len(fields) == 1:
+            val = next(iter(fields.values()))
+            return field, _term_str(val)
+        return field, None
+    return _term_str(key), None
+
+
+def _unwind_map_sets(value):
+    """If value is a chain of map_set over a read, return (base_read_id, [(key, val), ...])."""
+    updates = []
+    cur = value
+    while isinstance(cur, dict) and "map_set" in cur:
+        updates.append((cur["key"], cur["value"]))
+        cur = cur["map_set"]
+    if updates and isinstance(cur, dict) and "read" in cur:
+        updates.reverse()
+        return cur["read"], updates
+    return None, []
+
+
+def to_records(endpoint_row, path):
+    """Convert one IR Path into a list of typed effect_records (SPEC §4)."""
+    out, reads, entry_seq = [], {}, 0
+    for eff in path.get("effects", []):
+        kind = eff.get("effect")
+        if kind == "read":
+            field, addr = _key_parts(eff["key"])
+            bind = f"r{eff['id']}"
+            reads[eff["id"]] = bind
+            cls = effect_records.Get if eff["op"] == "get" else effect_records.Has
+            out.append(cls(field=field, address=addr, bind=bind))
+        elif kind == "write":
+            field, addr = _key_parts(eff["key"])
+            if eff["op"] == "remove":
+                out.append(effect_records.Remove(field=field, address=addr))
+            else:
+                base_id, updates = _unwind_map_sets(eff.get("value"))
+                if base_id is not None:
+                    map_var = reads.get(base_id, f"r{base_id}")
+                    for k_term, v_term in updates:
+                        k_str = _term_str(k_term, reads)
+                        if isinstance(v_term, dict) and "with" in v_term:
+                            entry_var = f"entry{entry_seq}"
+                            entry_seq += 1
+                            base_get = _term_str(v_term["with"], reads)
+                            out.append(effect_records.Let(bind=entry_var, value=f"{base_get}.unwrap()"))
+                            out.append(effect_records.FieldSet(
+                                variable=entry_var, member=v_term["field"],
+                                value=_term_str(v_term["value"], reads)))
+                            out.append(effect_records.MapSet(variable=map_var, index=k_str, value=entry_var))
+                        else:
+                            out.append(effect_records.MapSet(
+                                variable=map_var, index=k_str, value=_term_str(v_term, reads)))
+                    out.append(effect_records.Set(field=field, address=addr, value=map_var))
+                else:
+                    out.append(effect_records.Set(
+                        field=field, address=addr, value=_term_str(eff.get("value"), reads)))
+        elif kind == "token":
+            method = eff["method"]
+            args = eff.get("args", [])
+            expected = effect_records.TOKEN_METHODS.get(method)
+            if expected is not None and len(args) == expected:
+                bind = f"t{eff['id']}" if method == "balance" else None
+                out.append(effect_records.TokenCall(
+                    token=_term_str(eff["token"], reads), method=method,
+                    args=",".join(_term_str(a, reads) for a in args), bind=bind))
+            else:
+                out.append(effect_records.Opaque(
+                    kind="external_call",
+                    text=f"{_term_str(eff['token'], reads)}.{method}({', '.join(_term_str(a, reads) for a in args)})"))
+        elif kind == "auth":
+            out.append(effect_records.RequireAuth(address=_term_str(eff["address"], reads)))
+        elif kind == "ttl":
+            out.append(effect_records.Opaque(kind="ttl", text=f"{eff.get('durability', 'storage')}.extend_ttl"))
+        elif kind == "event":
+            out.append(effect_records.Opaque(kind="event", text="events.publish"))
+        elif kind == "external_call":
+            out.append(effect_records.Opaque(kind="external_call",
+                                            text=f"invoke_contract({_term_str(eff.get('function'), reads)})"))
+        elif kind == "opaque":
+            out.append(effect_records.Opaque(kind="call", text=eff.get("reason", "opaque")))
+    return out
+
+
+def records(endpoint_row):
+    """Return [(path, [EffectRecord])] for all extracted paths of an endpoint."""
+    return [(path, to_records(endpoint_row, path)) for path in (endpoint_row.get("paths") or [])]
+
+
+# ---------------------------------------------------------------------------
+# Differential comparison and draft analysis (SPEC §5).
+
+def _llbc_key_sets(ep):
+    reads, writes = set(), set()
+    for p in ep.get("paths") or []:
+        for e in p.get("effects", []):
+            if e.get("effect") == "read":
+                reads.add(_key_parts(e["key"]))
+            elif e.get("effect") == "write":
+                writes.add(_key_parts(e["key"]))
+    return reads, writes
+
+
+def _text_key_sets(analysis, name):
+    reads, writes = set(), set()
+    method = (analysis or {}).get("endpoints", {}).get(name) or {}
+    for e in method.get("effects", []) or []:
+        op = e.get("op")
+        if op in ("get", "has"):
+            reads.add((e.get("field"), e.get("address")))
+        elif op in ("set", "remove"):
+            writes.add((e.get("field"), e.get("address")))
+    return reads, writes
+
+
+def differential(ir, scan, resolved, closures, selected=None):
+    """Compare LLBC IR against the frozen text reader per endpoint (SPEC §5)."""
+    from . import state_candidates
+    targets = sorted(selected) if selected is not None else sorted(ir.get("endpoints", {}))
+    counts = dict(same=0, llbc_only=0, text_only=0, both_differ=0)
+    endpoints = {}
+    for target in targets:
+        ep = ir.get("endpoints", {}).get(target) or {}
+        llbc_ok = ep.get("status") == "extracted" and ep.get("paths") is not None
+        site = resolved.get(target, {})
+        text_analysis = None
+        if site.get("status") == "resolved":
+            name = target.split("::", 1)[1]
+            method = site["method"]
+            source = "pub " + method if site.get("trait_impl") and method.startswith("fn") else method
+            try:
+                text_analysis, _, _ = state_candidates.extract(
+                    source, name, closures.get(target, {}), bool(site.get("guards")))
+            except Exception:  # noqa: BLE001
+                text_analysis = None
+        text_ok = bool(text_analysis and text_analysis.get("status") == "supported")
+        if llbc_ok and not text_ok:
+            verdict = "llbc_only"
+        elif text_ok and not llbc_ok:
+            verdict = "text_only"
+        elif not llbc_ok and not text_ok:
+            verdict = "same"
+        else:
+            name = target.split("::", 1)[1]
+            lr, lw = _llbc_key_sets(ep)
+            tr, tw = _text_key_sets(text_analysis, name)
+            verdict = "same" if (lr == tr and lw == tw) else "both_differ"
+        counts[verdict] += 1
+        endpoints[target] = dict(verdict=verdict, llbc_status=ep.get("status"),
+                                 text_status=(text_analysis or {}).get("status"),
+                                 issues=ep.get("issues", []))
+    return dict(format=FORMAT, summary=counts, endpoints=endpoints)
+
+
+def analyze(scan, resolutions, closures, selected=None, *, ir=None):
+    """Run draft/goal inference over LLBC effects without modifying state_candidates.py."""
+    from . import keyed_drafts, state_candidates
+    if ir is None:
+        ir = extract(scan)
+    inventory = state_candidates._inventory(scan)
+    targets = sorted(inventory if selected is None else set(selected))
+    rows, coverage = [], {}
+    for target in targets:
+        abi = inventory[target]
+        detail = dict(status="unsupported_effects", drafts=0, outputs=abi.get("outputs"))
+        coverage[target] = detail
+        ep = ir.get("endpoints", {}).get(target) or {}
+        if ep.get("status") != "extracted" or not ep.get("paths"):
+            detail["diagnostics"] = ep.get("issues") or [ep.get("status", "unavailable")]
+            continue
+        fields = {}
+        for path in ep["paths"]:
+            for eff in path.get("effects", []):
+                if eff.get("effect") in ("read", "write"):
+                    f_name, _ = _key_parts(eff["key"])
+                    fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type="i128"))
+        inputs = {arg["name"]: state_candidates._abi_type(arg["type"]) for arg in abi.get("inputs", [])}
+        site = resolutions.get(target, {})
+        deps = dict(abi_sha256=fingerprint(abi), llbc_sha256=ep.get("llbc_sha256"),
+                    effects_sha256=fingerprint(ep), source="llbc")
+        for path, recs in records(ep):
+            row = dict(inputs=inputs, effects=[effect_records.to_dict(r) for r in recs],
+                       output=None, local_types={}, untyped_client_calls=0)
+            goals = list(state_candidates._goals(row, fields)) + list(keyed_drafts.goals(row, fields))
+            for predicate, description in goals:
+                key = fingerprint([target, path["index"], predicate["collection"], predicate["operation"]])
+                item = dict(id=f"state-{predicate['operation']}-{key[:20]}", kind="accounting",
+                            entrypoints=[target], predicate=predicate, description=description,
+                            citation=f"{site.get('file', 'llbc')}#L{site.get('line', 0)}",
+                            source="inferred", intent="inferred", locked=False, status="open",
+                            proof="open", correspondence="open", dependencies=deps,
+                            dependencies_sha256=fingerprint(deps),
+                            assumptions=["Derived from pinned native Charon LLBC (srbl-llbc-effects-v1)."],
+                            path_index=path["index"], path_conditions=path.get("conditions", []))
+                item["sha256"] = fingerprint(item)
+                rows.append(item)
+                detail["status"] = "drafted"
+                detail["drafts"] += 1
+        if detail["drafts"] == 0 and not any(e.get("effect") in ("read", "write")
+                                             for p in ep["paths"] for e in p.get("effects", [])):
+            detail["status"] = "no_supported_update"
+            detail["diagnostics"] = [state_candidates.NO_STORAGE_EFFECTS]
+    return rows, coverage
+
+
+# ---------------------------------------------------------------------------
+# Fields and the differential against the source-text reader.
+
+def field(key):
+    """(field name, key arguments) of a storage key term, named as the text reader names it:
+    the key's enum variant with its first letter lowercased. None for a key it cannot name."""
+    if isinstance(key, dict) and "ctor" in key and key.get("variant"):
+        variant = key["variant"]
+        return variant[0].lower() + variant[1:], list((key.get("fields") or {}).values())
+    return None
+
+
+def accesses(row):
+    """{(op, field)} over every success path of one endpoint, or None when it was not extracted."""
+    if not row or row.get("paths") is None:
+        return None
+    out = set()
+    for path in row["paths"]:
+        for effect in path["effects"]:
+            if effect.get("effect") in ("read", "write"):
+                named = field(effect["key"])
+                out.add((effect["op"], named[0] if named else "?"))
+    return out
+
+
+def _text_accesses(analysis, name):
+    row = (analysis or {}).get("endpoints", {}).get(name)
+    if not analysis or analysis.get("status") != "supported" or not row:
+        return None
+    out = set()
+    for effect in row.get("effects", []):
+        if effect.get("op") in ("get", "has", "set", "remove"):
+            out.add((effect["op"], effect["field"]))
+    return out
+
+
+def differential(ir, scan, resolved, closures, selected):
+    """Per endpoint: same, llbc_only, text_only or both_differ over storage (op, field) pairs.
+
+    text_only means the text reader has a result the extractor lost; the goal is zero.
+    """
+    from . import state_candidates
+    rows, counts = {}, {}
+    for target in selected:
+        site = resolved.get(target, {})
+        text = None
+        if site.get("status") == "resolved":
+            source = site["method"]
+            if site.get("trait_impl") and source.startswith("fn"):
+                source = "pub " + source
+            try:
+                text, _, _ = state_candidates.extract(source, target.split("::", 1)[1],
+                                                      closures.get(target, {}), bool(site.get("guards")))
+            except Exception as error:  # the text reader's own failure is its result
+                text = dict(status="blocked", diagnostics=[f"{type(error).__name__}: {error}"], endpoints={})
+        llbc = accesses(ir["endpoints"].get(target))
+        mine = _text_accesses(text, target.split("::", 1)[1])
+        if llbc is None and mine is None:
+            verdict = "neither"
+        elif mine is None:
+            verdict = "llbc_only"
+        elif llbc is None:
+            verdict = "text_only"
+        else:
+            verdict = "same" if llbc == mine else ("llbc_superset" if mine <= llbc else "both_differ")
+        rows[target] = dict(verdict=verdict, llbc=sorted(llbc) if llbc is not None else None,
+                            text=sorted(mine) if mine is not None else None,
+                            llbc_status=(ir["endpoints"].get(target) or {}).get("status"),
+                            llbc_issues=(ir["endpoints"].get(target) or {}).get("issues"))
+        counts[verdict] = counts.get(verdict, 0) + 1
+    return dict(format=FORMAT + "-differential", counts=counts, endpoints=rows)
