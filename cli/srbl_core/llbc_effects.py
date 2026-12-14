@@ -8,8 +8,10 @@ unrecognized becomes an Opaque term or effect with a reason; nothing is guessed.
 """
 import copy
 import json
+import re
+from pathlib import Path
 
-from . import extraction
+from . import effect_records, extraction
 from .evidence import fingerprint
 
 FORMAT = "srbl-llbc-effects-v1"
@@ -774,6 +776,308 @@ def extract(scan):
             row["llbc_sha256"] = pin
             out[key] = row
     return dict(format=FORMAT, endpoints=out, sha256=fingerprint(out))
+
+
+# ---------------------------------------------------------------------------
+# Aeneas Funs.lean name lookup (SPEC §6).
+
+_RUST_FUN_ATTR = re.compile(r'@\[rust_fun\s+"([^"]+)"\]')
+_DOCSTRING_PATH = re.compile(r'/--\s*\[([^\]]+)\]:')
+_LEAN_DEF = re.compile(r'^(?:def|axiom)\s+([^\s:(]+)')
+
+
+def funs_names(funs_lean_path):
+    """Map {llbc_path: funs_name} from an Aeneas Funs.lean or FunsExternal.lean file."""
+    path = Path(funs_lean_path)
+    if not path.is_file():
+        return {}
+    mapping, pending = {}, None
+    lines = path.read_text().splitlines()
+    for i, line in enumerate(lines):
+        m = _RUST_FUN_ATTR.search(line)
+        if not m and line.strip() == "@[rust_fun" and i + 1 < len(lines):
+            m = re.search(r'"([^"]+)"\]', lines[i + 1])
+        if m:
+            pending = m.group(1)
+            continue
+        dm = _DOCSTRING_PATH.search(line)
+        if dm and pending is None:
+            pending = dm.group(1)
+            continue
+        lm = _LEAN_DEF.match(line.strip())
+        if lm and pending is not None:
+            mapping[pending] = lm.group(1)
+            pending = None
+    return mapping
+
+
+# ---------------------------------------------------------------------------
+# Adapter to effect_records (SPEC §4).
+
+_OP_SYM = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
+
+
+def _term_str(term, reads=None):
+    reads = reads or {}
+    if not isinstance(term, dict):
+        return str(term)
+    if "arg" in term:
+        return term["arg"]
+    if "current_contract" in term:
+        return effect_records.POOL
+    if "const" in term:
+        val, ty = term["const"], (term.get("ty") or "").lower()
+        if isinstance(val, bool):
+            return "true" if val else "false"
+        return f"{val}{ty}" if ty in ("i32", "i64", "i128", "u32", "u64", "u128") else str(val)
+    if "read" in term:
+        return reads.get(term["read"], f"r{term['read']}")
+    if "token_result" in term:
+        return f"t{term['token_result']}"
+    if "external_result" in term:
+        return f"ext{term['external_result']}"
+    if "token_client" in term:
+        return _term_str(term["token_client"], reads)
+    if "unwrap" in term:
+        inner = _term_str(term["unwrap"], reads)
+        kind = term.get("kind", "unwrap")
+        if kind == "unwrap_or" and "default" in term:
+            return f"{inner}.unwrap_or({_term_str(term['default'], reads)})"
+        return f"{inner}.{kind}()"
+    if "op" in term and "args" in term:
+        op, args = term["op"], term["args"]
+        if len(args) == 2:
+            a, b = _term_str(args[0], reads), _term_str(args[1], reads)
+            if term.get("overflow") == "checked" and op in ("add", "sub"):
+                return f"{a}.checked_{op}({b}).unwrap()"
+            if op in _OP_SYM:
+                return f"({a}{_OP_SYM[op]}{b})"
+        return f"{op}({', '.join(_term_str(a, reads) for a in args)})"
+    if "map_get" in term:
+        return f"{_term_str(term['map_get'], reads)}.get({_term_str(term['key'], reads)})"
+    if "field" in term and "of" in term:
+        return f"{_term_str(term['of'], reads)}.{term['field']}"
+    if "ctor" in term:
+        variant = term.get("variant") or term["ctor"]
+        fields = term.get("fields") or {}
+        if not fields:
+            return variant
+        return f"{variant}({', '.join(_term_str(v, reads) for v in fields.values())})"
+    if "call" in term:
+        return f"{term['call']}({', '.join(_term_str(a, reads) for a in term.get('args', []))})"
+    if "opaque" in term:
+        return f"opaque({term['opaque']})"
+    return json.dumps(term, sort_keys=True)
+
+
+def _key_parts(key):
+    """(field_name, address_str_or_None) for a storage key term."""
+    if isinstance(key, dict) and "ctor" in key:
+        field = key.get("variant") or key["ctor"].rsplit("::", 1)[-1]
+        fields = key.get("fields") or {}
+        if len(fields) == 1:
+            val = next(iter(fields.values()))
+            return field, _term_str(val)
+        return field, None
+    return _term_str(key), None
+
+
+def _unwind_map_sets(value):
+    """If value is a chain of map_set over a read, return (base_read_id, [(key, val), ...])."""
+    updates = []
+    cur = value
+    while isinstance(cur, dict) and "map_set" in cur:
+        updates.append((cur["key"], cur["value"]))
+        cur = cur["map_set"]
+    if updates and isinstance(cur, dict) and "read" in cur:
+        updates.reverse()
+        return cur["read"], updates
+    return None, []
+
+
+def to_records(endpoint_row, path):
+    """Convert one IR Path into a list of typed effect_records (SPEC §4)."""
+    out, reads, entry_seq = [], {}, 0
+    for eff in path.get("effects", []):
+        kind = eff.get("effect")
+        if kind == "read":
+            field, addr = _key_parts(eff["key"])
+            bind = f"r{eff['id']}"
+            reads[eff["id"]] = bind
+            cls = effect_records.Get if eff["op"] == "get" else effect_records.Has
+            out.append(cls(field=field, address=addr, bind=bind))
+        elif kind == "write":
+            field, addr = _key_parts(eff["key"])
+            if eff["op"] == "remove":
+                out.append(effect_records.Remove(field=field, address=addr))
+            else:
+                base_id, updates = _unwind_map_sets(eff.get("value"))
+                if base_id is not None:
+                    map_var = reads.get(base_id, f"r{base_id}")
+                    for k_term, v_term in updates:
+                        k_str = _term_str(k_term, reads)
+                        if isinstance(v_term, dict) and "with" in v_term:
+                            entry_var = f"entry{entry_seq}"
+                            entry_seq += 1
+                            base_get = _term_str(v_term["with"], reads)
+                            out.append(effect_records.Let(bind=entry_var, value=f"{base_get}.unwrap()"))
+                            out.append(effect_records.FieldSet(
+                                variable=entry_var, member=v_term["field"],
+                                value=_term_str(v_term["value"], reads)))
+                            out.append(effect_records.MapSet(variable=map_var, index=k_str, value=entry_var))
+                        else:
+                            out.append(effect_records.MapSet(
+                                variable=map_var, index=k_str, value=_term_str(v_term, reads)))
+                    out.append(effect_records.Set(field=field, address=addr, value=map_var))
+                else:
+                    out.append(effect_records.Set(
+                        field=field, address=addr, value=_term_str(eff.get("value"), reads)))
+        elif kind == "token":
+            method = eff["method"]
+            args = eff.get("args", [])
+            expected = effect_records.TOKEN_METHODS.get(method)
+            if expected is not None and len(args) == expected:
+                bind = f"t{eff['id']}" if method == "balance" else None
+                out.append(effect_records.TokenCall(
+                    token=_term_str(eff["token"], reads), method=method,
+                    args=",".join(_term_str(a, reads) for a in args), bind=bind))
+            else:
+                out.append(effect_records.Opaque(
+                    kind="external_call",
+                    text=f"{_term_str(eff['token'], reads)}.{method}({', '.join(_term_str(a, reads) for a in args)})"))
+        elif kind == "auth":
+            out.append(effect_records.RequireAuth(address=_term_str(eff["address"], reads)))
+        elif kind == "ttl":
+            out.append(effect_records.Opaque(kind="ttl", text=f"{eff.get('durability', 'storage')}.extend_ttl"))
+        elif kind == "event":
+            out.append(effect_records.Opaque(kind="event", text="events.publish"))
+        elif kind == "external_call":
+            out.append(effect_records.Opaque(kind="external_call",
+                                            text=f"invoke_contract({_term_str(eff.get('function'), reads)})"))
+        elif kind == "opaque":
+            out.append(effect_records.Opaque(kind="call", text=eff.get("reason", "opaque")))
+    return out
+
+
+def records(endpoint_row):
+    """Return [(path, [EffectRecord])] for all extracted paths of an endpoint."""
+    return [(path, to_records(endpoint_row, path)) for path in (endpoint_row.get("paths") or [])]
+
+
+# ---------------------------------------------------------------------------
+# Differential comparison and draft analysis (SPEC §5).
+
+def _llbc_key_sets(ep):
+    reads, writes = set(), set()
+    for p in ep.get("paths") or []:
+        for e in p.get("effects", []):
+            if e.get("effect") == "read":
+                reads.add(_key_parts(e["key"]))
+            elif e.get("effect") == "write":
+                writes.add(_key_parts(e["key"]))
+    return reads, writes
+
+
+def _text_key_sets(analysis, name):
+    reads, writes = set(), set()
+    method = (analysis or {}).get("endpoints", {}).get(name) or {}
+    for e in method.get("effects", []) or []:
+        op = e.get("op")
+        if op in ("get", "has"):
+            reads.add((e.get("field"), e.get("address")))
+        elif op in ("set", "remove"):
+            writes.add((e.get("field"), e.get("address")))
+    return reads, writes
+
+
+def differential(ir, scan, resolved, closures, selected=None):
+    """Compare LLBC IR against the frozen text reader per endpoint (SPEC §5)."""
+    from . import state_candidates
+    targets = sorted(selected) if selected is not None else sorted(ir.get("endpoints", {}))
+    counts = dict(same=0, llbc_only=0, text_only=0, both_differ=0)
+    endpoints = {}
+    for target in targets:
+        ep = ir.get("endpoints", {}).get(target) or {}
+        llbc_ok = ep.get("status") == "extracted" and ep.get("paths") is not None
+        site = resolved.get(target, {})
+        text_analysis = None
+        if site.get("status") == "resolved":
+            name = target.split("::", 1)[1]
+            method = site["method"]
+            source = "pub " + method if site.get("trait_impl") and method.startswith("fn") else method
+            try:
+                text_analysis, _, _ = state_candidates.extract(
+                    source, name, closures.get(target, {}), bool(site.get("guards")))
+            except Exception:  # noqa: BLE001
+                text_analysis = None
+        text_ok = bool(text_analysis and text_analysis.get("status") == "supported")
+        if llbc_ok and not text_ok:
+            verdict = "llbc_only"
+        elif text_ok and not llbc_ok:
+            verdict = "text_only"
+        elif not llbc_ok and not text_ok:
+            verdict = "same"
+        else:
+            name = target.split("::", 1)[1]
+            lr, lw = _llbc_key_sets(ep)
+            tr, tw = _text_key_sets(text_analysis, name)
+            verdict = "same" if (lr == tr and lw == tw) else "both_differ"
+        counts[verdict] += 1
+        endpoints[target] = dict(verdict=verdict, llbc_status=ep.get("status"),
+                                 text_status=(text_analysis or {}).get("status"),
+                                 issues=ep.get("issues", []))
+    return dict(format=FORMAT, summary=counts, endpoints=endpoints)
+
+
+def analyze(scan, resolutions, closures, selected=None, *, ir=None):
+    """Run draft/goal inference over LLBC effects without modifying state_candidates.py."""
+    from . import keyed_drafts, state_candidates
+    if ir is None:
+        ir = extract(scan)
+    inventory = state_candidates._inventory(scan)
+    targets = sorted(inventory if selected is None else set(selected))
+    rows, coverage = [], {}
+    for target in targets:
+        abi = inventory[target]
+        detail = dict(status="unsupported_effects", drafts=0, outputs=abi.get("outputs"))
+        coverage[target] = detail
+        ep = ir.get("endpoints", {}).get(target) or {}
+        if ep.get("status") != "extracted" or not ep.get("paths"):
+            detail["diagnostics"] = ep.get("issues") or [ep.get("status", "unavailable")]
+            continue
+        fields = {}
+        for path in ep["paths"]:
+            for eff in path.get("effects", []):
+                if eff.get("effect") in ("read", "write"):
+                    f_name, _ = _key_parts(eff["key"])
+                    fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type="i128"))
+        inputs = {arg["name"]: state_candidates._abi_type(arg["type"]) for arg in abi.get("inputs", [])}
+        site = resolutions.get(target, {})
+        deps = dict(abi_sha256=fingerprint(abi), llbc_sha256=ep.get("llbc_sha256"),
+                    effects_sha256=fingerprint(ep), source="llbc")
+        for path, recs in records(ep):
+            row = dict(inputs=inputs, effects=[effect_records.to_dict(r) for r in recs],
+                       output=None, local_types={}, untyped_client_calls=0)
+            goals = list(state_candidates._goals(row, fields)) + list(keyed_drafts.goals(row, fields))
+            for predicate, description in goals:
+                key = fingerprint([target, path["index"], predicate["collection"], predicate["operation"]])
+                item = dict(id=f"state-{predicate['operation']}-{key[:20]}", kind="accounting",
+                            entrypoints=[target], predicate=predicate, description=description,
+                            citation=f"{site.get('file', 'llbc')}#L{site.get('line', 0)}",
+                            source="inferred", intent="inferred", locked=False, status="open",
+                            proof="open", correspondence="open", dependencies=deps,
+                            dependencies_sha256=fingerprint(deps),
+                            assumptions=["Derived from pinned native Charon LLBC (srbl-llbc-effects-v1)."],
+                            path_index=path["index"], path_conditions=path.get("conditions", []))
+                item["sha256"] = fingerprint(item)
+                rows.append(item)
+                detail["status"] = "drafted"
+                detail["drafts"] += 1
+        if detail["drafts"] == 0 and not any(e.get("effect") in ("read", "write")
+                                             for p in ep["paths"] for e in p.get("effects", [])):
+            detail["status"] = "no_supported_update"
+            detail["diagnostics"] = [state_candidates.NO_STORAGE_EFFECTS]
+    return rows, coverage
 
 
 # ---------------------------------------------------------------------------

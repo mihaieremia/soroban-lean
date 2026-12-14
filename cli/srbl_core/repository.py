@@ -125,13 +125,16 @@ def collect(scan, plan, models, library, out, *, index=None, router=None, effect
                 row["sha256"] = fingerprint(row)
                 observations.append(row)
         observations.extend(protocol_flows.infer(scan, resolved, closures, sorted(selected)))
-        drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
         if effects == "llbc":
             from . import llbc_effects
             from .execution import write_json
             ir = llbc_effects.extract(scan)
             write_json(out / "effects-llbc.json", ir)
             extra["llbc_effects"] = llbc_effects.differential(ir, scan, resolved, closures, sorted(selected))
+            drafts, extra["storage_inference"] = llbc_effects.analyze(
+                scan, resolved, closures, sorted(selected), ir=ir)
+        else:
+            drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
         from . import map_drafts
         map_drafts.discharge(drafts, resolved, out, library, closures, scan, router=router)
         from . import keyed_drafts
