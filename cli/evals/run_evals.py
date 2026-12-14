@@ -18,6 +18,7 @@ byte-stable for the offline arm. Wall-clock times and durations go only to
 timing.json files. Absolute paths are replaced with placeholders.
 """
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import copy
 from datetime import datetime, timezone
@@ -40,13 +41,22 @@ CASE_FORMAT = "srbl-eval-case-v1"
 RECEIPT_FORMAT = "srbl-eval-receipt-v1"
 SUMMARY_FORMAT = "srbl-eval-summary-v1"
 ARMS = ("offline", "claude", "codex", "claude-intent", "codex-intent")
-STATUSES = ("open", "checked_under_model", "refuted_under_model", "proved", "refuted", "conditional", "checked")
+# Offline replay of an earlier live run's provider journal (srbl --replay-journal). Acceptance steps may
+# name it; a case opts in through the live arm it replays.
+JOURNAL_ARM = "journal"
+STATUSES = ("open", "checked_under_model", "refuted_under_model", "proved", "refuted", "conditional", "checked",
+            "settled")
 # An expected short status accepts its scoped forms.
-STATUS_ALIASES = {"refuted": {"refuted", "refuted_under_model"}, "checked": {"checked_under_model", "proved"}}
-SELECT_KEYS = {"id", "id_prefix", "group", "operation", "disposition", "status", "entrypoint", "entrypoints"}
+STATUS_ALIASES = {"refuted": {"refuted", "refuted_under_model"}, "checked": {"checked_under_model", "proved"},
+                  "settled": {"refuted", "refuted_under_model", "checked_under_model", "proved"}}
+ACCEPTANCE_FORMAT = "srbl-acceptance-v1"
+HOST_ASSUMPTION = ("Production host correspondence is assumed, not checked: every verdict concerns the "
+                   "extracted model of the pinned sources.")
+SELECT_KEYS = {"id", "id_prefix", "group", "operation", "disposition", "status", "entrypoint", "entrypoints", "package",
+               "reachability", "unchecked"}
 RESERVED_ENV = {"PATH", "HOME", "TMPDIR", "SRBL_HOME", "CARGO_NET_OFFLINE", "CARGO_TARGET_DIR",
                 "PYTHONPATH", "VIRTUAL_ENV", "AENEAS_HOME"}
-CASE_KEYS = {"format", "id", "description", "source", "toolchain", "command", "arms", "timeout_seconds",
+CASE_KEYS = {"format", "id", "description", "tags", "manual", "source", "spec", "toolchain", "command", "arms", "timeout_seconds",
              "expect", "goal", "arm_expect", "arm_goal"}
 
 
@@ -102,8 +112,13 @@ def load_case(path, suite):
     need(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", data.get("id", "")), f"{path.name}: invalid id")
     need(isinstance(data.get("command"), list) and data["command"] and
          all(isinstance(a, str) for a in data["command"]), f"{data['id']}: command must be a string list")
-    need(not {"--workspace", "--out", "--soroban-lean", "--json", "--provider", "--mode"} & set(data["command"]),
-         f"{data['id']}: the runner supplies workspace, output, library, mode and provider flags")
+    need(not {"--workspace", "--out", "--soroban-lean", "--json", "--provider", "--mode", "--spec"} & set(data["command"]),
+         f"{data['id']}: the runner supplies workspace, output, library, spec, mode and provider flags")
+    if "spec" in data:
+        limit = ROOT if suite == "public" else private_root().resolve()
+        spec_path = (path.parent / data["spec"]).resolve()
+        need(spec_path.is_file() and spec_path.is_relative_to(limit), f"{data['id']}: spec outside its suite")
+        data["_spec"] = spec_path
     arms = data.setdefault("arms", list(ARMS))
     need(set(arms) <= set(ARMS), f"{data['id']}: unknown arm")
     env = data.get("toolchain", {}).get("env", {})
@@ -118,6 +133,9 @@ def load_case(path, suite):
     need(source.get("kind") in ("path", "git"), f"{data['id']}: source kind must be path or git")
     if source["kind"] == "git":
         need(re.fullmatch(r"[0-9a-f]{40}", source.get("commit", "")), f"{data['id']}: pin a full commit")
+    need(data.get("manual", False) in (True, False), f"{data['id']}: manual must be a boolean")
+    need(isinstance(data.get("tags", []), list) and all(isinstance(x, str) for x in data.get("tags", [])),
+         f"{data['id']}: tags must be strings")
     data["_file"] = path
     data["_suite"] = suite
     data["_sha256"] = digest(path.read_bytes())
@@ -128,16 +146,21 @@ def check_expect(case_id, expect, required=False):
     if expect is None:
         need(not required, f"{case_id}: expect is required")
         return
-    need(isinstance(expect, dict) and set(expect) <= {"exit_code", "status", "obligations", "exhaustive"},
+    need(isinstance(expect, dict) and set(expect) <= {"exit_code", "status", "obligations", "exhaustive", "translation"},
          f"{case_id}: invalid expectation block")
     for row in expect.get("obligations", []):
-        need(set(row) <= {"select", "status", "reason", "witness", "predicate", "note"} and
+        need(set(row) <= {"select", "status", "reason", "witness", "predicate", "note", "count"} and
              isinstance(row.get("select"), dict) and set(row["select"]) <= SELECT_KEYS
-             and row.get("status") in STATUSES,
+             and row.get("status") in STATUSES and
+             (set(row.get("count", {})) <= {"min"} and all(type(v) is int and v > 0 for v in row.get("count", {}).values())),
              f"{case_id}: invalid obligation expectation {row}")
+    for status, bound in expect.get("translation", {}).items():
+        need(isinstance(status, str) and isinstance(bound, dict) and set(bound) <= {"min", "max"}
+             and all(type(v) is int and v >= 0 for v in bound.values()), f"{case_id}: invalid translation bound")
 
 
-def discover(suite, wanted):
+def discover(suite, wanted, include_manual=False):
+    """Cases of a suite. A `manual` case (a long corpus scan) runs only when named or tagged for acceptance."""
     if suite == "public":
         folder = HERE / "cases"
     else:
@@ -152,6 +175,8 @@ def discover(suite, wanted):
         missing = set(wanted) - set(ids)
         need(not missing, f"unknown case: {sorted(missing)}")
         cases = [c for c in cases if c["id"] in wanted]
+    elif not include_manual:
+        cases = [c for c in cases if not c.get("manual")]
     need(cases, "no cases selected")
     return cases
 
@@ -314,6 +339,23 @@ def versions(env, cwd, arm, bindir):
 
 # ---------------------------------------------------------------- verdicts
 
+TRANSLATION_CATEGORIES = ("translated_natively", "codec_conditional", "adapter_required")
+
+
+def translation_category(entry):
+    """Native translation, translation conditional on a codec or boundary adapter, or the raw status."""
+    if any((entry.get(f) or {}).get("status") == "conditional" for f in ("codec_translation", "boundary_translation")):
+        return "codec_conditional"
+    status = entry.get("translation", "unknown")
+    return "translated_natively" if status == "translated" else status
+
+
+def translation_counts(endpoint_index):
+    counts = Counter(translation_category(v) for v in endpoint_index.values())
+    return {k: counts.get(k, 0) for k in TRANSLATION_CATEGORIES} | dict(sorted(
+        (k, v) for k, v in counts.items() if k not in TRANSLATION_CATEGORIES))
+
+
 def rows_from(result, repository):
     """One row per requirement or advisory record, joined with its inference."""
     inferences = {r["id"]: r for r in (result.get("repository") or {}).get("inferences", [])}
@@ -330,6 +372,10 @@ def rows_from(result, repository):
             review = [d.split(": ", 1)[1] for d in row["diagnostics"] if d.startswith("Source review: ")]
             if review:
                 row["review"] = review[0]
+            if source.get("reachability"):
+                row["reachability"] = source["reachability"]
+            if "unchecked_counterexample" in source:
+                row["unchecked"] = True
             if "counterexample" in source:
                 row["counterexample"] = source["counterexample"]
             if predicate:
@@ -382,6 +428,9 @@ def matches(row, select):
         elif key == "entrypoint":
             if value not in row["entrypoints"]:
                 return False
+        elif key == "package":
+            if not any(e.startswith(value + "::") for e in row["entrypoints"]):
+                return False
         elif key == "entrypoints":
             if sorted(value if isinstance(value, list) else [value]) != sorted(row["entrypoints"]):
                 return False
@@ -422,9 +471,22 @@ def evaluate(expect, outcome, *, exhaustive_default=True):
     if "status" in expect and outcome.get("status") != expect["status"]:
         failures.append(f"run status {outcome.get('status')}, expected {expect['status']}")
     rows = outcome.get("rows", [])
+    counts = outcome.get("translation") or {}
+    for status, bound in expect.get("translation", {}).items():
+        have = counts.get(status, 0)
+        if have < bound.get("min", 0) or have > bound.get("max", have):
+            failures.append(f"translation {status}: {have}, expected {bound}")
     for want in expect.get("obligations", []):
         hits = [r for r in rows if matches(r, want["select"])]
         label = json.dumps(want["select"], sort_keys=True)
+        if "count" in want:
+            # At least `min` matching rows must reach the status; others may stay open.
+            good = [r for r in hits if r["status"] in STATUS_ALIASES.get(want["status"], {want["status"]})]
+            used.update(r["id"] for r in hits)
+            if len(good) < want["count"]["min"]:
+                failures.append(f"{label}: {len(good)} of {len(hits)} rows {want['status']}, "
+                                f"expected at least {want['count']['min']}")
+            continue
         if len(hits) != 1:
             failures.append(f"{label}: matched {len(hits)} rows, expected exactly one")
             continue
@@ -485,8 +547,8 @@ def arm_flags(arm, args, root):
     return flags
 
 
-def run_case(case, arm, args, ctx):
-    dest = ctx["out"] / arm / case["id"]
+def run_case(case, arm, args, ctx, rep=1):
+    dest = ctx["out"] / arm / (case["id"] if rep == 1 else f"{case['id']}~{rep}")
     dest.mkdir(parents=True)
     timing = dict(started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"), phases={})
     work = Path(tempfile.mkdtemp(prefix="srbl-eval-"))
@@ -502,6 +564,12 @@ def run_case(case, arm, args, ctx):
         (work / "tmp").mkdir()
         root.mkdir()
         receipt["inputs"] = materialize(case, workspace)
+        need(arm != JOURNAL_ARM, "the journal arm needs offline journal replay (--replay-journal), not on this branch yet")
+        spec_args = []
+        if "_spec" in case:
+            shutil.copyfile(case["_spec"], root / "spec.json")
+            receipt["inputs"]["spec_sha256"] = digest((root / "spec.json").read_bytes())
+            spec_args = ["--spec", str(root / "spec.json")]
         venv_dir = work / "venv"
         venv.create(venv_dir, with_pip=True, symlinks=True)
         bindir = venv_dir / "bin"
@@ -516,7 +584,7 @@ def run_case(case, arm, args, ctx):
         timing["phases"]["setup"] = round(time.monotonic() - clock, 3)
         run_dir = work / "run"
         argv = [str(bindir / "srbl"), *case["command"], "--workspace", str(workspace), "--soroban-lean",
-                str(ctx["library"]), "--out", str(run_dir), "--json", *arm_flags(arm, args, root)]
+                str(ctx["library"]), "--out", str(run_dir), "--json", *spec_args, *arm_flags(arm, args, root)]
         receipt["command"] = norm(argv)
         clock = time.monotonic()
         with (dest / "srbl.stdout.json").open("w") as stdout, (dest / "srbl.stderr.log").open("w") as stderr:
@@ -528,6 +596,8 @@ def run_case(case, arm, args, ctx):
         repository = json.loads((run_dir / "repository.json").read_text()) if (run_dir / "repository.json").is_file() else {}
         outcome["status"] = result.get("status")
         outcome["rows"] = norm(rows_from(result, repository))
+        index = (result.get("repository") or {}).get("endpoint_index") or {}
+        outcome["translation"] = translation_counts(index)
         provider = result.get("provider") or {}
         if provider:
             events = provider.get("events", [])
@@ -552,9 +622,11 @@ def run_case(case, arm, args, ctx):
     failures, _ = evaluate(expect, outcome, exhaustive_default=arm == "offline")
     if "error" in outcome:
         failures.insert(0, outcome["error"])
-    goal = arm_expectation(case, arm, "goal", "arm_goal")
+    # An arm's goal replaces the case goal: it states what catching the issue means for that arm.
+    goal = case.get("arm_goal", {}).get(arm, case.get("goal"))
     goal_failures = evaluate(goal, outcome)[0] if goal else None
     receipt.update(exit_code=outcome["exit_code"], status=outcome["status"], rows=outcome["rows"],
+                   translation=outcome.get("translation", {}), tags=sorted(case.get("tags", [])),
                    expect=dict(passed=not failures, failures=failures),
                    goal=None if goal is None else dict(met=not goal_failures and "error" not in outcome,
                                                        failures=goal_failures))
@@ -647,12 +719,139 @@ def junit(receipts):
     return ET.tostring(suite, encoding="unicode") + "\n"
 
 
+# ---------------------------------------------------------------- acceptance
+
+def load_acceptance(path):
+    data = json.loads(path.read_text())
+    need(isinstance(data, dict) and data.get("format") == ACCEPTANCE_FORMAT and isinstance(data.get("steps"), list)
+         and data["steps"], f"expected {ACCEPTANCE_FORMAT} with steps")
+    ids = set()
+    for step in data["steps"]:
+        need(isinstance(step, dict) and {"id", "title", "tag", "suites", "expected"} <= set(step)
+             <= {"id", "title", "tag", "suites", "expected", "min_cases", "pending", "note", "require", "corpora",
+                 "arms", "repeat", "procedure"}
+             and set(step.get("arms", ["offline"])) <= {*ARMS, JOURNAL_ARM} and step.get("arms", ["offline"])
+             and type(step.get("repeat", 1)) is int and 1 <= step.get("repeat", 1) <= 3
+             and step.get("require", "goals") in ("goals", "expectations")
+             and all(isinstance(c, str) for c in step.get("corpora", []))
+             and step["id"] not in ids and step["expected"] in ("met", "unmet")
+             and set(step["suites"]) <= {"public", "private"} and step["suites"],
+             f"invalid acceptance step {step.get('id')}")
+        ids.add(step["id"])
+    return data
+
+
+def acceptance_cases(definition):
+    """Tagged cases per suite. A private suite without a case directory contributes nothing."""
+    cases = []
+    for suite in sorted({s for step in definition["steps"] for s in step["suites"]}):
+        try:
+            found = discover(suite, set(), include_manual=True)
+        except EvalError as error:
+            if suite == "private" and "no case directory" in str(error):
+                continue
+            raise
+        tags = {step["tag"] for step in definition["steps"] if suite in step["suites"]}
+        cases += [c for c in found if tags & set(c.get("tags", []))]
+    ids = [c["id"] for c in cases]
+    need(len(ids) == len(set(ids)), "duplicate case id across suites")
+    return cases
+
+
+def acceptance_jobs(definition, cases):
+    """(case, arm, repetition) for every tagged case under each step's arms."""
+    jobs = []
+    for case in cases:
+        plan = {}
+        for step in definition["steps"]:
+            if step["tag"] in case.get("tags", []) and case["_suite"] in step["suites"]:
+                for arm in step.get("arms", ["offline"]):
+                    plan[arm] = max(plan.get(arm, 1), step.get("repeat", 1))
+        jobs += [(case, arm, rep) for arm in (*ARMS, JOURNAL_ARM) if arm in plan
+                 and (arm in case["arms"] or arm == JOURNAL_ARM)
+                 for rep in range(1, plan[arm] + 1)]
+    return jobs
+
+
+def acceptance_report(definition, receipts, repeats=None):
+    """`repeats` maps (arm, case) to the canonical receipts of each repetition."""
+    steps = []
+    repeats = repeats or {}
+    for step in definition["steps"]:
+        arms = step.get("arms", ["offline"])
+        mine = [r for r in receipts if step["tag"] in r.get("tags", []) and r["suite"] in step["suites"]
+                and r["arm"] in arms]
+        need_cases = step.get("min_cases", 1)
+        reasons = []
+        if len(mine) < need_cases:
+            reasons.append(f"{len(mine)} tagged cases, need {need_cases}")
+        if step.get("repeat", 1) > 1:
+            for r in mine:
+                runs = repeats.get((r["arm"], r["case"]), [])
+                if len(runs) < step["repeat"]:
+                    reasons.append(f"{r['suite']} case {r['arm']}/{r['case']}: {len(runs)} of {step['repeat']} repetitions")
+                elif len(set(runs)) != 1:
+                    reasons.append(f"{r['suite']} case {r['arm']}/{r['case']}: receipts differ across repetitions")
+        reasons += [f"{r['suite']} case {r['arm']}/{r['case']}: expectations failed" for r in mine if not r["expect"]["passed"]]
+        if step.get("require", "goals") == "goals":
+            reasons += [f"{r['suite']} case {r['arm']}/{r['case']}: goal unmet" for r in mine
+                        if r["goal"] is not None and not r["goal"]["met"]]
+        reasons += [f"{r['suite']} case {r['arm']}/{r['case']}: {r['error']}" for r in mine if r.get("error")]
+        table = None
+        if step.get("corpora"):
+            # Counts come from this run's receipts, never from recorded numbers.
+            table = {}
+            for corpus in step["corpora"]:
+                runs = [r for r in mine if f"corpus:{corpus}" in r.get("tags", []) and not r.get("error")]
+                if not runs:
+                    reasons.append(f"corpus {corpus}: no fresh run")
+                counts = Counter()
+                for r in runs:
+                    counts.update(r.get("translation", {}))
+                table[corpus] = dict(endpoints=sum(counts.values()),
+                                     **{k: counts.get(k, 0) for k in TRANSLATION_CATEGORIES},
+                                     other={k: v for k, v in sorted(counts.items()) if k not in TRANSLATION_CATEGORIES},
+                                     evidence=[f"{r['arm']}/{r['case']}/receipt.json" for r in runs])
+        actual = "unmet" if reasons else "met"
+        steps.append(dict(id=step["id"], title=step["title"], expected=step["expected"], actual=actual,
+                          as_expected=actual == step["expected"] or (step["expected"] == "unmet" and actual == "met"),
+                          cases=len(mine), goals_met=sum(bool(r["goal"] and r["goal"]["met"]) for r in mine),
+                          pending=step.get("pending"), reasons=reasons,
+                          **({"translation": table} if table is not None else {})))
+    return dict(format=ACCEPTANCE_FORMAT + "-result", steps=steps, assumptions=[HOST_ASSUMPTION],
+                met=sum(s["actual"] == "met" for s in steps), total=len(steps),
+                exit_code=0 if all(s["as_expected"] for s in steps) else 1)
+
+
+def acceptance_markdown(report):
+    lines = ["# srbl acceptance", "", "| Step | Expected | Actual | Cases | Goals met | Pending | Reasons |",
+             "|---|---|---|---:|---:|---|---|"]
+    for s in report["steps"]:
+        lines.append(f"| {s['title']} | {s['expected']} | {s['actual']} | {s['cases']} | {s['goals_met']} | "
+                     f"{s['pending'] or '-'} | {'; '.join(s['reasons']) or '-'} |")
+    for s in report["steps"]:
+        if s.get("translation"):
+            lines += ["", f"## {s['title']}: endpoints per corpus (this run)", "",
+                      "| Corpus | Endpoints | Translated natively | Codec-conditional | Adapter required | Other | Evidence |",
+                      "|---|---:|---:|---:|---:|---|---|"]
+            for corpus, row in s["translation"].items():
+                other = ", ".join(f"{k}={v}" for k, v in row["other"].items()) or "-"
+                lines.append(f"| {corpus} | {row['endpoints']} | {row['translated_natively']} | "
+                             f"{row['codec_conditional']} | {row['adapter_required']} | {other} | "
+                             f"{', '.join(row['evidence']) or '-'} |")
+    lines += ["", f"{report['met']} of {report['total']} steps met. "
+              + ("Every step is as expected." if not report["exit_code"] else "A step regressed below its expectation."),
+              "", "Assumptions:", "", *("- " + a for a in report["assumptions"]), ""]
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True, help="New results directory")
     parser.add_argument("--suite", choices=("public", "private"), default="public")
+    parser.add_argument("--acceptance", type=Path, help="Run the tagged cases of an acceptance definition")
     parser.add_argument("--case", action="append", default=[], help="Run only this case id (repeatable)")
     parser.add_argument("--arm", action="append", choices=ARMS, help="Provider arm (repeatable, default offline)")
     parser.add_argument("--wheel", type=Path, help="Use this wheel instead of building one")
@@ -676,9 +875,15 @@ def main(argv=None):
     arms = args.arm or ["offline"]
     out = args.out.expanduser().resolve()
     need(not out.exists(), f"{out} exists; use a new directory")
-    if args.suite == "private":
+    definition = None
+    if args.acceptance:
+        need(not args.case, "--acceptance selects cases by tag")
+        definition = load_acceptance(args.acceptance)
+        cases = acceptance_cases(definition)
+    else:
+        cases = discover(args.suite, set(args.case))
+    if any(c["_suite"] == "private" for c in cases) or args.suite == "private":
         need(not inside_repo(out), "private results must be written outside the repository")
-    cases = discover(args.suite, set(args.case))
     started = time.monotonic()
     timing = dict(started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     if args.wheel:
@@ -701,18 +906,25 @@ def main(argv=None):
     out.mkdir(parents=True)
     environment = dict(wheel=wheel.name, wheel_sha256=digest(wheel.read_bytes()), source=source,
                        library=library_info, runner_sha256=digest(Path(__file__).read_bytes()),
-                       suite=args.suite, arms=arms,
+                       suite="acceptance" if definition else args.suite, arms=arms,
                        limits=dict(provider_max_usd=args.provider_max_usd, max_requests=args.max_requests,
                                    provider_budget=args.provider_budget, provider_timeout=args.provider_timeout),
                        provider_skills=args.provider_skills, codex_model=args.codex_model,
                        codex_config=args.codex_config)
     ctx = dict(out=out, wheel=wheel, wheel_sha256=environment["wheel_sha256"], library=library,
                library_info=library_info)
-    jobs = [(c, a) for a in arms for c in cases if a in c["arms"]]
+    if definition is not None:
+        jobs = acceptance_jobs(definition, cases)
+    else:
+        jobs = [(c, a, 1) for a in arms for c in cases if a in c["arms"]]
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        results = list(pool.map(lambda job: run_case(job[0], job[1], args, ctx), jobs))
-    receipts = [r for r, _ in results]
-    timing["cases"] = {f"{r['arm']}/{r['case']}": t for r, t in results}
+        results = list(pool.map(lambda job: run_case(job[0], job[1], args, ctx, job[2]), jobs))
+    receipts = [r for (r, _), (_, _, rep) in zip(results, jobs) if rep == 1]
+    repeats = {}
+    for (r, _), (_, _, rep) in zip(results, jobs):
+        repeats.setdefault((r["arm"], r["case"]), []).append(canonical(r))
+    timing["cases"] = {f"{r['arm']}/{r['case']}" + (f"~{rep}" if rep > 1 else ""): t
+                       for (r, t), (_, _, rep) in zip(results, jobs)}
     timing["total_seconds"] = round(time.monotonic() - started, 3)
     summary = summarize(receipts, environment)
     write(out / "summary.json", summary)
@@ -720,6 +932,13 @@ def main(argv=None):
     write(out / "junit.xml", junit(receipts))
     write(out / "timing.json", timing)
     print(markdown(summary))
+    if definition is not None:
+        report = acceptance_report(definition, receipts, repeats)
+        report["environment"] = environment
+        write(out / "acceptance.json", report)
+        write(out / "acceptance.md", acceptance_markdown(report))
+        print(acceptance_markdown(report))
+        return max(summary["exit_code"], report["exit_code"])
     return summary["exit_code"]
 
 

@@ -1,0 +1,182 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "map-intent-stale-read",
+  "description": "Both balances are read before either write. When credit_to equals debit_from the credit is lost. Checked against the declared intent in ../intents/map-ledger.json.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/map-ledger",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "map-ledger"
+          ]
+        ]
+      }
+    ],
+    "patches": [
+      {
+        "file": "src/lib.rs",
+        "old": "        balances.set(credit_to, credited + credit);\n        let debited = balances.get(debit_from.clone()).unwrap_or(0);\n",
+        "new": "        let debited = balances.get(debit_from.clone()).unwrap_or(0);\n        balances.set(credit_to, credited + credit);\n"
+      }
+    ]
+  },
+  "spec": "../intents/map-ledger.json",
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 1,
+    "status": "failed",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "rebalance-moves-value"
+        },
+        "status": "refuted_under_model",
+        "witness": [
+          {
+            "eq": [
+              "arguments.credit_to",
+              "arguments.debit_from"
+            ]
+          },
+          {
+            "eq": [
+              "key",
+              "arguments.credit_to"
+            ]
+          },
+          {
+            "equals": [
+              "aliases",
+              [
+                [
+                  "credit_to",
+                  "debit_from"
+                ]
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_frame"
+        },
+        "status": "checked_under_model"
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_reconciliation"
+        },
+        "status": "refuted_under_model",
+        "witness": [
+          {
+            "eq": [
+              "arguments.credit_to",
+              "arguments.debit_from"
+            ]
+          },
+          {
+            "eq": [
+              "key",
+              "arguments.credit_to"
+            ]
+          },
+          {
+            "equals": [
+              "aliases",
+              [
+                [
+                  "credit_to",
+                  "debit_from"
+                ]
+              ]
+            ]
+          }
+        ],
+        "predicate": [
+          {
+            "equals": [
+              "observations.0.key",
+              "credit_to"
+            ]
+          },
+          {
+            "equals": [
+              "observations.0.sign",
+              1
+            ]
+          },
+          {
+            "equals": [
+              "observations.1.key",
+              "debit_from"
+            ]
+          },
+          {
+            "equals": [
+              "observations.1.sign",
+              -1
+            ]
+          }
+        ],
+        "note": "The inferred per-key reconciliation is refuted by an aliasing witness checked in Lean."
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "rebalance-moves-value"
+        },
+        "status": "refuted_under_model"
+      }
+    ]
+  }
+}

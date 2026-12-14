@@ -1,0 +1,74 @@
+{
+  "format": "srbl-acceptance-v1",
+  "description": "One offline run from main that shows each acceptance step. Cases opt in with a tag; private cases live in $SRBL_PRIVATE_EVALS and are never named here. A step expected unmet is pending work and must not be reported as met.",
+  "steps": [
+    {
+      "id": "real-contract-catch",
+      "title": "1. Real-contract bug caught unaided",
+      "tag": "acceptance:real-contract-catch",
+      "suites": [
+        "private"
+      ],
+      "expected": "unmet",
+      "note": "Inferred per-key reconciliation refuted with a Lean-checked aliasing witness whose reachability native replay confirms.",
+      "pending": "Offline journal replay and provider-drafted native replay setup for multi-module contracts (replay multimodule work).",
+      "arms": [
+        "journal"
+      ],
+      "repeat": 2,
+      "procedure": "(a) One zero-context live arm (a pinned codex) drafts and records the native replay setup: run_evals.py --suite private --case ID --arm codex --out LIVE. (b) The acceptance run replays that provider journal offline (srbl --replay-journal) twice, from LIVE. Met only with the goal met and byte-identical receipts."
+    },
+    {
+      "id": "lending-accounting",
+      "title": "2. Lending pool accounting drafts settled",
+      "tag": "acceptance:lending-accounting",
+      "suites": [
+        "private"
+      ],
+      "expected": "unmet",
+      "pending": "Settled accounting drafts for the lending pool endpoints (struct-map and custody drafts)."
+    },
+    {
+      "id": "security-skills",
+      "title": "3. Security-skill regression cases",
+      "tag": "acceptance:security-skills",
+      "suites": [
+        "public"
+      ],
+      "expected": "met",
+      "require": "expectations",
+      "min_cases": 10,
+      "note": "Offline gates of the public security twins. Their goals need a provider to flag the counter-scenario."
+    },
+    {
+      "id": "translation-coverage",
+      "title": "4. Translation coverage counts",
+      "tag": "acceptance:translation-coverage",
+      "suites": [
+        "public",
+        "private"
+      ],
+      "expected": "met",
+      "min_cases": 4,
+      "note": "Per-corpus counts of endpoints translated natively, codec-conditional or needing an adapter, computed from this run's receipts.",
+      "corpora": [
+        "synthetic",
+        "blend",
+        "rs-lending",
+        "private"
+      ],
+      "require": "expectations"
+    },
+    {
+      "id": "sdk-versions",
+      "title": "5. SDK-version table",
+      "tag": "acceptance:sdk-versions",
+      "suites": [
+        "public",
+        "private"
+      ],
+      "expected": "unmet",
+      "pending": "Per-package SDK and host version detection is not on main yet."
+    }
+  ]
+}

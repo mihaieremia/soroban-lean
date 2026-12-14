@@ -333,5 +333,10 @@
         }
       ]
     }
-  }
+  },
+  "tags": [
+    "acceptance:security-skills",
+    "acceptance:translation-coverage",
+    "corpus:synthetic"
+  ]
 }

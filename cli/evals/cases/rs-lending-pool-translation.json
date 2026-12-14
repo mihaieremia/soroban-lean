@@ -1,0 +1,48 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "rs-lending-pool-translation",
+  "description": "XOXNO rs-lending pool at a pinned commit: every ABI endpoint must translate natively. The scan terminates calls to functions returning !, makes #[contractevent] encodings opaque only in codec retries, eta-expands the one function item passed as a closure (supply) in an extraction-only copy, and emits the generated field-name tables as local arrays through an extraction-only soroban-sdk-macros override, stating each transformation on the rows that use it. Production host correspondence stays an assumption.",
+  "manual": true,
+  "tags": [
+    "acceptance:translation-coverage",
+    "corpus:rs-lending"
+  ],
+  "source": {
+    "kind": "git",
+    "repo": "~/GitHub/rs-lending-xlm",
+    "commit": "2aff4bdee6f6f22ce264a847c5e541300b123dda"
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "1.99.1"
+    },
+    "require": {
+      "rustc": "rustc 1.99."
+    }
+  },
+  "command": [
+    "repo",
+    "--package",
+    "pool",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline"
+  ],
+  "timeout_seconds": 5400,
+  "expect": {
+    "translation": {
+      "translated_natively": {
+        "min": 25,
+        "max": 25
+      },
+      "codec_conditional": {
+        "max": 0
+      },
+      "adapter_required": {
+        "max": 0
+      }
+    }
+  }
+}

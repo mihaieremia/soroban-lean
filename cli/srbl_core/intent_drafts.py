@@ -159,9 +159,9 @@ def settle(rows, backend=None):
 
     The backend returns `status` (`checked_under_model`, `refuted_under_model` or
     `open`) with `diagnostics`, and for a settled row `replay`, `receipt`,
-    `model_report`, `theorem_types` and, when refuted, `counterexample`. It is
-    the map-draft settlement over the extracted effect program, wired in once
-    that API is stable. Without a backend every row stays open. Returns
+    `model_report`, `theorem_types`, `assumptions` and, when refuted,
+    `counterexample`. `intent_settlement.backend` supplies it. Without a
+    backend every row stays open. Returns
     (row, exit code) pairs: 1 refuted, 0 checked, 3 open.
     """
     settled = []
@@ -176,8 +176,10 @@ def settle(rows, backend=None):
                     "invalid settlement result")
             diagnostics = [d for d in row["diagnostics"] if d != PENDING] + list(result.get("diagnostics", []))
             row.update({k: v for k, v in result.items() if k in
-                        ("status", "replay", "receipt", "model_report", "theorem_types", "counterexample")},
-                       proof=result["status"], diagnostics=diagnostics)
+                        ("status", "replay", "receipt", "model_report", "theorem_types", "counterexample",
+                         "reachability", "witness_replay", "unchecked_counterexample")},
+                       proof=result["status"], diagnostics=diagnostics,
+                       assumptions=list(dict.fromkeys(row.get("assumptions", []) + result.get("assumptions", []))))
             row.pop("sha256", None)
             row["sha256"] = fingerprint(row)
         code = {"refuted_under_model": 1, "checked_under_model": 0}.get(row["status"], 3)

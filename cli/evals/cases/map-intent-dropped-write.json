@@ -1,0 +1,122 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "map-intent-dropped-write",
+  "description": "Mutant of the fixed twin: the debit write is dropped. Checked against the declared intent in ../intents/map-ledger.json.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/map-ledger",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "map-ledger"
+          ]
+        ]
+      }
+    ],
+    "patches": [
+      {
+        "file": "src/lib.rs",
+        "old": "        balances.set(debit_from, debited - debit);\n",
+        "new": ""
+      }
+    ]
+  },
+  "spec": "../intents/map-ledger.json",
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 1,
+    "status": "failed",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "rebalance-moves-value"
+        },
+        "status": "refuted_under_model",
+        "witness": [
+          {
+            "eq": [
+              "key",
+              "arguments.debit_from"
+            ]
+          }
+        ]
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_frame"
+        },
+        "status": "checked_under_model"
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_reconciliation"
+        },
+        "status": "checked_under_model",
+        "predicate": [
+          {
+            "equals": [
+              "observations.0.key",
+              "credit_to"
+            ]
+          }
+        ],
+        "note": "Offline inference drafts the mutated relation from the code and proves it."
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "rebalance-moves-value"
+        },
+        "status": "refuted_under_model"
+      }
+    ]
+  }
+}

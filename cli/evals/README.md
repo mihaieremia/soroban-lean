@@ -43,9 +43,10 @@ Provider arms also pass `--skills` from `--provider-skills` (default `auto`).
 The intent arms also ask the provider for intended storage relations from the
 interface alone: endpoint names, argument names and types, ABI docs and
 declared storage fields, never method bodies. These become locked
-requirement rows with `provider:NAME` intent. They stay open until a
-settlement backend checks them. `arm_goal` sets their goal, with the same
-merge rules as `arm_expect`.
+requirement rows with `provider:NAME` intent. `intent_settlement` checks
+them against the extracted effects, as it does user intents, and proves or
+refutes them in Lean. A refuted intent fails the run with exit 1.
+`arm_goal.ARM` replaces the case goal for that arm.
 
 Codex reports token counts, not a cost estimate. Its receipts record tokens
 per request and leave the USD estimate empty. Provider arms tolerate extra
@@ -66,6 +67,7 @@ of the same case. `provider-transcript.json` holds every response.
                "replace": [["fee-split-contract", "map-ledger"]]}],
     "patches": [{"file": "src/lib.rs", "old": "exact text", "new": "replacement"}]
   },
+  "spec": "../intents/map-ledger.json",
   "toolchain": {"env": {"RUSTUP_TOOLCHAIN": "stable"}, "require": {"rustc": "rustc 1.100."}},
   "command": ["repo", "--jobs", "2"],
   "arms": ["offline", "claude", "codex"],
@@ -90,11 +92,18 @@ of the same case. `provider-transcript.json` holds every response.
   match exactly once. Symlinks are rejected.
 - `command` is the srbl subcommand and flags. The runner appends
   `--workspace`, `--soroban-lean`, `--out`, `--json` and the arm flags.
+- `manual: true` keeps a long case, such as a corpus scan, out of default
+  runs. It runs only when named with `--case` or tagged for an acceptance run.
+- `spec`, which is optional, names an independent specification inside the
+  case's suite. The runner copies it beside the workspace, never into it,
+  passes `--spec` and records its digest.
 - `toolchain.env` may not override harness variables. `toolchain.require`
   maps a tool to a required version prefix, compared with the receipt.
 - An obligation selector matches exactly one verdict row by `id`,
   `id_prefix`, `entrypoint` (one of the row's endpoints), `entrypoints`
-  (the exact list), `status`, `group` (`requirement` or `advisory`), `operation` or
+  (the exact list), `reachability` (`replayed` when native replay reached the
+  witness), `unchecked` (true for an open row holding an unreached witness),
+  `status`, `group` (`requirement` or `advisory`), `operation` or
   `disposition`. Rows come from `repository.json` joined with the inference
   records in the JSON result. `exhaustive` rejects unmatched rows in the
   offline arm.
@@ -136,9 +145,55 @@ Address-keyed map. The cases are the stale-read aliasing bug, which reads
 both balances before writing either, its fixed twin, a sign flip and a
 dropped write. Offline `srbl repo` refutes the stale read with an aliasing
 witness in Lean and checks the fixed twin. It infers drafts from the
-implementation, so each mutant's draft describes the mutated behavior and is
-checked. Both mutant goals stay unmet until an independent intent can be
-pinned for map reconciliation.
+implementation, so each unaided mutant's draft describes the mutated behavior
+and is checked. Those two goals stay unmet by design: they measure what
+inference alone catches.
+
+The `map-intent-*` cases repeat the four shapes with the declared intent
+[`intents/map-ledger.json`](intents/map-ledger.json), a `srbl-map-intent-v1`
+document. In it `credit_to` gains `credit`, `debit_from` loses `debit`, and
+no other balance changes. `srbl repo --spec` settles that intent against the
+extracted effects. It refutes the stale read and both mutants with witnesses
+on the `debit_from` key, each checked in Lean. It proves the fixed twin,
+which exits 0. Provider arms are off for these cases. With the
+specification supplying the requirement, `repo` skips the drafting stages
+that would call a provider.
+
+## Acceptance run
+
+[`acceptance.json`](acceptance.json) (`srbl-acceptance-v1`) lists the
+acceptance steps. Each step has a tag, the suites it draws from, a minimum
+number of cases and whether it is expected `met` or `unmet` (pending work).
+Cases opt in with `"tags": ["acceptance:STEP"]`, so private cases are never
+named in the repository.
+
+```bash
+python3 cli/evals/run_evals.py --acceptance cli/evals/acceptance.json \
+  --out ~/.srbl-private-evals/results/acceptance-$(date +%F)
+```
+
+A step may set `arms` (default `["offline"]`) and `repeat` (1 to 3). Every
+repetition of a case must give a byte-identical receipt. A step may name the `journal` arm,
+which replays an earlier live run's provider journal offline. `procedure`
+describes how to run the step, for example a live run followed by journal
+replay. A step is met when it has enough tagged cases, and each one passes its
+expectations and meets its goal. A step with `"require": "expectations"`
+gates on expectations only. A step with `corpora` also needs a fresh
+error-free run per corpus (cases tagged `corpus:NAME`). It reports a
+per-corpus table of endpoints translated natively, codec-conditional
+(conditional codec or boundary translation) or needing an adapter, computed
+from that run's receipts, with the receipts as evidence. The run fails only if a step expected `met`
+is not met. A step expected `unmet` that becomes met is reported, not
+failed. `acceptance.json` and `acceptance.md` list every step, with
+production host correspondence as an explicit assumption. Results with
+private cases must go outside the repository.
+
+Expectation blocks also accept `translation` bounds on the endpoint
+translation counts recorded in each receipt, for example
+`{"translated_natively": {"min": 1}}`. Counts use the categories `translated_natively`, `codec_conditional`, `adapter_required` and any other raw status. An obligation with `"count": {"min": N}`
+requires at least N matching rows in the given status. `settled` accepts any
+checked or refuted status, and the `package` selector matches rows on that
+package's endpoints.
 
 Five security twin pairs exercise the provider skills, one small fixture
 each: `share-vault` (redeem rounds up, against floor), `allowance-ledger`
