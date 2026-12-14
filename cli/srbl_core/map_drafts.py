@@ -646,9 +646,10 @@ def _check(directory, library, name, body, signature):
     return expected[name], digest(directory / "Proof.lean")
 
 
-def discharge(rows, resolutions, out, library, closures=None):
+def discharge(rows, resolutions, out, library, closures=None, scan=None):
     """Settle each supported map draft as checked or refuted under the extracted model."""
     for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions, closures)):
+        replay_evidence = None
         try:
             prog = program(method, fields, field, row["predicate"]["collection"].get("member"))
             for site in row["predicate"].get("observations", []):
@@ -668,9 +669,29 @@ def discharge(rows, resolutions, out, library, closures=None):
                     continue
             unchecked = _unchecked_reachability(prog, ignored, closure) if witness is not None else []
             if unchecked:
-                _open(row, "counterexample reachability unchecked: skipped guard/call " + "; ".join(unchecked),
-                      "unchecked_counterexample", witness)
-                continue
+                if scan is None:
+                    _open(row, "counterexample reachability unchecked: skipped guard/call " + "; ".join(unchecked),
+                          "unchecked_counterexample", witness)
+                    continue
+                from . import witness_replay
+                package, name = target.split("::", 1)
+                endpoints = [ep["abi"] for ep in scan.get("packages", {}).get(package, {}).get("endpoints", [])
+                             if ep.get("name") == name]
+                require(len(endpoints) == 1, "witness replay needs the scanned endpoint ABI")
+                replay_evidence = witness_replay.replay(
+                    scan, package, endpoints[0], method, fields, field, witness, closure,
+                    out / "witness-replay")
+                row["witness_replay"] = replay_evidence
+                if replay_evidence.get("status") != "confirmed":
+                    reason = replay_evidence.get("reason") or "native replay produced no reason"
+                    label = ("counterexample not reached by native replay: " if
+                             replay_evidence.get("status") == "not_reached" else
+                             "counterexample native replay unavailable: ")
+                    _open(row, label + reason, "unchecked_counterexample", witness)
+                    continue
+                # Preserve the fail-closed witness if the subsequent Lean
+                # refutation check itself cannot be completed.
+                row["unchecked_counterexample"] = witness
             statement = claim("step", prog, row["predicate"])
             if witness is not None:
                 statement = refutation("step", prog, row["predicate"], witness)
@@ -692,6 +713,8 @@ def discharge(rows, resolutions, out, library, closures=None):
         report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
                       verdict="refuted" if witness else "checked", counterexample=witness,
                       theorem=theorem, statement_sha256=statement_sha256, proof_sha256=proof_sha256)
+        if replay_evidence is not None:
+            report.update(reachability="replayed", witness_replay=replay_evidence)
         report["sha256"] = fingerprint(report)
         write_json(directory / "report.json", report)
         status = "refuted_under_model" if witness else "checked_under_model"
@@ -700,6 +723,10 @@ def discharge(rows, resolutions, out, library, closures=None):
                    theorem_types={theorem: statement_sha256})
         if witness:
             row["counterexample"] = witness
+        if replay_evidence is not None:
+            from . import witness_replay
+            row.pop("unchecked_counterexample", None)
+            row["reachability"] = "replayed"
         extra = list(ASSUMPTIONS)
         if prog["record"]:
             extra.append("Struct entries are (tracked member, rest) pairs. The rest is never computed, only "
@@ -712,5 +739,7 @@ def discharge(rows, resolutions, out, library, closures=None):
         if witness and "guard" in prog["skipped"]:
             extra.append("Guards are not modeled: the counterexample assumes a successful call can reach "
                          "these arguments and values.")
+        if replay_evidence is not None:
+            extra.append(witness_replay.ASSUMPTION)
         row["assumptions"] = list(dict.fromkeys(row["assumptions"] + extra))
         row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})

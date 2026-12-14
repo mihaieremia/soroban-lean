@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from srbl_core import map_drafts, source_resolution, state_candidates, storage_effects, storage_helpers
 from srbl_core.evidence import fingerprint
@@ -215,6 +216,40 @@ class Expansion(unittest.TestCase):
 
 
 class RecordDrafts(unittest.TestCase):
+    def test_native_replay_only_promotes_a_confirmed_witness(self):
+        def checked(directory, _library, _name, _body, _signature):
+            directory.mkdir(parents=True)
+            return "s" * 64, "p" * 64
+
+        rows, resolved, closures, _ = drafts(BUGGY)
+        row = rows["storage_reconciliation"]
+        abi = dict(name="trade", outputs=["i128"], inputs=[
+            dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
+            dict(name="token_out", type="address"), dict(name="user", type="address")])
+        scan = dict(packages={"p": dict(endpoints=[dict(name="trade", abi=abi)])})
+        confirmed = dict(status="confirmed", reachability="replayed", input_sha256="i" * 64,
+                         source_sha256="r" * 64, command=["cargo", "test"],
+                         observed=dict(post_state="96", return_value="5"))
+        with tempfile.TemporaryDirectory() as out, \
+                patch("srbl_core.witness_replay.replay", return_value=confirmed), \
+                patch("srbl_core.map_drafts._check", side_effect=checked):
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, scan)
+        self.assertEqual(row["status"], "refuted_under_model")
+        self.assertEqual(row["reachability"], "replayed")
+        self.assertEqual(row["witness_replay"]["observed"]["post_state"], "96")
+        self.assertTrue(any("testutils" in assumption for assumption in row["assumptions"]))
+
+        rows, resolved, closures, _ = drafts(BUGGY)
+        row = rows["storage_reconciliation"]
+        rejected = dict(status="not_reached", input_sha256="i" * 64, source_sha256="r" * 64,
+                        command=["cargo", "test"], reason="invocation rejected the aliased addresses")
+        with tempfile.TemporaryDirectory() as out, \
+                patch("srbl_core.witness_replay.replay", return_value=rejected):
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, scan)
+        self.assertEqual(row["status"], "open")
+        self.assertIn("unchecked_counterexample", row)
+        self.assertTrue(any("not reached by native replay" in text for text in row["diagnostics"]))
+
     @unittest.skipUnless(shutil.which("lake"), "requires the pinned Lean toolchain")
     def test_skipped_guard_or_call_keeps_refutation_open(self):
         rows, resolved, closures, _ = drafts(BUGGY)
