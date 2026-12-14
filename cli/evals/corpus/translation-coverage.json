@@ -1,0 +1,226 @@
+{
+ "format": "srbl-corpus-translation-v1",
+ "date": "2026-12-14",
+ "aeneas": "nightly-2026.11.12-0d21a9e (Charon 0.1.315)",
+ "meaning": {
+  "native": "status translated: native Charon/Aeneas translation of the endpoint",
+  "codec_conditional": "adapter_required with a conditional codec translation (opaque SDK conversions)",
+  "adapter_required": "no translation"
+ },
+ "assumptions": [
+  "Production host correspondence is open on every row.",
+  "Every transformation is stated on the rows that use it; see docs/TRANSLATION_ASSUMPTIONS.md."
+ ],
+ "evidence_root": "~/.srbl-coordination (outside the repository)",
+ "causes": [
+  {
+   "cause": 1,
+   "error": "evaluate_function_symbolic failed ... Unexpected result: Cps.Unit",
+   "where": "interp/Interp.ml:662",
+   "construct": "call to a function returning `!` (panic_with_error!), no terminator after it in Charon LLBC",
+   "fix": "diverging-call LLBC rewrite (main faf525a, verified record 395c05c, interning fix 2c2528c)",
+   "status": "fixed"
+  },
+  {
+   "cause": 2,
+   "error": "Unimplemented",
+   "where": "interp/InterpStatements.ml:616",
+   "construct": "#[contractevent] topics()/data() globals with lifetimes (SDK 23+)",
+   "fix": "opaque Event::topics/data in the codec retry (main af14fec)",
+   "status": "fixed for rs-lending; not applicable to Blend (SDK 22.0.7): 0/117 Blend LLBCs declare soroban_sdk::events::Event"
+  },
+  {
+   "cause": 3,
+   "error": "Found bottom while reading a place",
+   "where": "interp/InterpPaths.ml:460",
+   "construct": "Map get on a &mut self field",
+   "fix": null,
+   "status": "not observed after the diverging-call fix (0 occurrences in final logs of all corpora)"
+  },
+  {
+   "cause": 4,
+   "error": "Not allowed to expand enumerations with several variants",
+   "where": "interp/InterpExpansion.ml:293",
+   "construct": "if let Some on an opaque getter's Option",
+   "fix": null,
+   "status": "not observed after the diverging-call fix (0 occurrences in final logs of all corpora)"
+  },
+  {
+   "cause": 5,
+   "error": "There should be no bottoms in the value",
+   "where": "interp/InterpExpressions.ml:55",
+   "construct": "emissions manager value read",
+   "fix": null,
+   "status": "not observed after the diverging-call fix (0 occurrences in final logs of all corpora)"
+  },
+  {
+   "cause": 7,
+   "error": "Unimplemented: lifetime constraint relating a higher-ranked lifetime to a free lifetime",
+   "where": "llbc/TypesAnalysis.ml:990",
+   "construct": "function item passed where impl FnMut(&A, &B) is expected (rs-lending supply)",
+   "fix": "extraction-only eta expansion of that argument (main bc6838c)",
+   "status": "fixed"
+  },
+  {
+   "cause": "contracttype-keys",
+   "error": "Unimplemented",
+   "where": "interp/InterpStatements.ml:616",
+   "construct": "#[contracttype] generated const KEYS: [&'static str; N]",
+   "fix": "extraction-only soroban-sdk-macros override emitting the table as a local array (branch claude/contracttype-native-keys)",
+   "status": "fixed: no codec-conditional or adapter_required rows remain on any corpus"
+  }
+ ],
+ "corpora": [
+  {
+   "name": "blend-v2",
+   "repository": "https://github.com/mihaieremia/blend-contracts-v2",
+   "commit": "620c5c3",
+   "toolchain": "RUSTUP_TOOLCHAIN=1.86.0, CARGO_NET_OFFLINE=true",
+   "packages": {
+    "pool": [
+     {
+      "stage": "baseline (contractimport build order)",
+      "srbl_commit": "275cb5a",
+      "evidence": "corpus-runs/2026-12-14/baseline-blend/report.json",
+      "evidence_sha256": "dd0b98f20985cabdf929924a7957ee4075bf3fbe2e657724898ce24457b30029",
+      "endpoints": 27,
+      "native": 3,
+      "codec_conditional": 8,
+      "adapter_required": 16,
+      "scan": "srbl repo --strict, default --timeout 300"
+     },
+     {
+      "stage": "diverging calls",
+      "srbl_commit": "3ba53fc",
+      "evidence": "corpus-runs/2026-12-14/diverging-blend/report.json",
+      "evidence_sha256": "0b31e549abc88b36b18c198c39f848b96b21976200fa274b403c7cffa45a607a",
+      "endpoints": 27,
+      "native": 4,
+      "codec_conditional": 23,
+      "adapter_required": 0,
+      "scan": "srbl scan, default --timeout 300, uncapped wall time, 0 stage timeouts"
+     },
+     {
+      "stage": "contracttype field-name tables (macro KEYS)",
+      "srbl_commit": "0a384b6",
+      "evidence": "corpus-runs/2026-12-14/keys-blend/report.json",
+      "evidence_sha256": "d9bd399023a8c73ce5177c865a700807fc31d267bddf97c7c19272052addb713",
+      "endpoints": 27,
+      "native": 27,
+      "codec_conditional": 0,
+      "adapter_required": 0,
+      "scan": "srbl scan --timeout 1800, 0 stage timeouts"
+     }
+    ],
+    "backstop": [
+     {
+      "stage": "baseline (contractimport build order)",
+      "srbl_commit": "275cb5a",
+      "evidence": "corpus-runs/2026-12-14/baseline-blend/report.json",
+      "evidence_sha256": "dd0b98f20985cabdf929924a7957ee4075bf3fbe2e657724898ce24457b30029",
+      "endpoints": 17,
+      "native": 3,
+      "codec_conditional": 2,
+      "adapter_required": 12,
+      "scan": "srbl repo --strict, default --timeout 300"
+     },
+     {
+      "stage": "diverging calls",
+      "srbl_commit": "3ba53fc",
+      "evidence": "corpus-runs/2026-12-14/diverging-blend/report.json",
+      "evidence_sha256": "0b31e549abc88b36b18c198c39f848b96b21976200fa274b403c7cffa45a607a",
+      "endpoints": 17,
+      "native": 4,
+      "codec_conditional": 13,
+      "adapter_required": 0,
+      "scan": "srbl scan, default --timeout 300, uncapped wall time, 0 stage timeouts"
+     },
+     {
+      "stage": "contracttype field-name tables (macro KEYS)",
+      "srbl_commit": "0a384b6",
+      "evidence": "corpus-runs/2026-12-14/keys-blend/report.json",
+      "evidence_sha256": "d9bd399023a8c73ce5177c865a700807fc31d267bddf97c7c19272052addb713",
+      "endpoints": 17,
+      "native": 17,
+      "codec_conditional": 0,
+      "adapter_required": 0,
+      "scan": "srbl scan --timeout 1800, 0 stage timeouts"
+     }
+    ]
+   },
+   "notes": [
+    "Cause 2 not applicable (SDK 22.0.7). Cause 7 not observed."
+   ]
+  },
+  {
+   "name": "rs-lending-xlm",
+   "repository": "https://github.com/XOXNO/rs-lending-xlm",
+   "commits": {
+    "baseline": "2a1c7275",
+    "diverging": "5f11662e",
+    "later": "2aff4bde"
+   },
+   "commit_note": "contracts/pool/src, common/src, interfaces, Cargo.lock, Cargo.toml, contracts/pool/Cargo.toml and rust-toolchain.toml are identical across the three commits; they differ only outside the pool build.",
+   "toolchain": "rust-toolchain.toml 1.99.1",
+   "packages": {
+    "pool": [
+     {
+      "stage": "baseline",
+      "srbl_commit": "306a848",
+      "evidence": "corpus-runs/2026-12-14/baseline-rsl-pool/report.json",
+      "evidence_sha256": "d3ce34118a08deeae23b6a272a9bab57293922103648c1f3fd6cd22cbbe90ef2",
+      "endpoints": 25,
+      "native": 2,
+      "codec_conditional": 0,
+      "adapter_required": 23,
+      "scan": "srbl repo --strict, default --timeout 300"
+     },
+     {
+      "stage": "diverging calls",
+      "srbl_commit": "abed2d6",
+      "evidence": "corpus-runs/2026-12-14/diverging-rsl-pool/report.json",
+      "evidence_sha256": "1c84ef7417ddb541c1502364e93b7e8d1919e795d695f7dc0b4ee886002ec4fe",
+      "endpoints": 25,
+      "native": 21,
+      "codec_conditional": 2,
+      "adapter_required": 2,
+      "scan": "srbl scan, default --timeout 300"
+     },
+     {
+      "stage": "cause 2 (#[contractevent])",
+      "srbl_commit": "67f37a3",
+      "evidence": "corpus-runs/2026-12-14/contractevent-rsl-pool/report.json",
+      "evidence_sha256": "1ae6aae75c196ad92c96a116625c194e867eeb265533045c11570d2a7961094b",
+      "endpoints": 25,
+      "native": 21,
+      "codec_conditional": 3,
+      "adapter_required": 1,
+      "scan": "srbl scan --timeout 1800 (load ~50), 0 stage timeouts"
+     },
+     {
+      "stage": "cause 7 (function-item eta)",
+      "srbl_commit": "2fa420e",
+      "evidence": "corpus-runs/2026-12-14/fn-item-eta-rsl-pool/report.json",
+      "evidence_sha256": "a9285c4670013e3814591ba267e54d5c4139d1510b398294f7a2e3967c35a891",
+      "endpoints": 25,
+      "native": 22,
+      "codec_conditional": 3,
+      "adapter_required": 0,
+      "scan": "srbl scan --timeout 1800, 0 stage timeouts"
+     },
+     {
+      "stage": "contracttype field-name tables (macro KEYS)",
+      "srbl_commit": "301cccb",
+      "evidence": "corpus-runs/2026-12-14/keys-rsl-pool/report.json",
+      "evidence_sha256": "27b65425f17b73ef9a46ac668e44cdeb6ea836fcecaa07c5fe7db082bfbac360",
+      "endpoints": 25,
+      "native": 25,
+      "codec_conditional": 0,
+      "adapter_required": 0,
+      "scan": "srbl scan --timeout 1800, 0 stage timeouts"
+     }
+    ]
+   }
+  }
+ ]
+}

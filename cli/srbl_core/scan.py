@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 
-from . import contract_imports, diverging_calls, fn_item_eta
+from . import contract_imports, diverging_calls, fn_item_eta, macro_keys
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
 from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
@@ -221,6 +221,8 @@ def annotate_rewrite(evidence, attempt):
     reachable = set(evidence.pop("reachable_ids"))
     if attempt.get("source_copy"):
         fn_item_eta.merge(evidence, attempt["source_copy"])
+    if attempt.get("macro_crate"):
+        macro_keys.merge(evidence, attempt["macro_crate"])
     rewrite = attempt.get("llbc_rewrite")
     if rewrite:
         # Any function in this LLBC may be reached indirectly, so the assumption
@@ -268,6 +270,27 @@ def _retry_eta(root, out, metadata, failed, timeout, cargo_args):
                                       start_from=selectors, opaque=opaque)
     attempt["source_copy"] = str(copy)
     attempt["source_rewrite"] = {k: record[k] for k in ("name", "edits", "files")}
+    return attempt, functions
+
+
+def _retry_keys(root, directory, cache, failed, timeout, cargo_args, out):
+    """Repeat a failed scoped extraction with the locked SDK macros emitting KEYS as a local array."""
+    if "args" not in cache and "error" not in cache:
+        try:
+            cache["args"], cache["record"] = macro_keys.prepare(root, timeout)
+            cache["crate"] = Path(cache["record"]["path"])
+        except (OSError, ValueError, CheckError, subprocess.TimeoutExpired) as error:
+            cache["error"] = str(error)
+    if "error" in cache:
+        failed["keys_error"] = cache["error"]
+        return None
+    flags = failed["flags"]["charon"]
+    selectors = [flags[i + 1] for i, f in enumerate(flags) if f == "--start-from"]
+    opaque = [flags[i + 1] for i, f in enumerate(flags) if f == "--opaque"]
+    attempt, functions = scan_extract("native", root, out, timeout, [*cargo_args, *cache["args"]],
+                                      start_from=selectors, opaque=opaque)
+    attempt["macro_crate"] = str(cache["crate"])
+    attempt["macro_override"] = macro_keys.summary(cache["record"])
     return attempt, functions
 
 
@@ -565,6 +588,7 @@ def scan_workspace(args):
             if "compatibility" in attempt:
                 dependencies["compatibility"] = attempt["compatibility"]
             apply(report, dependencies, dep_functions, endpoints=external)
+        keys_override = {}
         if (attempt["status"] == "failed" or external) and functions:
             for index, row in enumerate(report["endpoints"]):
                 endpoint = row["name"]
@@ -595,6 +619,18 @@ def scan_workspace(args):
                             if "compatibility" in attempt:
                                 eta_attempt["compatibility"] = attempt["compatibility"]
                             apply(report, eta_attempt, eta_functions, endpoints={endpoint}, root_fn=root_fn)
+                    if row["status"] == "adapter_required" and _codec_failure(body):
+                        # A generated field-name table: retry with the SDK macro
+                        # emitting it as a local array before any opaque codec.
+                        keys = _retry_keys(root, directory, keys_override, body, args.timeout,
+                                           cargo_args, directory / f"keys-{index + 1}")
+                        if keys is not None:
+                            keys_attempt, keys_functions = keys
+                            keys_attempt.update(endpoint=endpoint, selector=root_fn["selector"],
+                                                opaque_entrypoints=opaque)
+                            if "compatibility" in attempt:
+                                keys_attempt["compatibility"] = attempt["compatibility"]
+                            apply(report, keys_attempt, keys_functions, endpoints={endpoint}, root_fn=root_fn)
                     if row["status"] != "adapter_required":
                         continue
                     if _codec_failure(body):
@@ -611,6 +647,16 @@ def scan_workspace(args):
                 if "compatibility" in attempt:
                     scoped["compatibility"] = attempt["compatibility"]
                 apply(report, scoped, scoped_functions, endpoints={endpoint})
+                if row["status"] == "adapter_required" and endpoint not in external and _codec_failure(scoped):
+                    # Same field-name table retry for endpoints without a body selector.
+                    keys = _retry_keys(root, directory, keys_override, scoped, args.timeout,
+                                       cargo_args, directory / f"keys-dispatch-{index + 1}")
+                    if keys is not None:
+                        keys_attempt, keys_functions = keys
+                        keys_attempt["endpoint"] = endpoint
+                        if "compatibility" in attempt:
+                            keys_attempt["compatibility"] = attempt["compatibility"]
+                        apply(report, keys_attempt, keys_functions, endpoints={endpoint})
                 if row["status"] == "adapter_required" and endpoint not in external:
                     if not retry and _codec_failure(scoped):
                         retry = dispatchers[0]["path"], []
