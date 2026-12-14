@@ -1,0 +1,370 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "received-nominal-credit",
+  "description": "deposit credits the nominal amount, not the balance increase: a fee-on-transfer token credits more than the pool received.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/deposit-pool",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "deposit-pool"
+          ]
+        ]
+      }
+    ],
+    "patches": [
+      {
+        "file": "src/lib.rs",
+        "old": "        let before = client.balance(&this);\n        client.transfer(&from, &this, &amount);\n        let received = client.balance(&this) - before;\n",
+        "new": "        client.transfer(&from, &this, &amount);\n        let received = amount;\n"
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex",
+    "claude-intent",
+    "codex-intent"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:deposit-pool::deposit"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:deposit-pool::initialize"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-deposit-pool-deposit-token_transfer",
+          "operation": "token_transfer"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-authorization-c726eb507155705ebcd0",
+          "operation": "require_auth"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-36bc940781b6c1db7878",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-814c08cfb6fdd070c7e1",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-38653a71d1a4e6ca135c",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-523e8814326fd164ff5d",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-59b27e2b24565e8116ab",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:deposit-pool::deposit"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": [
+            "flagged_hypothesis"
+          ]
+        },
+        "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+      }
+    ]
+  },
+  "arm_expect": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          },
+          "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          },
+          "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          },
+          "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          },
+          "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+        }
+      ]
+    }
+  }
+}

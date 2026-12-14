@@ -1,0 +1,22 @@
+SRBL security skill format (srbl-skill-v1). Plain Markdown with YAML-like front matter.
+Every provider loads these verbatim before the stage instruction.
+
+---
+name: <kebab-case, equals file stem>
+version: 1
+description: <one line: when this skill applies (the trigger)>
+stages: [intent, discover, review, propose, proof]
+classes: [<issue-class slugs it covers>]
+triggers: [<lowercase substrings; if any occurs in the outgoing packet the skill is loaded>]
+links: [<repo-relative Lean/doc paths it cites>]
+---
+## Checks          (numbered, imperative, one line each)
+## Theorem shapes  (Lean-style statements SRBL should state; use names from the linked library)
+## Counterexample hypotheses (inputs/states to enumerate; each one line)
+## Output         (how findings map to the stage JSON: scenarios / flagged / open; never a new format)
+
+Triggers match the packet (digests removed) or the packet with all whitespace removed:
+write code-shaped triggers without spaces, e.g. "client::new", ".set(".
+Rules: body <= 48 lines and <= 3600 characters (enforced by skill_library.py). No prose duplicated from core.md.
+Neutral synthetic names only: Vault, Pool, Ledger, Token, admin, user, spender. Never name a real protocol.
+Front matter: no comments. stages: subset where it is loaded. Values: flow lists [a, b] of bare words or "quoted strings"; no nesting.

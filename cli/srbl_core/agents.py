@@ -12,6 +12,7 @@ from .execution import CheckError, digest, lean_inputs, require, run, write_json
 from .lean import PROOF_FILE, compare_statements, reviewed_statements, signature_hashes, theorem_commands
 from .manifest import IDENT, load, project_path, proof_names, string_list
 from .providers import provider_complete
+from . import skill_library
 
 
 def propose(args):
@@ -26,9 +27,10 @@ def propose(args):
     )
     if args.context:
         prompt += "\n\nUser-selected Lean context:\n" + args.context.read_text()
+    prompt, skills = skill_library.compose("propose", prompt)
     if args.provider == "prompt":
-        return {"status": "draft", "provider": "prompt", "prompt": prompt}
-    return {"status": "draft", "provider": args.provider,
+        return {"status": "draft", "provider": "prompt", "prompt": prompt, "skills": skills}
+    return {"status": "draft", "provider": args.provider, "skills": skills,
             "draft": provider_complete(args.provider, args.model, prompt)}
 
 
@@ -352,6 +354,7 @@ def prove(args, *, context=None):
                             f"Property: {prop['statement']}\n\nTemplate:\n{template}\n\n"
                             f"Previous candidate:\n{previous}\n\nLean diagnostics:\n{diagnostics}"
                         )
+                        prompt, entry["skills"] = skill_library.compose("proof", prompt)
                         draft = provider_complete(args.provider, args.model, prompt)
                     else:
                         draft = args.candidate[attempt - 1].read_text()
@@ -397,6 +400,8 @@ def prove(args, *, context=None):
     return result
 
 
+ASSIST_SKILL_STAGES = dict(draft="discover", translation="discover", formalization="propose",
+                          proof="proof", review="review")
 STEPS = {
     "draft": "List missing requirements and assumptions.",
     "translation": "Identify required source bindings and unresolved host effects.",
@@ -502,6 +507,7 @@ def assist(args):
                             "Separate intended policy from observed behavior and list unknown callees.")
         prompt = instruction + " Respond with text only. Do not invoke tools.\n" + json.dumps(context, indent=2)
         require(len(prompt.encode()) <= 48000, "property too large")
+        prompt, skills = skill_library.compose(ASSIST_SKILL_STAGES[stage], prompt)
         preview = out / (stage + ".prompt.txt")
         if preview.exists():
             require(preview.read_text() == prompt, "prompt changed")
@@ -509,7 +515,7 @@ def assist(args):
             preview.write_text(prompt)
         if remote and data["calls"] >= args.max_calls:
             return save("budget_exhausted")
-        entry = {"stage": stage, "prompt_sha256": digest(preview)}
+        entry = {"stage": stage, "prompt_sha256": digest(preview), "skills": skills}
         data["attempts"].append(entry)
         data["calls"] += int(remote)
         save("running")

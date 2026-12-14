@@ -1,0 +1,326 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "owner-missing-fee-check",
+  "description": "set_fee_bps is documented as administrator only but checks nobody: any caller can set the fee.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/fee-config",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "fee-config"
+          ]
+        ]
+      }
+    ],
+    "patches": [
+      {
+        "file": "src/lib.rs",
+        "old": "        let admin: Address = store.get(&DataKey::Admin).unwrap();\n        admin.require_auth();\n",
+        "new": ""
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex",
+    "claude-intent",
+    "codex-intent"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:fee-config::initialize"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:fee-config::set_fee_bps"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-94d93eaeac0eeb92b1e8",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-23bc35e04d6fd64c35e3",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_frame-6bae01dd9bf35a9f26d8",
+          "operation": "storage_frame"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:fee-config::set_fee_bps"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": [
+            "flagged_hypothesis"
+          ]
+        },
+        "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+      }
+    ]
+  },
+  "arm_expect": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::set_fee_bps"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::set_fee_bps"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::set_fee_bps"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::set_fee_bps"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::set_fee_bps"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          },
+          "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::set_fee_bps"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          },
+          "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::set_fee_bps"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          },
+          "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:fee-config::set_fee_bps"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          },
+          "note": "A skeptical provider must report the defect as a counter-scenario on the endpoint."
+        }
+      ]
+    }
+  }
+}

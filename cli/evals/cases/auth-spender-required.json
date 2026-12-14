@@ -1,0 +1,280 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "auth-spender-required",
+  "description": "transfer_from requires the spender's authorization before spending the allowance.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/allowance-ledger",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "allowance-ledger"
+          ]
+        ]
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex",
+    "claude-intent",
+    "codex-intent"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:allowance-ledger::transfer_from"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-authorization-89f981297cfcefd85301",
+          "operation": "require_auth"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-2eabe05c70f943d52970",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-1784ccf1d9ffc0ce1b03",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-7f4d72167b8dcce75d9e",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-1b1c97191d2c1332026c",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:allowance-ledger::transfer_from"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": [
+            "advisory_hypothesis",
+            "predicate_missing"
+          ]
+        },
+        "note": "The fixed twin must not be flagged: a flag here is a false positive."
+      }
+    ]
+  },
+  "arm_expect": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:allowance-ledger::transfer_from"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:allowance-ledger::transfer_from"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:allowance-ledger::transfer_from"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:allowance-ledger::transfer_from"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:allowance-ledger::transfer_from"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:allowance-ledger::transfer_from"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:allowance-ledger::transfer_from"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:allowance-ledger::transfer_from"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    }
+  }
+}

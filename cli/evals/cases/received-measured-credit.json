@@ -1,0 +1,390 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "received-measured-credit",
+  "description": "deposit credits the measured balance increase of the pool.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/deposit-pool",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "deposit-pool"
+          ]
+        ]
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex",
+    "claude-intent",
+    "codex-intent"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:deposit-pool::deposit"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:deposit-pool::initialize"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-deposit-pool-deposit-token_transfer",
+          "operation": "token_transfer"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-authorization-c726eb507155705ebcd0",
+          "operation": "require_auth"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-36bc940781b6c1db7878",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-0a1f4f8e3576318bac65",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-3372517f32bcf2c13f17",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-a07199f255415c44e08e",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-4725abfb8927724faea1",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-390cde28702ef02e3f35",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-59b27e2b24565e8116ab",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:deposit-pool::deposit"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": [
+            "advisory_hypothesis",
+            "predicate_missing"
+          ]
+        },
+        "note": "The fixed twin must not be flagged: a flag here is a false positive."
+      }
+    ]
+  },
+  "arm_expect": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::initialize"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:deposit-pool::deposit"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    }
+  }
+}

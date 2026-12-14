@@ -61,7 +61,7 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(draft["status"], "review_required")
         self.assertEqual(draft["source"]["split"]["rust"], "example::charge")
         self.assertEqual(set(draft["obligations"]), {"success", "failure", "witness"})
-        self.assertEqual(set(p.name for p in args.out.iterdir()), {"plan.json", "prompt.txt", "TypedDrafts.lean.in"})
+        self.assertEqual(set(p.name for p in args.out.iterdir()), {"plan.json", "prompt.txt", "skills.json", "TypedDrafts.lean.in"})
 
     def test_ambiguous_arithmetic_stays_open(self):
         for change in (lambda r: r["abi"].update(doc="unknown"),
