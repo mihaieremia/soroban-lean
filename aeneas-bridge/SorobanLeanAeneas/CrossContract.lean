@@ -70,6 +70,20 @@ def storageRemoveOn {Key Value DecodeError : Type} (env : EnvState) (cid : Auth.
   let next ← HostBridge.storageRemove (withContractEnv env cid) .persistent codec key
   ok { env with state := next.state }
 
+/-- Run a typed temporary storage write on a specific contract ID, keeping `env.ctx`. -/
+def temporaryStorageSetOn {Key Value DecodeError : Type} (env : EnvState) (cid : Auth.ContractId)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (value : Value) : Result EnvState := do
+  let next ← HostBridge.storageSet (withContractEnv env cid) .temporary codec key value
+  ok { env with state := next.state }
+
+/-- Run a typed temporary storage removal on a specific contract ID, keeping `env.ctx`. -/
+def temporaryStorageRemoveOn {Key Value DecodeError : Type} (env : EnvState)
+    (cid : Auth.ContractId) (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) : Result EnvState := do
+  let next ← HostBridge.storageRemove (withContractEnv env cid) .temporary codec key
+  ok { env with state := next.state }
+
 /-- Emit a contract event attributed to `cid`, keeping `env.ctx`. -/
 def emitEventOn (env : EnvState) (cid : Auth.ContractId)
     (topics : List RuntimeVal) (data : RuntimeVal) : Result EnvState := do
@@ -161,6 +175,222 @@ theorem storageRemoveOn_preserves_sacBal {Key Value DecodeError : Type}
   intro hEq
   exact hNe (congrArg Storage.Slot.contract hEq).symm
 
+theorem temporaryStorageSetOn_preserves_ctx {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next) : next.ctx = env.ctx := by
+  unfold temporaryStorageSetOn at h
+  obtain ⟨mid, hSet, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  obtain ⟨_, _, rfl⟩ := HostBridge.liftStorageError_env_ok hSet
+  rfl
+
+theorem temporaryStorageSetOn_preserves_other_slots {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (hNe : slot ≠ ⟨cid, .temporary, codec.encodeKey key⟩) :
+    next.state.store slot = env.state.store slot := by
+  unfold temporaryStorageSetOn at h
+  obtain ⟨_, hSet, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  exact HostBridge.storageSet_preserves_other_slots hSet slot
+    (by simpa [withContractEnv, withContractCtx, Storage.Context.slot] using hNe)
+
+theorem temporaryStorageSetOn_preserves_other_durabilities {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (hDurability : slot.durability ≠ .temporary) :
+    next.state.store slot = env.state.store slot := by
+  apply temporaryStorageSetOn_preserves_other_slots h
+  intro hEq
+  exact hDurability (congrArg Storage.Slot.durability hEq)
+
+theorem temporaryStorageSetOn_preserves_other_contracts {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (hContract : slot.contract ≠ cid) :
+    next.state.store slot = env.state.store slot := by
+  apply temporaryStorageSetOn_preserves_other_slots h
+  intro hEq
+  exact hContract (congrArg Storage.Slot.contract hEq)
+
+theorem temporaryStorageSetOn_preserves_other_durability {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (hDurability : slot.durability ≠ .temporary) :
+    next.state.store slot = env.state.store slot :=
+  temporaryStorageSetOn_preserves_other_durabilities h slot hDurability
+
+theorem temporaryStorageSetOn_preserves_other_contract {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (hContract : slot.contract ≠ cid) :
+    next.state.store slot = env.state.store slot :=
+  temporaryStorageSetOn_preserves_other_contracts h slot hContract
+
+theorem temporaryStorageSetOn_preserves_events {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next) :
+    next.state.events = env.state.events := by
+  unfold temporaryStorageSetOn at h
+  obtain ⟨mid, hSet, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  obtain ⟨_, _, rfl⟩ := HostBridge.liftStorageError_env_ok hSet
+  rfl
+
+theorem temporaryStorageSetOn_preserves_auth {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next) :
+    next.state.auth = env.state.auth ∧ next.state.delegatedAuth = env.state.delegatedAuth ∧
+      next.state.signedAuthorization = env.state.signedAuthorization := by
+  unfold temporaryStorageSetOn at h
+  obtain ⟨mid, hSet, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  obtain ⟨_, _, rfl⟩ := HostBridge.liftStorageError_env_ok hSet
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem temporaryStorageRemoveOn_preserves_ctx {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next) : next.ctx = env.ctx := by
+  unfold temporaryStorageRemoveOn at h
+  obtain ⟨mid, hRemove, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  obtain ⟨_, _, rfl⟩ := HostBridge.liftStorageError_env_ok hRemove
+  rfl
+
+theorem temporaryStorageRemoveOn_preserves_other_slots {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal)
+    (hNe : slot ≠ ⟨cid, .temporary, codec.encodeKey key⟩) :
+    next.state.store slot = env.state.store slot := by
+  unfold temporaryStorageRemoveOn at h
+  obtain ⟨_, hRemove, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  exact HostBridge.storageRemove_preserves_other_slots hRemove slot
+    (by simpa [withContractEnv, withContractCtx, Storage.Context.slot] using hNe)
+
+theorem temporaryStorageRemoveOn_preserves_other_durabilities {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (hDurability : slot.durability ≠ .temporary) :
+    next.state.store slot = env.state.store slot := by
+  apply temporaryStorageRemoveOn_preserves_other_slots h
+  intro hEq
+  exact hDurability (congrArg Storage.Slot.durability hEq)
+
+theorem temporaryStorageRemoveOn_preserves_other_contracts {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (hContract : slot.contract ≠ cid) :
+    next.state.store slot = env.state.store slot := by
+  apply temporaryStorageRemoveOn_preserves_other_slots h
+  intro hEq
+  exact hContract (congrArg Storage.Slot.contract hEq)
+
+theorem temporaryStorageRemoveOn_preserves_other_durability {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (hDurability : slot.durability ≠ .temporary) :
+    next.state.store slot = env.state.store slot :=
+  temporaryStorageRemoveOn_preserves_other_durabilities h slot hDurability
+
+theorem temporaryStorageRemoveOn_preserves_other_contract {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next)
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) (hContract : slot.contract ≠ cid) :
+    next.state.store slot = env.state.store slot :=
+  temporaryStorageRemoveOn_preserves_other_contracts h slot hContract
+
+theorem temporaryStorageRemoveOn_clears_slot {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next) :
+    next.state.store ⟨cid, .temporary, codec.encodeKey key⟩ = none := by
+  unfold temporaryStorageRemoveOn at h
+  obtain ⟨_, hRemove, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  simpa [withContractEnv, withContractCtx, Storage.Context.slot] using
+    HostBridge.storageRemove_clears_slot hRemove
+
+theorem temporaryStorageRemoveOn_preserves_events {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next) :
+    next.state.events = env.state.events := by
+  unfold temporaryStorageRemoveOn at h
+  obtain ⟨mid, hRemove, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  obtain ⟨_, _, rfl⟩ := HostBridge.liftStorageError_env_ok hRemove
+  rfl
+
+theorem temporaryStorageRemoveOn_preserves_auth {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next) :
+    next.state.auth = env.state.auth ∧ next.state.delegatedAuth = env.state.delegatedAuth ∧
+      next.state.signedAuthorization = env.state.signedAuthorization := by
+  unfold temporaryStorageRemoveOn at h
+  obtain ⟨mid, hRemove, hRet⟩ := result_bind_ok h
+  simp only [ok.injEq] at hRet
+  subst next
+  obtain ⟨_, _, rfl⟩ := HostBridge.liftStorageError_env_ok hRemove
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- Complete frame for an ordinary temporary data write, explicitly excluding auth nonce slots. -/
+theorem temporaryStorageSetOn_non_nonce_frame {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (h : temporaryStorageSetOn env cid codec key value = ok next)
+    (_hNonNonce : ∀ nonce, (⟨cid, .temporary, codec.encodeKey key⟩ :
+      Storage.Slot Auth.ContractId RuntimeVal) ≠ LedgerState.nonceSlot nonce) :
+    next.ctx = env.ctx ∧ next.state.events = env.state.events ∧
+      next.state.auth = env.state.auth ∧ next.state.delegatedAuth = env.state.delegatedAuth ∧
+      next.state.signedAuthorization = env.state.signedAuthorization ∧
+      ∀ slot, slot ≠ ⟨cid, .temporary, codec.encodeKey key⟩ →
+        next.state.store slot = env.state.store slot := by
+  obtain ⟨hAuth, hDelegated, hSigned⟩ := temporaryStorageSetOn_preserves_auth h
+  exact ⟨temporaryStorageSetOn_preserves_ctx h, temporaryStorageSetOn_preserves_events h,
+    hAuth, hDelegated, hSigned, temporaryStorageSetOn_preserves_other_slots h⟩
+
+/-- Complete frame for an ordinary temporary data removal, explicitly excluding auth nonce slots. -/
+theorem temporaryStorageRemoveOn_non_nonce_frame {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (h : temporaryStorageRemoveOn env cid codec key = ok next)
+    (_hNonNonce : ∀ nonce, (⟨cid, .temporary, codec.encodeKey key⟩ :
+      Storage.Slot Auth.ContractId RuntimeVal) ≠ LedgerState.nonceSlot nonce) :
+    next.ctx = env.ctx ∧ next.state.events = env.state.events ∧
+      next.state.auth = env.state.auth ∧ next.state.delegatedAuth = env.state.delegatedAuth ∧
+      next.state.signedAuthorization = env.state.signedAuthorization ∧
+      ∀ slot, slot ≠ ⟨cid, .temporary, codec.encodeKey key⟩ →
+        next.state.store slot = env.state.store slot := by
+  obtain ⟨hAuth, hDelegated, hSigned⟩ := temporaryStorageRemoveOn_preserves_auth h
+  exact ⟨temporaryStorageRemoveOn_preserves_ctx h, temporaryStorageRemoveOn_preserves_events h,
+    hAuth, hDelegated, hSigned, temporaryStorageRemoveOn_preserves_other_slots h⟩
+
 theorem emitEventOn_spec (env : EnvState) (cid : Auth.ContractId)
     (topics : List RuntimeVal) (data : RuntimeVal) :
     ∃ next, emitEventOn env cid topics data = ok next ∧
@@ -249,6 +479,11 @@ theorem okOrPanic_storageSetOn {Key Value DecodeError : Type} (env : EnvState)
     (k : Key) (v : Value) : OkOrPanic (storageSetOn env cid codec k v) :=
   okOrPanic_bind (okOrPanic_storageSet _ _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
 
+theorem okOrPanic_temporaryStorageSetOn {Key Value DecodeError : Type} (env : EnvState)
+    (cid : Auth.ContractId) (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (value : Value) : OkOrPanic (temporaryStorageSetOn env cid codec key value) :=
+  okOrPanic_bind (okOrPanic_storageSet _ _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
+
 theorem okOrPanic_storageRemove {Key Value DecodeError : Type} (env : EnvState)
     (d : Storage.Durability)
     (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
@@ -259,6 +494,11 @@ theorem okOrPanic_storageRemove {Key Value DecodeError : Type} (env : EnvState)
 theorem okOrPanic_storageRemoveOn {Key Value DecodeError : Type} (env : EnvState)
     (cid : Auth.ContractId) (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
     (k : Key) : OkOrPanic (storageRemoveOn env cid codec k) :=
+  okOrPanic_bind (okOrPanic_storageRemove _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
+
+theorem okOrPanic_temporaryStorageRemoveOn {Key Value DecodeError : Type} (env : EnvState)
+    (cid : Auth.ContractId) (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) : OkOrPanic (temporaryStorageRemoveOn env cid codec key) :=
   okOrPanic_bind (okOrPanic_storageRemove _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
 
 theorem okOrPanic_emitEventOn (env : EnvState) (cid : Auth.ContractId)
@@ -892,11 +1132,25 @@ def storageGetOn {Key Value DecodeError : Type} (env : EnvState) (cid : Auth.Con
     (key : Key) : Result (Option Value) :=
   HostBridge.storageGet (withContractEnv env cid) .persistent codec key
 
+/-- Typed temporary storage read on a specific contract ID (the callee-side
+`storage().temporary().get`). -/
+def temporaryStorageGetOn {Key Value DecodeError : Type} (env : EnvState) (cid : Auth.ContractId)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) : Result (Option Value) :=
+  HostBridge.storageGet (withContractEnv env cid) .temporary codec key
+
 theorem okOrPanic_storageGetOn {Key Value DecodeError : Type}
     (env : EnvState) (cid : Auth.ContractId)
     (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError) (key : Key) :
     OkOrPanic (storageGetOn env cid codec key) := by
   dsimp only [storageGetOn, HostBridge.storageGet]
+  split <;> [exact Or.inl ⟨_, rfl⟩; exact Or.inr rfl]
+
+theorem okOrPanic_temporaryStorageGetOn {Key Value DecodeError : Type}
+    (env : EnvState) (cid : Auth.ContractId)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError) (key : Key) :
+    OkOrPanic (temporaryStorageGetOn env cid codec key) := by
+  dsimp only [temporaryStorageGetOn, HostBridge.storageGet]
   split <;> [exact Or.inl ⟨_, rfl⟩; exact Or.inr rfl]
 
 /-- Frame: the read depends only on the storage context and the one slot it reads. -/
@@ -951,6 +1205,66 @@ theorem storageGetOn_after_setOn_other {Key Value DecodeError K₂ V₂ E₂ : T
     storageGetOn after cid codec key = storageGetOn before cid codec key :=
   storageGetOn_congr_slot (by rw [storageSetOn_preserves_ctx hSet])
     (storageSetOn_preserves_other_slots hSet _ hNe)
+
+/-- Frame: a temporary read depends only on the storage context and its temporary slot. -/
+theorem temporaryStorageGetOn_congr_slot {Key Value DecodeError : Type}
+    {before after : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (hCtx : after.ctx.storage = before.ctx.storage)
+    (hSlot : after.state.store ⟨cid, .temporary, codec.encodeKey key⟩ =
+      before.state.store ⟨cid, .temporary, codec.encodeKey key⟩) :
+    temporaryStorageGetOn after cid codec key = temporaryStorageGetOn before cid codec key :=
+  storageGet_congr_slot (by simp [withContractEnv, withContractCtx, hCtx]) hSlot
+
+/-- A successful temporary write is immediately observable through a temporary read. -/
+theorem temporaryStorageGetOn_after_setOn {Key Value DecodeError : Type}
+    {before after : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (hSet : temporaryStorageSetOn before cid codec key value = ok after)
+    (hCodec : codec.decodeValue (codec.encodeValue value) = .ok value) :
+    temporaryStorageGetOn after cid codec key = ok (some value) := by
+  unfold temporaryStorageSetOn at hSet
+  obtain ⟨mid, hWrite, hRet⟩ := result_bind_ok hSet
+  simp only [ok.injEq] at hRet
+  subst after
+  have hCtx := storageSet_preserves_ctx hWrite
+  unfold temporaryStorageGetOn
+  have hEnv : withContractEnv { before with state := mid.state } cid = mid := by
+    cases mid
+    simp_all only [withContractEnv]
+  rw [hEnv]
+  exact storageGet_after_set hWrite hCodec
+
+/-- A successful temporary removal is immediately observable through a temporary read. -/
+theorem temporaryStorageGetOn_after_removeOn {Key Value DecodeError : Type}
+    {before after : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key}
+    (hRemove : temporaryStorageRemoveOn before cid codec key = ok after) :
+    temporaryStorageGetOn after cid codec key = ok none := by
+  unfold temporaryStorageRemoveOn at hRemove
+  obtain ⟨mid, hWrite, hRet⟩ := result_bind_ok hRemove
+  simp only [ok.injEq] at hRet
+  subst after
+  have hCtx := storageRemove_preserves_ctx hWrite
+  unfold temporaryStorageGetOn
+  have hEnv : withContractEnv { before with state := mid.state } cid = mid := by
+    cases mid
+    simp_all only [withContractEnv]
+  rw [hEnv]
+  exact storageGet_after_remove hWrite
+
+/-- A temporary write to another slot leaves this temporary read unchanged. -/
+theorem temporaryStorageGetOn_after_setOn_other {Key Value DecodeError K₂ V₂ E₂ : Type}
+    {before after : EnvState} {cid cid₂ : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {codec₂ : Storage.Codec K₂ RuntimeVal V₂ RuntimeVal E₂}
+    {key : Key} {key₂ : K₂} {value₂ : V₂}
+    (hSet : temporaryStorageSetOn before cid₂ codec₂ key₂ value₂ = ok after)
+    (hNe : (⟨cid, .temporary, codec.encodeKey key⟩ : Storage.Slot Auth.ContractId RuntimeVal) ≠
+      ⟨cid₂, .temporary, codec₂.encodeKey key₂⟩) :
+    temporaryStorageGetOn after cid codec key = temporaryStorageGetOn before cid codec key :=
+  temporaryStorageGetOn_congr_slot (by rw [temporaryStorageSetOn_preserves_ctx hSet])
+    (temporaryStorageSetOn_preserves_other_slots hSet _ hNe)
 
 /-- An absent slot reads as `none` (whenever the read succeeds). -/
 theorem storageGetOn_eq_none_of_slot_none {Key Value DecodeError : Type}
@@ -1036,6 +1350,25 @@ theorem storageSetOn_writes_value {Key Value DecodeError : Type}
   have hValue := (SorobanLean.Host.Storage.put_contract_data_effect
     (withContractEnv env cid).ctx.storage env.state.store store
     .persistent (codec.encodeKey key) (codec.encodeValue value) hPut).1
+  simpa only [withContractEnv, withContractCtx, SorobanLean.Host.Storage.Context.slot] using hValue
+
+/-- A successful temporary write stores the encoded value in its temporary slot. -/
+theorem temporaryStorageSetOn_writes_value {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (hWrite : temporaryStorageSetOn env cid codec key value = ok next) :
+    SorobanLean.Host.Storage.valueAt next.state.store ⟨cid, .temporary, codec.encodeKey key⟩ =
+      some (codec.encodeValue value) := by
+  unfold temporaryStorageSetOn at hWrite
+  obtain ⟨after, hSet, hRet⟩ := result_bind_ok hWrite
+  simp only [ok.injEq] at hRet
+  subst next
+  unfold HostBridge.storageSet at hSet
+  obtain ⟨store, hPut, hAfter⟩ := HostBridge.liftStorageError_env_ok hSet
+  subst after
+  have hValue := (SorobanLean.Host.Storage.put_contract_data_effect
+    (withContractEnv env cid).ctx.storage env.state.store store
+    .temporary (codec.encodeKey key) (codec.encodeValue value) hPut).1
   simpa only [withContractEnv, withContractCtx, SorobanLean.Host.Storage.Context.slot] using hValue
 
 /-- `require_auth` inside a nested call frame (the `ExceptT`/`StateM` monad of `LedgerState.call`

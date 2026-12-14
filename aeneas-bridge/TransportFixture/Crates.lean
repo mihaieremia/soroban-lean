@@ -10,6 +10,9 @@ structure Pair where
   lo : Std.U32
   hi : Std.U32
 
+structure Payload where
+  amount : Std.U32
+
 def bump (x : Std.U32) : Result Std.U32 := x + 1#u32
 
 def bumpTwice (x : Std.U32) : Result Std.U32 := do
@@ -26,6 +29,9 @@ structure Pair where
   lo : Std.U32
   hi : Std.U32
 
+structure Payload where
+  amount : Std.U32
+
 def bump (x : Std.U32) : Result Std.U32 := x + 1#u32
 
 def bumpTwice (x : Std.U32) : Result Std.U32 := do
@@ -41,6 +47,10 @@ namespace crate_c
 structure Pair where
   lo : Std.U32
   hi : Std.U32
+
+-- The negative transport target deliberately differs in this field type.
+structure Payload where
+  amount : Std.U64
 
 def bump (x : Std.U32) : Result Std.U32 := x + 2#u32
 
