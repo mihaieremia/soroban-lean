@@ -566,10 +566,10 @@ def scan_workspace(args):
                 root, directory / "preflight", args.timeout, cargo_args)
         # Translate workspace-member dependency crates (e.g. a shared `common`) with
         # bodies in the full native inventory, so cross-crate helpers are not opaque.
-        members = member_dependency_crates(metadata, pkg)
+        included = member_dependency_crates(metadata, pkg)
         attempt, functions = scan_extract("native", root, directory / "native", args.timeout, cargo_args,
-                                          includes=members)
-        attempt["included_crates"] = members
+                                          includes=included)
+        attempt["included_crates"] = included
         apply(report, attempt, functions)
         if scan_ethnum_error(attempt):
             if not compatibility:
@@ -581,8 +581,8 @@ def scan_workspace(args):
             if "args" in compatibility:
                 cargo_args.extend(compatibility["args"])
                 attempt, functions = scan_extract("native", root, directory / "native-compatible", args.timeout,
-                                                  cargo_args, includes=members)
-                attempt["included_crates"] = members
+                                                  cargo_args, includes=included)
+                attempt["included_crates"] = included
                 attempt["compatibility"] = compatibility["evidence"]
                 apply(report, attempt, functions)
             else:

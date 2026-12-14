@@ -1,4 +1,7 @@
 """Controls for including workspace-member dependency crates in native extraction."""
+import ast
+import inspect
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -34,6 +37,16 @@ class MemberIncludes(unittest.TestCase):
             scan._retry_codec(dict(attempts=[]), dict(name="f"), [], "/ws", "/out", 10, ["--locked"],
                               "p::f", ["p::g"], None, includes=["common"])
         self.assertEqual(extract.call_args.kwargs["includes"], ["common"])
+
+
+    def test_scan_report_members_is_not_shadowed(self):
+        # scan_workspace writes `members` (a dict of workspace members) into the
+        # report. A per-package list bound to the same name broke hybrid's
+        # `scan["members"].items()` after every scan.
+        tree = ast.parse(textwrap.dedent(inspect.getsource(scan.scan_workspace)))
+        bound = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "members"
+                 and isinstance(n.ctx, ast.Store)]
+        self.assertEqual(len(bound), 1)
 
 
 if __name__ == "__main__":
