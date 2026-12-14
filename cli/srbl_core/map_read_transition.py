@@ -12,7 +12,35 @@ class Read(Initializer):
         require(self.typename(ty["id"]) == "core::option::Option", "unexpected Try receiver")
         return path(self.data["trait_decls"][trait["id"]]["item_meta"]["name"]) + "::" + path(parts[-1:])
 
+    def check_argument(self, ty, value):
+        if not isinstance(value, str):
+            return super().check_argument(ty, value)
+        raw = ty["Untagged"]
+        if "Ref" in raw:
+            _, ty, mode = raw["Ref"]
+            require(mode == "Shared", "mutable read reference")
+            raw = ty["Untagged"]
+        map_ty = ("map", self.owner, self.record)
+        if value in ("lookup", "optional"):
+            adt = raw["Adt"]
+            require(self.typename(adt["id"]) == "core::option::Option", "expected optional helper value")
+            ty, = adt["generics"]["types"]
+        expected = {"owner": self.owner, "lookup": self.record, "map": map_ty, "optional": map_ty}
+        require(value in expected and self.ty(ty) == expected[value], "read helper type mismatch")
+
+    def run(self, fn, const=False, arguments=None):
+        if const:
+            return super().run(fn, const=True)
+        body = fn["body"]["Structured"]
+        require(arguments is not None and body["locals"]["arg_count"] == len(arguments), "read helper arity")
+        prior = self.matched
+        result = self.block(body["body"]["statements"], dict(enumerate(arguments, 1)))
+        require(prior == self.matched or result == "lookup", "unsupported helper early return")
+        return result
+
     def block(self, ops, local, residual=False):
+        self.remaining -= len(ops)
+        require(self.remaining >= 0, "read expansion limit reached")
         for i, stmt in enumerate(ops):
             op = stmt["kind"]
             if op == "Return":
@@ -58,12 +86,15 @@ class Read(Initializer):
                 target = c["call"]["func"]["Regular"]
                 fid = target["kind"]["Fun"]
                 fn = self.decl("fun", fid)
-                require(not fn["item_meta"]["is_local"], "unresolved read helper")
-                name = self.named(fn)
                 args = [local[a["Move"]["kind"]["Local"]] for a in c["call"]["args"]]
                 cleanup = c["on_unwind"]["statements"]
                 require(cleanup[-1]["kind"] == "UnwindResume" and all(
                     "StorageDead" in x["kind"] for x in cleanup[:-1]), "effectful unwind")
+                if fn["item_meta"]["is_local"]:
+                    require(not residual, "unsupported residual helper")
+                    local[c["dest"]["kind"]["Local"]] = self.helper(fn, target, args, stmt)
+                    continue
+                name = self.named(fn)
                 types = target["generics"]["types"]
                 if name == "soroban_sdk::storage::Persistent::get" and args[0] == ("store", "persistent"):
                     _, self.key = args
@@ -83,6 +114,8 @@ class Read(Initializer):
                     continue
                 self.calls.append(dict(callee=name, declaration=fid, statement=stmt["id"],
                                        span=stmt["span"]["Untagged"]["data"]))
+                if len(self.frames) > 1:
+                    self.calls[-1]["callers"] = list(self.frames)
                 local[c["dest"]["kind"]["Local"]] = val
             else:
                 raise UnsupportedTransition(f"unsupported map read statement {stmt['id']}")
@@ -91,6 +124,7 @@ class Read(Initializer):
     def extract(self, fn):
         body = fn["body"]["Structured"]
         self.matched = False
+        self.frames = [fn["def_id"]]
         env, owner = fn["signature"]["inputs"]
         self.owner = self.ty(owner)
         result = fn["signature"]["output"]["Untagged"]["Adt"]
@@ -99,7 +133,8 @@ class Read(Initializer):
         record, = result["generics"]["types"]
         self.record = self.ty(record)
         require(self.block(body["body"]["statements"], {1: ("env", None), 2: "owner"}) == "lookup"
-                and len(self.calls) == 6 and not self.writes and self.matched, "unexpected read effects")
+                and sum("definition" not in c for c in self.calls) == 6 and not self.writes and self.matched,
+                "unexpected read effects")
         return dict(format="srbl-map-read-v1", endpoint=self.method(fn), declaration=fn["def_id"],
                     calls=self.calls, writes=[], key=self.key, record=self.record, status="projection")
 

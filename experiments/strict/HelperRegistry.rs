@@ -26,8 +26,7 @@ impl Registry {
     }
 
     pub fn read(env: Env, owner: Address) -> Option<Position> {
-        let accounts: Map<Address, Position> = env.storage().persistent().get(&DataKey::Accounts)?;
-        accounts.get(owner)
+        query::read(&env, owner)
     }
 }
 
@@ -74,6 +73,26 @@ mod setup {
 
         fn zero() -> i128 {
             0
+        }
+    }
+}
+
+mod query {
+    use super::*;
+
+    pub(super) fn read(env: &Env, owner: Address) -> Option<Position> {
+        let accounts = load(env)?;
+        Lookup::find(&accounts, owner)
+    }
+
+    fn load(env: &Env) -> Option<Map<Address, Position>> {
+        env.storage().persistent().get(&DataKey::Accounts)
+    }
+
+    struct Lookup;
+    impl Lookup {
+        fn find(accounts: &Map<Address, Position>, owner: Address) -> Option<Position> {
+            accounts.get(owner)
         }
     }
 }

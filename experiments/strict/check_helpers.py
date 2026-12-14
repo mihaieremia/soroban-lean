@@ -9,7 +9,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "cli"))
 
 from srbl_core.execution import digest, require
-from srbl_core.transition_report import capture, project
+from srbl_core.transition_report import capture, project, plan, _subject
 from srbl_core.storage_transition import UnsupportedTransition
 
 
@@ -40,10 +40,10 @@ def check(doc):
                                   helpers[leaf]["declaration"], helpers["save"]["declaration"],
                                   helpers["put"]["declaration"]], "different call path")
 
-    def rejected(table, key, change, reason):
+    def rejected(table, key, change, reason, action=extract):
         old, table[key] = table[key], change
         try:
-            extract()
+            action()
         except UnsupportedTransition as exc:
             require(reason in str(exc), f"unexpected diagnostic: {exc}")
         else:
@@ -72,11 +72,33 @@ def check(doc):
     rejected(ref, "kind", {"Clause": []}, "unresolved helper implementation")
     applied = ref["kind"]["TraitImpl"]["generics"]["types"]
     rejected(applied, 2, applied[0], "implementation substitution mismatch")
+    def read_flow():
+        return project(doc, dict(source, line=28, end_line=30), "read")
+
+    reader = read_flow()
+    path = {c["callee"].split("::")[-1]: c for c in reader["calls"] if "definition" in c}
+    require(list(path) == ["read", "load", "find"], "missing read helper")
+    for call, helper in (("storage::Persistent::get", "load"), ("map::Map::get", "find")):
+        site, = [c for c in reader["calls"] if c["callee"].endswith(call)]
+        require(site["callers"] == [reader["declaration"], path["read"]["declaration"],
+                                     path[helper]["declaration"]], "different read call path")
+    loader = functions[path["load"]["declaration"]]
+    lookup = functions[path["find"]["declaration"]]
+    rejected(loader, "body", "Opaque", "opaque helper", read_flow)
+    rejected(loader["signature"], "output", lookup["signature"]["output"], "read helper type mismatch", read_flow)
+    rejected(lookup["signature"]["inputs"], 1, lookup["signature"]["inputs"][0],
+             "read helper type mismatch", read_flow)
+    schema = json.loads((HERE.parent / "sdk-record-extraction/schema.json").read_bytes())
+    reader.pop("source")
+    proof = plan(_subject(schema, reader, {"init": model}))
+    require(len(proof["theorems"]) == 9, "missing read or chain theorem")
+
     literal = next(s["kind"]["Assign"][1]["Use"][0]["Const"]["Untagged"][0]["Integer"]["Signed"]
                    for s in zero["body"]["Structured"]["body"]["statements"] if "Assign" in s["kind"])
     literal[1] = "7"
     require("def value1 : BitVec 128 := 7" in extract()["source"], "helper return ignored")
-    print("Six local helpers, two ordered writes, nine rejections and changed return checked.")
+    print("Nine helpers, two ordered writes, twelve rejections and changed return checked.")
+    return proof
 
 
 if __name__ == "__main__":

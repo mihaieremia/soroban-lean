@@ -174,7 +174,12 @@ layouts may remain open.
 The [read extractor](../../cli/srbl_core/map_read_transition.py) recognizes
 a persistent map read with an address argument and an optional record result.
 It checks both branches of the Option propagation, including the early return
-on absent storage, and traces the address into the final map lookup. The
+on absent storage, and traces the address into the final map lookup.
+A local helper may return the optional stored map or perform the lookup.
+The extractor checks argument and return types at each helper boundary and
+records the declaration path for each SDK call. The helper fixture splits
+the flow across a wrapper, a loader and an associated lookup method.
+General branching and callbacks on the missing-value path remain open. The
 generated model admits the outer map, searches its ordered raw entries
 and decodes only the requested value. The [read laws](../../SorobanLean/SDK/LazyMapRead.lean)
 connect canonical typed reads to that outer representation. The generated
