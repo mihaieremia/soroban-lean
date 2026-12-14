@@ -404,6 +404,15 @@ impl Address {
     pub fn executable(&self) -> Option<Executable> {
         unimplemented!("host function")
     }
+    pub fn exists(&self) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn from_string(_env: &Env, _strkey: &String) -> Address {
+        unimplemented!("host function")
+    }
+    pub fn from_string_bytes(_env: &Env, _strkey: &Bytes) -> Address {
+        unimplemented!("host function")
+    }
 }
 
 impl PartialEq for Address {
@@ -547,6 +556,12 @@ impl Bytes {
     pub fn extend_from_array<const N: usize>(&mut self, _array: &[u8; N]) {
         unimplemented!("host function")
     }
+    pub fn to_string(&self) -> String {
+        unimplemented!("host function")
+    }
+    pub fn slice(&self, _r: impl core::ops::RangeBounds<u32>) -> Self {
+        unimplemented!("host function")
+    }
 }
 
 impl PartialEq for Bytes {
@@ -566,6 +581,12 @@ impl<const N: usize> BytesN<N> {
         unimplemented!("host function")
     }
     pub fn to_array(&self) -> [u8; N] {
+        unimplemented!("host function")
+    }
+    pub fn set(&mut self, _i: u32, _v: u8) {
+        unimplemented!("host function")
+    }
+    pub fn copy_into_slice(&self, _slice: &mut [u8]) {
         unimplemented!("host function")
     }
 }
@@ -797,6 +818,16 @@ pub mod storage {
                 pub fn remove_mut<K>(&mut self, _key: &K) {
                     unimplemented!("host function")
                 }
+                pub fn update<K, V>(&self, _key: &K, _f: impl FnOnce(Option<V>) -> V) -> V {
+                    unimplemented!("host function")
+                }
+                pub fn try_update<K, V, E>(
+                    &self,
+                    _key: &K,
+                    _f: impl FnOnce(Option<V>) -> Result<V, E>,
+                ) -> Result<V, E> {
+                    unimplemented!("host function")
+                }
                 pub fn extend_ttl(&self, _threshold: u32, _extend_to: u32) {
                     unimplemented!("host function")
                 }
@@ -844,6 +875,16 @@ pub mod storage {
                     unimplemented!("host function")
                 }
                 pub fn remove_mut<K>(&mut self, _key: &K) {
+                    unimplemented!("host function")
+                }
+                pub fn update<K, V>(&self, _key: &K, _f: impl FnOnce(Option<V>) -> V) -> V {
+                    unimplemented!("host function")
+                }
+                pub fn try_update<K, V, E>(
+                    &self,
+                    _key: &K,
+                    _f: impl FnOnce(Option<V>) -> Result<V, E>,
+                ) -> Result<V, E> {
                     unimplemented!("host function")
                 }
                 pub fn extend_ttl<K>(&self, _key: &K, _threshold: u32, _extend_to: u32) {
@@ -900,6 +941,61 @@ pub mod events {
             unimplemented!("host function")
         }
         pub fn publish_vals(&self, _topics: &[Val], _data: &Val) {
+            unimplemented!("host function")
+        }
+        pub fn publish_event<E>(&self, _event: &E) {
+            unimplemented!("host function")
+        }
+    }
+}
+
+pub mod prng {
+    use super::{Bytes, BytesN, Env};
+
+    pub struct Prng {
+        pub _opaque: u64,
+    }
+
+    impl Prng {
+        pub fn env(&self) -> &Env {
+            unimplemented!("host function")
+        }
+        pub fn seed(&self, _seed: BytesN<32>) {
+            unimplemented!("host function")
+        }
+        pub fn fill(&self, _bytes: &mut [u8]) {
+            unimplemented!("host function")
+        }
+        pub fn gen<T>(&self) -> T {
+            unimplemented!("host function")
+        }
+        pub fn gen_len(&self, _len: u32) -> Bytes {
+            unimplemented!("host function")
+        }
+        pub fn gen_range<R>(&self, _range: R) -> u64 {
+            unimplemented!("host function")
+        }
+        pub fn u64_in_range(&self, _range: impl core::ops::RangeBounds<u64>) -> u64 {
+            unimplemented!("host function")
+        }
+        pub fn shuffle<T>(&self, _vec: &mut T) {
+            unimplemented!("host function")
+        }
+    }
+}
+
+pub mod logs {
+    use super::String;
+
+    pub struct Logs {
+        pub _opaque: u64,
+    }
+
+    impl Logs {
+        pub fn add(&self, _msg: &'static str, _args: &[super::Val]) {
+            unimplemented!("host function")
+        }
+        pub fn log(&self, _msg: String) {
             unimplemented!("host function")
         }
     }
@@ -1009,10 +1105,40 @@ pub mod deploy {
         ) {
             unimplemented!("host function")
         }
+        pub fn extend_ttl_with_limits(
+            &self,
+            _contract_address: Address,
+            _extend_to: u32,
+            _min_extension: u32,
+            _max_extension: u32,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn extend_ttl_for_contract_instance_with_limits(
+            &self,
+            _contract_address: Address,
+            _extend_to: u32,
+            _min_extension: u32,
+            _max_extension: u32,
+        ) {
+            unimplemented!("host function")
+        }
+        pub fn extend_ttl_for_code_with_limits(
+            &self,
+            _contract_address: Address,
+            _extend_to: u32,
+            _min_extension: u32,
+            _max_extension: u32,
+        ) {
+            unimplemented!("host function")
+        }
     }
 
     impl DeployerWithAddress {
         pub fn deployed_address(&self) -> Address {
+            unimplemented!("host function")
+        }
+        pub fn deploy<A>(&self, _wasm_hash: impl IntoVal<Env, BytesN<32>>, _args: A) -> Address {
             unimplemented!("host function")
         }
         pub fn deploy_contract<A>(&self, _executable: ContractExecutable, _args: A) -> Address {
@@ -1052,6 +1178,12 @@ impl Env {
         unimplemented!("host function")
     }
     pub fn crypto(&self) -> crypto::Crypto {
+        unimplemented!("host function")
+    }
+    pub fn prng(&self) -> prng::Prng {
+        unimplemented!("host function")
+    }
+    pub fn logs(&self) -> logs::Logs {
         unimplemented!("host function")
     }
     pub fn current_contract_address(&self) -> Address {
@@ -1198,6 +1330,8 @@ pub mod token {
         _env: &'a Env,
         _addr: Address,
     }
+
+    pub type TokenClient<'a> = Client<'a>;
 
     impl<'a> Client<'a> {
         pub fn new(env: &'a Env, address: &Address) -> Self {

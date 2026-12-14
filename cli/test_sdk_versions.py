@@ -64,7 +64,7 @@ class DetectionTest(unittest.TestCase):
 
 
 class SelectionTest(unittest.TestCase):
-    def select(self, sdk, host, toolchains=("1.86.0-x86_64-unknown-linux-gnu", "1.99.1", "1.100.0")):
+    def select(self, sdk, host, toolchains=("1.86.0-x86_64-unknown-linux-gnu", "1.98.1-x86_64-unknown-linux-gnu", "1.99.1", "1.100.0")):
         return sdk_versions.select(dict(sdk=sdk, host=host, guest=host), list(toolchains))
 
     def test_modeled(self):
@@ -77,7 +77,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_substituted_lines_carry_an_explicit_assumption(self):
         for sdk, host, rustc in (("20.5.0", "20.3.0", "1.86.0"), ("22.0.7", "22.1.3", "1.86.0"),
-                                 ("28.0.0", "28.0.2", "1.99.1")):
+                                 ("26.1.1", "26.1.4", "1.98.1"), ("28.0.0", "28.0.2", "1.99.1")):
             row = self.select([sdk], [host])
             self.assertEqual(row["semantics"], "substituted")
             self.assertEqual(row["toolchain"]["rustc"], rustc)

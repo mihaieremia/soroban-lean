@@ -186,3 +186,39 @@ bash tests/host/pairing.sh
 | PRNG | 192 observations including stream positions across eight seeds using Rust library primitives |
 | Hash to curve | 18 points and five error outcomes on the pinned BLS12-381 host |
 | Pairing | 15 cases on two curves. General equivalence of the Tate and optimized Ate identity tests remains open. |
+
+## SDK Version & Bridge Coverage
+
+This section inventories `cli/srbl_core/sdk_lines.json`, `aeneas-bridge/rust/soroban-sdk-aeneas-shim` (+ `soroban-sdk-aeneas-macros`), and `cli/srbl_core/llbc_effects.py` against the public APIs of `soroban-sdk` `20.5.0`, `22.0.7`, `26.1.1`, `28.0.0`, and `30.0.0`.
+
+### 1. SDK lines (`cli/srbl_core/sdk_lines.json` & `sdk_versions.py`)
+
+| Line | SDK | Host | Rustc (`wasm32v1-none`) | Semantics | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `20` | `20.5.0` | `20.3.0` | `1.86.0` | `substituted` | Verified legacy line |
+| `22` | `22.0.7` | `22.1.3` | `1.86.0` | `substituted` | Verified legacy line |
+| `26` | `26.1.1` | `26.1.4` | `1.98.1` | `substituted` | Added for SDK 26 workspaces |
+| `28` | `28.0.0` | `28.0.2` | `1.99.1` | `substituted` | Bundled fee/storage examples |
+| `30` | `30.0.0` | `30.0.0`, `30.0.1` | `1.100` | `modeled` | Target Lean/host/shim line |
+
+### 2. `aeneas-bridge` shims (`soroban-sdk-aeneas-shim` & `soroban-sdk-aeneas-macros`)
+
+- **Covered across SDK 20–30**: `Env` (`storage`, `events`, `ledger`, `crypto`, `prng`, `logs`, `deployer`, `current_contract_address`, `invoke_contract`, `try_invoke_contract`, plus `*_mut` stateful variants), `Storage` (`instance`, `persistent`, `temporary`, `max_ttl`), `Instance`/`Persistent`/`Temporary` (`has`, `get`, `set`, `remove`, `update`, `try_update`, `extend_ttl`, `extend_ttl_with_limits` on `Instance`/`Persistent`), `Events` (`publish`, `publish_event`, `publish_vals`), `Address` (`from_str`, `from_string`, `from_string_bytes`, `to_string`, `require_auth`, `require_auth_for_args`, `executable`, `exists`), `MuxedAddress`, `Map`, `Vec`, `Bytes`/`BytesN`/`String`/`Symbol`, `I256`/`U256`/`Timepoint`/`Duration`, `Deployer`/`DeployerWithAddress`/`DeployerWithAsset` (including `*_with_limits` and `deploy`/`deploy_v2`/`deploy_contract`), `Prng`, `Logs`, `token::{Client, TokenClient, StellarAssetClient}` (SEP-41 + Stellar asset admin/mint/clawback/trust), `auth`, `xdr::ToXdr`, `unwrap::UnwrapOptimized`, and macros (`#[contract]`, `#[contractimpl]`, `#[contracttype]`, `#[contracterror]`, `#[contractevent]`, `#[contractclient]`, `#[contracttrait]`, `#[contractmeta]`).
+- **Remaining unshimmed / out-of-scope APIs**:
+  - `crypto::bls12_381::Bls12_381` (SDK 22+), `crypto::bn254::Bn254` (SDK 25/26+), `Crypto::{poseidon_permutation, poseidon2_permutation}` (SDK 25/26+), and `Crypto::{ml_dsa_44_verify, ml_dsa_65_verify, ml_dsa_87_verify}` (SDK 30): modeled in Lean (`SorobanLean/SDK/AdvancedCrypto.lean`, `SorobanLean/Host/PointAbi.lean`), not yet exposed in the Rust Aeneas shim.
+  - `Address::{from_payload, to_payload, env, as_object, to_object, as_val, to_val}` and `Vec::{shuffle, to_shuffled, to_vals}`.
+  - `Env::{custom_account, executable_refs, upload, upload_at, cost_estimate, budget, as_contract, try_as_contract}` and test-only `Env` helpers (`mock_all_auths`, `register*`, `from_snapshot*`).
+  - `soroban-sdk-macros` items `contractargs`, `contractfile`, `contractimport`, `contractspecfn`.
+
+### 3. LLBC SDK table (`cli/srbl_core/llbc_effects.py`)
+
+- **Recognized**:
+  - `Env`: `storage`, `events`, `ledger`, `crypto`, `logs`, `deployer`, `prng`, `current_contract_address`, `invoke_contract`, `try_invoke_contract`, `panic_with_error`.
+  - `Storage` & durability buckets (`Persistent`, `Temporary`, `Instance`): `get`, `has`, `set`, `remove`, `update`, `try_update`, `extend_ttl`, `extend_ttl_with_limits` (SDK 26+), `bump`, `Storage::max_ttl`.
+  - `Events`: `publish`, `publish_event` (SDK 23+/26+).
+  - `Address`: `require_auth`, `require_auth_for_args`.
+  - `TokenClient` / `Client` / `StellarAssetClient`: `new`, `transfer`, `transfer_from`, `approve`, `balance`, `allowance`, `spendable_balance`, `burn`, `burn_from`, `mint`, `decimals`, `name`, `symbol`, `admin`, `set_admin`, `authorized`, `set_authorized`, `clawback`, `trust`.
+  - `Map`: `new`, `get`, `get_unchecked`, `try_get`, `try_get_unchecked`, `contains_key`, `set`, `remove`, `remove_unchecked`, `len`, `is_empty`, `keys`, `values`.
+  - Closures (`FnOnce::call_once`, `FnMut::call_mut`, `Fn::call`), identity conversions (`clone`, `into_val`, `from_val`, `into`, `from`, `to_owned`, `borrow`, `deref`), `Option`/`Result` unwraps, and panics.
+- **Fail-closed boundary**: Any unrecognized call under `_EFFECTFUL` (`soroban_sdk::storage::`, `soroban_sdk::events::`, `soroban_sdk::token::`, `soroban_sdk::deploy::`, `soroban_sdk::prng::`, `soroban_sdk::env::internal::`, `soroban_env_host::`, `soroban_env_common::env::`, etc.) emits an `opaque` effect with `may_write=True` rather than silently dropping effects.
+
