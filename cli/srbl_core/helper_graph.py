@@ -25,7 +25,7 @@ def _walk(value):
             stack.extend(item)
 
 
-def _load(project):
+def _load(project, locations=("native",)):
     choices = []
     for attempt in project.get("attempts", []):
         argv = attempt.get("flags", {}).get("charon", [])
@@ -37,8 +37,9 @@ def _load(project):
     require(len(choices) == 1, "missing or ambiguous full native Charon inventory")
     path, pin = choices[0]
     require(pin, "missing LLBC digest")
-    expected = Path(project["wasm"]["path"]).resolve().parent / "native" / "contract.llbc"
-    require(path.resolve() == expected, "unexpected native LLBC location")
+    folder = Path(project["wasm"]["path"]).resolve().parent
+    require(any(path.resolve() == folder / where / "contract.llbc" for where in locations),
+            "unexpected native LLBC location")
     raw = path.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == pin, "native LLBC digest mismatch")
     diverging_calls.recorded(path)

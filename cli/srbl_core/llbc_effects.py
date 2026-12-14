@@ -34,7 +34,8 @@ _DURABILITY = {_STORAGE + "{soroban_sdk::storage::Persistent}": "persistent",
                _STORAGE + "{soroban_sdk::storage::Temporary}": "temporary",
                _STORAGE + "{soroban_sdk::storage::Instance}": "instance"}
 _HANDLES = {_STORAGE + "{soroban_sdk::storage::Storage}::" + d: d for d in ("persistent", "temporary", "instance")}
-_ENV_STORAGE = "soroban_sdk::env::{soroban_sdk::env::Env}::storage"
+_ENV = "soroban_sdk::env::{soroban_sdk::env::Env}::"
+_ENV_STORAGE = _ENV + "storage"
 _ENV_EVENTS = "soroban_sdk::env::{soroban_sdk::env::Env}::events"
 _TOKEN_CLIENTS = ("soroban_sdk::token::{soroban_sdk::token::TokenClient}",
                   "soroban_sdk::token::{soroban_sdk::token::StellarAssetClient}")
@@ -444,7 +445,8 @@ class Extractor:
             term = self._deref(self._read(scrutinee["Discriminant"], frame, state), state)
             subject = {"discriminant": term}
         else:
-            term = self._deref(self._operand(scrutinee, frame, state), state)
+            operand = scrutinee.get("Value", scrutinee) if isinstance(scrutinee, dict) else scrutinee
+            term = self._deref(self._operand(operand, frame, state), state)
             subject = term
         cases = []
         for value, index in data["branches"]:
@@ -588,6 +590,12 @@ class Extractor:
                               "args": args[1:], "id": len(state.effects)}
                     state.effects.append(effect)
                     return "value", {"token_result": effect["id"]}
+        if path in (_ENV + "invoke_contract", _ENV + "try_invoke_contract"):
+            effect = {"effect": "external_call", "contract": args[1] if len(args) > 1 else None,
+                      "function": args[2] if len(args) > 2 else None, "args": args[3:], "id": len(state.effects),
+                      "fallible": path.endswith("try_invoke_contract")}
+            state.effects.append(effect)
+            return "value", {"external_result": effect["id"]}
         if path.startswith(_ADDRESS + "require_auth"):
             state.effects.append({"effect": "auth", "address": args[0], "args": args[1:]})
             return "value", {"ctor": "tuple", "variant": None, "fields": {}}
@@ -690,7 +698,9 @@ def extract(scan):
     out = {}
     for package, project in scan["packages"].items():
         try:
-            inventory, pin = helper_graph._load(project)
+            # Older SDK lines translate only in Charon's compatible mode; it is the same full,
+            # unscoped, digest-pinned inventory.
+            inventory, pin = helper_graph._load(project, ("native", "native-compatible"))
         except (CheckError, KeyError, TypeError, ValueError, OSError) as error:
             for ep in project.get("endpoints", []):
                 out[f"{package}::{ep['name']}"] = dict(status="unavailable", issues=[str(error)], paths=None)
@@ -709,3 +719,76 @@ def extract(scan):
             row["llbc_sha256"] = pin
             out[key] = row
     return dict(format=FORMAT, endpoints=out, sha256=fingerprint(out))
+
+
+# ---------------------------------------------------------------------------
+# Fields and the differential against the source-text reader.
+
+def field(key):
+    """(field name, key arguments) of a storage key term, named as the text reader names it:
+    the key's enum variant with its first letter lowercased. None for a key it cannot name."""
+    if isinstance(key, dict) and "ctor" in key and key.get("variant"):
+        variant = key["variant"]
+        return variant[0].lower() + variant[1:], list((key.get("fields") or {}).values())
+    return None
+
+
+def accesses(row):
+    """{(op, field)} over every success path of one endpoint, or None when it was not extracted."""
+    if not row or row.get("paths") is None:
+        return None
+    out = set()
+    for path in row["paths"]:
+        for effect in path["effects"]:
+            if effect.get("effect") in ("read", "write"):
+                named = field(effect["key"])
+                out.add((effect["op"], named[0] if named else "?"))
+    return out
+
+
+def _text_accesses(analysis, name):
+    row = (analysis or {}).get("endpoints", {}).get(name)
+    if not analysis or analysis.get("status") != "supported" or not row:
+        return None
+    out = set()
+    for effect in row.get("effects", []):
+        if effect.get("op") in ("get", "has", "set", "remove"):
+            out.add((effect["op"], effect["field"]))
+    return out
+
+
+def differential(ir, scan, resolved, closures, selected):
+    """Per endpoint: same, llbc_only, text_only or both_differ over storage (op, field) pairs.
+
+    text_only means the text reader has a result the extractor lost; the goal is zero.
+    """
+    from . import state_candidates
+    rows, counts = {}, {}
+    for target in selected:
+        site = resolved.get(target, {})
+        text = None
+        if site.get("status") == "resolved":
+            source = site["method"]
+            if site.get("trait_impl") and source.startswith("fn"):
+                source = "pub " + source
+            try:
+                text, _, _ = state_candidates.extract(source, target.split("::", 1)[1],
+                                                      closures.get(target, {}), bool(site.get("guards")))
+            except Exception as error:  # the text reader's own failure is its result
+                text = dict(status="blocked", diagnostics=[f"{type(error).__name__}: {error}"], endpoints={})
+        llbc = accesses(ir["endpoints"].get(target))
+        mine = _text_accesses(text, target.split("::", 1)[1])
+        if llbc is None and mine is None:
+            verdict = "neither"
+        elif mine is None:
+            verdict = "llbc_only"
+        elif llbc is None:
+            verdict = "text_only"
+        else:
+            verdict = "same" if llbc == mine else ("llbc_superset" if mine <= llbc else "both_differ")
+        rows[target] = dict(verdict=verdict, llbc=sorted(llbc) if llbc is not None else None,
+                            text=sorted(mine) if mine is not None else None,
+                            llbc_status=(ir["endpoints"].get(target) or {}).get("status"),
+                            llbc_issues=(ir["endpoints"].get(target) or {}).get("issues"))
+        counts[verdict] = counts.get(verdict, 0) + 1
+    return dict(format=FORMAT + "-differential", counts=counts, endpoints=rows)
