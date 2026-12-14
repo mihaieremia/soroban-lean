@@ -43,7 +43,8 @@ class KeyedStorage(unittest.TestCase):
         proof = tr.plan(subject)
         for claim in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits",
                         "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history",
-                        "installed_identity", "installed_rejected", "installed_bound", "installed_frame"):
+                        "installed_identity", "installed_rejected", "installed_bound", "installed_frame",
+                        "installed_no_effect", "installed_separation", "installed_history"):
             self.assertIn("RecordProof.Ledger.History." + claim, proof["theorems"])
         self.assertIn("Writer1.target ctx a0 a1).key, some a0", proof["source"])
         self.assertIn("Writer2.target ctx a0 a1).key, some a1", proof["source"])

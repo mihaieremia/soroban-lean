@@ -608,3 +608,36 @@ step. The guard checks the supplied state each time `runInstalled` is used.
 The ledger snapshot, restoration, SHA-256 implementation correspondence
 and collision resistance remain assumptions. Matching hashes do not
 establish compiled Wasm semantics, VM execution or resource equivalence.
+
+### Rechecking code throughout a history
+
+Use the generated `History.installedStep` with
+`SorobanLean.SDK.PinnedDispatch.History.execute` to check a sequence against
+the pinned Wasm. Each local query and direct edit checks the current
+contract’s installation before invoking its decoded action. Each external
+request runs `runInstalled` against its own target. The next request can
+depend on the actual result, including a local rejection. A rejected
+attempt leaves the snapshot unchanged. A dispatched host error is a
+separate outcome.
+
+`installed_history` proves that every receipt meets `installedSpec` in the
+state reached at that step. This includes the code digest and resolved
+executable for every admitted call, exact typed read and edit behavior,
+and canonical external arguments. `installed_separation` covers external
+slots in another namespace even when symbol or reentry preflight fails.
+`installed_no_effect` proves that a rejected external request has no effect.
+
+A script may supply a snapshot update at a boundary. The log records both
+snapshots. The next call checks the new deployment and cannot reuse a
+previous admission. These updates are explicit inputs. Their authenticity,
+time progression, restoration and upgrade authorization remain external.
+The fixture checks admission followed by rejection of all three kinds of
+requests after a change, and a fresh successful admission after restoration.
+
+The reusable Lean rule `Checked.preserve` lifts an invariant on a typed read
+through such a log. The caller must establish the initial predicate,
+preservation at each boundary, the predicate for matching successful edits,
+and preservation by external invocations of the same contract. Rejections,
+failed local edits, queries, disjoint edits and separate-contract invocations
+need no additional preservation premises. This rule does not establish a
+business predicate automatically.

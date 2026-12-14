@@ -88,7 +88,8 @@ def replay(root, fixture, out):
             require(all("RecordProof.Ledger.History." + n in proof["statements"]
                         for n in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits",
                         "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history",
-                        "installed_identity", "installed_rejected", "installed_bound", "installed_frame")), "missing position history")
+                        "installed_identity", "installed_rejected", "installed_bound", "installed_frame",
+                        "installed_no_effect", "installed_separation", "installed_history")), "missing position history")
             dispatch_controls(dest)
         if name == "replace" and fixture == "BranchRegistry.rs":
             paths = model["writes"][0]["value"][1]["paths"]

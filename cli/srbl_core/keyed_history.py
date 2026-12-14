@@ -29,7 +29,8 @@ def generate(reader, writers, schema, codecs):
     output = codecs["abi_codecs"][reader["endpoint"].split("::")[-1] + "::output:0"]
     names = ["History." + n for n in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits",
                         "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history",
-                        "installed_identity", "installed_rejected", "installed_bound", "installed_frame")]
+                        "installed_identity", "installed_rejected", "installed_bound", "installed_frame",
+                        "installed_no_effect", "installed_separation", "installed_history")]
     laws = f"""
 namespace History
 open KeyedHistory SorobanLean.SDK.Invocation

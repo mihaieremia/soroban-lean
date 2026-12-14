@@ -79,4 +79,55 @@ theorem installed_frame (ctx : Context){params} (targetCall : Dispatch.Target)
     | some a =>
       rw [installed_bound ctx{args} targetCall recover s a h m symbol publicName allowed]
       exact dispatch_frame ctx{args} targetCall.contract targetCall recover s apart
+
+theorem installed_no_effect (ctx : Context){params} (targetCall : Dispatch.Target)
+    (recover : Bool) (s t : State)
+    (reject : runInstalled ctx{args} targetCall recover s = (none, t)) : t = s := by
+  unfold runInstalled at reject
+  split at reject
+  · split at reject <;> cases reject
+    rfl
+  · cases reject
+    rfl
+
+theorem installed_separation (ctx : Context){params} (targetCall : Dispatch.Target)
+    (recover : Bool) (s : State) (apart : ctx.storage.currentContract ≠ targetCall.contract) :
+    (runInstalled ctx{args} targetCall recover s).2.store (target ctx{args}).slot =
+      s.store (target ctx{args}).slot := by
+  cases h : Dispatch.prepare (writerRegistry{args}) ctx s targetCall with
+  | ok b =>
+    obtain ⟨symbol, publicName, allowed⟩ :=
+      SorobanLean.SDK.PinnedDispatch.History.preflight_ready _ _ _ _ _ h
+    exact installed_frame ctx{args} targetCall recover s apart symbol publicName allowed
+  | error e =>
+    have same := SorobanLean.SDK.PinnedDispatch.History.preflight_frame
+      (writerRegistry{args}) ctx targetCall recover s ⟨e, h⟩
+    unfold runInstalled
+    split
+    · split
+      · rfl
+      · exact congrFun same _
+    · rfl
+
+open SorobanLean.SDK.PinnedDispatch.History
+
+def installedStep {params} :=
+  runStep artifactHash action (fun ctx => operation ctx{args}) (fun ctx => runInstalled ctx{args})
+
+def installedSpec {params} :=
+  spec artifactHash (fun ctx => target ctx{args}) action (fun ctx => runInstalled ctx{args})
+    (fun ctx => edit ctx{args}) (fun i => ∃ a, encodeCall i.contract a = i)
+
+theorem installed_history {params}
+    (xs : SorobanLean.SDK.PinnedDispatch.History.Script Call _) (s : Snapshot) :
+    let (rs, t) := SorobanLean.SDK.PinnedDispatch.History.execute (installedStep{args}) xs s
+    Checked (installedSpec{args}) s rs t := by
+  apply verify_installed artifactHash (fun ctx => target ctx{args}) action (fun ctx => operation ctx{args})
+    (fun ctx => runInstalled ctx{args}) (fun ctx => edit ctx{args}) (fun i => ∃ a, encodeCall i.contract a = i)
+    (fun ctx => binding ctx{args}) (fun _ => rfl)
+  · intro ctx i recover pre r post ran
+    obtain ⟨resolved, bytes, valid⟩ := installed_identity ctx{args} i recover pre r post ran
+    exact ⟨⟨resolved, bytes⟩, valid⟩
+  · exact fun ctx => installed_no_effect ctx{args}
+  · exact fun ctx => installed_separation ctx{args}
 """

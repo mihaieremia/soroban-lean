@@ -69,5 +69,36 @@ example (ctx : Context) (owner : Domain F_save.input_0) (targetCall : Dispatch.T
     cases loaded
     contradiction
 
+open SorobanLean.SDK.PinnedDispatch.History
+
+-- A previously admitted deployment must not authorize later attempts.
+example (owner : Domain F_save.input_0) (s changed : Snapshot) (a : Call)
+    (admitted : installed s.ctx s.state s.ctx.contractId artifactHash = true)
+    (stale : installed changed.ctx changed.state changed.ctx.contractId artifactHash = false)
+    (i : Dispatch.Target) (target : i.contract = changed.ctx.contractId)
+    (recover : Bool) :
+    let program : Script Call T_Position :=
+      .send .query fun _ => .boundary (fun _ => changed)
+        (.send (.write a) fun _ => .send (.external i recover) fun _ => .send .query fun _ => .done)
+    let (r, t) := runTx (operation s.ctx owner) s.state
+    execute (installedStep owner) program s =
+      ([.call .query (.query r), .boundary ⟨s.ctx, t⟩ changed,
+        .call (.write a) .rejected, .call (.external i recover) .rejected,
+        .call .query .rejected], changed) := by
+  have refused := installed_rejected changed.ctx owner i recover changed.state
+    (.inl (by rw [target]; exact stale))
+  simp only [execute, installedStep, runStep, admitted, stale, refused, ite_true, Bool.false_eq_true, ite_false]
+
+-- Rejection does not prevent a later call after a fresh admitted snapshot.
+example (owner : Domain F_save.input_0) (s restored : Snapshot) (a : Call)
+    (stale : installed s.ctx s.state s.ctx.contractId artifactHash = false)
+    (admitted : installed restored.ctx restored.state restored.ctx.contractId artifactHash = true) :
+    let program : Script Call T_Position :=
+      .send (.write a) fun _ => .boundary (fun _ => restored) (.send .query fun _ => .done)
+    let (r, t) := runTx (operation restored.ctx owner) restored.state
+    execute (installedStep owner) program s =
+      ([.call (.write a) .rejected, .boundary s restored, .call .query (.query r)], ⟨restored.ctx, t⟩) := by
+  simp only [execute, installedStep, runStep, admitted, stale, ite_true, Bool.false_eq_true, ite_false]
+
 end RecordProof.Ledger.History
 #assert_module_standard_axioms
