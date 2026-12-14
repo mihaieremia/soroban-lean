@@ -6,7 +6,7 @@ import re
 import tempfile
 
 from . import codec_generator, codec_replay, ledger_accounting, map_builder_transition, map_history
-from . import map_read_transition, storage_operations, transition_chain, transition_dispatch
+from . import map_read_transition, storage_operations, transition_chain, transition_dispatch, ttl_transition
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
 from .lean import theorem_commands
@@ -42,6 +42,9 @@ def project(doc, source, method, *, dispatch=None):
     flow = transition_dispatch.validate(scope, fn, method)
     if dispatch is not None:
         dispatch.update(flow)
+    ttl = ttl_transition.project(doc, fn)
+    if ttl is not None:
+        return ttl
     if len(fn["signature"]["inputs"]) > 2:
         return map_builder_transition.Builder(doc).extract(fn)
     if len(fn["signature"]["inputs"]) == 2:
@@ -128,7 +131,9 @@ def plan(subject):
     result = codec_generator.plan(schema)
     require(not result["diagnostics"], "incomplete codec schema")
     writes = model["writes"]
-    if model["format"] == "srbl-storage-operation-v1":
+    if model["format"] == "srbl-ttl-v1":
+        generated, names, laws, assumption = ttl_transition.plan(model, schema, result)
+    elif model["format"] == "srbl-storage-operation-v1":
         generated, names, laws, assumption = storage_operations.plan(model, schema, result)
     elif model["format"] == "srbl-map-builder-v1":
         inputs, output = _check_builder(schema, result, model)
@@ -282,7 +287,7 @@ def attach(report, out, library, workspace, name, project_info, package):
             write_json(folder / "trace.json", model)
             row.update(status="projected", directory=str(i), writes=len(model["writes"]),
                        trace=digest(folder / "trace.json"), generated=digest(folder / "GeneratedLedger.lean"))
-            if model["format"] == "srbl-storage-operation-v1":
+            if model["format"] in ("srbl-storage-operation-v1", "srbl-ttl-v1"):
                 row.update(operation=model["operation"], durability=model["durability"])
             subject = _subject(schema, model, projections)
             if subject.get("writers"):

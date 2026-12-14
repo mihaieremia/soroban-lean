@@ -427,9 +427,28 @@ write in the update method.
    obligations against the saved invariant, source and both Lean logs.
 
 Run `python3 experiments/strict/check_projections.py /tmp/srbl-projections`
-to build and replay the Boolean and nine direct storage endpoints. The
-optional `--branch` and `--operations` directories reuse saved Rust and
+to build and replay the Boolean, direct storage and TTL endpoints. The
+optional `--branch`, `--operations` and `--ttl` directories reuse saved Rust and
 Wasm captures. Run `python3 experiments/strict/check_sequence.py --accounting /tmp/srbl-ledger`
 for initialization, ledger comparison and adaptive histories. Use new
 output directories for each run. None of these checks establishes
 production host equivalence or Rust-to-Wasm refinement.
+
+### Direct TTL calls
+
+Run `python3 experiments/strict/check_projections.py /tmp/srbl-ttl --only ttl`
+for the five SDK 30 fixture endpoints. SRBL follows u32 endpoint arguments
+through compiler copies into threshold and target positions, or target,
+minimum and maximum extension positions. The temporary example reverses
+the ABI argument order. Persistent storage supports both variants, temporary
+storage supports threshold extension and instance requests target both
+the current instance and its code.
+
+The generated statements check input rejection in order, the exact
+restored-ledger transition, the resulting data or instance deadline, the
+successful Void result and rollback with the modeled error. The instance
+deadline statement covers the instance entry. The code update is included
+in the underlying joint request. The direct projection requires an Env,
+u32 arguments, a unit return and a single SDK extension call. Keyed requests
+require a local unit enum key. Computed parameters, multiple operations,
+production metering and compiled execution remain open.

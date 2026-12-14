@@ -33,8 +33,12 @@ def replay(root, fixture, out):
     llbc = root / "capture/contract.llbc"
     dispatch = {}
     models, gaps = transition_report._projections(transition_report.read(llbc), sorted(index), index, dispatch)
-    expected = ({"read", "replace"} if fixture == "BranchRegistry.rs" else
-                {f"{op}_{d}" for op in ("has", "get", "remove") for d in ("persistent", "temporary", "instance")})
+    if fixture == "BranchRegistry.rs":
+        expected = {"read", "replace"}
+    elif fixture == "TtlOperations.rs":
+        expected = {"renew", "renew_code", "renew_instance", "renew_temp", "renew_limited"}
+    else:
+        expected = {f"{op}_{d}" for op in ("has", "get", "remove") for d in ("persistent", "temporary", "instance")}
     require(not gaps and set(models) == {package + "::" + name for name in expected}, str(gaps))
     for endpoint, model in models.items():
         name = endpoint.split("::")[-1]
@@ -44,6 +48,15 @@ def replay(root, fixture, out):
         proof = codec_replay._replay(subject, ROOT, dest, generator=transition_report.plan,
                                      scope="decoded_storage_projection")
         require(proof["status"] == "replayed", "unreplayed transition")
+        if fixture == "TtlOperations.rs":
+            slots = [0, 1, 2] if name in ("renew_limited", "renew_code") else [1, 0] if name == "renew_temp" else [0, 1]
+            durability = ("instance" if name in ("renew_instance", "renew_code") else
+                          "temporary" if name == "renew_temp" else "persistent")
+            require(trace["slots"] == slots and trace["durability"] == durability, "different TTL flow")
+            required = ["ttl_exact", "ttl_deadline", "ttl_failure", "ttl_return", "ttl_guest_failure",
+                        *(f"ttl_reject_{i}" for i in range(len(slots)))]
+            require(set(proof["statements"]) == {"RecordProof.Ledger." + n for n in required},
+                    "different TTL claim inventory")
         if name == "read":
             require("RecordProof.Ledger.WriterHistory.history_sound" in proof["statements"], "missing history")
         if name == "replace":
@@ -59,9 +72,14 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--branch", type=Path)
     parser.add_argument("--operations", type=Path)
+    parser.add_argument("--ttl", type=Path)
+    parser.add_argument("--only", choices=["branch", "operations", "ttl"])
     args = parser.parse_args()
     with codec_replay.session():
         for path, label, fixture in ((args.branch, "branch", "BranchRegistry.rs"),
-                                     (args.operations, "operations", "StorageOperations.rs")):
+                                     (args.operations, "operations", "StorageOperations.rs"),
+                                     (args.ttl, "ttl", "TtlOperations.rs")):
+            if args.only and args.only != label:
+                continue
             root = path.resolve() if path else build(args.out.resolve() / label, fixture)
             replay(root, fixture, args.out.resolve())
