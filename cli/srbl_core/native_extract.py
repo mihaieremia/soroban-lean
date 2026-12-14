@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from . import diverging_calls, fn_item_eta
+from . import diverging_calls, fn_item_eta, macro_keys
 from .execution import digest, require, write_json
 from .extraction import call_graph, link_sources
 from .manifest import IDENT
@@ -72,10 +72,17 @@ def isolate(workspace, package, ep, lean):
         fn_item_eta.rematerialize(workspace, origin["source_rewrite"], copy)
         workspace = copy
 
+    cargo = _cargo_args(package, origin)
+    if origin.get("macro_override"):
+        # The scan translated this method with the patched SDK macros; rebuild
+        # the same override and require identical digests.
+        args, record = macro_keys.prepare(workspace, 300)
+        require(macro_keys.summary(record) == origin["macro_override"], "macro override does not reproduce")
+        cargo = [*cargo, *args]
+
     def extract(selector):
         selectors.append(selector)
-        attempt, _ = scan_extract("native", workspace, lean, 300, _cargo_args(package, origin),
-                                  start_from=selector)
+        attempt, _ = scan_extract("native", workspace, lean, 300, cargo, start_from=selector)
         write_json(lean / "extraction.json", attempt)
         if attempt["status"] != "generated":
             return attempt, [], []
@@ -113,4 +120,6 @@ def isolate(workspace, package, ep, lean):
     result = diverging_calls.merge(result, lean / "contract.llbc")
     if origin.get("source_rewrite"):
         result = fn_item_eta.merge(result, workspace)
+    if origin.get("macro_override"):
+        result = macro_keys.merge(result, origin["macro_override"]["path"])
     return root, result
