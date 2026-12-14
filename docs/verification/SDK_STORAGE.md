@@ -350,3 +350,20 @@ function and updates that function after each assignment. A repeated key
 therefore subtracts the immediately preceding amount. This library lemma
 is parameterized by a raw-value measure. It does not choose a balance field
 or establish correspondence with an external supply cell.
+
+[TypedMapAccounting](../../SorobanLean/SDK/TypedMapAccounting.lean) proves
+that successful assignments preserve canonical encoding. For supported
+map writers, SRBL emits a `sum_<field>` claim for each direct signed or
+unsigned 32-, 64-, 128- or 256-bit integer field. Signed fields use signed
+interpretation, unsigned fields use natural numbers, and totals use
+mathematical integers. The writer must return Void successfully. Loaded
+writers require an initially canonical map. Fresh writers start at zero,
+so their delta describes construction from empty, even when replacing a
+previous storage cell. Each theorem derives the final typed rows from
+the stored result and checks the field sum against the ordered assignments.
+
+The equality with an independently supplied total is conditional. If the
+prior total matches the initial field sum, agreement after the write holds
+exactly when the external change equals the computed delta. This does not
+prove that any endpoint reads or updates an external total. Numeric field
+coverage includes timestamps and does not infer economic intent.

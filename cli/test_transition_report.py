@@ -58,6 +58,17 @@ class TransitionTests(unittest.TestCase):
         self.assertTrue({"abi_commit", "abi_post", "abi_build_failure", "abi_save_failure", "abi_export", "abi_export_full"} <= names)
         self.assertEqual({name for name in names if name.startswith("reject_input_")},
                          {f"reject_input_{i}" for i in range(len(writer["inputs"]))})
+        self.assertEqual({name for name in names if name.startswith("sum_")},
+                         {"sum_balance", "sum_rewards", "sum_updated_at"})
+        self.assertIn("row.f_balance.toInt", generated["source"])
+        self.assertIn("row.f_updated_at.toNat", generated["source"])
+        for field in ("balance", "rewards", "updated_at"):
+            claim = generated["source"].split(f"theorem sum_{field} ", 1)[1].split(":= by", 1)[0]
+            self.assertIn(f"StoredMap.fieldChange ValCodec.address T_Position.codec amount_{field}", claim)
+            self.assertIn("(pairs a0 a1 a2 a3)", claim)
+            self.assertIn("(target ctx).read t", claim)
+            self.assertIn("current - prior = delta", claim)
+            self.assertIn("∃ (ys : OrderedMap", claim)
         if "loaded" in model:
             self.assertIn("raw_post", names)
             claim = generated["source"].split("theorem raw_post", 1)[1].split(":= by", 1)[0]

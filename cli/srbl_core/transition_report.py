@@ -139,6 +139,13 @@ def plan(subject):
             names += ["missing_map", "load_failure", "untouched", "raw_post"]
             laws += map_builder_transition.loaded_laws(model) + map_builder_transition.raw_post(model)
             assumption += " Typed readback requires a canonical map. Raw readback needs only an ordered map at the same key."
+        sums, accounting = map_builder_transition.accounting_laws(model, schema, inputs)
+        if sums:
+            generated = "import SorobanLean.SDK.TypedMapAccounting\n" + generated
+            names += sums
+            laws += accounting
+            assumption += (" Field sums use mathematical integers over canonical records. "
+                           "Reconciliation requires separately established external totals.")
     elif model["format"] == "srbl-map-read-v1":
         generated = map_read_transition.render(model)
         names = map_read_transition.NAMES

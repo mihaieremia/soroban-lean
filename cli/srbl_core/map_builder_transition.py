@@ -487,3 +487,65 @@ theorem raw_post {args} (ctx : Context) (s t : State) (before after : Collection
     StoredMap.populate_lookup schema _ ordered step,
     fun q outside => StoredMap.populate_frame schema _ ordered step q outside _⟩
 """
+
+
+def accounting_laws(model, schema, slots):
+    """Emit mathematical sums for every direct integer field without assigning protocol intent."""
+    record_name = model["record"].split("::")[-1]
+    record = "T_" + identifier(record_name)
+    decl, = [d for d in schema["types"] if d["name"] == record_name]
+    fields = []
+    for field in decl.get("fields", []):
+        ty = field["type"]
+        if ty in ("i32", "i64", "i128", "I256"):
+            cast = ".toInt"
+        elif ty in ("u32", "u64", "u128", "U256"):
+            cast = ".toNat"
+        else:
+            continue
+        fields.append((identifier(field["name"]), cast))
+    if not fields:
+        return [], ""
+    args, inputs = binders(model)
+    words = " ".join(f"w{i}" for i in range(len(slots)))
+    decoding = "\n    ".join(f"(h{i} : {codec}.fromGuest frame w{i} = .ok a{i})"
+                             for i, codec in enumerate(slots))
+    hs = " ".join(f"h{i}" for i in range(len(slots)))
+    premise, start, _, _, _ = initial(model)
+    xs = "xs" if premise else f"(⟨[], by decide⟩ : OrderedMap ValCodec.address {record})"
+    source = f"""by
+    simp only [prepare, initial] at built
+    cases result : StoredMap.populate schema {start} (pairs {inputs}) with
+    | error e => simp [result, Except.mapError] at built
+    | ok m =>
+      simp [result, Except.mapError] at built
+      rw [built]""" if premise else "built"
+    names, laws = [], []
+    for field, cast in fields:
+        name = "sum_" + field
+        measure = "amount_" + field
+        names.append(name)
+        laws.append(f"""
+def {measure} (row : {record}) : Int := row.f_{field}{cast}
+
+theorem {name} {args} (ctx : Context) (s t : State)
+    (frame : GuestAbi.Frame) ({words} : Value.Word)
+    {decoding}
+{premise}    (committed : invokeWrite ctx s frame {words} = .returned Value.fromVoid frame t) :
+    ∃ (ys : OrderedMap ValCodec.address {record}) (delta : Int),
+      (target ctx).read t = .ok (some (OrderedMap.entries ValCodec.address {record}.codec ys)) ∧
+      StoredMap.fieldChange ValCodec.address {record}.codec {measure} {xs} (pairs {inputs}) = .ok delta ∧
+      Map.sumBy {measure} ys.val = Map.sumBy {measure} {xs}.val + delta ∧
+      ∀ prior current : Int, prior = Map.sumBy {measure} {xs}.val →
+        (current = Map.sumBy {measure} ys.val ↔ current - prior = delta) := by
+  obtain ⟨after, built, saved⟩ := (abi_commit {inputs} ctx s frame {words} {hs} t).mp committed
+  have step : StoredMap.populate schema {start} (pairs {inputs}) = .ok after := {source}
+  obtain ⟨ys, delta, eq, computed, total⟩ := StoredMap.field_sum ValCodec.address
+    {record}.codec {measure} {xs} (pairs {inputs}) step
+  refine ⟨ys, delta, ?_, computed, total, ?_⟩
+  · rw [← eq]
+    exact (target ctx).set_readback (commit_run saved)
+  · intro prior current agree
+    omega
+""")
+    return names, "".join(laws)
