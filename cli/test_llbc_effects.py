@@ -255,6 +255,71 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual([e["effect"] for e in effects], ["ttl", "event", "token"])
         self.assertEqual(effects[2]["method"], "allowance")
 
+    def test_missing_body_returns_unavailable(self):
+        funs = [_fun(1, ["contract", "opaque_ep"], arg_count=1, statements=None)]
+        res = llbc_effects.extract_llbc(self._base_llbc(funs), {"opaque_ep": 1})
+        self.assertEqual(res["opaque_ep"]["status"], "unavailable")
+        self.assertEqual(res["opaque_ep"]["issues"], ["missing function body"])
+
+    def test_read_write_ty_and_map_read_let_lifting(self):
+        types = [
+            {"def_id": 400, "item_meta": {"name": [_ident("contract"), _ident("DataKey")]},
+             "kind": {"Enum": [{"name": "Balances", "fields": []}]}},
+            {"def_id": 401, "item_meta": {"name": [_ident("soroban_sdk"), _ident("storage"), _ident("Storage")]},
+             "kind": {"Struct": []}},
+            {"def_id": 402, "item_meta": {"name": [_ident("soroban_sdk"), _ident("storage"), _ident("Persistent")]},
+             "kind": {"Struct": []}},
+            {"def_id": 403, "item_meta": {"name": [_ident("soroban_sdk"), _ident("env"), _ident("Env")]},
+             "kind": {"Struct": []}},
+            {"def_id": 404, "item_meta": {"name": [_ident("soroban_sdk"), _ident("map"), _ident("Map")]},
+             "kind": {"Struct": []}},
+            {"def_id": 405, "item_meta": {"name": [_ident("soroban_sdk"), _ident("address"), _ident("Address")]},
+             "kind": {"Struct": []}},
+        ]
+        def impl_fn(fid, ty_id, mod_parts, method):
+            return _fun(fid, [], is_local=False, name_override=[
+                *[_ident(p) for p in mod_parts], {"Impl": {"Ty": {"skip_binder": {"Adt": {"id": ty_id}}}}}, _ident(method)])
+        map_ty = {"Adt": {"id": 404, "generics": {"types": [{"Adt": {"id": 405}}, {"Literal": {"Integer": "I128"}}]}}}
+        key_ty = {"Adt": {"id": 400}}
+        funs = [
+            impl_fn(10, 403, ["soroban_sdk", "env"], "storage"),
+            impl_fn(11, 401, ["soroban_sdk", "storage"], "persistent"),
+            impl_fn(12, 402, ["soroban_sdk", "storage"], "get"),
+            impl_fn(13, 402, ["soroban_sdk", "storage"], "set"),
+            impl_fn(14, 404, ["soroban_sdk", "map"], "get"),
+            impl_fn(15, 404, ["soroban_sdk", "map"], "set"),
+            _fun(16, ["core", "option", "Option", "unwrap_or"], arg_count=2, is_local=False, statements=None),
+            _fun(1, ["contract", "debit"], arg_count=3, statements=[
+                _call_stmt(4, 10, [_copy(1)]),
+                _call_stmt(5, 11, [_copy(4)]),
+                _assign(6, {"Aggregate": [{"Adt": [{"id": 400}, 0, []]}, []]}),
+                {"kind": {"Call": {"dest": _place(7), "call": {
+                    "func": {"Regular": {"kind": {"Fun": 12}, "generics": {"types": [key_ty, map_ty]}}},
+                    "args": [_copy(5), _copy(6)]}}}},
+                _call_stmt(8, 14, [_copy(7), _copy(2)]),
+                _call_stmt(9, 16, [_copy(8), _const_int(0)]),
+                _assign(10, {"BinaryOp": [{"Sub": "Panic"}, _copy(9), _copy(3)]}),
+                _assign(11, {"Ref": {"place": _place(7), "kind": "Mut"}}),
+                _call_stmt(12, 15, [_copy(11), _copy(2), _copy(10)]),
+                {"kind": {"Call": {"dest": _place(0), "call": {
+                    "func": {"Regular": {"kind": {"Fun": 13}, "generics": {"types": [key_ty, map_ty]}}},
+                    "args": [_copy(5), _copy(6), _copy(7)]}}}},
+                _ret(),
+            ]),
+        ]
+        for idx, nm in enumerate(("ret", "env", "from", "amount")):
+            funs[-1]["body"]["Structured"]["locals"]["locals"][idx]["name"] = nm
+        res = llbc_effects.extract_llbc(self._base_llbc(funs, types), {"debit": 1})
+        ep = res["debit"]
+        self.assertEqual(ep["status"], "extracted")
+        effs = ep["paths"][0]["effects"]
+        self.assertEqual(effs[0]["ty"], "Map<Address,i128>")
+        self.assertEqual(effs[1]["ty"], "Map<Address,i128>")
+        recs = llbc_effects.to_records(ep, ep["paths"][0])
+        self.assertEqual([r.op for r in recs], ["get", "let", "map_set", "set"])
+        self.assertEqual(recs[1].value, "r0.get(from).unwrap_or(0i128)")
+        self.assertEqual(recs[2].value, "(v0-amount)")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -138,6 +138,52 @@ class _Program:
     def ty(self, node):
         return extraction._ty(node, self.table)
 
+    def ty_str(self, node):
+        """Render a Charon Ty to a concise Rust/ABI type string, or None."""
+        ty = self.ty(node)
+        if not isinstance(ty, dict):
+            return None
+        if "Literal" in ty:
+            lit = ty["Literal"]
+            if isinstance(lit, dict) and "Integer" in lit:
+                return str(lit["Integer"]).lower()
+            if lit == "Bool":
+                return "bool"
+            return None
+        if "Ref" in ty:
+            ref = ty["Ref"]
+            inner = ref[0] if isinstance(ref, list) else ref.get("ty")
+            return self.ty_str(inner)
+        if "Adt" in ty and isinstance(ty["Adt"], dict):
+            adt = ty["Adt"]
+            name = self.type_names.get(adt.get("id"), "")
+            short = name.rsplit("::", 1)[-1] if name else ""
+            if short == "Map":
+                g = (adt.get("generics") or {}).get("types") or []
+                if len(g) >= 2:
+                    k, v = self.ty_str(g[0]), self.ty_str(g[1])
+                    if k and v:
+                        return f"Map<{k},{v}>"
+            return short or None
+        return None
+
+    def record_members(self):
+        """Map 'StructName.field' -> type string for all struct types with known field types."""
+        members = {}
+        for tid, decl in self.types.items():
+            kind = decl.get("kind")
+            if not (isinstance(kind, dict) and "Struct" in kind):
+                continue
+            sname = self.type_names.get(tid, "").rsplit("::", 1)[-1]
+            if not sname:
+                continue
+            for f in kind["Struct"]:
+                fname = f.get("name")
+                ftype = self.ty_str(f.get("ty"))
+                if fname and ftype:
+                    members[f"{sname}.{fname}"] = ftype
+        return members
+
     def adt(self, ty):
         ty = self.ty(ty)
         adt = ty.get("Adt") if isinstance(ty, dict) else None
@@ -309,10 +355,6 @@ class Extractor:
     def _deref(self, term, state):
         seen = set()
         while isinstance(term, dict) and "ref" in term:
-            key = (term["ref"][0], tuple(term["ref"][1]))
-            if key in seen:
-                return _opaque("ref_cycle")
-            seen.add(key)
             term = self._read_path(state, term["ref"][0], list(term["ref"][1]), seen)
         return term
 
@@ -555,10 +597,13 @@ class Extractor:
             out = []
             for tag, branch, val in llbc_paths._unwrap_fork(unwrap_kind, arg, state):
                 if tag == "ok":
+                    if unwrap_kind == "unwrap_or" and len(derefed) > 1 and isinstance(val, dict) and "default" not in val:
+                        val = dict(val, default=derefed[1])
                     self._write(dest, val, frame, branch)
                 out.append(branch)
             return out
-        sdk = self._sdk(path, args, state, depth, stack)
+        sdk = self._sdk(path, args, state, depth, stack,
+                        generics=((call["func"].get("Regular") or {}).get("generics") or {}).get("types") or ())
         if sdk is not None:
             kind, value = sdk
             if kind == "panic":
@@ -612,7 +657,7 @@ class Extractor:
                 s.ret = s.memory.get(frame.locals[0])
         return states
 
-    def _sdk(self, path, raw_args, state, depth=0, stack=()):
+    def _sdk(self, path, raw_args, state, depth=0, stack=(), generics=()):
         """(kind, value) for a recognized SDK operation, else None."""
         args = [self._deref(a, state) for a in raw_args]
         if path == _ENV_STORAGE:
@@ -654,15 +699,22 @@ class Extractor:
         for prefix, durability in _DURABILITY.items():
             if path.startswith(prefix + "::"):
                 op = path[len(prefix) + 2:]
+                val_ty = self.p.ty_str(generics[1]) if len(generics) >= 2 else None
                 if op in ("get", "has"):
                     effect = {"effect": "read", "op": op, "durability": durability, "key": args[1],
                               "id": len(state.effects)}
+                    if op == "get" and val_ty:
+                        effect["ty"] = val_ty
+                    elif op == "has":
+                        effect["ty"] = "bool"
                     state.effects.append(effect)
                     return "value", {"read": effect["id"]}
                 if op in ("set", "remove"):
                     effect = {"effect": "write", "op": op, "durability": durability, "key": args[1]}
                     if op == "set":
                         effect["value"] = args[2]
+                    if val_ty:
+                        effect["ty"] = val_ty
                     state.effects.append(effect)
                     return "value", {"ctor": "tuple", "variant": None, "fields": {}}
                 if op in ("extend_ttl", "extend_ttl_with_limits", "bump"):
@@ -763,6 +815,8 @@ def _close(term, state, depth=0):
 
 def _params(program, fid):
     body = program.body(fid)
+    if body is None:
+        return []
     count = body["locals"]["arg_count"]
     out = []
     for local in body["locals"]["locals"][1:count + 1]:
@@ -772,6 +826,9 @@ def _params(program, fid):
 
 def endpoint(program, fid):
     """The IR for one endpoint root function."""
+    if program.body(fid) is None:
+        return dict(root=dict(def_id=fid, llbc_path=program.paths.get(fid)), params=[],
+                    status="unavailable", issues=["missing function body"], paths=None)
     extractor = Extractor(program)
     params = _params(program, fid)
     state = _State()
@@ -814,7 +871,7 @@ def extract(scan):
     out = {}
     for package, project in scan["packages"].items():
         try:
-            inventory, pin = helper_graph._load(project)
+            inventory, pin = helper_graph._load(project, ("native", "native-compatible"))
         except (CheckError, OSError) as error:
             for ep in project.get("endpoints", []):
                 out[f"{package}::{ep['name']}"] = dict(status="unavailable", issues=[str(error)], paths=None)
@@ -955,6 +1012,29 @@ def _unwind_map_sets(value):
     return None, []
 
 
+def _lift_map_reads(term, reads, out, seq):
+    """Bind map_get / unwrap_or(map_get, d) subterms to Let records so drafts see _MAP_READ."""
+    if not isinstance(term, dict):
+        return term, seq
+    if "unwrap" in term and isinstance(term["unwrap"], dict) and "map_get" in term["unwrap"]:
+        var = f"v{seq}"
+        seq += 1
+        out.append(effect_records.Let(bind=var, value=_term_str(term, reads)))
+        return {"arg": var}, seq
+    if "map_get" in term:
+        var = f"v{seq}"
+        seq += 1
+        out.append(effect_records.Let(bind=var, value=_term_str(term, reads)))
+        return {"arg": var}, seq
+    if "args" in term and isinstance(term["args"], list):
+        new_args = []
+        for a in term["args"]:
+            na, seq = _lift_map_reads(a, reads, out, seq)
+            new_args.append(na)
+        return dict(term, args=new_args), seq
+    return term, seq
+
+
 def to_records(endpoint_row, path):
     """Convert one IR Path into a list of typed effect_records (SPEC §4)."""
     out, reads, entry_seq = [], {}, 0
@@ -987,8 +1067,9 @@ def to_records(endpoint_row, path):
                                 value=_term_str(v_term["value"], reads)))
                             out.append(effect_records.MapSet(variable=map_var, index=k_str, value=entry_var))
                         else:
+                            lifted, entry_seq = _lift_map_reads(v_term, reads, out, entry_seq)
                             out.append(effect_records.MapSet(
-                                variable=map_var, index=k_str, value=_term_str(v_term, reads)))
+                                variable=map_var, index=k_str, value=_term_str(lifted, reads)))
                     out.append(effect_records.Set(field=field, address=addr, value=map_var))
                 else:
                     out.append(effect_records.Set(
@@ -1026,68 +1107,7 @@ def records(endpoint_row):
 
 
 # ---------------------------------------------------------------------------
-# Differential comparison and draft analysis (SPEC §5).
-
-def _llbc_key_sets(ep):
-    reads, writes = set(), set()
-    for p in ep.get("paths") or []:
-        for e in p.get("effects", []):
-            if e.get("effect") == "read":
-                reads.add(_key_parts(e["key"]))
-            elif e.get("effect") == "write":
-                writes.add(_key_parts(e["key"]))
-    return reads, writes
-
-
-def _text_key_sets(analysis, name):
-    reads, writes = set(), set()
-    method = (analysis or {}).get("endpoints", {}).get(name) or {}
-    for e in method.get("effects", []) or []:
-        op = e.get("op")
-        if op in ("get", "has"):
-            reads.add((e.get("field"), e.get("address")))
-        elif op in ("set", "remove"):
-            writes.add((e.get("field"), e.get("address")))
-    return reads, writes
-
-
-def differential(ir, scan, resolved, closures, selected=None):
-    """Compare LLBC IR against the frozen text reader per endpoint (SPEC §5)."""
-    from . import state_candidates
-    targets = sorted(selected) if selected is not None else sorted(ir.get("endpoints", {}))
-    counts = dict(same=0, llbc_only=0, text_only=0, both_differ=0)
-    endpoints = {}
-    for target in targets:
-        ep = ir.get("endpoints", {}).get(target) or {}
-        llbc_ok = ep.get("status") == "extracted" and ep.get("paths") is not None
-        site = resolved.get(target, {})
-        text_analysis = None
-        if site.get("status") == "resolved":
-            name = target.split("::", 1)[1]
-            method = site["method"]
-            source = "pub " + method if site.get("trait_impl") and method.startswith("fn") else method
-            try:
-                text_analysis, _, _ = state_candidates.extract(
-                    source, name, closures.get(target, {}), bool(site.get("guards")))
-            except Exception:  # noqa: BLE001
-                text_analysis = None
-        text_ok = bool(text_analysis and text_analysis.get("status") == "supported")
-        if llbc_ok and not text_ok:
-            verdict = "llbc_only"
-        elif text_ok and not llbc_ok:
-            verdict = "text_only"
-        elif not llbc_ok and not text_ok:
-            verdict = "same"
-        else:
-            name = target.split("::", 1)[1]
-            lr, lw = _llbc_key_sets(ep)
-            tr, tw = _text_key_sets(text_analysis, name)
-            verdict = "same" if (lr == tr and lw == tw) else "both_differ"
-        counts[verdict] += 1
-        endpoints[target] = dict(verdict=verdict, llbc_status=ep.get("status"),
-                                 text_status=(text_analysis or {}).get("status"),
-                                 issues=ep.get("issues", []))
-    return dict(format=FORMAT, summary=counts, endpoints=endpoints)
+# Draft analysis (SPEC §5).
 
 
 def analyze(scan, resolutions, closures, selected=None, *, ir=None):
@@ -1106,12 +1126,15 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
         if ep.get("status") != "extracted" or not ep.get("paths"):
             detail["diagnostics"] = ep.get("issues") or [ep.get("status", "unavailable")]
             continue
-        fields = {}
+        fields, local_types = {}, {}
         for path in ep["paths"]:
             for eff in path.get("effects", []):
                 if eff.get("effect") in ("read", "write"):
                     f_name, _ = _key_parts(eff["key"])
-                    fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type="i128"))
+                    ty = eff.get("ty") or "i128"
+                    fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type=ty))
+                    if eff.get("effect") == "read" and "id" in eff and eff.get("ty"):
+                        local_types[f"r{eff['id']}"] = eff["ty"]
         inputs = {arg["name"]: state_candidates._abi_type(arg["type"]) for arg in abi.get("inputs", [])}
         site = resolutions.get(target, {})
         deps = dict(abi_sha256=fingerprint(abi), llbc_sha256=ep.get("llbc_sha256"),
@@ -1120,7 +1143,7 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
             if path.get("outcome") == "err":
                 continue
             row = dict(inputs=inputs, effects=[effect_records.to_dict(r) for r in recs],
-                       output=None, local_types={}, untyped_client_calls=0)
+                       output=None, local_types=local_types, untyped_client_calls=0)
             goals = list(state_candidates._goals(row, fields)) + list(keyed_drafts.goals(row, fields))
             for predicate, description in goals:
                 key = fingerprint([target, path["index"], predicate["collection"], predicate["operation"]])
