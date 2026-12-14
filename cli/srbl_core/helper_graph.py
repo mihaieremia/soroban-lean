@@ -64,6 +64,7 @@ def _index(rows):
 
 class _Inventory:
     def __init__(self, data):
+        self.data = data
         self.bodies = _index(data["fun_decls"])
         self.impls = _index(data["trait_impls"])
         self.closure_types = {k: t for k, t in _index(data.get("type_decls", [])).items()
