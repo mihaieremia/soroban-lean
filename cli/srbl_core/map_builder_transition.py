@@ -393,3 +393,48 @@ theorem abi_save_failure {signature}
   simp only [invokeWrite, {hs}, executeWrite, built, bad]
 """
     return names + ["abi_commit", "abi_post", "abi_build_failure", "abi_save_failure"], laws
+
+
+def export_law(model, slots):
+    """Derive all argument admissions from one export and the two handle limits."""
+    args, inputs = binders(model)
+    n = len(slots)
+    words = [f"w{i}" for i in range(n)]
+    values = ", ".join(f"{codec}.encode a{i}" for i, codec in enumerate(slots))
+    cases, decode, boxed = [], [], []
+    for i, (ty, codec) in enumerate(zip(model["inputs"], slots, strict=True)):
+        cases.extend(["  cases ws", "  · simp at len", f"  rename_i w{i} ws"])
+        decode.extend([f"  obtain ⟨head{i}, rest{i+1}⟩ := admitWords_cons rest{i}",
+                       f"  have h{i} := {codec}.fromGuest_admitted a{i} head{i}"])
+        boxed.append(f"    · exact address_boxed a{i}" if ty == ADDRESS else "    · exact map_boxed _")
+    boxed_proof = f"""  have boxed : ∀ v ∈ [{values}], BoxedArgument v := by
+    intro v member
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with {' | '.join(['rfl'] * n)}
+{chr(10).join(boxed)}
+"""
+    return f"""
+theorem abi_export {args} (start : GuestAbi.Frame)
+    (objects : start.objects.length + {n} ≤ 2^31)
+    (relative : start.relative.length + {n} ≤ 2^31) :
+    ∃ {' '.join(words)} g,
+      GuestAbi.encodeVec start [{values}] = .ok ([{', '.join(words)}], g) ∧
+      g.objects = start.objects ++ [{values}] ∧
+      g.relative.length = start.relative.length + {n} ∧
+      ∀ frame, GuestAbi.Extends g frame → ∀ ctx s,
+        invokeWrite ctx s frame {' '.join(words)} = executeWrite ctx s frame (pairs {inputs}) := by
+{boxed_proof}  obtain ⟨ws, g, exported, len, go, gr⟩ := export_arguments start _ boxed objects relative
+{chr(10).join(cases)}
+  simp at len
+  subst ws
+  refine ⟨{', '.join(words)}, g, exported, go, gr, ?_⟩
+  intro frame ext ctx s
+  have rest0 := admitWords_export exported ext
+{chr(10).join(decode)}
+  simp only [invokeWrite, {', '.join(f'h{i}' for i in range(n))}]
+
+theorem abi_export_full {args} (start : GuestAbi.Frame)
+    (full : 2^31 < start.objects.length + {n} ∨ 2^31 < start.relative.length + {n}) :
+    GuestAbi.encodeVec start [{values}] = .error .unsupportedValue := by
+{boxed_proof}  exact export_arguments_full start _ boxed (by simp) full
+"""

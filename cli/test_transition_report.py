@@ -55,7 +55,7 @@ class TransitionTests(unittest.TestCase):
         writer = next(fn for fn in schema["functions"] if fn["name"] == "replace")
         generated = tr.plan(dict(schema=schema, transition=model))
         names = {name.split(".")[-1] for name in generated["theorems"]}
-        self.assertTrue({"abi_commit", "abi_post", "abi_build_failure", "abi_save_failure"} <= names)
+        self.assertTrue({"abi_commit", "abi_post", "abi_build_failure", "abi_save_failure", "abi_export", "abi_export_full"} <= names)
         self.assertEqual({name for name in names if name.startswith("reject_input_")},
                          {f"reject_input_{i}" for i in range(len(writer["inputs"]))})
         source_text = generated["source"].split("def invokeWrite", 1)[1].split("theorem", 1)[0]

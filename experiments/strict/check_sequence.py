@@ -143,7 +143,7 @@ def verify(out, report):
                     ["map", "soroban_sdk::address::Address", "strict_registry::Position"], [[0, 1], [2, 3]]],
                 "different map assignment order")
         expected = ["populated", "failed_save", "abi_commit", "abi_post", "abi_build_failure",
-                    "abi_save_failure", *[f"reject_input_{i}" for i in range(4)]]
+                    "abi_save_failure", "abi_export", "abi_export_full", *[f"reject_input_{i}" for i in range(4)]]
         if update:
             require(trace["loaded"] == write["key"], "different map source")
             expected.extend(["missing_map", "load_failure", "untouched"])

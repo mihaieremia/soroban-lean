@@ -324,3 +324,14 @@ intermediate allocation or budget model. The two guest frames can differ.
 These statements describe the decoded projection. Compiled wrapper execution
 and production SDK conversion correspondence remain open. Earlier writer
 receipts need regeneration because the checked claim inventory has changed.
+
+For address and map-backed record arguments, `abi_export` constructs
+the entire guest word sequence from typed values under the model's boxing
+policy. Each argument appends one object and one relative handle. Both
+tables may reach exactly 2³¹ entries. If either would exceed that limit,
+`abi_export_full` proves that the modeled export returns
+`unsupportedValue`. Previously exported arguments still select the same
+typed updates after any extension of both tables that preserves their
+prefixes. The proof covers allocation during argument export and tolerates
+later allocations. It does not establish which allocations the production
+host performs or what they cost.

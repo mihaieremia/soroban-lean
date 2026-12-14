@@ -126,14 +126,14 @@ def plan(subject):
     writes = model["writes"]
     if model["format"] == "srbl-map-builder-v1":
         inputs, output = _check_builder(schema, result, model)
-        generated = map_builder_transition.render(model)
+        generated = "import SorobanLean.SDK.GuestArguments\n" + map_builder_transition.render(model)
         names = ["populated", "failed_save"]
         laws = map_builder_transition.laws(model)
         extra, abi = map_builder_transition.abi_laws(model, inputs, output)
-        names += extra
-        laws += abi
+        names += extra + ["abi_export", "abi_export_full"]
+        laws += abi + map_builder_transition.export_law(model, inputs)
         assumption = ("Modeled guest argument admission in a supplied frame and ordered Map.set calls. "
-                      "Intermediate allocations and production trap lowering remain open.")
+                      "Boxed input export permits frame extension. Actual intermediate allocation and trap lowering remain open.")
         if "loaded" in model:
             names += ["missing_map", "load_failure", "untouched"]
             laws += map_builder_transition.loaded_laws(model)

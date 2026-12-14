@@ -132,6 +132,7 @@ import SorobanLean.SDK.CollectionProjection
 import SorobanLean.SDK.ConversionTheorems
 import SorobanLean.SDK.FieldFrame
 import SorobanLean.SDK.GuestRead
+import SorobanLean.SDK.GuestArguments
 import SorobanLean.SDK.MapBuilder
 import SorobanLean.SDK.CrossContract
 import SorobanLean.SDK.InstanceTtl
