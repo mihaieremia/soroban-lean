@@ -143,12 +143,12 @@ def program(row, fields, field, member=None):
             opaque.append(bind)
             scope.add(bind)
 
-    for effect in effect_records.of(row):
+    for at, effect in enumerate(effect_records.of(row)):
         if isinstance(effect, effect_records.RequireAuth):
             continue
         if isinstance(effect, effect_records.Opaque):
             skipped.append(effect.kind)
-            skipped_effects.append(dict(kind=effect.kind, text=effect.text,
+            skipped_effects.append(dict(kind=effect.kind, text=effect.text, at=at,
                                         **({"name": effect.bind} if effect.bind is not None else {}),
                                         **({"helpers": effect.helpers} if effect.helpers is not None else {})))
             external |= effect.kind == "external_call"
@@ -230,10 +230,23 @@ def program(row, fields, field, member=None):
         raise Unsupported("map is not committed")
     used = {name for step in steps for name in _names(step)} | {m["amount"] for m in moves}
     opaque = [name for name in dict.fromkeys(opaque) if name in used]
+    types = {n: t for n, t in inputs.items() if re.fullmatch(_INTEGER, t)}
+    types.update({n: local_types[n] for n in opaque if re.fullmatch(_INTEGER, local_types.get(n, ""))})
     return encode_guards(dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed,
                               record=bool(struct), opaque=opaque, skipped=sorted(set(skipped)),
-                              skipped_effects=skipped_effects, moves=moves,
+                              skipped_effects=skipped_effects, moves=moves, types=types,
+                              bindings=_bindings(row),
                               external=external or bool(row.get("untyped_client_calls", 0))))
+
+
+def _bindings(row):
+    """Effect index of every binding of each name, to check guard operands are not rebound."""
+    out = {}
+    for i, effect in enumerate(effect_records.of(row)):
+        name = effect_records.bind_of(effect)
+        if name is not None:
+            out.setdefault(name, []).append(i)
+    return out
 
 
 def _names(node):
@@ -396,6 +409,7 @@ def counterexample(prog, predicate):
         if kind == "var" and other == "lit" and op in (">", ">="):
             shift[name] = max(shift.get(name, 0), bound + 1)
     found = None
+    prog["satisfiable"] = not guards
     for part in _partitions(indexed):
         if any(POOL in cls and distinct & set(cls) for cls in part):
             continue
@@ -424,6 +438,9 @@ def counterexample(prog, predicate):
         if choice is None:
             continue
         base, generic = choice
+        if not prog["satisfiable"]:
+            prog["satisfiable"] = True
+            prog["guard_witness"] = dict(arguments={n: base[n] for n in prog["ints"]}, computed=dict(generic))
         universe = range(1, len(part) + len(others) + 2)
         # Keys range over the classes; tokens never named by an argument stay absent.
         full = {k: (100 * k + 1, 1000 * k + 7) if record else 100 * k + 1 for k in universe}
@@ -817,19 +834,55 @@ def guard_atoms(text, prog):
     return atoms
 
 
+def _range(ty):
+    bits = int(ty[1:])
+    return (0, 2 ** bits - 1) if ty[0] == "u" else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
+
+
+def _stable(name, prog, at):
+    """The operand denotes one value from the guard on: never rebound, shadowed or mutated."""
+    bound = prog.get("bindings", {}).get(name, [])
+    if name in prog["inputs"]:
+        return not bound
+    # A computed local: bound exactly once, before the guard (unique names after unshadowing).
+    return len(bound) == 1 and bound[0] < at
+
+
 def encode_guards(prog):
-    """Attach encodable guard atoms to prog; guards that are not encodable stay labels."""
-    atoms, indexes, labels = [], set(), []
+    """Attach encodable guard atoms to prog; guards that are not encodable stay labels.
+
+    Only top-level straight-line `guard` effects qualify: each runs on every
+    successful path (a guard in a branch arm is part of a `branch` effect, one
+    in a closure or loop is never a guard effect). Every operand must keep one
+    value from the guard on. Each integer operand adds its Rust type's range.
+    """
+    atoms, indexes, labels, records = [], set(), [], []
     for i, effect in enumerate(prog.get("skipped_effects", [])):
         if effect["kind"] != "guard":
             continue
         found = guard_atoms(effect["text"], prog)
+        reason = None
+        if found is None:
+            reason = "outside the encodable subset"
+        elif not all(_stable(n, prog, effect.get("at", -1)) for a in found for n in _atom_names(a)):
+            reason = "an operand is rebound or mutated"
+            found = None
         if found is None:
             labels.append(effect["text"])
-        else:
-            atoms += found
-            indexes.add(i)
+            records.append(dict(text=effect["text"], encoded=False, reason=reason))
+            continue
+        atoms += found
+        indexes.add(i)
+        records.append(dict(text=effect["text"], encoded=True, index=i))
+    # Typed ranges of every integer operand the encoded guards mention (upper bounds included).
+    for name in sorted({n for a in atoms for k, n in (a[0], a[2]) if k == "var"}):
+        ty = prog.get("types", {}).get(name)
+        if ty is None:
+            continue
+        low, high = _range(ty)
+        atoms += [(("var", name), ">=", ("lit", low)), (("var", name), "<=", ("lit", high))]
     prog["guards"], prog["guard_indexes"], prog["guard_labels"] = atoms, indexes, labels
+    prog["guard_records"] = records
     return prog
 
 
@@ -1035,11 +1088,19 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
                     _open(row, "conditional counterexample only: " + reason,
                           "conditional_counterexample", witness)
                     continue
-            if prog["guard_indexes"] or prog["guard_labels"]:
-                row["guards"] = dict(encoded=[prog["skipped_effects"][i]["text"] for i in sorted(prog["guard_indexes"])],
-                                     labels=prog["guard_labels"])
+            if prog["guards"] and not prog["satisfiable"]:
+                # No assignment passes the encoded guards: a claim under them could hold vacuously.
+                row["guards"] = [dict(r, ignored=False) for r in prog["guard_records"]]
+                row["guard_status"] = "vacuous_guards"
+                row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + [
+                    "map draft: vacuous_guards: no assignment of the arguments and computed locals passes the "
+                    "encoded guards with their typed ranges; the draft is neither checked nor refuted under them"]))
+                row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})
+                continue
             # The witness passes every encoded guard (the search requires it), so those cannot block it.
-            ignored = set(ignored) | prog["guard_indexes"]
+            ignored = set(ignored) | (prog["guard_indexes"] if witness is not None else set())
+            if prog["guard_records"]:
+                row["guards"] = [dict(r, ignored=r.get("index") in ignored) for r in prog["guard_records"]]
             unchecked = _unchecked_reachability(prog, ignored, closure) if witness is not None else []
             if witness is not None and not unchecked and prog["guard_indexes"]:
                 row["reachability"] = "guards_encoded"
