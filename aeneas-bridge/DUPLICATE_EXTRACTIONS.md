@@ -48,39 +48,53 @@ This is the right fix whenever the production layout allows it. It removes
 
 ### 2. Transport theorems by constant renaming, checked by the kernel
 
-When each crate must carry its own copy, theorems can be copied at the `Expr`
-level rather than as source text. A command
+When each crate must carry its own copy, copy the proofs at the `Expr` level
+with `transport_theorems`, defined in
+[SorobanLeanAeneas/Transport.lean](SorobanLeanAeneas/Transport.lean):
 
 ```lean
-transport_theorems RatesAeneas.Proofs (from := rates_aeneas) (to := pool_aeneas)
+import RatesAeneas.Proofs.Curve
+import SorobanLeanAeneas.Transport
+
+transport_theorems RatesAeneas.Proofs.Curve with
+  rates_aeneas => pool_aeneas, RatesAeneas.Proofs => PoolAeneas.Proofs
 ```
 
-walks the source module's theorems. It renames every constant under
-`rates_aeneas` (definitions, inductives, constructors, recursors, `match_`
-auxiliaries) to its `pool_aeneas` counterpart, and re-adds each theorem under
-the target namespace. `bind_soroban_collections` in
-[SorobanCollectionModel.lean](SorobanCollectionModel.lean) already has the
-mechanics: a dependency-ordered copy with renaming, `addDecl`, and
-`enableRealizationsForConst`.
+The command copies every declaration of the imported module. Each rule renames
+by prefix, and the first matching rule wins. A rule renames both the copies'
+own names and every constant they mention: definitions, structure types,
+projections, constructors and `match_` auxiliaries. References into the source
+crate therefore point at the target crate's own extraction.
 
-Soundness needs no trust in the renaming. The kernel re-checks every
-transported proof against the target crate's own extracted definitions. If two
-copies differ, transport fails loudly at build time. A text-sync tool can
-instead drift silently until the next build.
+It handles the details that textual copying gets wrong:
 
-Points to handle:
+* Equation lemmas (`f.eq_1`, `f.eq_def`) of the target definitions are
+  realised on demand.
+* `@[simp]` and `@[step]` are re-applied, which regenerates their
+  `mvcgen_spec` and `_simp_n` companions. Definitions keep their reducibility.
+* Lean shares identical auxiliary proofs (`f._proof_1`) between definitions in
+  one module. An internal auxiliary with no target-side twin therefore keeps
+  its source name.
+* Dependencies are copied in order.
+* It is all or nothing: a failed transport leaves no partial copies behind.
 
-* Equation lemmas (`f.eq_1`, `f.eq_def`) are realised on demand. Before
-  renaming references to `from.f.eq_n`, realise `to.f.eq_n` with
-  `Lean.Meta.getEqnsFor?`. Otherwise the copied proof refers to a missing
-  constant.
-* Only theorems are copied. The target definitions already exist, from the
-  target extraction.
-* The extractions must agree up to renaming. This includes Aeneas' generated
-  auxiliaries (`loop` bodies, `match_` numbering), which holds when the same
-  source is extracted with the same Aeneas version and flags.
-* `@[simp]`, `@[step]` and other attributes are not copied implicitly. The
-  command should re-apply the ones present on the source.
+Nothing about the renaming is trusted. The kernel re-checks every copy against
+the target crate's definitions. If two extractions differ, the command fails
+and names the first declaration that does not check. A missing target
+constant is also reported. The regression
+[TransportFixture.lean](TransportFixture.lean) transports a proof module
+between two identical crates. The module includes a structure, `@[step]`
+specs and an `@[simp]` lemma. The fixture then uses the copies, including
+`step`, and checks that transport to a crate differing in one constant is
+rejected.
+
+The command has not yet been tried on the rs-lending-xlm extractions, which
+pin a soroban-lean revision without it. The expected limits are:
+
+* the source and target must come from the same source, Aeneas version and
+  flags, so that auxiliary names (`loop` bodies, `match_` numbering) line up;
+* declarations other than definitions and theorems, such as inductives in a
+  proof module, are rejected.
 
 ### 3. Per-function equivalence lemmas
 
@@ -93,8 +107,7 @@ that mention the crates' distinct types.
 ## Recommendation for rs-lending-xlm
 
 Move the `common` math into a crate shared by the extraction crates (option 1),
-and keep a single `CommonAeneas.Proofs`. If that is blocked, implement
-`transport_theorems` (option 2) in `SorobanLeanAeneas` by generalising
-`bind_soroban_collections` to copy theorems only, renaming one prefix to
-another. It should replace `sync_copies.py` one module at a time, with the
-kernel re-checking each copy.
+and keep a single `CommonAeneas.Proofs`. If that is blocked, replace each
+`sync_copies.py` entry with one `transport_theorems` line in the target
+library (option 2). Do it one module at a time, deleting the generated copy as
+each transport builds.

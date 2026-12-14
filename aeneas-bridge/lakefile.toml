@@ -1,6 +1,6 @@
 name = "soroban_lean_aeneas"
 version = "0.1.0"
-defaultTargets = ["SorobanLeanAeneas", "SorobanCollectionModel", "SorobanCollectionExternals"]
+defaultTargets = ["SorobanLeanAeneas", "SorobanCollectionModel", "SorobanCollectionExternals", "TransportFixture"]
 
 [[require]]
 name = "soroban_lean"
@@ -20,3 +20,6 @@ name = "SorobanCollectionExternals"
 
 [[lean_lib]]
 name = "SorobanCollectionModel"
+
+[[lean_lib]]
+name = "TransportFixture"
