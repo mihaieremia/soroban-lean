@@ -15,7 +15,7 @@
         "journal"
       ],
       "repeat": 2,
-      "procedure": "(a) One zero-context live arm (a pinned codex) drafts and records the native replay setup: run_evals.py --suite private --case ID --arm codex --out LIVE. (b) The acceptance run replays that provider journal offline (srbl --replay-journal) twice, from LIVE. Met only with the goal met and byte-identical receipts."
+      "procedure": "(a) One zero-context live arm (pinned codex) drafts and records the native replay setup, with a budget large enough that discovery cannot starve the setup request: run_evals.py --suite private --case ID --arm codex --max-requests 90 --provider-budget 10800 --jobs 2 --out LIVE. (b) The acceptance run replays that provider journal offline twice: run_evals.py --acceptance cli/evals/acceptance.json --replay-from LIVE --replay-arm codex --jobs 2. Met only with the goal met and byte-identical receipts."
     },
     {
       "id": "lending-accounting",
