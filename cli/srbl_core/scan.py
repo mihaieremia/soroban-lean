@@ -235,6 +235,14 @@ def scan_dispatched_roots(endpoint, functions):
 
 
 CODEC_SELECTOR = "{impl soroban_env_common::convert::TryFromVal<_,_> for _}::try_from_val"
+# #[contractevent] implements soroban_sdk::events::Event with topics() and
+# data() bodies that hold `const SYMBOL` / `const KEYS: &[&str]` globals,
+# which Aeneas cannot evaluate (InterpStatements.ml line 616). SDK releases
+# without this trait leave the patterns unmatched.
+EVENT_SELECTORS = ("{impl soroban_sdk::events::Event for _}::topics",
+                   "{impl soroban_sdk::events::Event for _}::data")
+EVENT_ASSUMPTION = ("#[contractevent] topic and data encodings (Event::topics, Event::data) are opaque. "
+                    "Emitted event contents are not modeled.")
 
 
 def _codec_failure(attempt):
@@ -279,9 +287,9 @@ def _codec_evidence(original, functions, endpoint):
 def _retry_codec(report, row, original, root, out, timeout, cargo_args, selector, siblings, compatibility):
     """One bounded code generation attempt, with no Rust or LLBC edits."""
     attempt, _ = scan_extract("codec", root, out, timeout, cargo_args, start_from=selector,
-                              opaque=[*siblings, CODEC_SELECTOR])
+                              opaque=[*siblings, CODEC_SELECTOR, *EVENT_SELECTORS])
     attempt.update(endpoint=row["name"], selector=selector, opaque_entrypoints=siblings,
-                   opaque_codec=CODEC_SELECTOR)
+                   opaque_codec=CODEC_SELECTOR, opaque_events=list(EVENT_SELECTORS))
     report["attempts"].append(attempt)
     if compatibility:
         attempt["compatibility"] = compatibility
@@ -291,6 +299,11 @@ def _retry_codec(report, row, original, root, out, timeout, cargo_args, selector
         functions = link_sources(out / "contract.llbc", Path(attempt["lean"]), full_span=True)
         evidence = _codec_evidence(original, functions, row["name"])
         evidence["opaque_entrypoints"] = siblings
+        events = sorted({f["path"] for f in functions if f["local"] and not f["body_available"]
+                         and f["name"] in ("topics", "data")})
+        if events:
+            evidence["opaque_events"] = events
+            evidence["assumptions"].append(EVENT_ASSUMPTION)
         rewrite = attempt.get("llbc_rewrite")
         if rewrite:
             evidence["assumptions"].append(diverging_calls.ASSUMPTION)
