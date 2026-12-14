@@ -241,6 +241,31 @@ def _inline(text):
 def program(i, table, module):
     """The bridge Lean module and the obligation statement."""
     binders, names, result = _signature(table["decls"][table["root"]][1])
+    path_guards = table.get("path_guards") or []
+    pg_binders = "".join(f"    (h_pg{idx} : {pg})\n" for idx, pg in enumerate(path_guards))
+    pg_intros = " ".join(f"h_pg{idx}" for idx in range(len(path_guards)))
+    if table.get("kind") == "storage_frame":
+        key_pred = table["key_pred"]
+        guard = f"SorobanLeanAeneas.DraftBridge.key_guard (fun k : {table['key']} => {key_pred}) write"
+        args = " ".join(names)
+        statement = (f"∀ {binders}\n    (read : {table['pers']} → {table['key']} → Result (Option {table['entry']}))\n"
+                     f"    (write : {table['pers']} → {table['key']} → {table['entry']} → Result Unit)\n"
+                     f"    (r : {result}),\n"
+                     + pg_binders
+                     + f"    C.{table['root']} read write {args} = ok r →\n"
+                     f"    C.{table['root']} read ({guard}) {args} = ok r")
+        copies = "\n\n".join(_copy(n, table["decls"][n][1], table) for n in _order(table))
+        header = ("import SorobanLean.ProofAudit\nimport SorobanLeanAeneas.DraftBridge\n\n"
+                  "open Aeneas Aeneas.Std Result ControlFlow Error\n"
+                  "set_option linter.unusedSimpArgs false\n\n"
+                  + module + f"\n\nnamespace Bridge{i}\n\nopen {' '.join(table['opens'])}\n\n" + copies + "\n\n")
+        unfold = ", ".join("C." + n for n in table["reaching"])
+        intro_tail = f" {pg_intros}" if pg_intros else ""
+        proof = ("  intro " + " ".join(names) + f" read write r{intro_tail} h\n"
+                 f"  simp only [{unfold}, Aeneas.Std.bind_assoc_eq] at h ⊢\n"
+                 "  draft_bridge")
+        return header, statement, proof
+
     sign = lambda s: "+" if s > 0 else "-"
     total = " ".join(f"{sign(s)} ({abs(s)} : Int)" if p is None else f"{sign(s)} ({p}).val"
                      for s, p in table["deltas"])
@@ -251,7 +276,8 @@ def program(i, table, module):
     statement = (f"∀ {binders}\n    (read : {table['pers']} → {table['key']} → Result (Option {table['entry']}))\n"
                  f"    (write : {table['pers']} → {table['key']} → {table['entry']} → Result Unit)\n"
                  f"    (st : {table['entry']}) (r : {result}),\n"
-                 f"    (∀ p k, read p k = ok (some st)) →\n"
+                 + pg_binders
+                 + f"    (∀ p k, read p k = ok (some st)) →\n"
                  f"    C.{table['root']} read write {args} = ok r →\n"
                  f"    C.{table['root']} read ({guard}) {args} = ok r")
     copies = "\n\n".join(_copy(n, table["decls"][n][1], table) for n in _order(table))
@@ -260,7 +286,8 @@ def program(i, table, module):
               "set_option linter.unusedSimpArgs false\n\n"
               + module + f"\n\nnamespace Bridge{i}\n\nopen {' '.join(table['opens'])}\n\n" + copies + "\n\n")
     unfold = ", ".join("C." + n for n in table["reaching"])
-    proof = ("  intro " + " ".join(names) + " read write st r hread h\n"
+    intro_tail = f" {pg_intros}" if pg_intros else ""
+    proof = ("  intro " + " ".join(names) + f" read write st r{intro_tail} hread h\n"
              f"  simp only [{unfold}, hread, Aeneas.Std.bind_assoc_eq] at h ⊢\n"
              "  draft_bridge")
     return header, statement, proof
@@ -283,8 +310,9 @@ def _order(table):
     return order
 
 
-def extract(row, scan, folder, library):
-    """Extract the endpoint's package against the SDK shim; return (root, module dir)."""
+def extract(row, scan, folder, library, *, ir=None):
+    """Extract the endpoint's package against the SDK shim; return (root, module dir, inputs, llbc)."""
+    from . import funs_claims
     from .extraction import link_sources
     from .native_extract import native_origin
     from .project import bridge_paths, cargo_metadata, contract_targets, shim_cargo_file
@@ -302,22 +330,32 @@ def extract(row, scan, folder, library):
     pkg, crate = candidates[0]
     source = Path(crate["src_path"]).resolve()
     audit = folder / "shim"
-    audit.mkdir(parents=True)
-    try:
-        (audit / "Cargo.toml").write_text(shim_cargo_file(pkg, source, shim, audit))
-    except CheckError as error:
-        _fail(f"shim extraction: {error}")
-    attempt, _ = scan_extract("shim", audit, audit, 300)
-    write_json(audit / "extraction.json", attempt)
-    attempt["status"] == "generated" or _fail("shim extraction failed")
+    if not (audit / "extraction.json").is_file():
+        audit.mkdir(parents=True, exist_ok=True)
+        try:
+            (audit / "Cargo.toml").write_text(shim_cargo_file(pkg, source, shim, audit))
+        except CheckError as error:
+            _fail(f"shim extraction: {error}")
+        attempt, _ = scan_extract("shim", audit, audit, 300)
+        write_json(audit / "extraction.json", attempt)
+        attempt["status"] == "generated" or _fail("shim extraction failed")
     module = audit / "EndpointScan"
-    functions = link_sources(audit / "contract.llbc", module / "Funs.lean", full_span=True)
-    matches = [f for f in functions if f["local"] and f["public"] and f["contract_method"]
-               and f["name"] == ep["name"] and f["span"] == origin["span"]]
-    len(matches) == 1 and len(matches[0]["lean_candidates"]) == 1 or _fail("ambiguous endpoint root")
-    lean_root, = matches[0]["lean_candidates"]
+    lean_root = None
+    ep_ir = (ir or {}).get("endpoints", {}).get(target)
+    llbc_path = ((ep_ir or {}).get("root") or {}).get("llbc_path")
+    if llbc_path:
+        try:
+            lean_root = funs_claims.FunsIndex.from_dir(module).resolve_fn(llbc_path)
+        except funs_claims.ResolutionError:
+            lean_root = None
+    if lean_root is None:
+        functions = link_sources(audit / "contract.llbc", module / "Funs.lean", full_span=True)
+        matches = [f for f in functions if f["local"] and f["public"] and f["contract_method"]
+                   and f["name"] == ep["name"] and f["span"] == origin["span"]]
+        len(matches) == 1 and len(matches[0]["lean_candidates"]) == 1 or _fail("ambiguous endpoint root")
+        lean_root, = matches[0]["lean_candidates"]
     lean_root.split(".")[1:] == root.split(".")[1:] or _fail("shim root differs from the native root")
-    return lean_root, module, [a["name"] for a in ep["abi"]["inputs"]]
+    return lean_root, module, [a["name"] for a in ep["abi"]["inputs"]], audit / "contract.llbc"
 
 
 def _batch_check(items, bridge, batch_dir, lean_ctx):
@@ -366,14 +404,31 @@ def _batch_check(items, bridge, batch_dir, lean_ctx):
     return out
 
 
-def _prepare(i, row, scan, out, library):
+def _prepare(i, row, scan, out, library, *, ir=None, shim_cache=None):
+    from . import funs_claims
     folder = out / "draft-bridge" / f"draft-{i}"
-    root, module, inputs = extract(row, scan, folder, library)
+    target, = row["entrypoints"]
+    package = target.split("::")[0]
+    shim_folder = (shim_cache[package] if shim_cache is not None and package in shim_cache
+                   else (out / "draft-bridge" / f"shim-{package}" if shim_cache is not None else folder))
+    if shim_cache is not None:
+        shim_cache[package] = shim_folder
+    root, module, inputs, llbc_file = extract(row, scan, shim_folder, library, ir=ir)
     funs = (module / "Funs.lean").read_text()
     types = (module / "Types.lean").read_text()
     table = bind(row["predicate"], root, funs, types, inputs)
     table["pers"] = f"{table['sdk']}.storage.{table['storage']}"
     table["opens"] = sorted({n.split(".")[0] for n in (root, table["entry"], table["key"])})
+    ep_ir = (ir or {}).get("endpoints", {}).get(target)
+    conds = row.get("path_conditions")
+    if conds is None and ep_ir and row.get("path_index") is not None:
+        paths = ep_ir.get("paths") or []
+        pidx = row["path_index"]
+        if 0 <= pidx < len(paths):
+            conds = paths[pidx].get("conditions")
+    if conds:
+        fidx = funs_claims.FunsIndex.from_dir(module)
+        table["path_guards"] = [funs_claims.path_guard_to_lean(c, fidx) for c in conds]
     text = "\n".join(_inline((module / f).read_text()) for f in
                      ("TypesExternal_Template.lean", "Types.lean", "FunsExternal_Template.lean", "Funs.lean"))
     header, statement, proof = program(i, table, text)
@@ -386,7 +441,7 @@ def _prepare(i, row, scan, out, library):
     ns_marker = f"namespace Bridge{i}\n"
     ns_header = header[header.index(ns_marker):]
     return dict(
-        i=i, row=row, folder=folder, lean_dir=folder / "lean", root=root, module=module,
+        i=i, row=row, folder=folder, llbc_file=llbc_file, lean_dir=folder / "lean", root=root, module=module,
         funs_sha256=digest(module / "Funs.lean"), module_text=text, ns_header=ns_header,
         table=table, statement=statement, proof=proof, theorem=theorem,
         signature=signature, body=body, bridge=bridge,
@@ -401,20 +456,20 @@ def _finalize(prep, statement_sha256, proof_sha256):
                    deltas=[dict(sign=s, constant=True) if p is None else dict(sign=s, argument=p)
                            for s, p in table["deltas"]],
                    parametrized=table["reaching"])
-    diverging_calls.bind(binding, prep["folder"] / "shim" / "contract.llbc")
+    diverging_calls.bind(binding, prep["llbc_file"])
     return dict(status=STATUS, theorem=prep["theorem"], statement_sha256=statement_sha256,
                 proof_sha256=proof_sha256, binding=binding, funs_sha256=prep["funs_sha256"],
                 proof=str((prep["lean_dir"] / "Proof.lean").relative_to(prep["folder"].parents[1])))
 
 
-def check(i, row, scan, out, library):
-    prep = _prepare(i, row, scan, out, library)
+def check(i, row, scan, out, library, *, ir=None):
+    prep = _prepare(i, row, scan, out, library, ir=ir)
     from .map_drafts import _check
     statement_sha256, proof_sha256 = _check(prep["lean_dir"], prep["bridge"], prep["theorem"], prep["body"], prep["signature"])
     return _finalize(prep, statement_sha256, proof_sha256)
 
 
-def discharge(rows, scan, out, library):
+def discharge(rows, scan, out, library, *, ir=None):
     """Bridge each checked keyed-member draft to the extraction, or record why not."""
     from . import lean_env
     from .evidence import fingerprint
@@ -422,9 +477,10 @@ def discharge(rows, scan, out, library):
               and (r.get("predicate") or {}).get("operation") == "keyed_member_reconciliation"]
     prepared = []
     errors = {}
+    shim_cache = {}
     for i, row in enumerate(drafts):
         try:
-            prepared.append(_prepare(i, row, scan, out, library))
+            prepared.append(_prepare(i, row, scan, out, library, ir=ir, shim_cache=shim_cache))
         except (CheckError, OSError, subprocess.TimeoutExpired, ValueError) as error:
             errors[i] = str(error) or type(error).__name__
 

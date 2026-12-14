@@ -246,7 +246,7 @@ def C.withdraw_opt
 
     @unittest.skipUnless(DRAFT_BRIDGE_OLEAN.is_file(), "DraftBridge.olean not built")
     def test_srbl_bridge_outcome_claims_reproduction(self):
-        """Reproduce rs-lending SrblBridge.lean outcome claims via per-helper specs + bind_eq_ok + omega."""
+        """Reproduce rs-lending SrblBridge.lean outcome claims (supply/borrow/repay/withdraw) via per-helper specs + bind_eq_ok + omega."""
         funs_text = """namespace pool_aeneas
 
 structure Cache where
@@ -255,9 +255,52 @@ structure Cache where
 structure Snapshot where
   cash : Std.I128
 
+structure SupplyOutcome where
+  snapshot : Snapshot
+
+structure BorrowOutcome where
+  snapshot : Snapshot
+
+structure RepayOutcome where
+  snapshot : Snapshot
+  overpayment : Std.I128
+
 structure WithdrawOutcome where
   snapshot : Snapshot
   actual_amount : Std.I128
+
+/-- [pool_aeneas::cache::credit_cash]:
+    Visibility: public -/
+def cache.credit_cash (c : Cache) (amount : Std.I128) : Result Cache := do
+  let o ← lift (I128.checked_add c.cash amount)
+  let i ← core.option.Option.unwrap o
+  ok { cash := i }
+
+/-- [pool_aeneas::cache::debit_cash]:
+    Visibility: public -/
+def cache.debit_cash (c : Cache) (amount : Std.I128) : Result Cache := do
+  let o ← lift (I128.checked_sub c.cash amount)
+  let i ← core.option.Option.unwrap o
+  ok { cash := i }
+
+/-- [pool_aeneas::ops::supply::apply]:
+    Visibility: public -/
+def ops.supply.apply (c : Cache) (amount : Std.I128) : Result SupplyOutcome := do
+  let c1 ← cache.credit_cash c amount
+  ok { snapshot := { cash := c1.cash } }
+
+/-- [pool_aeneas::ops::borrow::accounting]:
+    Visibility: public -/
+def ops.borrow.accounting (c : Cache) (amount : Std.I128) : Result BorrowOutcome := do
+  let c1 ← cache.debit_cash c amount
+  ok { snapshot := { cash := c1.cash } }
+
+/-- [pool_aeneas::ops::repay::accounting]:
+    Visibility: public -/
+def ops.repay.accounting (c : Cache) (amount : Std.I128) (overpayment : Std.I128) : Result RepayOutcome := do
+  let c1 ← cache.credit_cash c amount
+  let c2 ← cache.debit_cash c1 overpayment
+  ok { snapshot := { cash := c2.cash }, overpayment := overpayment }
 
 /-- [pool_aeneas::ops::withdraw::withhold_liquidation_fee]:
     Visibility: public -/
@@ -297,17 +340,54 @@ def ops.withdraw.accounting
 end pool_aeneas
 """
         idx = FunsIndex(funs_text)
-        root = idx.resolve_fn("pool_aeneas::ops::withdraw::accounting")
+        supply_root = idx.resolve_fn("pool_aeneas::ops::supply::apply")
+        borrow_root = idx.resolve_fn("pool_aeneas::ops::borrow::accounting")
+        repay_root = idx.resolve_fn("pool_aeneas::ops::repay::accounting")
+        withdraw_root = idx.resolve_fn("pool_aeneas::ops::withdraw::accounting")
+
+        supply_stmt, supply_proof = build_outcome_claim(
+            "supply_cash", supply_root, idx,
+            pre_expr="c.cash.val", post_expr="r.snapshot.cash.val", rhs_expr="c.cash.val + amount.val",
+            helper_specs=[
+                f"  unfold _root_.{supply_root} at h",
+                "  obtain ⟨c1, hc1, h1⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h",
+                "  have hcc := credit_cash_spec c amount c1 hc1",
+            ],
+            extra_tactics=["  simp only [ok.injEq] at h1", "  rw [← h1]", "  dsimp only at *", "  omega"],
+        )
+        borrow_stmt, borrow_proof = build_outcome_claim(
+            "borrow_cash", borrow_root, idx,
+            pre_expr="c.cash.val", post_expr="r.snapshot.cash.val", rhs_expr="c.cash.val - amount.val",
+            helper_specs=[
+                f"  unfold _root_.{borrow_root} at h",
+                "  obtain ⟨c1, hc1, h1⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h",
+                "  have hdc := debit_cash_spec c amount c1 hc1",
+            ],
+            extra_tactics=["  simp only [ok.injEq] at h1", "  rw [← h1]", "  dsimp only at *", "  omega"],
+        )
+        repay_stmt, repay_proof = build_outcome_claim(
+            "repay_cash", repay_root, idx,
+            pre_expr="c.cash.val", post_expr="r.snapshot.cash.val",
+            rhs_expr="c.cash.val + amount.val - r.overpayment.val",
+            helper_specs=[
+                f"  unfold _root_.{repay_root} at h",
+                "  obtain ⟨c1, hc1, h1⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h",
+                "  obtain ⟨c2, hc2, h2⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h1",
+                "  have hcc := credit_cash_spec c amount c1 hc1",
+                "  have hdc := debit_cash_spec c1 overpayment c2 hc2",
+            ],
+            extra_tactics=["  simp only [ok.injEq] at h2", "  rw [← h2]", "  dsimp only at *", "  omega"],
+        )
         no_fee_stmt, no_fee_proof = build_outcome_claim(
             "withdraw_no_fee",
-            root,
+            withdraw_root,
             idx,
             pre_expr="c.cash.val",
             post_expr="r.snapshot.cash.val",
             rhs_expr="c.cash.val - r.actual_amount.val",
             hyps=[("hNoFee", "¬ (is_liq = true ∧ fee.val ≠ 0)")],
             helper_specs=[
-                f"  unfold _root_.{root} at h",
+                f"  unfold _root_.{withdraw_root} at h",
                 "  obtain ⟨net, hnet, h1⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h",
                 "  obtain ⟨c1, hc1, h2⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h1",
                 "  have hwnf := withhold_no_fee gross is_liq fee net hnet hNoFee",
@@ -322,14 +402,14 @@ end pool_aeneas
         )
         fee_stmt, fee_proof = build_outcome_claim(
             "withdraw_with_fee",
-            root,
+            withdraw_root,
             idx,
             pre_expr="c.cash.val",
             post_expr="r.snapshot.cash.val",
             rhs_expr="c.cash.val - r.actual_amount.val + fee.val",
             hyps=[("hFee", "is_liq = true ∧ fee.val ≠ 0")],
             helper_specs=[
-                f"  unfold _root_.{root} at h",
+                f"  unfold _root_.{withdraw_root} at h",
                 "  obtain ⟨net, hnet, h1⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h",
                 "  obtain ⟨c1, hc1, h2⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h1",
                 "  have hwf := withhold_fee gross is_liq fee net hnet hFee",
@@ -350,6 +430,36 @@ end pool_aeneas
         )
         helper_theorems = """
 namespace pool_aeneas
+
+theorem credit_cash_spec (c : Cache) (amount : Std.I128) (c1 : Cache)
+    (h : cache.credit_cash c amount = ok c1) :
+    c1.cash.val = c.cash.val + amount.val := by
+  unfold cache.credit_cash at h
+  obtain ⟨o, ho, h1⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h
+  obtain ⟨i, hi, h2⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h1
+  have := SorobanLeanAeneas.DraftBridge.lift_eq_ok ho
+  have := SorobanLeanAeneas.DraftBridge.unwrap_eq_ok hi
+  subst_vars
+  have := SorobanLeanAeneas.DraftBridge.checked_add_i128_val (by assumption)
+  simp only [ok.injEq] at h2
+  rw [← h2]
+  dsimp only at *
+  omega
+
+theorem debit_cash_spec (c : Cache) (amount : Std.I128) (c1 : Cache)
+    (h : cache.debit_cash c amount = ok c1) :
+    c1.cash.val = c.cash.val - amount.val := by
+  unfold cache.debit_cash at h
+  obtain ⟨o, ho, h1⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h
+  obtain ⟨i, hi, h2⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h1
+  have := SorobanLeanAeneas.DraftBridge.lift_eq_ok ho
+  have := SorobanLeanAeneas.DraftBridge.unwrap_eq_ok hi
+  subst_vars
+  have := SorobanLeanAeneas.DraftBridge.checked_sub_i128_val (by assumption)
+  simp only [ok.injEq] at h2
+  rw [← h2]
+  dsimp only at *
+  omega
 
 theorem withhold_no_fee (gross : Std.I128) (is_liq : Bool) (fee net : Std.I128)
     (h : ops.withdraw.withhold_liquidation_fee gross is_liq fee = ok net)
@@ -402,12 +512,18 @@ theorem gate_and_debit_spec (c : Cache) (net : Std.I128) (c1 : Cache)
         sig = (
             base_header
             + "\nnamespace pool_aeneas\n\n"
+            + f"def supply_cash : Prop :=\n  {supply_stmt}\n\n"
+            + f"def borrow_cash : Prop :=\n  {borrow_stmt}\n\n"
+            + f"def repay_cash : Prop :=\n  {repay_stmt}\n\n"
             + f"def withdraw_no_fee : Prop :=\n  {no_fee_stmt}\n\n"
             + f"def withdraw_with_fee : Prop :=\n  {fee_stmt}\n\nend pool_aeneas\n"
         )
         body = (
             base_header
             + helper_theorems
+            + f"theorem supply_cash : {supply_stmt} := by\n{supply_proof}\n\n"
+            + f"theorem borrow_cash : {borrow_stmt} := by\n{borrow_proof}\n\n"
+            + f"theorem repay_cash : {repay_stmt} := by\n{repay_proof}\n\n"
             + f"theorem withdraw_no_fee : {no_fee_stmt} := by\n{no_fee_proof}\n\n"
             + f"theorem withdraw_with_fee : {fee_stmt} := by\n{fee_proof}\n\nend pool_aeneas\n"
         )
@@ -417,7 +533,13 @@ theorem gate_and_debit_spec (c : Cache) (net : Std.I128) (c1 : Cache)
             d = Path(tmp)
             sig_p = d / "Signatures.lean"
             sig_p.write_text(sig)
-            names = ["pool_aeneas.withdraw_no_fee", "pool_aeneas.withdraw_with_fee"]
+            names = [
+                "pool_aeneas.supply_cash",
+                "pool_aeneas.borrow_cash",
+                "pool_aeneas.repay_cash",
+                "pool_aeneas.withdraw_no_fee",
+                "pool_aeneas.withdraw_with_fee",
+            ]
             expected = signature_hashes(sig_p, names, LIBRARY, d)
             proof_p = d / "Proof.lean"
             proof_p.write_text(body + "\n" + theorem_commands(names, True) + "\n#assert_module_standard_axioms\n")
