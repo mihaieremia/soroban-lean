@@ -2,8 +2,10 @@
 from pathlib import Path
 import re
 
+from . import effect_records
+from .effect_records import Get, RequireAuth, Set
 from .evidence import fingerprint
-from .execution import digest, require, run, write_json
+from .execution import CheckError, digest, require, run, write_json
 from .lean import statement_hashes, theorem_commands
 from .native_extract import native_origin
 from .pipeline import ERRORS
@@ -25,15 +27,20 @@ def candidate(item):
     effects = item["effects"].get(target, {}).get("operations")
     if not effects or not abi["inputs"]:
         return None
+    try:
+        effects = effect_records.of(dict(effects=effects))
+    except CheckError:
+        return None  # not a storage_effects inventory, so no template matches
     types = [arg["type"] for arg in abi["inputs"]]
     k = abi["inputs"][0]["name"]
     field = "persistent[Address]"
+    # Record equality is field-wise over every field, unset ones as None.
     if types == ["address"] and abi["outputs"] == ["u32"] and effects == [
-            dict(op="get", field=field, address=k, default="0")]:
+            Get(field=field, address=k, default="0")]:
         return dict(operation="read", key=k, missing=0, storage="persistent", type="u32")
     if types == ["address", "u32"] and not abi["outputs"]:
         v = abi["inputs"][1]["name"]
-        if effects == [dict(op="require_auth", address=k), dict(op="set", field=field, address=k, value=v)]:
+        if effects == [RequireAuth(address=k), Set(field=field, address=k, value=v)]:
             return dict(operation="write", key=k, value=v, authorize=k, storage="persistent", type="u32")
 
 

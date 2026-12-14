@@ -39,7 +39,8 @@ class WorkflowTests(unittest.TestCase):
                 self.bind(*args)
 
     def test_computed_initializer(self):
-        self.method["effects"] = [dict(op="let", value="amount+amount"), dict(op="set", value="(a+7)")]
+        self.method["effects"] = [dict(op="let", bind="a", value="amount+amount"),
+                                  dict(op="set", field="total", value="(a+7)")]
         self.assertEqual(self.bind(role="init", slots=True)["arithmetic"], [{"Add": "Panic"}]*2)
         for args in [("Sub",), ("Add", "Wrap")]:
             with self.assertRaisesRegex(CheckError, "arithmetic"):

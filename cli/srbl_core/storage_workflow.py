@@ -3,7 +3,7 @@ from argparse import Namespace
 import json
 from pathlib import Path
 
-from . import slot_invariants, storage_effects, storage_invariants
+from . import effect_records, slot_invariants, storage_effects, storage_invariants
 from .automatic import workspace_inputs
 from .demo import new_run, offline
 from .evidence import fingerprint
@@ -45,7 +45,7 @@ def _binding(ep, method, role, source, root, fields, *, slots=False):
     require(len(functions) == 1 and functions[0]["body"], f"{name}: missing native body")
     ops = list(_operators(functions[0]["body"]))
     if role == "update" or (slots and role == "init"):
-        expressions = [item.get("value", "") for item in method["effects"]]
+        expressions = [effect_records.value_of(item) or "" for item in effect_records.of(method)]
         expressions.extend(method.get("result_expressions", []))
         expected = ["Add" if char == "+" else "Sub" for expr in expressions for char in expr if char in "+-"]
     else:

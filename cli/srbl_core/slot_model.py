@@ -7,6 +7,8 @@ remain separate assumptions.
 """
 import re
 
+from . import effect_records
+from .effect_records import Get, Let, Set
 from .execution import require
 from .storage_effects import result_types
 
@@ -70,8 +72,9 @@ def _transition(fields, name, row):
     number = domain(fields)
     types = result_types(row["output"])
     raw = row.get("result_expressions", [])
-    tail = row["effects"][-1] if row["effects"] else {}
-    direct = tail.get("op") == "get" and "bind" not in tail and len(types or []) == 1
+    effects = effect_records.of(row)
+    tail = effects[-1] if effects else None
+    direct = isinstance(tail, Get) and tail.bind is None and len(types or []) == 1
     require(types is not None and isinstance(raw, list) and len(raw) + int(direct) == len(types),
             f"{name}: missing or unsupported result expression")
     supported = ("i32", "i64", "i128") if number == "Int" else ("u32", "u64", "u128")
@@ -84,39 +87,40 @@ def _transition(fields, name, row):
         locals_[arg] = (ty, f"x_{arg}")
         guards.append(_bound(f"x_{arg}", ty))
     terminal_reads = []
-    for item in row["effects"]:
-        op = item["op"]
-        if "result_index" in item:
-            index = item["result_index"]
-            require(op == "get" and type(index) is int and 0 <= index < len(raw)
-                    and raw[index] == item.get("bind") and (not terminal_reads or terminal_reads[-1] < index),
+    for item in effects:
+        op = item.op
+        index = item.result_index if isinstance(item, Get) else None
+        if index is not None:
+            require(0 <= index < len(raw)
+                    and raw[index] == item.bind and (not terminal_reads or terminal_reads[-1] < index),
                     f"{name}: result read does not match the typed component")
             terminal_reads.append(index)
         else:
             require(not terminal_reads, f"{name}: unexpected effect following a returned read")
-        require(op in ("get", "set", "let"), f"{name}: unsupported slot effect {op}")
-        if op != "let":
-            key = item["field"]
+        require(isinstance(item, (Get, Set, Let)), f"{name}: unsupported slot effect {op}")
+        if not isinstance(item, Let):
+            key = item.field
             require(key in fields, f"{name}: unknown storage field")
-        if op == "set":
-            values[key] = _expr(item["value"], fields[key]["type"], locals_, guards)
+        if isinstance(item, Set):
+            values[key] = _expr(item.value, fields[key]["type"], locals_, guards)
             writes.add(key)
             continue
         if direct and item is tail:
-            require("default" not in item and types[0] == fields[key]["type"], "expected typed final read")
+            require(item.default is None and types[0] == fields[key]["type"], "expected typed final read")
             reads.add(key)
             continue
-        bind = item["bind"]
+        bind = item.bind
+        require(bind is not None, f"{name}: unbound read before the end of the method")
         _identifier(bind)
         require(bind not in locals_, f"{name}: local name reused")
         ty = row["local_types"][bind]
         require(ty in supported, f"{name}: unsupported local type")
-        if op == "get":
-            require("default" not in item and ty == fields[key]["type"], f"{name}: expected typed unwrap")
+        if isinstance(item, Get):
+            require(item.default is None and ty == fields[key]["type"], f"{name}: expected typed unwrap")
             reads.add(key)
             term = values[key]
         else:
-            term = _expr(item["value"], ty, locals_, guards)
+            term = _expr(item.value, ty, locals_, guards)
         locals_[bind] = ty, term
 
     require(sorted(reads) == row["reads"] and sorted(writes) == row["writes"], f"{name}: effect mismatch")
@@ -125,7 +129,7 @@ def _transition(fields, name, row):
             guards.append(_bound(f"s.f_{key}", fields[key]["type"]))
     results = [_expr(expr, ty, locals_, guards) for expr, ty in zip(raw, types)]
     if direct:
-        results.append(values[tail["field"]])
+        results.append(values[tail.field])
     guards.extend(_bound(term, ty) for term, ty in zip(results, types))
     guard = " ∧ ".join(dict.fromkeys(guards)) or "True"
     result = ", ".join(values.values())

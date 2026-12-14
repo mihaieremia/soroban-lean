@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import traceback
 
 from srbl_core import __version__, project, templates, workflow
 from srbl_core.agents import assist, propose, prove
@@ -31,6 +32,25 @@ class Parser(argparse.ArgumentParser):
             print(json.dumps(check_result(2, [], [message])))
             self.exit(2)
         super().error(message)
+
+
+class InternalError(Exception):
+    """A KeyError/TypeError/IndexError/AttributeError escaped srbl_core."""
+
+
+def _located(error):
+    """Exception type and innermost frame, e.g. KeyError: 'bind' at srbl_core/x.py:96 in f."""
+    frames = traceback.extract_tb(error.__traceback__)
+    where = ""
+    if frames:
+        frame = frames[-1]
+        path = Path(frame.filename)
+        try:
+            path = path.relative_to(Path(__file__).resolve().parent)
+        except ValueError:
+            pass
+        where = f" at {path}:{frame.lineno} in {frame.name}"
+    return f"internal error: {type(error).__name__}: {error}{where}"
 
 
 def main():
@@ -346,7 +366,14 @@ def main():
         else:
             result = prove(args)
             failed = result["status"] != "candidate_checked"
-    except (OSError, ValueError, KeyError, TypeError, CheckError, subprocess.TimeoutExpired) as e:
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, CheckError,
+            subprocess.TimeoutExpired) as e:
+        if isinstance(e, (KeyError, TypeError, IndexError, AttributeError)):
+            # A programming error, not a user-facing check failure: never a bare
+            # "srbl: 'bind'". Fix it by raising CheckError at the validation boundary.
+            cause, e = e, InternalError(_located(e))
+            if not args.json:
+                traceback.print_exception(cause, file=sys.stderr)
         if args.json and args.command in ("check", "start", "demo", "assist", "review", "explain", "bundle", "recheck"):
             print(json.dumps(check_result(2, [], [str(e)])))
         elif args.json and args.command in (*workflow.COMMANDS, "pipeline", "stateful", "qualify"):

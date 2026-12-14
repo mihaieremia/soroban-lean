@@ -8,7 +8,8 @@ from itertools import combinations
 import re
 
 from . import protocol_orbits, protocol_spreads, slot_inequalities, slot_invariants, slot_model, slot_relations
-from . import storage_effects, storage_invariants, transfer
+from . import effect_records, storage_effects, storage_invariants, transfer
+from .effect_records import Get, Let, Set
 from .evidence import fingerprint
 from .execution import CheckError, require
 from .infer import _spans, method_parser
@@ -36,7 +37,7 @@ def _map_spec(effects):
         for role in ("init", "credit", "debit", "transfer"):
             try:
                 storage_invariants._check_action(row, role, total, balances, ty)
-            except ERRORS:
+            except CheckError:
                 continue
             if role == "init":
                 initial.append(method)
@@ -68,13 +69,14 @@ def _selectors(row, origins, changes):
     values = row.get("result_expressions", [])
     if not values:
         return []
-    reads = {e["result_index"]: e for e in row["effects"] if "result_index" in e}
+    reads = {e.result_index: e for e in effect_records.of(row)
+             if isinstance(e, Get) and e.result_index is not None}
     selectors = []
     for index, value in enumerate(values):
         if index in reads:
             item = reads[index]
-            require(item["op"] == "get" and item["bind"] == value, "result read mismatch")
-            selectors.append({"post": item["field"]})
+            require(item.bind == value, "result read mismatch")
+            selectors.append({"post": item.field})
             continue
         if value.strip("()") in row["inputs"]:
             selectors.append({"argument": value.strip("()")})
@@ -95,24 +97,24 @@ def _selectors(row, origins, changes):
 def _deltas(row):
     """Recognize each write as a prior value updated by an unsigned argument."""
     origins, changes = {}, {}
-    for item in row["effects"]:
-        op = item["op"]
-        if op == "get":
-            if "result_index" in item:
+    effects = effect_records.of(row)
+    for item in effects:
+        if isinstance(item, Get):
+            if item.result_index is not None:
                 continue
-            if "bind" not in item and item is row["effects"][-1] and row["output"] in UNSIGNED:
-                return changes, [{"post": item["field"]}]
-            require(item["field"] not in changes, "read after write")
-            require("bind" in item, "unbound read is supported only as the final unsigned result")
-            origins[item["bind"]] = (item["field"], None, 0)
+            if item.bind is None and item is effects[-1] and row["output"] in UNSIGNED:
+                return changes, [{"post": item.field}]
+            require(item.field not in changes, "read after write")
+            require(item.bind is not None, "unbound read is supported only as the final unsigned result")
+            origins[item.bind] = (item.field, None, 0)
             continue
-        raw = item["value"]
-        term = _origin(raw, origins, row["inputs"])
-        if op == "let":
-            origins[item["bind"]] = term
+        require(isinstance(item, (Let, Set)), f"unsupported {item.op} in a numeric update")
+        term = _origin(item.value, origins, row["inputs"])
+        if isinstance(item, Let):
+            origins[item.bind] = term
         else:
             field, arg, sign = term
-            require(op == "set" and field == item["field"] and field not in changes, "nonlocal update")
+            require(field == item.field and field not in changes, "nonlocal update")
             changes[field] = (arg, sign)
     return changes, _selectors(row, origins, changes)
 
@@ -127,11 +129,10 @@ def _slot_spec(effects):
     for method, row in sorted(effects["endpoints"].items()):
         if not row["reads"] and row["writes"] == fields:
             values = {}
-            for item in row["effects"]:
-                literal = re.fullmatch(r"([0-9][0-9_]*)(?:u32|u64|u128)", item["value"])
-                require(item["op"] == "set" and literal and item["field"] not in values,
-                        "expected literal initialization")
-                values[item["field"]] = int(literal[1].replace("_", ""))
+            for item in effect_records.of(row):
+                literal = isinstance(item, Set) and re.fullmatch(r"([0-9][0-9_]*)(?:u32|u64|u128)", item.value)
+                require(literal and item.field not in values, "expected literal initialization")
+                values[item.field] = int(literal[1].replace("_", ""))
             initial[method] = values
         else:
             steps.append(method)

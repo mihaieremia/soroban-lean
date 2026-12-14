@@ -20,6 +20,24 @@ class CliTests(unittest.TestCase):
         return subprocess.run([sys.executable, srbl.__file__, *map(str, args)],
                               capture_output=True, text=True)
 
+    def test_programming_errors_report_type_and_location(self):
+        def unbound(_lean):
+            effect = dict(op="get", field="units")
+            return effect["bind"]  # the old state_candidates mistake
+        for argv in (["srbl", "doctor"], ["srbl", "doctor", "--json"]):
+            with self.subTest(argv=argv), patch.object(sys, "argv", argv), patch("srbl.doctor", unbound), \
+                    patch("sys.stdout") as out, patch("sys.stderr") as err:
+                self.assertEqual(srbl.main(), 2)
+            text = "".join(str(c.args[0]) for c in (out.write.call_args_list + err.write.call_args_list))
+            self.assertIn("internal error: KeyError: 'bind' at test_srbl.py:", text)
+            self.assertIn("in unbound", text)
+        # Expected check failures keep their one-line message.
+        with patch.object(sys, "argv", ["srbl", "doctor"]), \
+                patch("srbl.doctor", side_effect=execution.CheckError("lean is missing")), \
+                patch("sys.stderr") as err:
+            self.assertEqual(srbl.main(), 2)
+        self.assertEqual("".join(c.args[0] for c in err.write.call_args_list), "srbl: lean is missing\n")
+
     def test_init_creates_editable_manifest_without_overwriting(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "srbl.json"
