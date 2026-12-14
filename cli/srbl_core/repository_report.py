@@ -8,6 +8,9 @@ from .execution import write_json
 
 FORMAT = "srbl-repository-report-v1"
 
+# Model-checked dispositions. A bridged draft is also checked against the Aeneas extraction.
+CHECKED = ("checked_under_model", "bridged_to_extraction")
+
 
 def _disposition(row, judge):
     status = row["status"]
@@ -23,7 +26,7 @@ def _disposition(row, judge):
         return "predicate_missing"
     if row["intent"] == "open" or (judge and row["intent"] != "matched"):
         return "intent_open"
-    if status not in ("proved", "checked_under_model"):
+    if status not in ("proved", *CHECKED):
         return "proof_open"
     if row.get("replay") != "passed":
         return "replay_missing"
@@ -75,7 +78,7 @@ def accounting(report):
                 outcome = "refuted"
             elif row.get("replay") != "passed":
                 outcome = "open"
-            elif status == "checked_under_model":
+            elif status in CHECKED:
                 outcome = "conditional"
             elif (group == "requirement" and status == "proved" and row.get("entrypoints")
                   and row.get("predicate") and row.get("intent") in ("locked", "matched")
@@ -112,7 +115,7 @@ def assurance(report):
         for target in sorted(inventory & targets):
             scope = "unresolved"
             if targets <= inventory and row["intent"] in ("locked", "matched"):
-                if (disposition == "checked_under_model" and row.get("model_report")
+                if (disposition in CHECKED and row.get("model_report")
                         and pinned(row.get("receipt")) and row.get("theorem_types")):
                     scope = "model"
                 elif (disposition == "proved" and row.get("source_report")
@@ -410,7 +413,7 @@ def _junit(data):
 
     for row in data["requirements"]:
         disposition = row["disposition"]
-        outcome = None if disposition in ("proved", "checked_under_model") else "failure"
+        outcome = None if disposition in ("proved", *CHECKED) else "failure"
         testcase("requirements", row["id"], outcome, disposition, row["diagnostics"])
     if "strict" in data:
         for name, entry in data["strict"]["endpoints"].items():

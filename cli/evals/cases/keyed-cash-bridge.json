@@ -1,0 +1,48 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "keyed-cash-bridge",
+  "description": "A keyed market entry's cash changes by an argument in `deposit` and by a computed net amount in `withdraw`. The deposit draft is bridged to the Aeneas extraction; the withdraw draft keeps its model status with a named reason.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/keyed-market",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "keyed-market"
+          ]
+        ]
+      }
+    ],
+    "patches": []
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": false,
+    "obligations": []
+  },
+  "goal": {
+    "obligations": []
+  }
+}

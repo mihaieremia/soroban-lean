@@ -148,6 +148,8 @@ def collect(scan, plan, models, library, out, *, index=None, router=None, effect
         map_drafts.discharge(drafts, resolved, out, library, closures, scan, router=router)
         from . import keyed_drafts
         keyed_drafts.discharge(drafts, out, library)
+        from . import draft_bridge
+        draft_bridge.discharge(drafts, scan, out, library)
         observations.extend(drafts)
     for ordinal, row in enumerate(observations):
         require(row["source"] == "inferred" and row["intent"] == "inferred" and

@@ -20,5 +20,6 @@ import SorobanLeanAeneas.ConcreteWitness
 import SorobanLeanAeneas.Tactics
 import SorobanLeanAeneas.Patterns
 import SorobanLeanAeneas.FixedPointMathSpecs
+import SorobanLeanAeneas.DraftBridge
 
 #assert_standard_axioms SorobanLeanAeneas

@@ -65,8 +65,9 @@ class Cases(unittest.TestCase):
         self.assertEqual(flags, ["--mode", "offline", "--provider", "offline", "--replay-journal", "/w/journal.json"])
 
     def test_primed_bridge_matches_the_custody_library(self):
-        from srbl_core import map_drafts
-        self.assertEqual(str(run_evals.BRIDGE_OLEAN), map_drafts.CUSTODY_OLEAN)
+        from srbl_core import draft_bridge, map_drafts
+        oleans = {".lake/build/lib/lean/" + m.replace(".", "/") + ".olean" for m in run_evals.BRIDGE_MODULES}
+        self.assertEqual(oleans, {map_drafts.CUSTODY_OLEAN, draft_bridge.BRIDGE_OLEAN})
         with tempfile.TemporaryDirectory() as tmp:
             library = Path(tmp)
             run_evals.prime_bridge(library, None)  # no bridge directory: nothing to build
