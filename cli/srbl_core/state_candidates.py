@@ -345,7 +345,11 @@ def analyze(scan, resolutions, closures, selected=None):
         if inlined:
             deps["inlined_helpers"] = inlined
         extra = opaque_assumptions(row, inlined)
-        for predicate, description in _goals(row, analysis["fields"]):
+        goals = list(_goals(row, analysis["fields"]))
+        if not goals and inlined:
+            names = ", ".join(helper["path"] for helper in inlined)
+            detail["diagnostics"] = [f"inlined storage helper {names} leaves no supported single-commit update"]
+        for predicate, description in goals:
             if row["output"] is not None:
                 predicate["result"] = dict(abi=abi["outputs"], expressions=row.get("result_expressions"))
             key = fingerprint([target, predicate["collection"], predicate["operation"]])

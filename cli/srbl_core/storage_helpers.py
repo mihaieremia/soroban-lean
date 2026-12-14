@@ -159,6 +159,7 @@ def observations(closure):
 # call site. Other local calls stay opaque and are classified below.
 _KEYWORDS = {"let", "mut", "fn", "pub", "return", "if", "else", "match", "for", "while", "loop", "as",
              "true", "false", "self", "Self", "crate", "super", "move", "ref", "in", "impl", "where"}
+_STORAGE_HANDLES = {"Persistent", "Temporary", "Instance"}
 
 
 def _statements(tokens):
@@ -215,6 +216,31 @@ def _formals(tokens, open_index):
                 names.append(current[at])
             if token == ")":
                 return names, i
+            current = []
+            continue
+        if token in ("(", "[", "{", "<"):
+            depth += 1
+        elif token in (")", "]", "}", ">"):
+            depth -= 1
+        current.append(token)
+    raise _Unsupported
+
+
+def _storage_formals(tokens):
+    """Formal names whose declared type is a Soroban storage handle."""
+    i = tokens.index("fn")
+    open_index = tokens.index("(", i + 2)
+    names = set()
+    current, depth = [], 0
+    for token in tokens[open_index + 1:]:
+        if not depth and token in (",", ")"):
+            if current:
+                at = 1 if current[0] == "mut" else 0
+                if len(current) > at + 2 and current[at + 1] == ":" and (
+                        _STORAGE_HANDLES & set(current[at + 2:])):
+                    names.add(current[at])
+            if token == ")":
+                return names
             current = []
             continue
         if token in ("(", "[", "{", "<"):
@@ -282,12 +308,14 @@ class Helpers:
             isinstance(h, dict) and isinstance(h.get("source"), str) and isinstance(h.get("path"), str)
             and isinstance(h.get("sha256"), str) and isinstance(h.get("citation"), str)
             and isinstance(h.get("called_by"), list) for h in helpers), "malformed helper closure")
-        self.by_name, self.children, self.sources = {}, {}, {}
+        self.by_name, self.children, self.sources, self.storage_formals = {}, {}, {}, {}
         for helper in helpers:
             text = helper["source"]
             require(sha256(text.encode()).hexdigest() == helper["sha256"], "changed storage helper")
             self.by_name.setdefault(helper["path"].split("::")[-1], []).append(helper)
-            self.sources[helper["path"]] = list(_tokens(text))
+            tokens = list(_tokens(text))
+            self.sources[helper["path"]] = tokens
+            self.storage_formals[helper["path"]] = _storage_formals(tokens)
             for caller in helper["called_by"]:
                 self.children.setdefault(caller, []).append(helper["path"])
         self.tags = {}
@@ -307,7 +335,7 @@ class Helpers:
         return seen
 
     def touches_storage(self, path):
-        return any("storage" in self.sources[p] for p in self.subtree(path))
+        return any("storage" in self.sources[p] or self.storage_formals[p] for p in self.subtree(path))
 
     def tag(self, path):
         """reads / external / pure tags for a call kept opaque; storage writes raise Unsupported."""
@@ -316,6 +344,7 @@ class Helpers:
         tags = set()
         for member in sorted(self.subtree(path)):
             tokens = self.sources[member]
+            handles = self.storage_formals[member]
             for i, token in enumerate(tokens):
                 if token == "storage":
                     # Only `.storage().<durability>().get|has|extend_ttl` reads.
@@ -323,6 +352,12 @@ class Helpers:
                             and tokens[i + 5:i + 8] == ["(", ")", "."]
                             and tokens[i + 8:i + 9] in (["get"], ["has"], ["extend_ttl"])):
                         raise _Unsupported(f"opaque call to {path} reaches a storage write in {member}")
+                    tags.add("reads")
+                elif token in handles and tokens[i + 1:i + 2] == ["."]:
+                    method = tokens[i + 2:i + 3]
+                    if method not in (["get"], ["has"], ["extend_ttl"]):
+                        raise _Unsupported(f"opaque call to {path} may write through storage handle "
+                                           f"{token} in {member}")
                     tags.add("reads")
                 elif token in ("invoke_contract", "try_invoke_contract") or (
                         token == "new" and tokens[i - 2:i] in (["Client", "::"], ["TokenClient", "::"])):

@@ -1,6 +1,8 @@
 """Inferred map drafts are settled only by a checked Lean proof or a checked counterexample."""
 import copy
+from hashlib import sha256
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -39,6 +41,33 @@ FIXED = HEADER + """        let bal_in = reserves.get(token_in.clone()).unwrap_o
 }
 """
 
+HIDDEN_WRITE = """#![no_std]
+use soroban_sdk::{contract, contractimpl, contracttype, storage::Persistent, Address, Env, Map};
+#[contracttype]
+enum DataKey { Reserves }
+
+fn hidden(store: &Persistent, who: &Address, amount: i128) {
+    let mut reserves: Map<Address, i128> = store.get(&DataKey::Reserves).unwrap();
+    let prior = reserves.get(who.clone()).unwrap_or(0);
+    reserves.set(who.clone(), prior + amount);
+    store.set(&DataKey::Reserves, &reserves);
+}
+
+#[contract]
+pub struct Pool;
+#[contractimpl]
+impl Pool {
+    pub fn swap(env: Env, token_in: Address, amount_in: i128, token_out: Address, amount_out: i128) {
+        let store = env.storage().persistent();
+        hidden(&store, &token_in, amount_in);
+        let mut reserves: Map<Address, i128> = store.get(&DataKey::Reserves).unwrap();
+        let bal_in = reserves.get(token_in.clone()).unwrap_or(0);
+        reserves.set(token_in, bal_in + amount_in);
+        store.set(&DataKey::Reserves, &reserves);
+    }
+}
+"""
+
 
 def drafts(text):
     row = storage_effects.extract(text, ["swap"], address_keys=True)["endpoints"]["swap"]
@@ -54,6 +83,39 @@ def drafts(text):
     return {r["predicate"]["operation"]: r for r in rows}, resolved
 
 
+def closure(text, names):
+    helpers = []
+    for name in names:
+        match = re.search(r"\bfn " + name + r"\b", text)
+        start, depth = text.index("{", match.end()), 0
+        for end in range(start, len(text)):
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            if not depth:
+                source = text[match.start():end + 1]
+                line = text.count("\n", 0, match.start()) + 1
+                helpers.append(dict(path="p::" + name, source=source,
+                                    sha256=sha256(source.encode()).hexdigest(),
+                                    called_by=["p::swap"], file="lib.rs", line=line,
+                                    citation=f"lib.rs#L{line}"))
+                break
+    return dict(status="complete", root=dict(path="p::swap"), helpers=helpers, sha256="c" * 64)
+
+
+def extended_drafts(text, helper_names=()):
+    ep = dict(name="swap", abi=dict(name="swap", outputs=[], inputs=[
+        dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
+        dict(name="token_out", type="address"), dict(name="amount_out", type="i128")]))
+    package = dict(status="discovered", endpoints=[ep], project=dict(source="lib.rs"))
+    root = tempfile.mkdtemp()
+    Path(root, "lib.rs").write_text(text)
+    scan = dict(workspace=root, status="completed", packages=dict(p=package))
+    resolved = source_resolution.resolve(scan)
+    closures = {"p::swap": closure(text, helper_names)}
+    rows, coverage = state_candidates.analyze(scan, resolved, closures)
+    shutil.rmtree(root)
+    return {r["predicate"]["operation"]: r for r in rows}, resolved, closures, coverage
+
+
 def search(text, operation):
     rows, resolved = drafts(text)
     (row, method, fields, field), = [d for d in map_drafts.drafts_for([rows[operation]], resolved)]
@@ -62,6 +124,13 @@ def search(text, operation):
 
 
 class MapDrafts(unittest.TestCase):
+    def test_storage_handle_helper_is_detected_and_fails_closed(self):
+        rows, _, _, coverage = extended_drafts(HIDDEN_WRITE, ("hidden",))
+        self.assertEqual(rows, {})
+        detail = coverage["p::swap"]
+        self.assertEqual([h["path"] for h in detail["inlined_helpers"]], ["p::hidden"])
+        self.assertTrue(any("p::hidden" in diagnostic for diagnostic in detail["diagnostics"]), detail)
+
     def test_aliasing_search(self):
         witness, _ = search(BUGGY, "storage_reconciliation")
         self.assertEqual(witness["aliases"], [["token_in", "token_out"]])
