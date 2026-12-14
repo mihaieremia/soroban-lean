@@ -344,6 +344,41 @@ def replay_view(report, folder, obligations=()):
     return strict
 
 
+def _inspect_invariant(folder, report, row):
+    """Match the visible open obligations to the audited invariant module and both runs."""
+    from .theorem_registry import _audited
+
+    def pinned(rel):
+        path = (folder / rel).resolve()
+        require(path.is_relative_to(folder.resolve()) and str(rel) in report["artifacts"] and
+                digest(path) == report["artifacts"][str(rel)], "missing or changed invariant proof")
+        return path
+
+    path = Path(row["model_report"])
+    model = read(pinned(path))
+    if row.get("source") != "invariant" and model.get("format") != "srbl-contract-invariant-v1":
+        return model
+    require(model["format"] == "srbl-contract-invariant-v1" and
+            row["entrypoints"] == model["inventory"] == sorted(report["repository"]["inventory"]) and
+            row["sha256"] == model["spec_sha256"] == fingerprint(row["predicate"]) and
+            row["assumptions"] == model["assumptions"] and row["model_status"] == model["model_status"],
+            "different invariant subject")
+    evidence = row["model_evidence"]
+    require(all(evidence[key] == model[key] for key in ("statements", "obligations", "storage_composition"))
+            and evidence["replay"] == model["model_replay"]["status"] == "passed",
+            "different invariant obligation or replay summary")
+    paths = [o for o in model["obligations"] if o["kind"].startswith("path_")]
+    if paths or "path_inventory_sha256" in model:
+        require(fingerprint(paths) == model["path_inventory_sha256"], "changed invariant paths")
+    sources = [pinned(path.parent / stage / "Invariant.lean") for stage in ("", "replay")]
+    logs = [pinned(path.parent / stage / "Invariant.log") for stage in ("", "replay")]
+    require(digest(sources[0]) == model["proof_sha256"], "different invariant proof source")
+    _, hashes, graph = _audited(*sources, *logs, model["statements"])
+    require(graph == model["dependencies"] and all(model["model_replay"][k] == v for k, v in hashes.items()),
+            "different invariant replay evidence")
+    return model
+
+
 def inspect(folder, report):
     """Check current source and dependency pins without invoking a compiler."""
     from .macro_resolution import validate_capture
@@ -411,10 +446,11 @@ def inspect(folder, report):
                 for src, pin in read(path)["dependencies"].items():
                     check(library, src, pin)
     for row in report["obligations"]:
+        if row.get("source") == "invariant" and row.get("model_report"):
+            require(row.get("model_evidence"), "missing invariant obligation summary")
         if row.get("model_evidence"):
-            path = row["model_report"]
-            require(path in report["artifacts"], "missing invariant proof")
-            for src, pin in read(folder / path)["direct_imports"].items():
+            model = _inspect_invariant(folder, report, row)
+            for src, pin in model["direct_imports"].items():
                 check(library, src, pin)
     return dict(status="changed" if changed else strict["status"], changed=sorted(changed),
                 endpoints=strict["endpoints"], receipt=report["sha256"],

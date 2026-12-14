@@ -405,6 +405,12 @@ def compile_contract(spec: dict, endpoints: list[str], *, bindings=None, scan=No
             imports, decls = base.split("namespace SrblInvariant\n", 1)
             base = imports + prefix + "\nnamespace SrblInvariant\n" + decls + bridge
             names = names + composition["theorems"]
+    paths = None
+    if scan is not None:
+        from .invariant_paths import compile_paths
+        paths = compile_paths(inventory, state_only=compiler.state_only, bindings=bindings, scan=scan)
+        base += paths["lean"]
+        names += paths["theorems"]
     source = (base + theorem_commands(names, True) + dependency_commands(names) + "\n#assert_module_standard_axioms\n")
     assumptions = [
         "Initial raw states exist, decode successfully, and establish storage validity and the initial policy.",
@@ -431,6 +437,10 @@ def compile_contract(spec: dict, endpoints: list[str], *, bindings=None, scan=No
                   projections=compiler.projections(), assumptions=assumptions,
                   obligations=_obligations(inventory, compiler.state_only, bindings),
                   lean=source, theorems=names, model_lemmas=concrete)
+    if paths is not None:
+        assumptions.extend(paths["assumptions"])
+        result["obligations"].extend(paths["obligations"])
+        result["path_inventory_sha256"] = fingerprint(paths["obligations"])
     if bindings is not None:
         result["storage_bindings_sha256"] = fingerprint(bindings)
         for endpoint in inventory:
@@ -477,6 +487,8 @@ def check_contract(spec: dict, endpoints: list[str], out: Path, root: Path, *, b
     subject = fingerprint(dict(spec=report["spec_sha256"], inventory=report["inventory"],
                                source=report["proof_sha256"], imports=pins, assumptions=report["assumptions"],
                                bindings=report.get("storage_bindings_sha256")))
+    if "path_inventory_sha256" in report:
+        subject = fingerprint(dict(model=subject, paths=report["path_inventory_sha256"]))
     report["model_subject_sha256"] = subject
     composition = report["storage_composition"]
     if composition["status"] == "generated":
