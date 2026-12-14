@@ -435,6 +435,16 @@ def automatic(args, *, orchestration=None):
                     if index_data is not None:
                         binding = index_data["resolved"][package + "::" + name]
                         text = binding.get("source", "") if binding["status"] == "resolved" else ""
+                        if binding.get("guards"):
+                            # The literal method omits its attribute guard. Its model
+                            # correspondence is open, so no source proof may stand for it.
+                            attempt["status"] = "specification_blocked"
+                            attempt["diagnostics"].append(
+                                "attribute guard " + ", ".join(
+                                    f"#[{g['attribute']}] ({g['model']})" for g in binding["guards"])
+                                + " has open correspondence; source proof not attempted")
+                            codes.add(3)
+                            continue
                     else:
                         text = source.read_text()
                     jobs.append((root, package, ep, text, supplied, target, library, attempt, cfg["features"]))

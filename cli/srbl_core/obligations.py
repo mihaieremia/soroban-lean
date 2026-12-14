@@ -133,6 +133,9 @@ def _inference(scan, selected, sources, inferred, index=None):
                     continue
                 method_source = resolution["source"]
                 pins[target] = resolution["source_sha256"]
+                if resolution.get("guards"):
+                    # A rule read from the literal method would omit its guard.
+                    continue
             else:
                 method_source = text
                 pins[target] = sha256(text.encode()).hexdigest()

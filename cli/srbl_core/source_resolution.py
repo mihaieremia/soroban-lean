@@ -3,6 +3,12 @@
 Prefer a single Charon dispatcher target. Without one, follow literal module
 declarations and accept only a unique contractimpl method in that graph.
 Never treat a trait declaration, generated wrapper or macro payload as a body.
+
+An attribute macro on a method rewrites its body. Only the OpenZeppelin
+guards below, imported from a locked crates.io `stellar-macros` release whose
+expansion was read, bind to the literal method; each stays visible in the row
+as a named precondition with an open model correspondence. Any other method
+attribute that is not inert keeps the endpoint open and names the macro.
 """
 from bisect import bisect_right
 from hashlib import sha256
@@ -10,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tomllib
 
 from .infer import _CLOSE, _IDENT, _Unsupported, _check, _spans
 
@@ -29,6 +36,40 @@ def _open(reason, **location):
 
 _SCALARS = {"u32", "u64", "u128", "i32", "i64", "i128", "bool", "Address", "Bytes",
             "String", "Symbol", "U256", "I256", "Timepoint", "Duration"}
+
+
+# stellar-macros 0.8.0 (src/lib.rs, helpers.rs, pausable.rs) re-emits the
+# function with its signature and remaining attributes and prepends one call
+# on the Env argument to the original block. Nothing else changes.
+_GUARD_CRATE = "stellar-macros"
+_GUARD_VERSIONS = {"0.8.0"}
+_GUARDS = {
+    "only_owner": dict(
+        assumption="owner_auth", call="stellar_access::ownable::enforce_owner_auth",
+        precondition="the instance-storage Ownable owner is set and authorizes this invocation",
+        model="SorobanLean.OpenZeppelin.Ownable.withOnlyOwner"),
+    "when_not_paused": dict(
+        assumption="not_paused", call="stellar_contract_utils::pausable::when_not_paused",
+        precondition="the instance-storage Pausable flag is absent or false",
+        model="SorobanLean.OpenZeppelin.Pausable.withWhenNotPaused"),
+    "when_paused": dict(
+        assumption="paused", call="stellar_contract_utils::pausable::when_paused",
+        precondition="the instance-storage Pausable flag is true",
+        model="SorobanLean.OpenZeppelin.Pausable.withWhenPaused"),
+}
+# Attributes that never rewrite a method body.
+_INERT = {"doc", "allow", "warn", "deny", "forbid", "expect", "inline", "must_use", "cold",
+          "track_caller", "deprecated", "cfg"}
+
+
+def _attribute_name(tokens):
+    """Spell an attribute path without its arguments, for diagnostics."""
+    name = []
+    for t in tokens:
+        if t in ("(", "[", "{", "="):
+            break
+        name.append(t)
+    return "".join(name) or "?"
 
 
 def _compatible(tokens, abi_type):
@@ -114,19 +155,25 @@ class _File:
         # The SDK ABI may encode failures separately from Result<T, Error>.
         return "Result" in output or len(values) == 1 and _compatible(output, values[0])
 
-    def _scope(self, i, stop, modules, enabled, impl=None, directories=()):
+    def _scope(self, i, stop, modules, enabled, impl=None, directories=(), guards=None):
         """Walk items, skipping delimited token trees instead of searching their contents."""
-        t, attrs = self.tokens, []
+        t, attrs, outer, first = self.tokens, [], [], None
         aliases = {"contractimpl"}
         sdk_paths = {"soroban_sdk"}
+        # Local names bound to an OpenZeppelin guard macro by a direct import.
+        guards = dict(guards or {})
         while i < stop:
             if t[i] == "#":
                 mark = i + 1
-                if t[mark] == "!":
+                inner = t[mark] == "!"
+                if inner:
                     mark += 1
                 if t[mark] == "[":
                     end = self.end[mark]
                     attrs.append(t[mark+1:end])
+                    if not inner:
+                        outer.append(t[mark+1:end])
+                        first = i if first is None else first
                     i = end + 1
                     continue
             start = i
@@ -166,6 +213,8 @@ class _File:
                     elif (t[path+2:path+4] == ["contractimpl", "as"] and j == path+5
                           and _IDENT.fullmatch(t[path+4])):
                         aliases.add(t[path+4])
+                elif t[path] == "stellar_macros" and t[path+1] == "::":
+                    guards.update(self._guard_imports(path + 2, j))
             elif t[i:j] == ["include", "!", "(", "<literal>", ")"] and active and impl is None:
                 self.includes.append((modules, self._literal_path(i+3)))
             elif t[i] == "mod" and j == i + 2 and _IDENT.fullmatch(t[i+1]) and impl is None:
@@ -196,29 +245,85 @@ class _File:
                     if not depth and token == "for":
                         trait = True
                     depth += (token == "<") - (token == ">")
-                self._scope(j+1, last, modules, active and contract, trait)
+                self._scope(j+1, last, modules, active and contract, trait, guards=guards)
             elif block and impl is not None and (public or impl) and t[i] == "fn" and t[i+2] == "(":
-                self.methods.append((t[i+1], start, last, i+2, j, modules, active, impl))
+                self.methods.append((t[i+1], start, last, i+2, j, modules, active, impl,
+                                     start if first is None else first,
+                                     self._attributes(outer, guards)))
             elif block and "!" in t[i:j]:
                 self.macros.append((start, last))
-            attrs = []
+            attrs, outer, first = [], [], None
             i = last + 1
 
-    def matches(self, abi, prefix, line=None):
-        for name, first, last, args, body, suffix, active, trait in self.methods:
+    def _guard_imports(self, i, stop):
+        """Bind `use stellar_macros::{name [as alias], ...};` names. Globs bind nothing."""
+        t, names = self.tokens, {}
+        if t[i] == "{":
+            i, stop = i + 1, self.end[i]
+        while i < stop:
+            j = i
+            while j < stop and t[j] != ",":
+                j = self.end.get(j, j) + 1
+            item = t[i:j]
+            if len(item) == 1 and item[0] in _GUARDS:
+                names[item[0]] = item[0]
+            elif len(item) == 3 and item[0] in _GUARDS and item[1] == "as" and _IDENT.fullmatch(item[2]):
+                names[item[2]] = item[0]
+            i = j + 1
+        return names
+
+    def _attributes(self, outer, guards):
+        """Return guards in execution order and the attributes that may rewrite the body."""
+        found, unknown = [], []
+        for a in outer:
+            if a[:1] and a[0] in _INERT or a[:1] in (["rustfmt"], ["clippy"]) and a[1:2] == ["::"]:
+                continue
+            if len(a) == 1 and a[0] in guards:
+                found.append(guards[a[0]])
+            elif len(a) == 3 and a[:2] == ["stellar_macros", "::"] and a[2] in _GUARDS:
+                found.append(a[2])
+            else:
+                unknown.append(_attribute_name(a))
+        # The outermost attribute expands first and wraps the later ones, so
+        # the check emitted by the last attribute runs first.
+        return found[::-1], unknown
+
+    def matches(self, abi, prefix, line=None, guard_pin=None):
+        for name, first, last, args, body, suffix, active, trait, attr, (guards, unknown) in self.methods:
             if name != abi["name"] or not self._signature(args, body, abi):
                 continue
             if line is None and not active:
                 continue
-            if line is not None and not self._line(first) <= line <= self._line(body):
+            # An attribute macro may give the generated item the span of its
+            # attribute, so the dispatcher line can precede `fn`.
+            if line is not None and not self._line(attr) <= line <= self._line(body):
+                continue
+            location = dict(file=self.file, source_sha256=self.digest, line=self._line(first),
+                            end_line=self._line(last))
+            if unknown:
+                yield _open("method attribute macro " + ", ".join(f"#[{n}]" for n in unknown) +
+                            " may rewrite the body and its expansion is not modeled",
+                            evidence="attribute_macro", attributes=unknown, **location)
+                continue
+            if guards and guard_pin is None:
+                yield _open("method guard " + ", ".join(f"#[{g}]" for g in guards) +
+                            f" needs a locked crates.io {_GUARD_CRATE} release in "
+                            + ", ".join(sorted(_GUARD_VERSIONS)),
+                            evidence="attribute_macro", attributes=guards, **location)
                 continue
             method = self._text(first, last)
             parser_text = ("pub " if self.tokens[first] == "fn" else "") + method
-            yield dict(status="resolved", file=self.file, line=self._line(first), end_line=self._line(last),
-                       module="::".join(prefix if line is not None else prefix + suffix), trait_impl=trait,
-                       method=method, source="\n" * (self._line(first) - 1) + parser_text,
-                       source_sha256=self.digest, method_sha256=_hash(method),
-                       evidence="charon" if line is not None else "contractimpl", diagnostics=[])
+            row = dict(status="resolved", module="::".join(prefix if line is not None else prefix + suffix),
+                       trait_impl=trait, method=method, source="\n" * (self._line(first) - 1) + parser_text,
+                       method_sha256=_hash(method), evidence="charon" if line is not None else "contractimpl",
+                       diagnostics=[], **location)
+            if guards:
+                # The literal method omits these checks. They run before it,
+                # so every claim about the method holds only under them.
+                row["guards"] = [dict(attribute=g, crate=_GUARD_CRATE, version=guard_pin,
+                                      correspondence="open", **_GUARDS[g]) for g in guards]
+                row["assumptions"] = [_GUARDS[g]["assumption"] for g in guards]
+            yield row
 
 
 class _Package:
@@ -230,6 +335,20 @@ class _Package:
         self.prefix = (package.replace("-", "_"),)
         self.cache = {}
         self.graph = None
+        self.guard_pin = self._guard_pin()
+
+    def _guard_pin(self):
+        """Return the single locked crates.io guard macro version whose expansion was read."""
+        try:
+            lock = tomllib.loads((self.workspace / "Cargo.lock").read_text())
+        except (OSError, ValueError):
+            return None
+        rows = [p for p in lock.get("package", []) if p.get("name") == _GUARD_CRATE]
+        if len(rows) != 1 or rows[0].get("version") not in _GUARD_VERSIONS:
+            return None
+        if rows[0].get("source") != "registry+https://github.com/rust-lang/crates.io-index":
+            return None
+        return rows[0]["version"]
 
     def file(self, path):
         resolved = path.resolve(strict=True)
@@ -283,7 +402,7 @@ class _Package:
             _check(len(path) >= 2 and path[0] == self.prefix[0] and path[-1] == ep["name"])
             _check(type(line) is int and line > 0 and not Path(origin["file"]).is_absolute())
             rust = self.file(self.workspace / origin["file"])
-            matches = list(rust.matches(abi, tuple(path[:-1]), line))
+            matches = list(rust.matches(abi, tuple(path[:-1]), line, self.guard_pin))
             if not matches:
                 for first, last in rust.macros:
                     if rust._line(first) <= line <= rust._line(last):
@@ -296,7 +415,7 @@ class _Package:
         else:
             if self.graph is None:
                 self.graph = self._modules()
-            matches = [m for rust, prefix in self.graph for m in rust.matches(abi, prefix)]
+            matches = [m for rust, prefix in self.graph for m in rust.matches(abi, prefix, None, self.guard_pin)]
         if len(matches) != 1:
             return _open("no unique contract implementation for ABI endpoint")
         return matches[0]
