@@ -219,13 +219,6 @@ def devirtualize_fnptr(data):
     return rewritten
 
 
-def _is_promoted_const(fun):
-    return any(
-        isinstance(p, dict) and isinstance(p.get("Builtin"), list) and p["Builtin"] and p["Builtin"][0] == "PromotedConst"
-        for p in fun.get("item_meta", {}).get("name", [])
-    )
-
-
 def rewrite_global_reads(data):
     """Lower Read(Global gid) inside PromotedConst functions into direct Call statements."""
     tr = data["translated"]

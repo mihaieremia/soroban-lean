@@ -13,19 +13,21 @@ from pathlib import Path
 
 from . import effect_records, extraction, llbc_paths
 from .evidence import fingerprint
+from .llbc_paths import (
+    Unsupported,
+    _close,
+    _get,
+    _known_value,
+    _known_variant,
+    _opaque,
+    _set,
+    _walk,
+)
 
 FORMAT = "srbl-llbc-effects-v1"
 MAX_PATHS = 16
 MAX_STATES = 256
 MAX_DEPTH = 16
-
-
-class Unsupported(Exception):
-    pass
-
-
-def _opaque(reason):
-    return {"opaque": reason}
 
 
 # ---------------------------------------------------------------------------
@@ -214,17 +216,6 @@ class _Program:
         return None, []
 
 
-def _walk(value):
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, dict):
-            yield item
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
-
-
 # ---------------------------------------------------------------------------
 # Symbolic state.
 
@@ -253,37 +244,6 @@ class _State:
         self.cells += 1
         self.memory[self.cells] = term
         return self.cells
-
-
-def _get(term, field):
-    """Project a field from a term: from a constructor, an update, or symbolically."""
-    while isinstance(term, dict) and "with" in term:
-        if term["field"] == field:
-            return term["value"]
-        term = term["with"]
-    if isinstance(term, dict) and "ctor" in term:
-        fields = term.get("fields") or {}
-        if field in fields:
-            return fields[field]
-    if isinstance(term, dict) and "closure" in term:
-        caps = term.get("captures") or []
-        if str(field).isdigit() and int(field) < len(caps):
-            return caps[int(field)]
-    if isinstance(term, dict) and "ref" in term:
-        return None
-    return {"field": field, "of": term}
-
-
-def _set(term, path, value):
-    if not path:
-        return value
-    head, rest = path[0], path[1:]
-    inner = _set(_get(term, head), rest, value) if rest else value
-    if isinstance(term, dict) and "ctor" in term and head in (term.get("fields") or {}):
-        fields = dict(term["fields"])
-        fields[head] = inner
-        return dict(term, fields=fields)
-    return {"with": term, "field": head, "value": inner}
 
 
 class _Frame:
@@ -802,35 +762,6 @@ class Extractor:
                     term["default"] = args[1]
                 return "value", term
         return None
-
-
-def _known_variant(term):
-    if isinstance(term, dict) and "ctor" in term:
-        return term.get("variant")
-    return None
-
-
-def _known_value(term):
-    if isinstance(term, dict) and "const" in term and isinstance(term["const"], (int, bool)):
-        return int(term["const"]) if isinstance(term["const"], bool) else term["const"]
-    return None
-
-
-def _close(term, state, depth=0):
-    """Replace references inside a term by the terms they point to."""
-    if depth > 64:
-        return _opaque("deep term")
-    if isinstance(term, dict):
-        if "ref" in term:
-            cell, path = term["ref"]
-            inner = state.memory.get(cell)
-            for field in path:
-                inner = _get(inner, field)
-            return _close(inner, state, depth + 1)
-        return {k: _close(v, state, depth + 1) for k, v in term.items()}
-    if isinstance(term, list):
-        return [_close(v, state, depth + 1) for v in term]
-    return term
 
 
 # ---------------------------------------------------------------------------

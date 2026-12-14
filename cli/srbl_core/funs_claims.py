@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import re
 from pathlib import Path
 
-from .execution import CheckError, digest
+from .execution import CheckError
 
 _START = re.compile(
     r"^(/--|@\[|def\b|theorem\b|structure\b|inductive\b|instance\b|impl_def\b|opaque\b|axiom\b|abbrev\b|namespace\b|end\b|mutual\b)"
