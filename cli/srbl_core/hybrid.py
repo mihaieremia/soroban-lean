@@ -21,10 +21,13 @@ FORMAT = "srbl-hybrid-v1"
 
 
 def _inputs(args, out):
-    return dict(sources=automatic.workspace_inputs(args.workspace, out),
-                lock=digest(args.workspace / "Cargo.lock"),
-                **{name: digest(path) if path else None for name, path in
-                   (("design", args.design), ("spec", args.spec))})
+    inputs = dict(sources=automatic.workspace_inputs(args.workspace, out),
+                  lock=digest(args.workspace / "Cargo.lock"),
+                  **{name: digest(path) if path else None for name, path in
+                     (("design", args.design), ("spec", args.spec))})
+    if getattr(args, "intent_note", None):
+        inputs["intent_note"] = digest(args.intent_note)
+    return inputs
 
 
 def _rows(source):
@@ -245,7 +248,8 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
     report = dict(format=FORMAT, mode=args.mode, inputs=inputs, spec_sha256=inputs["spec"],
                   config={k: str(v.resolve()) if v else None for k, v in
                           (("workspace", args.workspace), ("soroban_lean", args.soroban_lean),
-                           ("spec", args.spec), ("design", args.design))},
+                           ("spec", args.spec), ("design", args.design))} | (
+                      {"intent_note": str(args.intent_note.resolve())} if getattr(args, "intent_note", None) else {}),
                   require_coverage=args.require_coverage, independent_judge=args.independent_judge,
                   auto_repair=args.auto_repair, provider=router.summary(), obligations=results,
                   coverage=source["coverage"], assumptions=source["assumptions"],
@@ -292,13 +296,14 @@ def _router(args, out, previous=None):
         root = root.resolve()
         require(not args.soroban_lean.resolve().is_relative_to(root) and
                 all(path.resolve().is_relative_to(root) for path in
-                    (args.workspace, args.spec, args.design) if path), "inputs outside synthetic root")
+                    (args.workspace, args.spec, args.design, getattr(args, "intent_note", None)) if path),
+                "inputs outside synthetic root")
         require(not any(p.is_symlink() for p in (args.workspace / "src").rglob("*")),
                 "unexpected symlink in synthetic sources")
 
     def permit(stage, packet):
         # Never route raw build logs, filesystem paths or arbitrary repair prompts.
-        if stage not in ("propose", "review", "proof", "build_repair", "discover"):
+        if stage not in ("propose", "review", "proof", "build_repair", "discover", "intent"):
             return False
         body = json.dumps(packet)
         return not any(str(path) in body for path in (Path.home(), args.soroban_lean.resolve(), root) if path is not None)
@@ -359,6 +364,13 @@ def _execute(args, out, replay_from=None):
             models.append((model, code))
             if "review" in model:
                 reviews[item["id"]] = model["review"]
+    if getattr(args, "draft_intent", False):
+        # Independent intent from the interface alone, attributed to the provider.
+        require(index is not None and args.mode != "offline", "provider intent needs repo in assisted or hybrid mode")
+        from . import intent_drafts
+        note = args.intent_note.read_text() if getattr(args, "intent_note", None) else None
+        rows = intent_drafts.draft(scan, router, intent_drafts.analyses_for(scan, index), design=note)
+        models.extend(intent_drafts.settle(rows))
     repo = None
     if getattr(args, "repository", False):
         from .repository import collect
@@ -428,6 +440,7 @@ def replay(args):
                        strict="strict" in old,
                        indexed="endpoint_index" in old.get("repository", {}),
                        repository="repository" in old, repo_packages=old.get("repository", {}).get("packages", []),
+                       draft_intent=any(r.get("source") == "provider_intent" for r in old["obligations"]),
                        mode=old["mode"], independent_judge=old["independent_judge"],
                        require_coverage=old["require_coverage"], auto_repair=old["auto_repair"],
                        jobs=args.jobs, previous=None, previous_attempt=base, timeout=600, attempts=old["provider"]["limits"]["attempts"])

@@ -41,7 +41,9 @@
   "arms": [
     "offline",
     "claude",
-    "codex"
+    "codex",
+    "claude-intent",
+    "codex-intent"
   ],
   "timeout_seconds": 1800,
   "expect": {
@@ -171,6 +173,72 @@
             "diagnostic": "Advisory hypothesis only"
           },
           "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:map-ledger::rebalance"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis"
+            ],
+            "diagnostic": "Advisory hypothesis only"
+          },
+          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:map-ledger::rebalance"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis"
+            ],
+            "diagnostic": "Advisory hypothesis only"
+          },
+          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
+        }
+      ]
+    }
+  },
+  "arm_goal": {
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id_prefix": "intent-map-ledger-rebalance-",
+            "operation": "storage_reconciliation"
+          },
+          "status": "refuted_under_model",
+          "note": "Provider intent from the interface alone must refute the defect once settlement is wired."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id_prefix": "intent-map-ledger-rebalance-",
+            "operation": "storage_reconciliation"
+          },
+          "status": "refuted_under_model",
+          "note": "Provider intent from the interface alone must refute the defect once settlement is wired."
         }
       ]
     }

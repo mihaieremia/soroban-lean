@@ -36,6 +36,14 @@ setup error.
 | offline | `--mode offline --provider offline` | no requests |
 | claude | `--mode hybrid --provider claude --synthetic-root ROOT` | `--provider-max-usd`, `--max-requests`, `--provider-budget` seconds |
 | codex | `--mode hybrid --provider codex --synthetic-root ROOT` | `--max-requests`, `--provider-budget` seconds |
+| claude-intent, codex-intent | the provider flags plus `--draft-intent` | as above |
+
+The intent arms also ask the provider for intended storage relations from the
+interface alone: endpoint names, argument names and types, ABI docs and
+declared storage fields, never method bodies. These become locked
+requirement rows with `provider:NAME` intent. They stay open until a
+settlement backend checks them. `arm_goal` sets their goal, with the same
+merge rules as `arm_expect`.
 
 Codex reports token counts, not a cost estimate. Its receipts record tokens
 per request and leave the USD estimate empty. Provider arms tolerate extra

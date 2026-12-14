@@ -93,6 +93,9 @@ def configure(name, sub):
     if name == "repo":
         sub.add_argument("--strict", action="store_true",
                          help="Require implementation, SDK, compiled and host evidence for every claim")
+        sub.add_argument("--draft-intent", action="store_true",
+                         help="Ask the provider for intended storage relations from the interface alone")
+        sub.add_argument("--intent-note", type=Path, help="Optional design note for --draft-intent")
         sub.set_defaults(repository=True, mode="offline", auto_repair=True, require_coverage=True, max_requests=20)
         return
     if name == "report":
