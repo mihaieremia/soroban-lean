@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from srbl_core import source_resolution, state_candidates, storage_helpers
-from test_record_drafts import closure
+from srbl_core import keyed_drafts, source_resolution, state_candidates, storage_helpers
+from test_record_drafts import ROOT, closure
 
 SOURCE = """#![no_std]
 use soroban_sdk::{contract, contractimpl, contracttype, panic_with_error, Env};
@@ -117,6 +117,52 @@ class KeyedViews(unittest.TestCase):
                          guards=[dict(attribute="only_owner", version="0.8.0", assumption="owner_auth",
                                       precondition="the owner authorizes", model="Ownable")])
         self.assertEqual(detail["status"], "no_supported_update", detail.get("diagnostics"))
+
+
+CREDIT = SOURCE.replace("""pub fn cash(env: &Env, market: &MarketKey) -> i128 {
+    load_snapshot(env, market).cash
+}""", """pub fn cash(env: &Env, market: &MarketKey) -> i128 {
+    load_snapshot(env, market).cash
+}
+
+pub fn write_snapshot(env: &Env, market: &MarketKey, snapshot: &Snapshot) {
+    env.storage().persistent().set(&Slot::State(market.clone()), snapshot);
+}
+
+pub fn credit(env: &Env, market: &MarketKey, amount: i128) {
+    let mut snapshot = read_snapshot(env, market);
+    snapshot.cash = snapshot.cash.checked_add(amount).unwrap();
+    write_snapshot(env, market, &snapshot);
+}""").replace("""    pub fn get_cash(env: Env, market: MarketKey) -> i128 {
+        cash(&env, &market)
+    }""", """    pub fn get_cash(env: Env, market: MarketKey, amount: i128) {
+        credit(&env, &market, amount);
+    }""")
+
+
+class KeyedMembers(unittest.TestCase):
+    def test_member_reconciliation_and_reasons(self):
+        ep = dict(name="get_cash", abi=dict(name="get_cash", outputs=[], inputs=[
+            dict(name="market", type={"udt": {"name": "MarketKey"}}), dict(name="amount", type="i128")]))
+        package = dict(status="discovered", endpoints=[ep], project=dict(source="lib.rs"))
+        root = tempfile.mkdtemp()
+        Path(root, "lib.rs").write_text(CREDIT)
+        scan = dict(workspace=root, status="completed", packages=dict(p=package))
+        resolved = source_resolution.resolve(scan)
+        rows, coverage = state_candidates.analyze(scan, resolved, {"p::get_cash": closure(CREDIT, root="p::get_cash")})
+        shutil.rmtree(root)
+        keyed = [r for r in rows if r["predicate"]["operation"] == "keyed_member_reconciliation"]
+        self.assertEqual(len(keyed), 1, coverage["p::get_cash"])
+        predicate = keyed[0]["predicate"]
+        self.assertEqual((predicate["collection"]["member"], predicate["collection"]["key"]), ("cash", "market"))
+        self.assertEqual(predicate["relation"]["eq"][1]["add"][1]["sum"], [dict(sign=1, amount="amount")])
+        # The untouched member reconciles to itself and gets no draft.
+        self.assertNotIn("debt", " ".join(coverage["p::get_cash"].get("keyed_members", [])))
+        self.assertEqual([s["op"] for s in predicate["observations"]["flow"]], ["read", "add", "copy"])
+        if shutil.which("lake"):
+            with tempfile.TemporaryDirectory() as out:
+                keyed_drafts.discharge(keyed, Path(out), ROOT)
+            self.assertEqual(keyed[0]["status"], "checked_under_model", keyed[0].get("diagnostics"))
 
 
 if __name__ == "__main__":

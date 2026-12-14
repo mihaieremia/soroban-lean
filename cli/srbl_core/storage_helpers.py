@@ -209,7 +209,11 @@ def _formals(tokens, open_index):
     for i in range(open_index + 1, len(tokens)):
         token = tokens[i]
         if not depth and token in (",", ")"):
-            if current:
+            if current in (["self"], ["&", "self"], ["&", "mut", "self"], ["mut", "self"]):
+                # A method receiver binds `self`.
+                _check(not names)
+                names.append("self")
+            elif current:
                 at = 1 if current[0] == "mut" else 0
                 _check(len(current) > at + 2 and current[at + 1] == ":"
                        and re.fullmatch(r"[a-zA-Z_]\w*", current[at]) and current[at] not in names)
@@ -261,12 +265,46 @@ def _renamable(tokens, i):
 
 
 def _rename(tokens, mapping):
-    return [mapping.get(t, t) if _renamable(tokens, i) else t for i, t in enumerate(tokens)]
+    """Rename identifier uses; a mapping value may be a token list (e.g. a member path)."""
+    out = []
+    for i, t in enumerate(tokens):
+        value = mapping.get(t, t) if _renamable(tokens, i) else t
+        out.extend(value if isinstance(value, list) else [value])
+    return out
+
+
+def _shorthand(tokens):
+    """`S { a, b: c }` → `S { a: a, b: c }`, so renaming never changes a field label."""
+    out, stack = [], []
+    for i, t in enumerate(tokens):
+        if t == "{":
+            stack.append(bool(i and re.fullmatch(r"[A-Z]\w*", tokens[i - 1])))
+        elif t == "}" and stack:
+            stack.pop()
+        literal = stack and stack[-1] and t not in ("{", "}")
+        if (literal and re.fullmatch(r"[a-z_]\w*", t) and tokens[i - 1] in ("{", ",")
+                and tokens[i + 1:i + 2] in ([","], ["}"])):
+            out.extend([t, ":", t])
+        else:
+            out.append(t)
+    return out
+
+
+def _declared_all(statement):
+    """Names a top-level let introduces: one, or each of a flat tuple pattern."""
+    if statement[:1] != ["let"]:
+        return []
+    if statement[1:2] == ["("]:
+        close = statement.index(")")
+        names = [t for t in statement[2:close] if t not in (",", "mut")]
+        _check(names and all(re.fullmatch(r"[a-zA-Z_]\w*", n) and n != "_" for n in names))
+        return names
+    return [_declared(statement)]
 
 
 def _declared(statement):
-    """The name a top-level let introduces, or None."""
-    if statement[:1] != ["let"]:
+    """The name a top-level let introduces, or None (also for a tuple pattern)."""
+    if statement[:1] != ["let"] or statement[1:2] == ["("]:
         return None
     at = 2 if statement[1:2] == ["mut"] else 1
     _check(len(statement) > at and re.fullmatch(r"[a-zA-Z_]\w*", statement[at]) and statement[at] != "_")
@@ -345,7 +383,7 @@ class Helpers:
     """Content-pinned local helpers of one complete closure, indexed by final path segment."""
 
 
-def closure_gaps(closure, guarded=False):
+def closure_gaps(closure, guarded=False, runner=None):
     """(usable, event gaps, other gaps) of a closure for storage effects.
 
     A partial closure whose only gaps are generated event declarations is
@@ -358,7 +396,10 @@ def closure_gaps(closure, guarded=False):
     own = f"{root}: generated or unsupported declaration at "
 
     def accounted(gap):
-        return _EVENT_DECLARATION.fullmatch(gap) or guarded and root and gap.startswith(own)
+        # In leg mode, the batch runner's single unresolved call is the leg analyzed in its place.
+        return (_EVENT_DECLARATION.fullmatch(gap) or guarded and root and gap.startswith(own)
+                or runner is not None and (gap == f"{runner}: 1 unresolved calls" or root and re.match(
+                    re.escape(root) + r"::call(?:_mut|_once)?: generated or unsupported declaration at ", gap)))
 
     events = [g for g in gaps if accounted(g)]
     others = [g for g in gaps if not accounted(g)]
@@ -370,8 +411,8 @@ def closure_gaps(closure, guarded=False):
 class Helpers:
     """Content-pinned local helpers of one usable closure, indexed by final path segment."""
 
-    def __init__(self, closure, guarded=False):
-        _check(closure_gaps(closure, guarded)[0])
+    def __init__(self, closure, guarded=False, runner=None):
+        _check(closure_gaps(closure, guarded, runner)[0])
         helpers = closure.get("helpers", [])
         require(isinstance(helpers, list) and all(
             isinstance(h, dict) and isinstance(h.get("source"), str) and isinstance(h.get("path"), str)
@@ -400,6 +441,43 @@ class Helpers:
             for caller in helper["called_by"]:
                 self.children.setdefault(caller, []).append(helper["path"])
         self.tags = {}
+
+    def resolve(self, name, qualifier=None, caller=None, method=False):
+        """The local helper a call names. `T::name` needs LLBC evidence of an impl of T.
+
+        Charon helper paths drop impl segments, so a bare final-segment match
+        could bind `PoolState::from` to an unrelated local `from`. A qualified
+        call resolves only through an LLBC call site whose callee is a method
+        of an impl with self type T (or a module path ending in T).
+        """
+        if qualifier is None or not re.fullmatch(r"[A-Z]\w*", qualifier):
+            found = self.lookup(name)
+            if found is None and caller is not None:
+                # Ambiguous by name: the caller's own LLBC call decides, an impl method for
+                # `recv.name(..)`, a free `…::name` otherwise.
+                paths = set()
+                for site in self.sites.get(caller, []):
+                    match = re.fullmatch(r"(.*)::\{[\w:]+\}::" + re.escape(name), site["callee"])
+                    if method and match:
+                        paths.add(match[1] + "::" + name)
+                    elif not method and site["callee"].endswith("::" + name) and "{" not in site["callee"]:
+                        paths.add(site["callee"])
+                candidates = [h for h in self.by_name.get(name, []) if h["path"] in paths]
+                found = candidates[0] if len(candidates) == 1 and len(paths) == 1 else None
+            return found
+        found = set()
+        for sites in self.sites.values():
+            for site in sites:
+                match = re.fullmatch(r"(.*)::\{([\w:]+)\}::" + re.escape(name), site["callee"])
+                if match and match[2].split("::")[-1] == qualifier:
+                    found.add(site["callee"])
+        # Exact impl-qualified paths first; impl-less paths only when they are unambiguous.
+        exact = [h for h in self.by_name.get(name, []) if h.get("qualified") in found]
+        if exact:
+            return exact[0] if len(exact) == 1 else None
+        stripped = {re.sub(r"::\{[\w:]+\}", "", c) for c in found}
+        candidates = [h for h in self.by_name.get(name, []) if h["path"] in stripped and not h.get("qualified")]
+        return candidates[0] if len(candidates) == 1 and len(found) == 1 else None
 
     def lookup(self, name):
         """The unique local helper with this final segment, else None."""
@@ -464,6 +542,108 @@ class Helpers:
                     out[i] = f"{TOKEN_METHOD}{token}__{ident}"
         return out
 
+    def constructs(self, path):
+        """The helper's whole body is one struct literal: a pure constructor or conversion."""
+        tokens = self.sources[path]
+        if "{" not in tokens:
+            return False
+        body = tokens[tokens.index("{") + 1:-1]
+        return (len(body) >= 3 and re.fullmatch(r"[A-Z]\w*", body[0]) is not None and body[1] == "{"
+                and _close(body, 1) == len(body) - 1)
+
+    def self_type(self, path):
+        """The impl self type of a method, from its qualified LLBC path, else None."""
+        helper = next((h for hs in self.by_name.values() for h in hs if h["path"] == path), None)
+        match = re.search(r"\{([\w:]+)\}::\w+$", (helper or {}).get("qualified") or "")
+        return match[1].split("::")[-1] if match else None
+
+    def receiver(self, path):
+        """`self`, `&self` or `&mut self` when the helper is a method, else None."""
+        tokens = self.sources[path]
+        if "fn" not in tokens:
+            return None
+        i = tokens.index("fn") + 2
+        for form in (["&", "mut", "self"], ["&", "self"], ["mut", "self"], ["self"]):
+            if tokens[i + 1:i + 1 + len(form)] == form and tokens[i + 1 + len(form)] in (",", ")"):
+                return " ".join(form).replace("& ", "&")
+        return None
+
+    def formal_types(self, path):
+        """Each formal's declared type tokens, `self` included."""
+        tokens = self.sources[path]
+        i = tokens.index("fn") + 2
+        types, current, depth = {}, [], 0
+        for token in tokens[i + 1:]:
+            if not depth and token in (",", ")"):
+                if current:
+                    at = 1 if current[0] == "mut" else 0
+                    if "self" in current[:3] and ":" not in current:
+                        types["self"] = current
+                    elif len(current) > at + 1 and current[at + 1] == ":":
+                        types[current[at]] = current[at + 2:]
+                if token == ")":
+                    break
+                current = []
+                continue
+            depth += token in ("(", "[", "{", "<")
+            depth -= token in (")", "]", "}", ">")
+            current.append(token)
+        return types
+
+    def member_writes(self, path, formal, seen=frozenset()):
+        """Members of the struct behind `formal` that the helper may assign, or None if unknown.
+
+        Follows `formal.m = …`, `&mut self` methods on it, and `&mut` forwarding
+        to other closure helpers. Any other mutable use is unknown.
+        """
+        if (path, formal) in seen:
+            return set()
+        seen = seen | {(path, formal)}
+        tokens = self.sources[path]
+        body = tokens[tokens.index("{"):]
+        writes = set()
+        for i, t in enumerate(body):
+            if t != formal or body[i - 1:i] in (["."], ["::"]):
+                continue
+            nxt = body[i + 1:i + 5]
+            if nxt[:1] == ["."] and len(nxt) > 2 and nxt[2] == "=":
+                writes.add(nxt[1])
+            elif nxt[:1] == ["."] and len(nxt) > 2 and nxt[2] == "(":
+                helper = self.lookup(nxt[1])
+                kind = helper and self.receiver(helper["path"])
+                if kind == "&mut self":
+                    inner = self.member_writes(helper["path"], "self", seen)
+                    if inner is None:
+                        return None
+                    writes |= inner
+                elif kind is None and helper is None and nxt[1] not in ("clone",):
+                    # A method outside the closure on a mutable struct: unknown.
+                    return None
+            elif nxt[:1] in ([","], [")"]) and body[i - 1:i] in (["("], [","], ["mut"]):
+                # Passed on: find the callee and the parameter position.
+                j, depth = i, 0
+                while j > 0:
+                    j -= 1
+                    depth += body[j] == ")"
+                    depth -= body[j] == "("
+                    if depth < 0:
+                        break
+                callee = body[j - 1] if j > 0 else None
+                helper = callee and self.lookup(callee)
+                if helper is None:
+                    return None
+                args, _ = _split_args(body, j)
+                position = next(k for k, a in enumerate(args) if formal in a)
+                formals = list(self.formal_types(helper["path"]))
+                offset = 1 if formals[:1] == ["self"] else 0
+                if position + offset >= len(formals):
+                    return None
+                inner = self.member_writes(helper["path"], formals[position + offset], seen)
+                if inner is None:
+                    return None
+                writes |= inner
+        return writes
+
     def reads_self(self, path):
         """An impl method whose receiver is `&self`: it cannot mutate the struct it is called on."""
         tokens = self.sources[path]
@@ -513,15 +693,48 @@ class Helpers:
         return tags
 
 
+def _split_args(tokens, open_index):
+    """Top-level argument token lists of the group opening at open_index, and its close."""
+    args, current, depth = [], [], 0
+    for i in range(open_index + 1, len(tokens)):
+        token = tokens[i]
+        if not depth and token in (",", ")"):
+            if current:
+                args.append(current)
+            if token == ")":
+                return args, i
+            current = []
+            continue
+        depth += token in ("(", "[", "{")
+        depth -= token in (")", "]", "}")
+        current.append(token)
+    raise _Unsupported
+
+
 def _actual(arg):
-    """An identifier argument, optionally borrowed or cloned."""
-    match = re.fullmatch(r"&?([a-zA-Z_]\w*)(?:\.clone\(\))?", arg)
-    _check(match and match[1] not in _KEYWORDS)
-    return match[1]
+    """An identifier or member-path argument (token list), optionally borrowed, `&mut` or cloned.
+
+    Returns a name, or a token list for a member path such as `self.env`.
+    """
+    tokens = list(arg)
+    if tokens[:2] == ["&", "mut"]:
+        tokens = tokens[2:]
+    elif tokens[:1] == ["&"]:
+        tokens = tokens[1:]
+    if tokens[-4:] == [".", "clone", "(", ")"]:
+        tokens = tokens[:-4]
+    _check(tokens and len(tokens) % 2 == 1 and all(
+        (t == "." if i % 2 else re.fullmatch(r"[a-zA-Z_]\w*", t)) for i, t in enumerate(tokens)))
+    _check(tokens[0] not in _KEYWORDS - {"self"})
+    return tokens[0] if len(tokens) == 1 else tokens
 
 
 def _call(tokens):
-    """(callee segment, args, end) of `path::to::f(args)`, or None."""
+    """(callee segment, argument token lists, end, receiver) of `path::f(..)` or `recv.f(..)`, or None."""
+    if (len(tokens) >= 4 and re.fullmatch(r"[a-zA-Z_]\w*", tokens[0]) and tokens[1] == "."
+            and re.fullmatch(r"[a-z_]\w*", tokens[2]) and tokens[3] == "("):
+        args, end = _split_args(tokens, 3)
+        return tokens[2], args, end, tokens[0]
     i = 0
     while i + 1 < len(tokens) and tokens[i + 1] == "::":
         i += 2
@@ -529,11 +742,11 @@ def _call(tokens):
         return None
     if any(not re.fullmatch(r"\w+", tokens[j]) for j in range(0, i, 2)):
         return None
-    args, end = _args(tokens, i + 1)
-    return tokens[i], args, end
+    args, end = _split_args(tokens, i + 1)
+    return tokens[i], args, end, None, tokens[i - 2] if i >= 2 else None
 
 
-def expand(source, name, closure, depth=8, tokens=False, guarded=False):
+def expand(source, name, closure, depth=8, tokens=False, guarded=False, runner=None):
     """Splice storage-touching local helpers into one flat body with unique let names.
 
     Returns the rewritten source and the ordered list of inlined helper
@@ -542,7 +755,7 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False):
     """
     from .infer import method_parser
 
-    helpers = Helpers(closure, guarded)
+    helpers = Helpers(closure, guarded, runner)
     inline_tokens = tokens
     cursor = method_parser(source, name)
     tokens = cursor.tokens
@@ -555,25 +768,50 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False):
     formals, _ = _formals(tokens, 0)
     chain = []
 
-    def inlinable(value):
+    def inlinable(value, owner):
+        """Inline a call that reaches storage or token calls, or that may mutate a caller's struct."""
         call = _call(value)
-        helper = call and helpers.lookup(call[0])
-        if helper and (helpers.touches_storage(helper["path"]) or
-                       inline_tokens and helpers.calls_tokens(helper["path"])):
+        helper = call and helpers.resolve(call[0], call[4] if len(call) > 4 else None, owner,
+                                          method=call[3] is not None)
+        if not helper:
+            return None, None
+        receiver = helpers.receiver(helper["path"])
+        if (call[3] is None) != (receiver is None):
+            return None, None
+        mutates = receiver == "&mut self" or any(a[:2] == ["&", "mut"] for a in call[1])
+        if (mutates or helpers.touches_storage(helper["path"]) or helpers.constructs(helper["path"]) or
+                inline_tokens and helpers.calls_tokens(helper["path"])):
             return call, helper
         return None, None
 
-    def parts(body, visible):
+    def parts(body, visible, owner):
         """Statements with their tail flag. `helper(..).member` becomes a fresh let and its member."""
         statements, tail = _statements(body)
         for statement in statements + ([tail] if tail else []):
             is_tail = statement is tail
             bind, value = [], statement
+            if statement[:1] == ["*"] and len(statement) > 3 and statement[2] == "=" and statement[1] in visible:
+                # `*r = e;` through an inlined `&mut` formal, renamed to the caller's local.
+                statement = statement[1:]
+            if (len(statement) > 2 and statement[1] == "=" and statement[0] in visible
+                    and re.fullmatch(r"[a-zA-Z_]\w*", statement[0])):
+                # `x = e;` rebinds a local: straight-line code reads it as a new let.
+                statement = ["let"] + statement
             if statement[:1] == ["let"]:
                 _check("=" in statement)
                 eq = statement.index("=")
                 bind, value = statement[:eq + 1], statement[eq + 1:]
-            call, _ = inlinable(value)
+            call, _ = inlinable(value, owner)
+            if bind[1:2] == ["("] and not call:
+                # A tuple from a call kept opaque: bind it once, then each element.
+                fresh = _fresh("tuple", visible | set(body))
+                visible.add(fresh)
+                yield ["let", fresh, "="] + value, False
+                names = [t for t in bind[2:bind.index(")")] if t not in (",", "mut")]
+                for k, n in enumerate(names):
+                    visible.add(n)
+                    yield ["let", n, "=", fresh, ".", str(k)], False
+                continue
             if call and call[2] < len(value) - 2 and value[call[2] + 1] == ".":
                 # `helper(..).member` or `helper(..).method(..)`: bind the result first.
                 fresh = _fresh(call[0] + "_result", visible | set(body))
@@ -583,20 +821,37 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False):
             else:
                 yield statement, is_tail
 
-    def splice(body, visible, level):
+    def havoc(path, call, value, is_tail):
+        """A non-inlinable call that mutates caller structs: keep it opaque and havoc exactly the
+        members its cited sources may assign. Its subtree must write no storage."""
+        helpers.tag(path)
+        formals_ = list(helpers.formal_types(path))
+        out_tokens = ["__srbl_mutating_call", "!", "("] + [t for t in value if t != "mut"] + [")", ";"]
+        for k, arg in enumerate(call[1]):
+            if arg[:2] != ["&", "mut"]:
+                continue
+            target = _actual(arg)
+            _check(isinstance(target, str) and k < len(formals_))
+            members = helpers.member_writes(path, formals_[k])
+            if members is None:
+                raise _Unsupported(f"{path}: mutates {target} beyond its cited member writes")
+            for m in sorted(members):
+                out_tokens += [target, ".", m, "=", "__srbl_havoc", ";"]
+        _check(not is_tail)
+        return out_tokens
+
+    def splice(body, visible, level, owner):
         out = []
-        for statement, is_tail in list(parts(body, visible)):
+        for statement, is_tail in parts(body, visible, owner):
             bind, value = None, statement
             if statement[:1] == ["let"]:
                 eq = statement.index("=") if "=" in statement else None
                 _check(eq is not None)
                 bind, value = statement[:eq + 1], statement[eq + 1:]
-            call, helper = inlinable(value)
+            call, helper = inlinable(value, owner)
             if not (helper and call[2] == len(value) - 1):
                 out.append(statement + ([] if is_tail else [";"]))
-                name_ = _declared(statement)
-                if name_:
-                    visible.add(name_)
+                visible.update(_declared_all(statement))
                 continue
             path = helper["path"]
             if level >= depth:
@@ -605,27 +860,58 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False):
             try:
                 h_tokens = list(_tokens(helper["source"]))
                 h_tokens = helpers.mark(path, h_tokens, _lines(helper["source"], helper.get("line") or 0))
-                h_formals, h_head, h_body = _signature(h_tokens)
-                actuals = [_actual(a) for a in call[1]]
+                h_formals, h_head, h_body = _signature(_shorthand(h_tokens))
+                actuals = ([call[3]] if call[3] else []) + [_actual(a) for a in call[1]]
             except _Unsupported:
                 raise _Unsupported(f"{path}: signature or argument outside identifier forwarding") from None
             _check(len(actuals) == len(h_formals))
-            if "return" in h_body:
-                raise _Unsupported(f"{path}: early return")
+            if "return" in h_body or any(t in ("while", "loop", "for", "if", "match") for t in h_body):
+                if call[3] is None and any(a[:2] == ["&", "mut"] for a in call[1]):
+                    out.append(havoc(path, call, value, is_tail))
+                    continue
+                raise _Unsupported(f"{path}: early return or control flow")
             h_statements, h_tail = _statements(h_body)
+            types = helpers.formal_types(path)
+            # Every Env value is the one host environment: bind Env formals to the method's env.
+            actuals = [formals[0] if types.get(f, [])[-1:] == ["Env"] else a for f, a in zip(h_formals, actuals)]
             mapping = dict(zip(h_formals, actuals))
+            taken = visible | set(h_body) | {a if isinstance(a, str) else a[0] for a in actuals}
             for st in h_statements:
-                local = _declared(st)
-                if local and local not in mapping:
-                    mapping[local] = _fresh(local, visible | set(h_body) | set(actuals)) if local in visible else local
+                for local in _declared_all(st):
+                    if local not in mapping:
+                        mapping[local] = _fresh(local, taken) if local in visible else local
             renamed = _rename(h_body, mapping)
+            self_type = helpers.self_type(path)
+            if self_type:
+                # `Self { … }` names the impl's type, so literals of different impls stay apart.
+                renamed = [self_type if t == "Self" and renamed[k + 1:k + 2] in (["{"], ["::"]) else t
+                           for k, t in enumerate(renamed)]
             chain.append(dict(path=helper["path"], citation=helper["citation"], sha256=helper["sha256"],
-                              arguments=dict(zip(h_formals, actuals))))
-            inner = splice(renamed, visible, level + 1)
+                              arguments={f: a if isinstance(a, str) else "".join(a)
+                                         for f, a in zip(h_formals, actuals)}))
+            inner = splice(renamed, visible, level + 1, path)
             if bind is None and not is_tail:
                 # A discarded result: keep its tail as a statement.
                 if inner and inner[-1] != ";":
                     inner.append(";")
+            elif bind is not None and bind[1:2] == ["("]:
+                # `let (a, mut b) = helper(..)` with a tuple tail: one let per element.
+                _check(inner and inner[-1] != ";")
+                cut = _tail_start(inner)
+                tail = inner[cut:]
+                _check(tail[:1] == ["("] and _close(tail, 0) == len(tail) - 1)
+                elements, _ = _split_args(tail, 0)
+                pattern = [t for t in bind[2:bind.index(")")] if t != ","]
+                names = []
+                for j, t in enumerate(pattern):
+                    if t != "mut":
+                        names.append((pattern[j - 1] == "mut" if j else False, t))
+                _check(len(names) == len(elements))
+                lets = []
+                for (mutable, n), element in zip(names, elements):
+                    lets += ["let"] + (["mut"] if mutable else []) + [n, "="] + element + [";"]
+                    visible.add(n)
+                inner = inner[:cut] + lets
             elif bind is not None:
                 _check(inner and inner[-1] != ";")
                 cut = _tail_start(inner)
@@ -638,7 +924,7 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False):
             out.append(inner)
         return [t for part in out for t in part]
 
-    flat = splice(tokens[open_index + 1:close], set(formals), 0)
+    flat = splice(tokens[open_index + 1:close], set(formals), 0, closure["root"]["path"])
     statements, tail = _statements(flat)
     statements, tail = _unshadow(formals, statements, tail)
     body = [t for s in statements for t in s + [";"]] + tail
@@ -664,19 +950,87 @@ def _tail_start(tokens):
     return last
 
 
-def extended(source, name, closure, tokens=False, guarded=False):
+def extended(source, name, closure, tokens=False, guarded=False, runner=None):
     """Expand storage helpers and inventory the flat body with the extended statement set.
 
     Returns (analysis, inlined chain), (None, reason) when the method body
     cannot be expanded, or (None, None) without a complete closure.
     """
-    usable, events, others = closure_gaps(closure, guarded)
+    usable, events, others = closure_gaps(closure, guarded, runner)
     if not usable:
         if closure.get("status") == "partial":
             return None, "helper closure is partial: " + "; ".join(others)
         return None, None
     try:
-        text, chain, helpers = expand(source, name, closure, tokens=tokens, guarded=guarded)
+        text, chain, helpers = expand(source, name, closure, tokens=tokens, guarded=guarded, runner=runner)
     except (_Unsupported, ValueError) as error:
         return None, f"helper expansion failed: {str(error) or type(error).__name__}"
     return storage_effects.extract(text, [name], address_keys=True, helpers=helpers), chain
+
+
+_BATCH_CALL = re.compile(r"(?:\w+::)*run_batch")
+
+
+def batch_leg(source, name, closure):
+    """The per-entry leg of `run_batch(&env, entries, true, leg)`, or None.
+
+    Returns (leg source, leg arguments, citation). The leg source is a
+    synthetic method `name(env, captured…, entry: Entry)` that calls the leg
+    once with the entry as a contracttype argument. The leg is analyzed in
+    place of the batch only because run_batch asserts that markets are unique
+    (`unique_markets = true`), so no two legs of one call touch one market;
+    the citation points at that assertion.
+    """
+    from .infer import method_parser
+
+    try:
+        tokens = method_parser(source, name).tokens
+        formals, close = _formals(tokens, 0)
+        types = {}
+        args, _ = _args(tokens, 0)
+        for arg in args:
+            formal, _, ty = arg.partition(":")
+            types[formal.removeprefix("mut")] = ty
+        body_open = tokens.index("{", close)
+        end = _block(tokens, body_open)
+        body = tokens[body_open + 1:end]
+        call = _call(body)
+        _check(call and _BATCH_CALL.fullmatch("".join(body[:body.index("(")])) and call[2] == len(body) - 1)
+        env = formals[0]
+        pieces, _ = _args(body, body.index("("))
+        batch_args = []
+        for piece in pieces:
+            # `|env, entry| …` splits at its parameter comma: rejoin until both pipes are seen.
+            if batch_args and batch_args[-1].startswith("|") and batch_args[-1].count("|") < 2:
+                batch_args[-1] += "," + piece
+            else:
+                batch_args.append(piece)
+        _check(len(batch_args) == 4 and batch_args[0] == "&" + env and batch_args[2] == "true")
+        entries = batch_args[1]
+        element = re.fullmatch(r"Vec<(\w+)>", types.get(entries, ""))
+        _check(element)
+        leg = batch_args[3]
+        closure_leg = re.fullmatch(r"\|(\w+),(\w+)\|\{?((?:\w+::)*\w+)\((.*)\)\}?", leg)
+        if closure_leg:
+            inner_env, inner_entry, path, inner = closure_leg.groups()
+            leg_args = [a for a in _args(list(_tokens(f"f({inner})")), 1)[0]]
+            renamed = []
+            for a in leg_args:
+                renamed.append({inner_env: "&" + env, inner_entry: "&entry"}.get(a, a))
+            captured = [formal for formal in formals[1:] if formal != entries]
+        else:
+            _check(re.fullmatch(r"(?:\w+::)*\w+", leg))
+            path, renamed, captured = leg, ["&" + env, "&entry"], [f for f in formals[1:] if f != entries]
+        runner = next((h for h in closure.get("helpers", []) if _BATCH_CALL.fullmatch(h["path"].split("::")[-1])), None)
+        _check(runner is not None)
+        helper = Helpers(closure, True, runner["path"]).lookup(path.split("::")[-1])
+        _check(helper is not None)
+        lines = runner["source"].split("\n")
+        assertion = next((i for i, line in enumerate(lines) if "assert_with_error!" in line and "repeated" in line), None)
+        _check(assertion is not None)
+        params = ", ".join([f"{env}: Env"] + [f"{c}: {types[c]}" for c in captured] + [f"entry: {element[1]}"])
+        leg_source = f"pub fn {name}({params}) {{ {path}({', '.join(renamed)}); }}"
+        citation = f"{runner['file']}#L{runner['line'] + assertion}"
+        return leg_source, dict(leg=helper["path"], runner=runner["path"], unique_markets=citation)
+    except (_Unsupported, ValueError):
+        return None
