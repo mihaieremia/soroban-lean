@@ -77,6 +77,34 @@ end {namespace}
 """
 
 
+def _nested(records, schema):
+    """Bind each concrete projection to its transitive custom conversion dependencies."""
+    by_name = {r["rust_type"].split("::")[-1]: r for r in records if r.get("declaration_sha256")}
+    require(len(by_name) == sum(bool(r.get("declaration_sha256")) for r in records),
+            "ambiguous nested conversion names")
+    checked, diagnostics = {}, []
+    for decl in schema["types"]:
+        row = by_name.get(decl["name"])
+        if row is None:
+            continue
+        members = decl.get("fields", decl.get("variants"))
+        deps = sorted({dep for member in members
+                       for ty in (member["args"] if "args" in member else [member["type"]])
+                       for dep in type_compiler._dependencies(ty)})
+        require(deps == decl["dependencies"], "different nested conversion dependencies")
+        if deps:
+            row["nested_conversions"] = {name: checked.get(name) for name in deps}
+            missing = [name for name in deps if name not in checked]
+            if missing:
+                diagnostics.append(f"{row['rust_type']}: unresolved nested conversions {', '.join(missing)}")
+                continue
+        if row.get("typed_signatures") != "open":
+            checked[decl["name"]] = fingerprint({
+                name: row.get(name) for name in ("rust_type", "declaration_sha256", "implementations",
+                                                "typed_conversions", "nested_conversions")})
+    return diagnostics
+
+
 def plan(schema, expanded):
     """Build only from matched expansion bodies and the exact schema under replay."""
     matched, gaps = _validated(schema, expanded)
@@ -111,6 +139,7 @@ def plan(schema, expanded):
         result["source"] = "\n".join([result["source"], *laws_source, theorem_commands(names, True),
                                         dependency_commands(names), "#assert_module_standard_axioms", ""])
     gaps.extend(f"{name}: conversion implementation unresolved" for name in sorted(matched))
+    gaps.extend(_nested(result["records"], schema))
     result["diagnostics"] = list(dict.fromkeys([*result["diagnostics"], *gaps]))
     return result
 
@@ -168,10 +197,11 @@ def replay(schema: dict, expanded: str, library: Path, out: Path, *, expected=No
     if macro is not None:
         require(fingerprint(macro) == macro_pin, "compiler receipt changed during codec replay")
         result["diagnostics"].extend(_link_mir(records, expanded, macro))
+        result["diagnostics"] = list(dict.fromkeys([*result["diagnostics"], *_nested(records, schema)]))
     for row in records:
         row["statements"] = {name: statements[name] for name in row["theorems"]}
         row["status"] = ("conditional" if row.get("declaration_sha256") and row.get("typed_signatures") != "open"
-                         else "open")
+                         and all(row.get("nested_conversions", {}).values()) else "open")
     complete = bool(records) and all(row["status"] == "conditional" for row in records)
     complete = complete and result["status"] == "replayed" and not projection["unresolved"] and not result["diagnostics"]
     result.update(**links, format=FORMAT, status="conditional" if complete else "open", records=records,

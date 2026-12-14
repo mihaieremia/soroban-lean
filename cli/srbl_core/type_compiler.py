@@ -113,18 +113,70 @@ def parse_type(text):
         raise CheckError("unsupported Rust type") from err
 
 
-def _resolve(ty, aliases, path=()):
-    if isinstance(ty, str):
-        if ty not in aliases:
-            return ty
-        require(ty not in path, f"recursive alias {ty}")
-        return _resolve(_ty(aliases[ty]), aliases, path + (ty,))
-    return dict(ty, args=[_resolve(arg, aliases, path) for arg in ty["args"]])
+def _alias(ts):
+    """Recognize plain Rust type parameters. Leave bounds, lifetimes and constants open."""
+    if ts[:1] == ["="]:
+        return (), ts[1:]
+    if ts[:1] != ["<"] or ">" not in ts:
+        return None
+    end = ts.index(">")
+    if ts[end+1:end+2] != ["="]:
+        return None
+    params = list(_parts(ts[1:end]))
+    if not params or not all(len(p) == 1 and _IDENT.fullmatch(p[0]) for p in params):
+        return None
+    names = tuple(p[0] for p in params)
+    return (names, ts[end+2:]) if len(set(names)) == len(names) else None
+
+
+def _expand_local(tokens, aliases, renames):
+    """Expand only local aliases in type positions, before parsing SDK constructors."""
+    remaining = 16384
+
+    def expand(ts, path=(), bindings=None):
+        nonlocal remaining
+        require(len(path) <= 64, "type alias nesting limit")
+        result = []
+        i = 0
+        while i < len(ts):
+            name = ts[i]
+            qualified = i > 0 and ts[i-1] == "::"
+            i += 1
+            if qualified:
+                part = [name]
+            elif bindings and name in bindings:
+                part = bindings[name]
+            elif name in aliases:
+                require(name not in path, f"recursive alias {name}")
+                definition = aliases[name]
+                require(definition is not None, f"unsupported or ambiguous alias {name}")
+                params, body = definition
+                args = []
+                if ts[i:i+1] == ["<"]:
+                    start = i + 1
+                    depth = 1
+                    i = start
+                    while i < len(ts) and depth:
+                        depth += (ts[i] == "<") - (ts[i] == ">")
+                        i += 1
+                    require(not depth, f"unterminated alias {name}")
+                    args = list(_parts(ts[start:i-1]))
+                require(len(params) == len(args), f"wrong type argument count for alias {name}")
+                actual = {p: expand(arg, path, bindings) for p, arg in zip(params, args)}
+                part = expand(body, (*path, name), actual)
+            else:
+                part = [renames.get(name, name)]
+            remaining -= len(part)
+            require(remaining >= 0, "expanded type exceeds alias budget")
+            result.extend(part)
+        return result
+
+    return expand(tokens)
 
 
 def _declaration(kind, name, brace, body, error, aliases, renames):
     def field(tokens):
-        return _resolve(_ty([renames.get(t, t) for t in tokens]), aliases)
+        return _ty(_expand_local(tokens, aliases, renames))
 
     if kind == "struct":
         fields = []
@@ -195,15 +247,17 @@ def _rust(text, *, expanded=False, prefix=(), file="expanded.rs"):
             if ts[i] == "mod" and j == i + 2 and block:
                 if not any(a[:1] in (["cfg"], ["cfg_attr"]) for a in attrs):
                     scope(j+1, last, module + (ts[i+1],))
-            elif ts[i] == "type" and ts[i+2:i+3] == ["="] and not block:
-                aliases[ts[i+1]] = ts[i+3:j]
+            elif ts[i] == "type" and not block and i + 1 < j:
+                name = ts[i+1]
+                conditional = any(a[:1] in (["cfg"], ["cfg_attr"]) for a in attrs)
+                aliases[name] = None if conditional or name in aliases else _alias(ts[i+2:j])
             elif ts[i:i+3] == ["use", "soroban_sdk", "::"]:
                 imported = list(_parts(ts[j+1:last])) if block else [ts[i+3:j]]
                 for part in imported:
                     if len(part) == 3 and part[1] == "as":
                         renames[part[2]] = part[0]
                     if part == ["Error"] or part[:2] == ["Error", "as"]:
-                        aliases[part[-1]] = ["soroban_sdk", "::", "Error"]
+                        aliases[part[-1]] = ((), ["soroban_sdk", "::", "Error"])
             elif ts[i] in ("struct", "enum"):
                 items.append((i, j, attrs))
             elif expanded and ts[i] == "impl" and ts[j-2:j-1] == ["for"]:
@@ -229,7 +283,7 @@ def _rust(text, *, expanded=False, prefix=(), file="expanded.rs"):
                                    "contracterror" in flags or label in errors, aliases, renames)
                 decls.append(dict(**row, file=file, module="::".join(module), line=line,
                                   sha256=hashlib.sha256(text[spans[i][1]:spans[close][2]].encode()).hexdigest()))
-            except (CheckError, IndexError, ValueError) as err:
+            except (CheckError, IndexError, ValueError, RecursionError) as err:
                 diagnostics.append(f"{file}:{line} {label}: {err}")
     scope(0, len(ts), prefix)
     return dict(types=decls, diagnostics=diagnostics)
