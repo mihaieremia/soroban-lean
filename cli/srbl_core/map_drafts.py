@@ -369,6 +369,16 @@ def _drafted_witness(row, prog, witness, closure, setup):
     return substituted, None
 
 
+def _refined(evidence, first, failure, revised):
+    """Name the refinement round: first setup, the failure it met, the revised setup."""
+    if first is None:
+        return evidence
+    return dict(evidence, refined=True, refinement=dict(
+        first_response_sha256=first.get("response_sha256"), failure=failure,
+        revised_response_sha256=(revised or {}).get("response_sha256"),
+        revised_status=(revised or {}).get("status")))
+
+
 def _replay_with_refinement(row, prog, witness, closure, scan, package, abi, method, fields, field, sources,
                             out, router):
     """Draft a setup, replay, and on failure refine the draft once with the failure and the guard labels.
@@ -377,11 +387,13 @@ def _replay_with_refinement(row, prog, witness, closure, scan, package, abi, met
     replay reproduces both rounds exactly.
     """
     from . import witness_replay
-    original, drafted, failure = witness, None, None
+    original, drafted, failure, first = witness, None, None, None
     guards = [e["text"] for e in prog.get("skipped_effects", []) if e["kind"] == "guard"][:16]
     for attempt in (0, 1):
         if router is not None:
             refine = None if attempt == 0 else dict(previous=drafted[0], failure=failure, guards=guards)
+            if attempt:
+                first = drafted[1]
             drafted = witness_replay.draft_setup(router, scan, package, abi, method, field, fields, sources,
                                                  original, refine=refine)
             row.pop("witness_substitution", None)
@@ -391,11 +403,11 @@ def _replay_with_refinement(row, prog, witness, closure, scan, package, abi, met
                 evidence = dict(status="not_reached", reason=rejected, setup=drafted[1])
                 if attempt == 0 and drafted[0] is not None:
                     continue
-                return witness, dict(evidence, refined=attempt == 1)
+                return witness, _refined(evidence, first, failure if attempt else None, drafted[1])
         evidence = witness_replay.replay(scan, package, abi, method, fields, field, witness, closure,
                                          out / "witness-replay", router=router, sources=sources, drafted=drafted)
         if attempt:
-            evidence = dict(evidence, refined=True)
+            evidence = _refined(evidence, first, failure, drafted[1])
         if (evidence.get("status") != "not_reached" or router is None or drafted is None
                 or drafted[0] is None or attempt):
             return witness, evidence

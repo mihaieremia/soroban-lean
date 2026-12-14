@@ -443,7 +443,11 @@ class Refinement(unittest.TestCase):
                     root, router)
             events = router.summary()["events"]
             journal = json.loads((root / "queue/router.json").read_text())
-        self.assertEqual(evidence, dict(status="confirmed", refined=True))
+        self.assertEqual(evidence["status"], "confirmed")
+        self.assertTrue(evidence["refined"])
+        self.assertEqual(evidence["refinement"]["failure"], "call aborted: x")
+        self.assertNotEqual(evidence["refinement"]["first_response_sha256"],
+                            evidence["refinement"]["revised_response_sha256"])
         self.assertEqual(used["arguments"]["amount_in"], 9)
         self.assertEqual([e["stage"] for e in events], ["replay_setup", "replay_setup"])
         self.assertEqual(len(journal["events"]), 2)
