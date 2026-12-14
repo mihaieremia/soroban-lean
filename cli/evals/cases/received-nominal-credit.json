@@ -54,7 +54,7 @@
       {
         "select": {
           "group": "requirement",
-          "id": "abi:deposit-pool::deposit"
+          "id": "abi:deposit-pool::__constructor"
         },
         "status": "open",
         "reason": {
@@ -64,7 +64,7 @@
       {
         "select": {
           "group": "requirement",
-          "id": "abi:deposit-pool::initialize"
+          "id": "abi:deposit-pool::deposit"
         },
         "status": "open",
         "reason": {
@@ -85,51 +85,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-authorization-c726eb507155705ebcd0",
-          "operation": "require_auth"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-storage-36bc940781b6c1db7878",
-          "operation": "get"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-cross_contract-814c08cfb6fdd070c7e1",
-          "operation": "invoke"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-storage-38653a71d1a4e6ca135c",
-          "operation": "get"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-storage-523e8814326fd164ff5d",
+          "id": "flow-storage-9abfc178c2f720535dcc",
           "operation": "set"
         },
         "status": "open",
@@ -140,7 +96,51 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-59b27e2b24565e8116ab",
+          "id": "flow-authorization-ad8a464d2ea982ca2c74",
+          "operation": "require_auth"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-eeae1fe4e00b017ae8dd",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-45903de20a45dffe512a",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-4f3cb4578b24bfeafe01",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-4ca4dc2ff3fd6a21ada7",
           "operation": "set"
         },
         "status": "open",
@@ -187,7 +187,7 @@
         {
           "select": {
             "group": "requirement",
-            "id": "abi:deposit-pool::initialize"
+            "id": "abi:deposit-pool::__constructor"
           },
           "status": "open",
           "reason": {
@@ -219,7 +219,7 @@
         {
           "select": {
             "group": "requirement",
-            "id": "abi:deposit-pool::initialize"
+            "id": "abi:deposit-pool::__constructor"
           },
           "status": "open",
           "reason": {
@@ -251,7 +251,7 @@
         {
           "select": {
             "group": "requirement",
-            "id": "abi:deposit-pool::initialize"
+            "id": "abi:deposit-pool::__constructor"
           },
           "status": "open",
           "reason": {
@@ -283,7 +283,7 @@
         {
           "select": {
             "group": "requirement",
-            "id": "abi:deposit-pool::initialize"
+            "id": "abi:deposit-pool::__constructor"
           },
           "status": "open",
           "reason": {

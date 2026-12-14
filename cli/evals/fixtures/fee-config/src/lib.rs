@@ -12,6 +12,7 @@ pub struct Config;
 impl Config {
     /// Record the administrator once.
     pub fn initialize(env: Env, admin: Address) {
+        admin.require_auth();
         let store = env.storage().instance();
         assert!(!store.has(&DataKey::Admin));
         store.set(&DataKey::Admin, &admin);

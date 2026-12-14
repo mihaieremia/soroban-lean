@@ -10,10 +10,9 @@ pub struct Pool;
 
 #[contractimpl]
 impl Pool {
-    /// Record the accepted token once.
-    pub fn initialize(env: Env, asset: Address) {
+    /// Record the accepted token at deployment.
+    pub fn __constructor(env: Env, asset: Address) {
         let store = env.storage().instance();
-        assert!(!store.has(&DataKey::Token));
         store.set(&DataKey::Token, &asset);
     }
 

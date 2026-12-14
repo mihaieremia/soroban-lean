@@ -54,6 +54,16 @@
       {
         "select": {
           "group": "requirement",
+          "id": "abi:share-vault::__constructor"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "requirement",
           "id": "abi:share-vault::redeem"
         },
         "status": "open",
@@ -64,7 +74,29 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-authorization-7995d90578dfea4a6270",
+          "id": "accounting-share-vault-redeem-token_transfer",
+          "operation": "token_transfer"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-1eec1ec0987ffebd1332",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-authorization-5ca2bb412b5c668c5b42",
           "operation": "require_auth"
         },
         "status": "open",
@@ -75,7 +107,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-7374c9cac7b8bed753dc",
+          "id": "flow-storage-0a4fad538ed00f9f5af8",
           "operation": "get"
         },
         "status": "open",
@@ -86,7 +118,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-006c067d71732e59814d",
+          "id": "flow-storage-3e2753fb8533fa111fdc",
           "operation": "get"
         },
         "status": "open",
@@ -97,7 +129,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-4a2de1e0f620dcce4cdd",
+          "id": "flow-storage-7bb697fab3fcac0d183e",
           "operation": "get"
         },
         "status": "open",
@@ -108,7 +140,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-40c84a3f1a4f26e789e0",
+          "id": "flow-storage-f8a196e8e9f49b1a5ffd",
           "operation": "set"
         },
         "status": "open",
@@ -119,7 +151,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-e7ac2d3219d725e73d8c",
+          "id": "flow-storage-c5cd37a5c1811a94d90c",
           "operation": "set"
         },
         "status": "open",
@@ -130,8 +162,30 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-e4830df2f1bb504d46ed",
+          "id": "flow-storage-720bcb89aacd29df5bfb",
           "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-076b2b4752c6f5e3493b",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-a0b4b215003bb483d453",
+          "operation": "invoke"
         },
         "status": "open",
         "reason": {
