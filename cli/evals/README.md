@@ -91,10 +91,14 @@ of the same case. `provider-transcript.json` holds every response.
 - `toolchain.env` may not override harness variables. `toolchain.require`
   maps a tool to a required version prefix, compared with the receipt.
 - An obligation selector matches exactly one verdict row by `id`,
-  `id_prefix`, `entrypoint` (one of the row's endpoints), `group` (`requirement` or `advisory`), `operation` or
+  `id_prefix`, `entrypoint` (one of the row's endpoints), `entrypoints`
+  (the exact list), `status`, `group` (`requirement` or `advisory`), `operation` or
   `disposition`. Rows come from `repository.json` joined with the inference
   records in the JSON result. `exhaustive` rejects unmatched rows in the
   offline arm.
+- An expected `refuted` status also accepts `refuted_under_model`, and
+  `checked` accepts `checked_under_model` or `proved`. Unknown selector keys
+  are rejected.
 - `witness` and `predicate` constraints address the counterexample and
   draft predicate with dotted paths: `eq` and `ne` compare two paths and
   `equals` compares a path with a literal.

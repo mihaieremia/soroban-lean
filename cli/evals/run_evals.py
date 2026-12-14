@@ -40,7 +40,10 @@ CASE_FORMAT = "srbl-eval-case-v1"
 RECEIPT_FORMAT = "srbl-eval-receipt-v1"
 SUMMARY_FORMAT = "srbl-eval-summary-v1"
 ARMS = ("offline", "claude", "codex", "claude-intent", "codex-intent")
-STATUSES = ("open", "checked_under_model", "refuted_under_model", "proved", "refuted", "conditional")
+STATUSES = ("open", "checked_under_model", "refuted_under_model", "proved", "refuted", "conditional", "checked")
+# An expected short status accepts its scoped forms.
+STATUS_ALIASES = {"refuted": {"refuted", "refuted_under_model"}, "checked": {"checked_under_model", "proved"}}
+SELECT_KEYS = {"id", "id_prefix", "group", "operation", "disposition", "status", "entrypoint", "entrypoints"}
 RESERVED_ENV = {"PATH", "HOME", "TMPDIR", "SRBL_HOME", "CARGO_NET_OFFLINE", "CARGO_TARGET_DIR",
                 "PYTHONPATH", "VIRTUAL_ENV", "AENEAS_HOME"}
 CASE_KEYS = {"format", "id", "description", "source", "toolchain", "command", "arms", "timeout_seconds",
@@ -129,7 +132,8 @@ def check_expect(case_id, expect, required=False):
          f"{case_id}: invalid expectation block")
     for row in expect.get("obligations", []):
         need(set(row) <= {"select", "status", "reason", "witness", "predicate", "note"} and
-             isinstance(row.get("select"), dict) and row.get("status") in STATUSES,
+             isinstance(row.get("select"), dict) and set(row["select"]) <= SELECT_KEYS
+             and row.get("status") in STATUSES,
              f"{case_id}: invalid obligation expectation {row}")
 
 
@@ -378,6 +382,12 @@ def matches(row, select):
         elif key == "entrypoint":
             if value not in row["entrypoints"]:
                 return False
+        elif key == "entrypoints":
+            if sorted(value if isinstance(value, list) else [value]) != sorted(row["entrypoints"]):
+                return False
+        elif key == "status":
+            if row["status"] not in STATUS_ALIASES.get(value, {value}):
+                return False
         elif row.get(key) != value:
             return False
     return True
@@ -420,7 +430,7 @@ def evaluate(expect, outcome, *, exhaustive_default=True):
             continue
         row, = hits
         used.add(row["id"])
-        if row["status"] != want["status"]:
+        if row["status"] not in STATUS_ALIASES.get(want["status"], {want["status"]}):
             failures.append(f"{label}: status {row['status']}, expected {want['status']}")
         reason = want.get("reason", {})
         allowed = reason.get("disposition")

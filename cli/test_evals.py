@@ -94,6 +94,29 @@ class Scoring(unittest.TestCase):
         self.assertIn("exit code 0, expected 3", failures)
         self.assertTrue(any("witness missing" in f for f in failures))
 
+    def test_recorded_refutation_row_selectors_and_aliases(self):
+        # Shape recorded from a refuted helper-backed draft: entrypoints is a list, status is
+        # scoped and the disposition is the short form.
+        row = dict(id="state-storage_reconciliation-0", group="advisory", operation="storage_reconciliation",
+                   status="refuted_under_model", disposition="refuted", entrypoints=["p::move"], diagnostics=[],
+                   counterexample=dict(aliases=[["a", "b"]], arguments=dict(a=1, b=1, n=3), key=1,
+                                       opaque=["m"], post=[90, 1007], pre={"1": [101, 1007]}))
+        witness = [dict(eq=["arguments.a", "arguments.b"]), dict(equals=["aliases", [["a", "b"]]])]
+        for select in (dict(entrypoint="p::move", operation="storage_reconciliation"),
+                       dict(entrypoints=["p::move"], operation="storage_reconciliation"),
+                       dict(entrypoint="p::move", disposition="refuted"),
+                       dict(entrypoint="p::move", status="refuted")):
+            for status in ("refuted_under_model", "refuted"):
+                with self.subTest(select=select, status=status):
+                    goal = dict(obligations=[dict(select=select, status=status, witness=witness)])
+                    self.assertEqual(run_evals.evaluate(goal, self.outcome(row, OPEN))[0], [])
+        missed = dict(obligations=[dict(select=dict(entrypoint="p::other"), status="refuted")])
+        self.assertIn("matched 0 rows", run_evals.evaluate(missed, self.outcome(row))[0][0])
+        checked = dict(obligations=[dict(select=dict(entrypoint="p::move"), status="checked")])
+        self.assertIn("expected checked", run_evals.evaluate(checked, self.outcome(row))[0][0])
+        with self.assertRaises(run_evals.EvalError):
+            run_evals.check_expect("c", dict(obligations=[dict(select=dict(endpoint="p::move"), status="refuted")]))
+
     def test_arm_overrides_merge_by_selector(self):
         case = dict(expect=dict(exit_code=3, obligations=[dict(select=dict(id="a"), status="open"),
                                                           dict(select=dict(id="b"), status="open")]),
