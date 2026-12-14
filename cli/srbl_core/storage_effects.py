@@ -179,6 +179,9 @@ class _Method:
     def diverges(self, mode):
         raise _Unsupported
 
+    def value_reference(self):
+        self.p.expect("&")
+
     def key_type(self):
         self.p.expect("_")
 
@@ -222,7 +225,8 @@ class _Method:
                 self.key_argument = None
         kind = result = None
         if op == "set":
-            p.expect(",", "&")
+            p.expect(",")
+            self.value_reference()
             kind, item["value"] = self.expression()
         p.expect(")")
         if op == "get":
@@ -376,6 +380,23 @@ _TOKEN_CLIENTS = {"__srbl_token_client"}
 _TOKEN_METHOD = re.compile(r"__srbl_token__(\w+?)__(\d+)")
 
 
+def _fields(tokens):
+    """`{ f: e, g: h }` → [(f, e tokens), (g, h tokens)] at top level."""
+    _check(tokens[:1] == ["{"] and tokens[-1:] == ["}"])
+    out, current, depth = [], [], 0
+    for token in tokens[1:-1] + [","]:
+        if token == "," and not depth:
+            if current:
+                _check(len(current) > 2 and current[1] == ":" and re.fullmatch(r"[a-z_]\w*", current[0]))
+                out.append((current[0], current[2:]))
+            current = []
+            continue
+        depth += token in ("(", "[", "{")
+        depth -= token in (")", "]", "}")
+        current.append(token)
+    return out, None
+
+
 def _join(tokens):
     """Source spelling without layout. Adjacent words keep one space."""
     out = ""
@@ -396,6 +417,10 @@ class _Extended(_Method):
     """
 
     unwraps = ("unwrap", "unwrap_or", "unwrap_optimized", "unwrap_or_else", "expect")
+
+    def value_reference(self):
+        # An inlined helper may forward a value that is already a reference.
+        self.p.accept("&")
 
     def diverges(self, mode):
         """The argument of an aborting unwrap: `|| panic…!(…)` or a message."""
@@ -432,18 +457,27 @@ class _Extended(_Method):
             field, key, argument = self.keys[p.take()]
             self.key_argument = argument
             return field, key
-        tokens = p.tokens[p.i:p.i + 9]
-        # `&Enum::Variant(arg)` or `&Enum::Variant(arg.clone())` over one argument.
-        if (len(tokens) >= 7 and tokens[0] == "&" and tokens[2] == "::" and tokens[4] == "("
+        tokens = p.tokens[p.i:p.i + 5]
+        # `&Enum::Variant(k)` over one argument or local, or a member path of one (`entry.action.k`),
+        # optionally cloned.
+        if (len(tokens) == 5 and tokens[0] == "&" and tokens[2] == "::" and tokens[4] == "("
                 and re.fullmatch(r"[A-Z]\w*", tokens[1]) and re.fullmatch(r"[A-Z]\w*", tokens[3])
-                and tokens[5] in self.inputs and (tokens[6] == ")" or tokens[6:9] == [".", "clone", "("])):
+                and (p.tokens[p.i + 5:p.i + 6] and (p.tokens[p.i + 5] in self.inputs
+                                                    or p.tokens[p.i + 5] in self.types))):
+            start = p.i
             p.expect("&")
             first, _, variant = p.take(), p.take(), p.take()
             p.expect("(")
-            self.key_argument = p.take()
+            path = [p.take()]
+            while p.peek() == "." and p.tokens[p.i + 1] != "clone":
+                p.take()
+                path.append(p.name())
             if p.accept("."):
                 p.expect("clone", "(", ")")
-            p.expect(")")
+            if not p.accept(")"):
+                p.i = start
+                return _key(p)
+            self.key_argument = ".".join(path)
             return variant[0].lower() + variant[1:], f"{first}::{variant}(_)"
         return _key(p)
 
@@ -489,7 +523,8 @@ class _Extended(_Method):
 
     # Types by use. "?" is an opaque local whose integer type is not yet fixed.
     def _is_struct(self, ty):
-        return isinstance(ty, str) and _struct(ty)
+        # `Self` types a struct literal built inside an inlined impl.
+        return isinstance(ty, str) and (_struct(ty) or ty == "Self")
 
     def _unify(self, kind, expected, setter):
         if kind == "?" and expected not in (None, "?"):
@@ -707,11 +742,32 @@ class _Extended(_Method):
             # An opaque value of a type the model never reads, e.g. an event.
             expected = "opaque"
         body = tokens[eq + 1:]
+        literal = (len(body) >= 3 and re.fullmatch(r"[A-Z]\w*", body[0]) and body[1] == "{"
+                   and self._group(start + (len(tokens) - len(body)) + 1) == end - 1)
         kind, helpers = self.opaque(body, "value")
         p.i = end
-        self.types[name] = expected or "?"
+        self.types[name] = body[0] if literal else expected or "?"
         self.effects.append(dict(op="opaque", kind=kind, text=_join(body), bind=name,
                                  **({"helpers": helpers} if helpers else {})))
+        if literal:
+            self.literal_members(name, body)
+
+    def literal_members(self, name, body):
+        """`S { f: e, … }`: one field_set per member, precise where the expression parses."""
+        p = self.p
+        saved_i, saved_tokens = p.i, p.tokens
+        fields, _ = _fields(body[1:])
+        for member, value in fields:
+            p.tokens, p.i = value + ["}"], 0
+            try:
+                kind, text = self.expression(None)
+                _check(p.i == len(value))
+                if kind in _INTS:
+                    self.members.setdefault((self.types[name], member), kind)
+            except _Unsupported:
+                text = _join(value)
+            self.effects.append(dict(op="field_set", variable=name, member=member, value=text))
+        p.tokens, p.i = saved_tokens, saved_i
 
     def result_expression(self, ty, index):
         """A precise result, else one checked opaque value (a single output only)."""
@@ -775,7 +831,8 @@ class _Extended(_Method):
                 if ty.startswith("Map<") and calls and method not in _MAP_READS:
                     reject(f"`{token}.{method}` may mutate a tracked map")
                 if self._is_struct(ty) and calls and method != "clone":
-                    helper = self.helpers.lookup(method)
+                    # Resolve by the receiver's struct type: names collide across impls and free fns.
+                    helper = self.helpers.resolve(method, ty) or self.helpers.lookup(method)
                     if helper is None or not self.helpers.reads_self(helper["path"]):
                         reject(f"`{token}.{method}` may mutate a tracked entry")
                     tags |= self.helpers.tag(helper["path"])
@@ -785,7 +842,7 @@ class _Extended(_Method):
                     reject(f"environment call `{after[0]}`")
             if nxt == ["("] and re.fullmatch(r"[a-z_]\w*", token) and tokens[i - 1:i] != ["."]:
                 qualified = tokens[i - 1:i] == ["::"]
-                helper = self.helpers.lookup(token)
+                helper = self.helpers.resolve(token, before[0] if qualified else None)
                 if helper is not None:
                     tags |= self.helpers.tag(helper["path"])
                     paths.append(helper["path"])
@@ -832,7 +889,11 @@ class _Extended(_Method):
             p.i = end + 1
             self.effects.append(dict(op="token_call", token=call[0], method=call[1], args=",".join(call[2])))
             return True
-        if tokens[1:2] == ["!"]:
+        if word == "__srbl_mutating_call" and tokens[1:3] == ["!", "("]:
+            # A non-inlined call that mutates caller structs; the member writes follow it.
+            kind, helpers = self.opaque(tokens[3:-1], "call")
+            tokens = tokens[3:-1]
+        elif tokens[1:2] == ["!"]:
             _check(word in _GUARDS and tokens[2:3] == ["("] and self._group(start + 2) == end - 1)
             kind, helpers = self.opaque(tokens, "guard")
         elif word == self.env and tokens[1:5] == [".", "events", "(", ")"]:

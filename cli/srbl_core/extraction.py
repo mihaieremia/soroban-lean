@@ -71,22 +71,25 @@ def _ty(node, table):
     return None
 
 
-def item_path(parts, type_names, table):
-    """`a::b::{Ty}::m` with an inherent impl's self type rendered by name; other impls as `{impl}`."""
+def item_path(parts, type_names, table, trait_selves=None):
+    """`a::b::{Ty}::m` with an impl's self type rendered by name (inherent or trait impl), else `{impl}`."""
     out = []
     for part in parts:
         if "Ident" in part:
             out.append(part["Ident"][0])
         elif "Impl" in part:
             impl = part["Impl"]
-            ty = _ty((impl.get("Ty") or {}).get("skip_binder"), table) if isinstance(impl, dict) else None
+            if isinstance(impl, dict) and "Trait" in impl:
+                ty = _ty((trait_selves or {}).get(impl["Trait"]), table)
+            else:
+                ty = _ty((impl.get("Ty") or {}).get("skip_binder"), table) if isinstance(impl, dict) else None
             adt = ty.get("Adt") if isinstance(ty, dict) else None
             name = type_names.get(adt.get("id")) if isinstance(adt, dict) else None
             out.append("{" + name + "}" if name else "{impl}")
     return "::".join(out)
 
 
-def _call_sites(body, decls, type_names, table, spans):
+def _call_sites(body, decls, type_names, table, spans, trait_selves=None):
     """Each statically resolved call with its callee path and source lines."""
     sites, pending = [], [body]
     while pending:
@@ -107,7 +110,8 @@ def _call_sites(body, decls, type_names, table, spans):
                 callee = decls.get(target)
                 if callee is not None and beg.get("line") and end.get("line"):
                     sites.append(dict(line=beg["line"], end_line=end["line"],
-                                      callee=item_path(callee["item_meta"]["name"], type_names, table)))
+                                      callee=item_path(callee["item_meta"]["name"], type_names, table,
+                                                       trait_selves)))
             pending.extend(node.values())
         elif isinstance(node, list):
             pending.extend(node)
@@ -122,6 +126,9 @@ def source_inventory(llbc, scan_metadata=False):
         type_names = {t["def_id"]: "::".join(p["Ident"][0] for p in t["item_meta"]["name"] if "Ident" in p)
                       for t in filter(None, data.get("type_decls", []))}
         decls = {f["def_id"]: f for f in filter(None, data["fun_decls"])}
+        # A trait impl's self type is the first type argument of the implemented trait.
+        trait_selves = {impl["def_id"]: (impl["impl_trait"]["generics"]["types"] or [None])[0]
+                        for impl in filter(None, data.get("trait_impls", []))}
     files = {f["id"]: f["name"].get("Local") for f in data["files"] if f}
     functions = {}
     simple_impls = scan_trait_impls(data) if scan_metadata else {}
@@ -140,6 +147,7 @@ def source_inventory(llbc, scan_metadata=False):
         }
         if scan_metadata:
             functions[fun["def_id"]]["span"] = {key: span.get(key) for key in ("beg", "end")}
+            functions[fun["def_id"]]["qualified"] = item_path(meta["name"], type_names, table, trait_selves)
             functions[fun["def_id"]]["contract_method"] = (
                 any("Impl" in part for part in meta["name"])
                 and {"DocComment": "srbl:soroban-entrypoint"} in meta["attr_info"]["attributes"]
@@ -151,7 +159,8 @@ def source_inventory(llbc, scan_metadata=False):
         if not functions[fun["def_id"]]["body_available"]:
             continue
         if scan_metadata and meta["is_local"]:
-            functions[fun["def_id"]]["call_sites"] = _call_sites(fun["body"], decls, type_names, table, spans)
+            functions[fun["def_id"]]["call_sites"] = _call_sites(fun["body"], decls, type_names, table, spans,
+                                                                 trait_selves)
         pending = [fun["body"]]
         while pending:
             node = pending.pop()
@@ -166,7 +175,42 @@ def source_inventory(llbc, scan_metadata=False):
             elif isinstance(node, list):
                 pending.extend(node)
         functions[fun["def_id"]]["calls"] = sorted(set(functions[fun["def_id"]]["calls"]))
+    if scan_metadata:
+        _references(data, functions)
     return list(functions.values())
+
+
+def _references(data, functions):
+    """Functions a body passes as values: fn items (`FnDef` types) and the closures it defines.
+
+    A batch runner calls such a leg through an unresolved indirect call; these
+    edges let the helper closure follow the leg's static body all the same.
+    """
+    decls = {f["def_id"]: f for f in filter(None, data["fun_decls"])}
+    names = {ident: json.dumps(f["item_meta"]["name"]) for ident, f in decls.items()}
+    for ident, fun in decls.items():
+        row = functions.get(ident)
+        if row is None or not row["local"] or not isinstance(fun["body"], dict):
+            continue
+        refs, pending = set(), [fun["body"]]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, dict):
+                fndef = node.get("FnDef")
+                if isinstance(fndef, dict):
+                    target = (fndef.get("skip_binder") or {}).get("kind", {}).get("Fun")
+                    if isinstance(target, int) and target in functions:
+                        refs.add(target)
+                pending.extend(node.values())
+            elif isinstance(node, list):
+                pending.extend(node)
+        prefix = names[ident][:-1] + ","
+        # Closures defined in the body: nested items named under this function's path.
+        nested = {other for other, name in names.items() if other != ident and name.startswith(prefix)
+                  and functions.get(other, {}).get("local")}
+        refs.discard(ident)
+        row["refs"] = sorted(refs)
+        row["closures"] = sorted(nested)
 
 
 def scan_trait_impls(data):

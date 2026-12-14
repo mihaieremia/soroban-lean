@@ -9,7 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from . import effect_records, storage_effects, storage_helpers
+from . import effect_records, keyed_drafts, storage_effects, storage_helpers
 from .effect_records import Get, Let, MapSet, Remove, Set
 from .design import _inventory
 from .evidence import fingerprint
@@ -412,6 +412,26 @@ EVENT_GAPS = ("Generated #[contractevent] declarations are outside the helper cl
               "they publish and write no storage.")
 
 
+LEG = ("The method runs one leg per batch entry ({leg}). The runner asserts that no two entries name one "
+       "market ({citation}), so each market's storage changes in at most one leg, and a per-leg draft is "
+       "the per-call draft for that market. Batch results and the batch event are not modeled.")
+
+
+def extract_leg(source, name, closure, guarded):
+    """The per-entry leg of a batch endpoint: (leg info, analysis, inlined chain) or (None, None, None)."""
+    found = storage_helpers.batch_leg(source, name, closure)
+    if found is None:
+        return None, None, None
+    leg_source, info = found
+    match = re.search(r"entry: (\w+)\)", leg_source)
+    info = dict(info, entry_type=match[1] if match else None)
+    analysis, chain = storage_helpers.extended(leg_source, name, closure, tokens=True, guarded=guarded,
+                                               runner=info["runner"])
+    if analysis is None:
+        return dict(info, reason=chain or "leg expansion declined"), None, None
+    return info, analysis, chain
+
+
 def opaque_assumptions(row, inlined):
     kinds = {e.kind for e in effect_records.of(row) if isinstance(e, effect_records.Opaque)}
     if any(isinstance(e, effect_records.TokenCall) for e in effect_records.of(row)):
@@ -467,6 +487,16 @@ def analyze(scan, resolutions, closures, selected=None):
         if sites:
             detail["helper_effects"] = sites
         analysis, chain, inlined = extract(source, name, closure, bool(site.get("guards")))
+        leg = None
+        if analysis["status"] != "supported":
+            leg, leg_analysis, leg_inlined = extract_leg(source, name, closure, bool(site.get("guards")))
+            if leg_analysis is not None and leg_analysis["status"] == "supported":
+                analysis, inlined = leg_analysis, leg_inlined
+                detail["leg"] = leg
+            elif leg is not None:
+                detail["leg"] = leg
+                analysis = dict(analysis, diagnostics=analysis["diagnostics"] + [
+                    "batch leg: " + d for d in (leg_analysis or {}).get("diagnostics", [leg.get("reason", "")])])
         if chain:
             detail["helper_calls"] = chain
         if inlined:
@@ -477,8 +507,15 @@ def analyze(scan, resolutions, closures, selected=None):
         row = analysis["endpoints"][name]
         args = [(k, v if storage_effects._struct(v) else v.lower()) for k, v in row["inputs"].items()]
         detail["status"] = "unsupported_or_mismatched_signature"
-        if (not storage_effects.matches_output(row, abi["outputs"]) or
-                args != [(arg["name"], _abi_type(arg["type"])) for arg in abi["inputs"]]):
+        expected = [(arg["name"], _abi_type(arg["type"])) for arg in abi["inputs"]]
+        if "leg" in detail:
+            # The leg takes one batch element in place of the entries vector.
+            vectors = [(n, t) for n, t in expected if n not in dict(args)]
+            expected = [(n, t) for n, t in expected if n in dict(args)] + [("entry", detail["leg"]["entry_type"])]
+            ok = len(vectors) == 1 and args == expected
+        else:
+            ok = storage_effects.matches_output(row, abi["outputs"]) and args == expected
+        if not ok:
             continue
         deps = dict(abi_sha256=fingerprint(abi), method_sha256=pin, source_sha256=site["source_sha256"],
                     effects_sha256=fingerprint(analysis), closure_status=closure.get("status", "open"),
@@ -494,6 +531,9 @@ def analyze(scan, resolutions, closures, selected=None):
         if inlined:
             deps["inlined_helpers"] = inlined
         extra = opaque_assumptions(row, inlined)
+        if "leg" in detail:
+            deps["batch_leg"] = {k: detail["leg"][k] for k in ("leg", "runner", "unique_markets", "entry_type")}
+            extra.append(LEG.format(leg=detail["leg"]["leg"], citation=detail["leg"]["unique_markets"]))
         excluded = self_auth.get(target.split("::")[0], False)
         if excluded and any(isinstance(e, effect_records.TokenCall) for e in effect_records.of(row)):
             deps["self_auth_exclusion"] = True
@@ -501,6 +541,9 @@ def analyze(scan, resolutions, closures, selected=None):
                            for g in storage_helpers.closure_gaps(closure, bool(guards))[1]):
             extra.append(EVENT_GAPS)
         goals = list(_goals(row, analysis["fields"], deps.get("self_auth_exclusion", False)))
+        goals += list(keyed_drafts.goals(row, analysis["fields"]))
+        if keyed_drafts.goals.reasons:
+            detail["keyed_members"] = keyed_drafts.goals.reasons
         if not goals and inlined:
             names = ", ".join(helper["path"] for helper in inlined)
             detail["diagnostics"] = [f"inlined storage helper {names} leaves no supported single-commit update"]
