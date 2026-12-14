@@ -113,12 +113,16 @@ _COMPARE = {"<": "iflt", ">": "iflt", "<=": "ifle", ">=": "ifle", "==": "ifeq", 
 
 
 class _Parser:
+    # Rule proposers read short methods. Helper-expanded storage inventories
+    # raise this per cursor, never for the shared proposers.
+    limit = 512
+
     def __init__(self, tokens):
         self.tokens = tokens
         self.i = 0
 
     def peek(self):
-        _check(self.i < min(len(self.tokens), 512))
+        _check(self.i < min(len(self.tokens), self.limit))
         return self.tokens[self.i]
 
     def take(self):

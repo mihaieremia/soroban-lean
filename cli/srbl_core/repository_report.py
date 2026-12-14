@@ -344,6 +344,8 @@ def _markdown(data):
             info = list(row.get("diagnostics", []))
             if row.get("helper_calls"):
                 info.append("Forwarded via " + " → ".join(h["path"] for h in row["helper_calls"]))
+            if row.get("inlined_helpers"):
+                info.append("Inlined " + ", ".join(h["path"] for h in row["inlined_helpers"]))
             if row.get("helper_effects"):
                 info.append(f"{len(row['helper_effects'])} reachable helper storage sites")
             cells = (name, row["outputs"], row["status"], row["drafts"], " ".join(info))

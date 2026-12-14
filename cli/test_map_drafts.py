@@ -82,7 +82,7 @@ class MapDrafts(unittest.TestCase):
     def test_out_of_subset_is_unsupported(self):
         rows, resolved = drafts(FIXED)
         (_, method, fields, field), = map_drafts.drafts_for([rows["storage_reconciliation"]], resolved)
-        changed = dict(method, effects=method["effects"] + [dict(op="get", field="other", bind="x")])
+        changed = dict(method, effects=method["effects"] + [dict(op="set", field="other", value="x")])
         with self.assertRaises(map_drafts.Unsupported):
             map_drafts.program(changed, fields, field)
         with self.assertRaises(map_drafts.Unsupported):

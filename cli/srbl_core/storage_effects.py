@@ -16,7 +16,8 @@ _INTS = {f"{s}{n}" for s in ("u", "i") for n in (32, 64, 128)}
 _SCALARS = _INTS | {"Address", "bool", "Symbol", "Bytes", "String"}
 
 
-def _type(p, *, scalar=False):
+def _type(p, *, scalar=False, structs=False):
+    """Scalar or Map type. structs admits one named user type, e.g. a contracttype record."""
     if p.accept("soroban_sdk"):
         p.expect("::")
     name = p.name()
@@ -24,11 +25,16 @@ def _type(p, *, scalar=False):
         p.expect("<")
         key = _type(p, scalar=True)
         p.expect(",")
-        value = _type(p, scalar=True)
+        value = _type(p, scalar=True, structs=structs)
         p.expect(">")
         return f"Map<{key},{value}>"
-    _check(name in _SCALARS)
+    _check(name in _SCALARS or structs and _struct(name) and p.peek() not in ("<", "::"))
     return name
+
+
+def _struct(name):
+    return bool(re.fullmatch(r"[A-Z]\w*", name)) and name not in _SCALARS and name not in (
+        "Map", "Vec", "Option", "Result", "Env", "Self")
 
 
 def result_types(output):
@@ -56,6 +62,10 @@ def matches_output(row, outputs):
 
 def _key(p):
     p.expect("&")
+    return _key_name(p)
+
+
+def _key_name(p):
     first = p.name()
     if p.accept("::"):
         variant = p.name()
@@ -73,6 +83,9 @@ class _Method:
         self.effects = []
         self.inputs = {}
         self.fields = {}
+
+    def type_(self):
+        return _type(self.p)
 
     def signature(self):
         p = self.p
@@ -154,14 +167,33 @@ class _Method:
             p.expect(")")
         return kind, "".join(p.tokens[start:p.i])
 
+    unwraps = ("unwrap", "unwrap_or")
+
+    def key(self):
+        return _key(self.p)
+
+    def key_type(self):
+        self.p.expect("_")
+
+    def ttl(self, storage):
+        return False
+
+    def extra(self):
+        """Hook for statements outside the base subset. Consumes the statement if True."""
+        return False
+
     def access(self, storage, expected=None):
         p = self.p
         p.expect(".")
+        if p.peek() == "extend_ttl" and self.ttl(storage):
+            return None
         op = p.take()
         _check(op in ("get", "has", "set", "remove"))
         if op == "get" and p.accept("::"):
-            p.expect("<", "_", ",")
-            annotated = _type(p)
+            p.expect("<")
+            self.key_type()
+            p.expect(",")
+            annotated = self.type_()
             p.expect(">")
             _check(expected in (None, annotated, f"Option<{annotated}>"))
             if expected is None:
@@ -174,7 +206,7 @@ class _Method:
             field = key = storage + "[Address]"
             item = dict(op=op, field=field, address=arg)
         else:
-            field, key = _key(p)
+            field, key = self.key()
             _check(key not in self.inputs)
             item = dict(op=op, field=field)
         kind = result = None
@@ -186,7 +218,7 @@ class _Method:
             _check(expected)
             if p.accept("."):
                 mode = p.take()
-                _check(mode in ("unwrap", "unwrap_or"))
+                _check(mode in self.unwraps)
                 p.expect("(")
                 if mode == "unwrap_or":
                     _, item["default"] = self.expression(expected)
@@ -224,7 +256,7 @@ class _Method:
         p.accept("mut")
         name = p.name()
         _check(name != self.env and name not in self.stores and name not in self.types)
-        expected = _type(p) if p.accept(":") else None
+        expected = self.type_() if p.accept(":") else None
         p.expect("=")
         start = p.i
         from_storage = p.peek() == self.env or p.peek() in self.stores
@@ -272,6 +304,8 @@ class _Method:
         returned = False
         results = []
         while not p.accept("}"):
+            if self.extra():
+                continue
             if p.accept("let"):
                 self.binding()
             elif (self.address_keys and self.inputs.get(p.peek()) == "Address" and
@@ -320,6 +354,324 @@ class _Method:
                     **({"result_expressions": results} if results else {}))
 
 
+_GUARDS = {"assert_with_error", "assert", "assert_eq", "assert_ne", "debug_assert"}
+_MAP_READS = {"get", "contains_key", "len", "keys", "values", "clone", "is_empty"}
+_ENV_PURE = {"events", "ledger", "current_contract_address"}
+
+
+def _join(tokens):
+    """Source spelling without layout. Adjacent words keep one space."""
+    out = ""
+    for token in tokens:
+        if out and re.match(r"\w", token) and re.search(r"\w$", out):
+            out += " "
+        out += token
+    return out
+
+
+class _Extended(_Method):
+    """Statements beyond the base subset, for helper-expanded storage inventories.
+
+    Every ledger access is still parsed exactly. Guards, events, TTL
+    extensions, calls and computed values become opaque effects, emitted only
+    after a token check that they write no storage and mutate no tracked local.
+    Struct-valued map entries and one-member updates are typed by use.
+    """
+
+    unwraps = ("unwrap", "unwrap_or", "unwrap_optimized")
+
+    def __init__(self, p, address_keys, helpers):
+        super().__init__(p, address_keys)
+        p.limit = 16384
+        self.helpers = helpers
+        self.keys = {}
+        self.members = {}
+
+    def type_(self):
+        return _type(self.p, structs=True)
+
+    def key(self):
+        p = self.p
+        if p.tokens[p.i:p.i + 1] == ["&"] and p.tokens[p.i + 1] in self.keys:
+            p.take()
+            return self.keys[p.take()]
+        return _key(p)
+
+    def key_type(self):
+        p = self.p
+        if not p.accept("_"):
+            _check(re.fullmatch(r"[A-Z]\w*", p.name()))
+
+    def ttl(self, storage):
+        p = self.p
+        p.expect("extend_ttl", "(")
+        start = p.i - 2
+        p.i = self._group(p.i - 1) + 1
+        self.opaque(p.tokens[start + 2:p.i], "ttl")
+        self.effects.append(dict(op="opaque", kind="ttl", text=storage + "." + _join(p.tokens[start:p.i])))
+        return True
+
+    def _group(self, open_index):
+        """Index of the bracket that closes the one at open_index."""
+        tokens, depth = self.p.tokens, 0
+        for i in range(open_index, len(tokens)):
+            if tokens[i] in ("(", "[", "{"):
+                depth += 1
+            elif tokens[i] in (")", "]", "}"):
+                depth -= 1
+                if not depth:
+                    return i
+        raise _Unsupported
+
+    def _end(self):
+        """Index of the top-level `;` ending this statement, or of the method's `}`."""
+        tokens, depth = self.p.tokens, 0
+        for i in range(self.p.i, len(tokens)):
+            if tokens[i] in ("(", "[", "{"):
+                depth += 1
+            elif tokens[i] in (")", "]", "}"):
+                if not depth:
+                    return i
+                depth -= 1
+            elif tokens[i] == ";" and not depth:
+                return i
+        raise _Unsupported
+
+    # Types by use. "?" is an opaque local whose integer type is not yet fixed.
+    def _is_struct(self, ty):
+        return isinstance(ty, str) and _struct(ty)
+
+    def _unify(self, kind, expected, setter):
+        if kind == "?" and expected not in (None, "?"):
+            _check(expected in _INTS)
+            setter(expected)
+            return expected
+        _check(expected in (None, "?") or kind == "?" or kind == expected)
+        return kind
+
+    def atom(self, expected):
+        p = self.p
+        word = p.peek()
+        ty = self.types.get(word)
+        if self._is_struct(ty) and p.tokens[p.i + 1:p.i + 2] == ["."] and p.tokens[p.i + 2:p.i + 3] != ["clone"]:
+            p.take()
+            p.expect(".")
+            member = p.name()
+            _check(p.peek() != "(")
+            slot = (ty, member)
+            return self._unify(self.members.get(slot, "?"), expected,
+                               lambda k: self.members.__setitem__(slot, k))
+        if ty == "?":
+            p.take()
+            if p.tokens[p.i:p.i + 2] == [".", "clone"]:
+                p.expect(".", "clone", "(", ")")
+            return self._unify("?", expected, lambda k: self.types.__setitem__(word, k))
+        return super().atom(None if expected == "?" else expected)
+
+    def expression(self, expected=None):
+        p = self.p
+        start = p.i
+        parens = p.accept("(")
+        first = p.i
+        kind = self.atom(expected)
+        if p.accept("."):
+            _check(p.take() in ("checked_add", "checked_sub"))
+            p.expect("(")
+            other = p.i
+            kind = self._pair(first, kind, other)
+            p.expect(")", ".")
+            _check(p.take() in ("unwrap", "unwrap_optimized"))
+            p.expect("(", ")")
+        elif p.peek() in ("+", "-"):
+            p.take()
+            kind = self._pair(first, kind, p.i)
+        if parens:
+            p.expect(")")
+        _check(kind in _INTS or kind == "?" or expected is None or kind == expected)
+        return kind, "".join(p.tokens[start:p.i])
+
+    def _pair(self, first, kind, other_index):
+        """Parse the right operand and type both sides alike, refining any opaque side."""
+        p = self.p
+        other = self.atom(kind if kind in _INTS else None)
+        if kind == "?" and other in _INTS:
+            end = p.i
+            p.i = first
+            self.atom(other)
+            p.i = end
+            kind = other
+        _check(kind in _INTS or kind == "?")
+        _check(other in (kind, "?"))
+        return kind
+
+    def map_access(self, reading):
+        p = self.p
+        if not reading:
+            return super().map_access(False)
+        var = p.name()
+        _check(self.types.get(var, "").startswith("Map<"))
+        key, value = self.types[var][4:-1].split(",")
+        p.expect(".", "get", "(")
+        self.expression(key)
+        p.expect(")", ".")
+        mode = p.take()
+        p.expect("(")
+        if mode == "unwrap_or":
+            self.expression(value)
+            p.expect(")")
+        elif mode in ("unwrap", "unwrap_optimized"):
+            p.expect(")")
+        else:
+            # Absence aborts the call: a diverging closure or message.
+            _check(mode in ("unwrap_or_else", "expect"))
+            if mode == "unwrap_or_else":
+                p.expect("|", "|")
+                _check(p.take() in ("panic_with_error", "panic") and p.peek() == "!")
+                p.take()
+                _check(p.peek() == "(")
+                p.i = self._group(p.i) + 1
+            else:
+                _check(p.take().startswith('"'))
+            p.expect(")")
+        return value
+
+    def binding(self):
+        p = self.p
+        start = p.i
+        end = self._end()
+        _check(p.tokens[end] == ";")
+        tokens = p.tokens[start:end]
+        mutable = tokens[:1] == ["mut"]
+        _check(len(tokens) > 2 and "=" in tokens)
+        name = tokens[1] if mutable else tokens[0]
+        _check(re.fullmatch(r"[a-zA-Z_]\w*", name) and name != self.env and name not in self.types
+               and name not in self.stores and name not in self.keys)
+        rest = tokens[2 if mutable else 1:]
+        if not mutable and rest[:1] == ["="] and (len(rest) == 2 and re.fullmatch(r"[A-Z][A-Z_0-9]*", rest[1])
+                                                  or len(rest) == 4 and rest[2] == "::"):
+            # A storage key alias, e.g. `let key = DataKey::Pool;`.
+            p.i = start + 2
+            self.keys[name] = _key_name(p)
+            _check(p.i == end)
+            return
+        snapshot = (dict(self.types), dict(self.members), dict(self.fields), len(self.effects), dict(self.stores))
+        try:
+            super().binding()
+            _check(p.i == end)
+            return
+        except _Unsupported:
+            self.types, self.members, self.fields, size, self.stores = snapshot
+            del self.effects[size:]
+        eq = tokens.index("=")
+        annotation = tokens[(2 if mutable else 1):eq]
+        _check(not annotation or annotation[0] == ":")
+        expected = None
+        if len(annotation) == 2 and annotation[1] in _INTS:
+            expected = annotation[1]
+        elif annotation:
+            # An opaque value of a type the model never reads, e.g. an event.
+            expected = "opaque"
+        body = tokens[eq + 1:]
+        kind, helpers = self.opaque(body, "value")
+        p.i = end
+        self.types[name] = expected or "?"
+        self.effects.append(dict(op="opaque", kind=kind, text=_join(body), bind=name,
+                                 **({"helpers": helpers} if helpers else {})))
+
+    def parse(self):
+        row = super().parse()
+        if self.members:
+            row["record_members"] = {f"{s}.{m}": t for (s, m), t in sorted(self.members.items())}
+        return row
+
+    def opaque(self, tokens, kind):
+        """Check an uninterpreted statement: no storage, assignment or mutation of tracked locals."""
+        paths = []
+        tags = set()
+        text = _join(tokens)
+
+        def reject(reason):
+            raise _Unsupported(f"opaque {kind} `{text[:80]}`: {reason}")
+
+        for i, token in enumerate(tokens):
+            nxt = tokens[i + 1:i + 2]
+            if token in ("mut", "=", "storage", "return", "unsafe", "?", "if", "else", "match", "for", "while",
+                         "loop", "break", "continue"):
+                reject(f"`{token}` may change state or control flow outside the model")
+            ty = self.types.get(token)
+            after = tokens[i + 2:i + 3] or [""]
+            before = tokens[max(i - 2, 0):i] if i >= 2 else [""] + tokens[:i]
+            if token in self.types and tokens[i - 1:i] not in (["."], ["::"]) and nxt == ["."]:
+                method = after[0]
+                calls = tokens[i + 3:i + 4] == ["("]
+                if ty.startswith("Map<") and calls and method not in _MAP_READS:
+                    reject(f"`{token}.{method}` may mutate a tracked map")
+                if self._is_struct(ty) and calls and method != "clone":
+                    reject(f"`{token}.{method}` may mutate a tracked entry")
+            if token == self.env and nxt == ["."] and tokens[i - 1:i] not in (["."], ["::"]):
+                if after[0] not in _ENV_PURE:
+                    reject(f"environment call `{after[0]}`")
+            if nxt == ["("] and re.fullmatch(r"[a-z_]\w*", token) and tokens[i - 1:i] != ["."]:
+                qualified = tokens[i - 1:i] == ["::"]
+                helper = self.helpers.lookup(token)
+                if helper is not None:
+                    tags |= self.helpers.tag(helper["path"])
+                    paths.append(helper["path"])
+                elif qualified and re.fullmatch(r"[A-Z]\w*", before[0]):
+                    if token == "new" and before[0] in ("Client", "TokenClient"):
+                        tags.add("external")
+                else:
+                    reject(f"`{token}` is neither a unique closure helper nor an associated function")
+        if kind in ("value", "call") and "external" in tags:
+            kind = "external_call"
+        return kind, " ".join(dict.fromkeys(paths))
+
+    def extra(self):
+        p = self.p
+        start = p.i
+        word = p.peek()
+        end = self._end()
+        tokens = p.tokens[start:end]
+        if p.tokens[end] != ";" or word in ("let", "return"):
+            return False
+        ty = self.types.get(word)
+        if self._is_struct(ty) and tokens[1:2] == ["."] and tokens[3:4] == ["="]:
+            p.take()
+            p.expect(".")
+            member = p.name()
+            p.expect("=")
+            slot = (ty, member)
+            value_start = p.i
+            try:
+                kind, text = self.expression(self.members.get(slot))
+                _check(p.i == end)
+                if kind in _INTS:
+                    self.members.setdefault(slot, kind)
+            except _Unsupported:
+                p.i = value_start
+                self.opaque(p.tokens[value_start:end], "value")
+                text = _join(p.tokens[value_start:end])
+            self.effects.append(dict(op="field_set", variable=word, member=member, value=text))
+            p.i = end + 1
+            return True
+        if tokens[1:2] == ["!"]:
+            _check(word in _GUARDS and tokens[2:3] == ["("] and self._group(start + 2) == end - 1)
+            kind, helpers = self.opaque(tokens, "guard")
+        elif word == self.env and tokens[1:5] == [".", "events", "(", ")"]:
+            kind, helpers = self.opaque(tokens, "event")
+        elif (word == self.env and tokens[1:3] == [".", "storage"]) or word in self.stores or (
+                self.types.get(word, "").startswith("Map<") and tokens[1:3] == [".", "set"]) or (
+                self.address_keys and tokens[1:3] == [".", "require_auth"]):
+            return False
+        else:
+            _check(tokens[-1:] == [")"])
+            kind, helpers = self.opaque(tokens, "call")
+        p.i = end + 1
+        self.effects.append(dict(op="opaque", kind=kind, text=_join(tokens),
+                                 **({"helpers": helpers} if helpers else {})))
+        return True
+
+
 def _merge(fields, name, entry):
     old = fields.get(name)
     if old:
@@ -330,8 +682,12 @@ def _merge(fields, name, entry):
     fields[name] = entry
 
 
-def extract(source: str, endpoints=None, *, address_keys=False) -> dict:
-    """Inventory all supplied ABI names, defaulting to visible public functions."""
+def extract(source: str, endpoints=None, *, address_keys=False, helpers=None) -> dict:
+    """Inventory all supplied ABI names, defaulting to visible public functions.
+
+    helpers (a storage_helpers.Helpers) selects the extended statement set for
+    a helper-expanded source. Without it the base subset is unchanged.
+    """
     fields, methods, errors = {}, {}, []
     try:
         tokens = list(_tokens(source))
@@ -347,7 +703,8 @@ def extract(source: str, endpoints=None, *, address_keys=False) -> dict:
         errors.append(str(error) or "unsupported Rust source")
     for name in names:
         try:
-            parser = _Method(method_parser(source, name), address_keys)
+            cursor = method_parser(source, name)
+            parser = _Method(cursor, address_keys) if helpers is None else _Extended(cursor, address_keys, helpers)
             method = parser.parse()
             merged = fields.copy()
             for field, info in parser.fields.items():

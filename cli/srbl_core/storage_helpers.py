@@ -152,3 +152,306 @@ def observations(closure):
                 result.append(dict(path=path, location=f"{helper['file']}#L{line}",
                                    sha256=helper["sha256"], scope="reachable_site", effect=predicate))
     return result
+
+
+# Inline expansion for the extended inventory. Only helpers whose reachable
+# bodies touch storage are spliced, so every ledger access is parsed at its
+# call site. Other local calls stay opaque and are classified below.
+_KEYWORDS = {"let", "mut", "fn", "pub", "return", "if", "else", "match", "for", "while", "loop", "as",
+             "true", "false", "self", "Self", "crate", "super", "move", "ref", "in", "impl", "where"}
+
+
+def _statements(tokens):
+    """Split a block body at top-level semicolons; the last part is the tail."""
+    parts, current, depth = [], [], 0
+    for token in tokens:
+        if token in ("(", "[", "{"):
+            depth += 1
+        elif token in (")", "]", "}"):
+            depth -= 1
+            _check(depth >= 0)
+        if token == ";" and not depth:
+            parts.append(current)
+            current = []
+        else:
+            current.append(token)
+    _check(depth == 0)
+    return parts, current
+
+
+def _block(tokens, open_index):
+    depth = 0
+    for i in range(open_index, len(tokens)):
+        if tokens[i] == "{":
+            depth += 1
+        elif tokens[i] == "}":
+            depth -= 1
+            if not depth:
+                return i
+    raise _Unsupported
+
+
+def _signature(tokens):
+    """Formal names, the body and the head of one free function definition."""
+    i = tokens.index("fn")
+    _check(tokens[i + 2:i + 3] == ["("])
+    formals, end = _formals(tokens, i + 2)
+    start = tokens.index("{", end + 1)
+    close = _block(tokens, start)
+    _check(close == len(tokens) - 1)
+    return formals, tokens[:start], tokens[start + 1:close]
+
+
+def _formals(tokens, open_index):
+    """Bound names of a `(name: Type, mut name: Type)` list, split at top-level commas."""
+    names, current, depth = [], [], 0
+    for i in range(open_index + 1, len(tokens)):
+        token = tokens[i]
+        if not depth and token in (",", ")"):
+            if current:
+                at = 1 if current[0] == "mut" else 0
+                _check(len(current) > at + 2 and current[at + 1] == ":"
+                       and re.fullmatch(r"[a-zA-Z_]\w*", current[at]) and current[at] not in names)
+                names.append(current[at])
+            if token == ")":
+                return names, i
+            current = []
+            continue
+        if token in ("(", "[", "{", "<"):
+            depth += 1
+        elif token in (")", "]", "}", ">"):
+            depth -= 1
+        current.append(token)
+    raise _Unsupported
+
+
+def _renamable(tokens, i):
+    """An identifier use, never a selector, a path segment or a struct-literal label."""
+    before = tokens[i - 1] if i else ""
+    after = tokens[i + 1] if i + 1 < len(tokens) else ""
+    if before in (".", "::") or after == "::" or after == "!":
+        return False
+    return not (after == ":" and before in ("{", ","))
+
+
+def _rename(tokens, mapping):
+    return [mapping.get(t, t) if _renamable(tokens, i) else t for i, t in enumerate(tokens)]
+
+
+def _declared(statement):
+    """The name a top-level let introduces, or None."""
+    if statement[:1] != ["let"]:
+        return None
+    at = 2 if statement[1:2] == ["mut"] else 1
+    _check(len(statement) > at and re.fullmatch(r"[a-zA-Z_]\w*", statement[at]) and statement[at] != "_")
+    return statement[at]
+
+
+def _fresh(name, taken):
+    n = 1
+    while f"{name}__{n}" in taken:
+        n += 1
+    return f"{name}__{n}"
+
+
+def _unshadow(formals, statements, tail):
+    """Give every top-level let a unique name; later uses follow the newest binding."""
+    taken, mapping, out = set(formals), {}, []
+    words = {t for s in statements for t in s} | set(tail)
+    for statement in statements:
+        name = _declared(statement)
+        renamed = _rename(statement, mapping)
+        if name is not None:
+            fresh = name if name not in taken else _fresh(name, taken | words)
+            taken.add(fresh)
+            words.add(fresh)
+            mapping[name] = fresh
+            at = 2 if statement[1:2] == ["mut"] else 1
+            renamed[at] = fresh
+        out.append(renamed)
+    return out, _rename(tail, mapping)
+
+
+class Helpers:
+    """Content-pinned local helpers of one complete closure, indexed by final path segment."""
+
+    def __init__(self, closure):
+        _check(closure.get("status") == "complete")
+        helpers = closure.get("helpers", [])
+        require(isinstance(helpers, list) and all(
+            isinstance(h, dict) and isinstance(h.get("source"), str) and isinstance(h.get("path"), str)
+            and isinstance(h.get("sha256"), str) and isinstance(h.get("citation"), str)
+            and isinstance(h.get("called_by"), list) for h in helpers), "malformed helper closure")
+        self.by_name, self.children, self.sources = {}, {}, {}
+        for helper in helpers:
+            text = helper["source"]
+            require(sha256(text.encode()).hexdigest() == helper["sha256"], "changed storage helper")
+            self.by_name.setdefault(helper["path"].split("::")[-1], []).append(helper)
+            self.sources[helper["path"]] = list(_tokens(text))
+            for caller in helper["called_by"]:
+                self.children.setdefault(caller, []).append(helper["path"])
+        self.tags = {}
+
+    def lookup(self, name):
+        """The unique local helper with this final segment, else None."""
+        found = self.by_name.get(name, [])
+        return found[0] if len(found) == 1 else None
+
+    def subtree(self, path):
+        seen, pending = {path}, [path]
+        while pending:
+            for child in self.children.get(pending.pop(), []):
+                if child not in seen:
+                    seen.add(child)
+                    pending.append(child)
+        return seen
+
+    def touches_storage(self, path):
+        return any("storage" in self.sources[p] for p in self.subtree(path))
+
+    def tag(self, path):
+        """reads / external / pure tags for a call kept opaque; storage writes raise Unsupported."""
+        if path in self.tags:
+            return self.tags[path]
+        tags = set()
+        for member in sorted(self.subtree(path)):
+            tokens = self.sources[member]
+            for i, token in enumerate(tokens):
+                if token == "storage":
+                    # Only `.storage().<durability>().get|has|extend_ttl` reads.
+                    if not (tokens[i - 1:i] == ["."] and tokens[i + 1:i + 4] == ["(", ")", "."]
+                            and tokens[i + 5:i + 8] == ["(", ")", "."]
+                            and tokens[i + 8:i + 9] in (["get"], ["has"], ["extend_ttl"])):
+                        raise _Unsupported(f"opaque call to {path} reaches a storage write in {member}")
+                    tags.add("reads")
+                elif token in ("invoke_contract", "try_invoke_contract") or (
+                        token == "new" and tokens[i - 2:i] in (["Client", "::"], ["TokenClient", "::"])):
+                    tags.add("external")
+        self.tags[path] = tags
+        return tags
+
+
+def _actual(arg):
+    """An identifier argument, optionally borrowed or cloned."""
+    match = re.fullmatch(r"&?([a-zA-Z_]\w*)(?:\.clone\(\))?", arg)
+    _check(match and match[1] not in _KEYWORDS)
+    return match[1]
+
+
+def _call(tokens):
+    """(callee segment, args, end) of `path::to::f(args)`, or None."""
+    i = 0
+    while i + 1 < len(tokens) and tokens[i + 1] == "::":
+        i += 2
+    if i + 1 >= len(tokens) or tokens[i + 1] != "(" or not re.fullmatch(r"[a-z_]\w*", tokens[i]):
+        return None
+    if any(not re.fullmatch(r"\w+", tokens[j]) for j in range(0, i, 2)):
+        return None
+    args, end = _args(tokens, i + 1)
+    return tokens[i], args, end
+
+
+def expand(source, name, closure, depth=8):
+    """Splice storage-touching local helpers into one flat body with unique let names.
+
+    Returns the rewritten source and the ordered list of inlined helper
+    citations. Raises _Unsupported if the method or a spliced helper leaves
+    the straight-line subset.
+    """
+    from .infer import method_parser
+
+    helpers = Helpers(closure)
+    cursor = method_parser(source, name)
+    tokens = cursor.tokens
+    open_index = tokens.index("{")
+    close = _block(tokens, open_index)
+    head = ["pub", "fn", name] + tokens[:open_index]
+    formals, _ = _formals(tokens, 0)
+    chain = []
+
+    def splice(body, visible, level):
+        statements, tail = _statements(body)
+        out = []
+        for statement in statements + ([tail] if tail else []):
+            is_tail = statement is tail
+            bind, value = None, statement
+            if statement[:1] == ["let"]:
+                eq = statement.index("=") if "=" in statement else None
+                _check(eq is not None)
+                bind, value = statement[:eq + 1], statement[eq + 1:]
+            call = _call(value)
+            helper = call and helpers.lookup(call[0])
+            if not (helper and call[2] == len(value) - 1 and helpers.touches_storage(helper["path"])):
+                out.append(statement + ([] if is_tail else [";"]))
+                name_ = _declared(statement)
+                if name_:
+                    visible.add(name_)
+                continue
+            path = helper["path"]
+            if level >= depth:
+                raise _Unsupported(f"storage helpers nest deeper than {depth} at {path}")
+            require(sha256(helper["source"].encode()).hexdigest() == helper["sha256"], "changed storage helper")
+            try:
+                h_formals, _, h_body = _signature(list(_tokens(helper["source"])))
+                actuals = [_actual(a) for a in call[1]]
+            except _Unsupported:
+                raise _Unsupported(f"{path}: signature or argument outside identifier forwarding") from None
+            _check(len(actuals) == len(h_formals))
+            if "return" in h_body:
+                raise _Unsupported(f"{path}: early return")
+            h_statements, h_tail = _statements(h_body)
+            mapping = dict(zip(h_formals, actuals))
+            for st in h_statements:
+                local = _declared(st)
+                if local and local not in mapping:
+                    mapping[local] = _fresh(local, visible | set(h_body) | set(actuals)) if local in visible else local
+            renamed = _rename(h_body, mapping)
+            chain.append(dict(path=helper["path"], citation=helper["citation"], sha256=helper["sha256"],
+                              arguments=dict(zip(h_formals, actuals))))
+            inner = splice(renamed, visible, level + 1)
+            if bind is None and not is_tail:
+                # A discarded result: keep its tail as a statement.
+                if inner and inner[-1] != ";":
+                    inner.append(";")
+            elif bind is not None:
+                _check(inner and inner[-1] != ";")
+                cut = _tail_start(inner)
+                inner = inner[:cut] + bind + inner[cut:] + [";"]
+                visible.add(_declared(bind))
+            out.append(inner)
+        return [t for part in out for t in part]
+
+    flat = splice(tokens[open_index + 1:close], set(formals), 0)
+    statements, tail = _statements(flat)
+    statements, tail = _unshadow(formals, statements, tail)
+    body = [t for s in statements for t in s + [";"]] + tail
+    return " ".join(head + ["{"] + body + ["}"]), chain
+
+
+def _tail_start(tokens):
+    """Index where the trailing expression of a flat token body starts."""
+    depth, last = 0, 0
+    for i, token in enumerate(tokens):
+        if token in ("(", "[", "{"):
+            depth += 1
+        elif token in (")", "]", "}"):
+            depth -= 1
+        elif token == ";" and not depth:
+            last = i + 1
+    return last
+
+
+def extended(source, name, closure):
+    """Expand storage helpers and inventory the flat body with the extended statement set.
+
+    Returns (analysis, inlined chain), (None, reason) when the method body
+    cannot be expanded, or (None, None) without a complete closure.
+    """
+    if closure.get("status") != "complete":
+        return None, None
+    try:
+        helpers = Helpers(closure)
+        text, chain = expand(source, name, closure)
+    except (_Unsupported, ValueError) as error:
+        return None, f"helper expansion failed: {str(error) or type(error).__name__}"
+    return storage_effects.extract(text, [name], address_keys=True, helpers=helpers), chain
