@@ -539,11 +539,16 @@ class PathExtractor:
                 return names[index]
         return str(index)
 
-    def _read_path(self, state, cell, path):
+    def _read_path(self, state, cell, path, _seen=None):
+        seen = set() if _seen is None else _seen
+        key = (cell, tuple(path))
+        if key in seen:
+            return _opaque("ref_cycle")
+        seen.add(key)
         term = state.memory.get(cell)
         for field in path:
             if isinstance(term, dict) and "ref" in term:
-                term = self._read_path(state, term["ref"][0], list(term["ref"][1]))
+                term = self._read_path(state, term["ref"][0], list(term["ref"][1]), seen)
             term = _get(term, field)
         return term
 
@@ -557,8 +562,13 @@ class PathExtractor:
         state.modified_cells.add(cell)
 
     def _deref(self, term, state):
+        seen = set()
         while isinstance(term, dict) and "ref" in term:
-            term = self._read_path(state, term["ref"][0], list(term["ref"][1]))
+            key = (term["ref"][0], tuple(term["ref"][1]))
+            if key in seen:
+                return _opaque("ref_cycle")
+            seen.add(key)
+            term = self._read_path(state, term["ref"][0], list(term["ref"][1]), seen)
         return term
 
     def _const(self, const):

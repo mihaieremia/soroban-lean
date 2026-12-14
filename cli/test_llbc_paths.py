@@ -1,0 +1,323 @@
+"""Tests for LLBC CFG, path enumeration, Result/? rollback, Option/match, panics, and loop summaries."""
+import unittest
+from pathlib import Path
+
+from srbl_core import llbc_paths
+
+
+def _ident(name):
+    return {"Ident": [name, 0]}
+
+
+def _fun(fid, name, body=None, is_local=True, arg_count=1, locals_extra=4):
+    parts = [_ident(p) for p in name.split("::")]
+    structured = None
+    if body is not None:
+        locs = [{"index": i, "name": f"arg{i}" if 1 <= i <= arg_count else None}
+                for i in range(arg_count + locals_extra + 1)]
+        structured = {"locals": {"arg_count": arg_count, "locals": locs}, "body": body}
+    return {
+        "def_id": fid,
+        "item_meta": {"name": parts, "is_local": is_local},
+        "body": {"Structured": structured} if structured is not None else None,
+    }
+
+
+def _block(*stmts):
+    return {"statements": list(stmts)}
+
+
+def _local(idx, ty=None):
+    return {"kind": {"Local": idx}, "ty": ty}
+
+
+def _copy(idx):
+    return {"Copy": _local(idx)}
+
+
+def _const_bool(val):
+    return {"Const": {"Value": [100 + int(val), [{"Literal": {"Bool": val}}, None]]}}
+
+
+def _const_int(val, ty="u32"):
+    return {"Const": {"Value": [200 + val, [{"Literal": {"Scalar": {"Unsigned": [ty, str(val)]}}}, None]]}}
+
+
+def _assign_const(idx, const):
+    return {"kind": {"Assign": [_local(idx), {"Use": const}]}}
+
+
+def _assign_local(dst, src):
+    return {"kind": {"Assign": [_local(dst), {"Use": _copy(src)}]}}
+
+
+def _call(fid, args, dest):
+    return {"kind": {"Call": {"call": {"func": {"Regular": {"kind": {"Fun": fid}}}, "args": args},
+                              "dest": _local(dest)}}}
+
+
+def _switch_val(idx, cases, branches, fallback=None):
+    return {"kind": {"Switch": {
+        "data": {"scrutinee": {"Value": _copy(idx)}, "branches": cases, "fallback": fallback},
+        "branches": branches,
+    }}}
+
+
+def _switch_disc(idx, adt_id, cases, branches, fallback=None):
+    br = [([{"Discriminant": [{"id": adt_id}, v]}, None], b) for v, b in cases]
+    # Wrap case values as Charon Value records
+    wrapped = [({"Value": [900 + k, val]}, idx_b) for k, (val, idx_b) in enumerate(br)]
+    return {"kind": {"Switch": {
+        "data": {"scrutinee": {"Discriminant": _local(idx)}, "branches": wrapped, "fallback": fallback},
+        "branches": branches,
+    }}}
+
+
+def _ret():
+    return {"kind": "Return"}
+
+
+def _panic():
+    return {"kind": "Panic"}
+
+
+def _assert(idx, expected=True):
+    return {"kind": {"Assert": {"assert": {"cond": _copy(idx), "expected": expected}}}}
+
+
+def _loop(*stmts):
+    return {"kind": {"Loop": _block(*stmts)}}
+
+
+def _break(depth=0):
+    return {"kind": {"Break": depth}}
+
+
+def _base_llbc(funs, types=None):
+    std_funs = [
+        _fun(1, "soroban_sdk::env::{soroban_sdk::env::Env}::storage", is_local=False),
+        _fun(2, "soroban_sdk::storage::{soroban_sdk::storage::Storage}::persistent", is_local=False),
+        _fun(3, "soroban_sdk::storage::{soroban_sdk::storage::Persistent}::get", is_local=False),
+        _fun(4, "soroban_sdk::storage::{soroban_sdk::storage::Persistent}::set", is_local=False),
+        _fun(5, "core::result::branch", is_local=False),
+        _fun(6, "core::result::from_residual", is_local=False),
+        _fun(7, "core::option::branch", is_local=False),
+        _fun(8, "core::option::from_residual", is_local=False),
+        _fun(9, "soroban_sdk::unwrap::{impl}::unwrap_optimized", is_local=False),
+        _fun(10, "soroban_sdk::env::{soroban_sdk::env::Env}::panic_with_error", is_local=False),
+        _fun(11, "soroban_sdk::events::{soroban_sdk::events::Events}::publish", is_local=False),
+        _fun(12, "soroban_sdk::env::{soroban_sdk::env::Env}::events", is_local=False),
+    ]
+    std_types = [
+        {"def_id": 1, "item_meta": {"name": [_ident("Option")]},
+         "kind": {"Enum": [{"name": "None", "fields": []}, {"name": "Some", "fields": [{"name": None}]}]}},
+        {"def_id": 2, "item_meta": {"name": [_ident("Result")]},
+         "kind": {"Enum": [{"name": "Ok", "fields": [{"name": None}]}, {"name": "Err", "fields": [{"name": None}]}]}},
+        {"def_id": 3, "item_meta": {"name": [_ident("ControlFlow")]},
+         "kind": {"Enum": [{"name": "Continue", "fields": [{"name": None}]}, {"name": "Break", "fields": [{"name": None}]}]}},
+    ]
+    return {
+        "files": [],
+        "type_decls": std_types + list(types or []),
+        "fun_decls": std_funs + list(funs),
+        "global_decls": [],
+        "trait_impls": [],
+    }
+
+
+def _case_bool(val, idx):
+    return ({"Value": [800 + int(val), [{"Literal": {"Bool": val}}, None]]}, idx)
+
+
+def _case_int(val, idx):
+    return ({"Value": [850 + val, [{"Literal": {"Scalar": {"Unsigned": ["u32", str(val)]}}}, None]]}, idx)
+
+
+class TestLlbcPaths(unittest.TestCase):
+    def test_cfg_builder_captures_switch_loop_and_assert(self):
+        body = _block(
+            _assert(1, True),
+            _switch_val(1, [_case_bool(True, 0)], [_block(_loop(_break(0))), _block(_panic())], fallback=1),
+            _ret(),
+        )
+        cfg = llbc_paths.build_cfg(body)
+        kinds = [n["kind"] for n in cfg["nodes"]]
+        self.assertIn("switch:value", kinds)
+        self.assertIn("loop_head", kinds)
+        self.assertIn("panic", kinds)
+        self.assertIn("return", kinds)
+
+    def test_mid_body_guard_splits_paths_with_conditions(self):
+        # fn run(env, id): s = get(env, id); if id { return; } set(env, id, s)
+        body = _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _call(3, [_copy(4), _copy(2)], 5),
+            _switch_val(2, [_case_bool(True, 0)], [_block(_ret()), _block(_call(4, [_copy(4), _copy(2), _copy(5)], 0), _ret())], fallback=1),
+        )
+        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::run", body, arg_count=2, locals_extra=5)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["status"], "extracted")
+        self.assertEqual(len(res["paths"]), 2)
+        p0, p1 = res["paths"]
+        self.assertEqual(p0["conditions"], [{"term": {"arg": "arg2"}, "equals": True}])
+        self.assertEqual([e["effect"] for e in p0["effects"]], ["read"])
+        self.assertEqual(p1["conditions"], [{"term": {"arg": "arg2"}, "not_in": [True]}])
+        self.assertEqual([e["effect"] for e in p1["effects"]], ["read", "write"])
+
+    def test_option_match_splits_some_and_none(self):
+        # v = get(env, id); match v { None => set(env, id, 0), Some(x) => set(env, id, x) }
+        body = _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _call(3, [_copy(4), _copy(2)], 5),
+            _assign_const(6, _const_int(0)),
+            _switch_disc(5, 1, [(0, 0), (1, 1)], [
+                _block(_call(4, [_copy(4), _copy(2), _copy(6)], 0), _ret()),
+                _block(_call(4, [_copy(4), _copy(2), _copy(5)], 0), _ret()),
+            ]),
+        )
+        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::opt_match", body, arg_count=2, locals_extra=6)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["status"], "extracted")
+        self.assertEqual(len(res["paths"]), 2)
+        self.assertEqual(res["paths"][0]["conditions"][0]["equals"], "None")
+        self.assertEqual(res["paths"][1]["conditions"][0]["equals"], "Some")
+
+    def test_panicking_arm_and_assert_produce_failure_edges(self):
+        body = _block(
+            _assert(2, True),
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _switch_val(2, [_case_int(1, 0)], [
+                _block(_call(4, [_copy(4), _copy(2), _copy(2)], 0), _call(10, [_copy(1)], 0), _panic()),
+                _block(_call(4, [_copy(4), _copy(2), _copy(2)], 0), _ret()),
+            ], fallback=1),
+        )
+        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::guard_panic", body, arg_count=2, locals_extra=5)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["status"], "extracted")
+        # 1 assert-panic + 1 branch-panic = 2 panicking paths; 1 ok path
+        self.assertEqual(res["panicking_paths"], 2)
+        self.assertEqual(len(res["paths"]), 1)
+        self.assertEqual(res["paths"][0]["outcome"], "ok")
+
+    def test_unwrap_optimized_splits_ok_and_panic(self):
+        body = _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _call(3, [_copy(4), _copy(2)], 5),
+            _call(9, [_copy(5)], 6),
+            _call(4, [_copy(4), _copy(2), _copy(6)], 0),
+            _ret(),
+        )
+        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::unw", body, arg_count=2, locals_extra=6)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["status"], "extracted")
+        self.assertEqual(res["panicking_paths"], 1)
+        self.assertEqual(len(res["paths"]), 1)
+        self.assertEqual(res["paths"][0]["conditions"],
+                         [{"term": {"discriminant": {"read": 0}}, "not_in": ["None", "Err"]}])
+
+    def test_result_try_rollback_and_ok_paths(self):
+        # helper(env, id) -> Result<u32, Error> (external or local); cf = branch(r);
+        # Continue => set(env, id, cf.0), return Ok(cf.0); Break => from_residual(cf.0), return Err
+        body = _block(
+            _call(101, [_copy(1), _copy(2)], 3),
+            _call(5, [_copy(3)], 4),
+            _switch_disc(4, 3, [(0, 0), (1, 1)], [
+                _block(
+                    _call(1, [_copy(1)], 5),
+                    _call(2, [_copy(5)], 6),
+                    _call(4, [_copy(6), _copy(2), _copy(4)], 0),
+                    _assign_local(0, 4),
+                    _ret(),
+                ),
+                _block(
+                    _call(6, [_copy(4)], 0),
+                    _ret(),
+                ),
+            ]),
+        )
+        helper = _fun(101, "ext::checked_read", is_local=False)
+        prog = llbc_paths.Program(_base_llbc([helper, _fun(100, "p::try_ep", body, arg_count=2, locals_extra=6)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["status"], "extracted")
+        self.assertEqual(len(res["paths"]), 2)
+        ok_p, err_p = res["paths"]
+        self.assertEqual(ok_p["outcome"], "ok")
+        self.assertEqual(ok_p["conditions"][0]["equals"], "Ok")
+        self.assertEqual([e["effect"] for e in ok_p["effects"]], ["write"])
+        self.assertEqual(err_p["outcome"], "err")
+        self.assertEqual(err_p["conditions"][0]["equals"], "Err")
+        # Rollback edge must NOT leak Ok-path writes!
+        self.assertEqual(err_p["effects"], [])
+
+    def test_pure_loop_summarizes_and_havocs_accumulator(self):
+        # sum = 0; loop { sum = 1; break; }; set(env, id, sum)
+        body = _block(
+            _assign_const(3, _const_int(0)),
+            _loop(_assign_const(3, _const_int(1)), _break(0)),
+            _call(1, [_copy(1)], 4),
+            _call(2, [_copy(4)], 5),
+            _call(4, [_copy(5), _copy(2), _copy(3)], 0),
+            _ret(),
+        )
+        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::pure_loop", body, arg_count=2, locals_extra=5)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["status"], "extracted")
+        self.assertEqual(res["issues"], [])
+        writes = [e for e in res["paths"][0]["effects"] if e["effect"] == "write"]
+        self.assertEqual(len(writes), 1)
+        # Accumulator must be havoced, not stale 0 or 1!
+        self.assertEqual(writes[0]["value"].get("opaque"), "loop_value")
+
+    def test_storage_writing_loop_fails_closed(self):
+        # loop { set(env, id, 1); break; }
+        body = _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _loop(_call(4, [_copy(4), _copy(2), _copy(2)], 0), _break(0)),
+            _ret(),
+        )
+        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::write_loop", body, arg_count=2, locals_extra=5)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["issues"], ["loop_writes_storage"])
+        opaques = [e for e in res["paths"][0]["effects"] if e["effect"] == "opaque"]
+        self.assertTrue(opaques and opaques[0]["may_write"])
+        self.assertIsNone(opaques[0]["loop_summary"])
+
+    def test_path_cap_fails_closed(self):
+        # 5 sequential branches => 2^5 = 32 > 16 paths
+        stmts = [_switch_val(2, [_case_int(k, 0)], [_block(), _block()], fallback=1) for k in range(5)]
+        stmts.append(_ret())
+        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::many", _block(*stmts), arg_count=2, locals_extra=2)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["status"], "too_many_paths")
+        self.assertIsNone(res["paths"])
+        self.assertIn("more than 16 paths", res["issues"])
+
+    def test_real_pool_llbc_loops_and_try(self):
+        llbc_path = Path("/home/truststaking/.cache/lending-audit-harness/srbl/work-90NllZ/run/scan/pool/native/contract.llbc")
+        if not llbc_path.exists():
+            self.skipTest("cached pool contract.llbc not present")
+        import json
+        data = json.loads(llbc_path.read_text())["translated"]
+        prog = llbc_paths.Program(data)
+        # 882: compound_interest (pure math loop)
+        res_882 = llbc_paths.enumerate_paths(prog, 882)
+        self.assertEqual(res_882["status"], "extracted", res_882)
+        self.assertEqual(res_882["issues"], [])
+        # 70: emit_market_state_batch (event-emitting loop, no storage writes)
+        res_70 = llbc_paths.enumerate_paths(prog, 70)
+        self.assertEqual(res_70["status"], "extracted", res_70)
+        # 1532: div_ceil_i128 (uses core::option::branch + from_residual)
+        res_1532 = llbc_paths.enumerate_paths(prog, 1532)
+        self.assertEqual(res_1532["status"], "extracted", res_1532)
+        outcomes = {p["outcome"] for p in res_1532["paths"]}
+        self.assertIn("ok", outcomes)
+        self.assertIn("err", outcomes)
+
+
+if __name__ == "__main__":
+    unittest.main()
