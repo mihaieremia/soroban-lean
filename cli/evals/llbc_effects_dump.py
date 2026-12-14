@@ -73,7 +73,9 @@ def _term_arg(term):
 def _key_name(key):
     if isinstance(key, dict) and "ctor" in key and key.get("variant"):
         variant = key["variant"]
-        return variant[0].lower() + variant[1:], key.get("ctor")
+        enum_name = key["ctor"].rsplit("::", 1)[-1]
+        key_str = f"{enum_name}::{variant}" if enum_name and enum_name != variant else variant
+        return variant, key_str
     return None, None
 
 
@@ -146,15 +148,16 @@ def _fields_from_ir(ep):
     for path in (ep or {}).get("paths") or []:
         for eff in path.get("effects", []):
             if eff.get("effect") in ("read", "write"):
-                field_name, ctor_name = _key_name(eff.get("key"))
-                if field_name:
-                    entry = fields.setdefault(field_name, {})
-                    if eff.get("durability") and "storage" not in entry:
-                        entry["storage"] = eff["durability"]
-                    if ctor_name and "key" not in entry:
-                        entry["key"] = ctor_name
-                    if eff.get("ty") and "type" not in entry:
-                        entry["type"] = eff["ty"]
+                variant, key_str = _key_name(eff.get("key"))
+                if variant:
+                    for name in (variant, variant[0].lower() + variant[1:]):
+                        entry = fields.setdefault(name, {})
+                        if eff.get("durability") and "storage" not in entry:
+                            entry["storage"] = eff["durability"]
+                        if key_str and "key" not in entry:
+                            entry["key"] = key_str
+                        if eff.get("ty") and "type" not in entry:
+                            entry["type"] = eff["ty"]
     return fields
 
 

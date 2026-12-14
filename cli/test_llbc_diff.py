@@ -139,7 +139,7 @@ class Canonical(unittest.TestCase):
         from srbl_core import effect_records
         ep = dict(paths=[dict(effects=[
             dict(effect="read", op="get", durability="persistent",
-                 key={"ctor": "DataKey::Balances", "variant": "Balances", "fields": {"0": {"arg": "from"}}},
+                 key={"ctor": "map_ledger::DataKey", "variant": "Balances", "fields": {"0": {"arg": "from"}}},
                  ty="i128"),
         ])])
         fields = dump._fields_from_ir(ep)
