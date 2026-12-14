@@ -77,24 +77,27 @@ It handles the details that textual copying gets wrong:
   its source name.
 * Dependencies are copied in order.
 * It is all or nothing: a failed transport leaves no partial copies behind.
+* Structures declared by the transported module are rebuilt as kernel-checked inductives. Their
+  constructors, projections, recursors, `casesOn`/`recOn`/`noConfusion` helpers, structure and
+  projection metadata, and `@[simp]` projection lemmas move with them.
 
 Nothing about the renaming is trusted. The kernel re-checks every copy against
 the target crate's definitions. If two extractions differ, the command fails
 and names the first declaration that does not check. A missing target
 constant is also reported. The regression
-[TransportFixture.lean](TransportFixture.lean) transports a proof module
-between two identical crates. The module includes a structure, `@[step]`
-specs and an `@[simp]` lemma. The fixture then uses the copies, including
-`step`, and checks that transport to a crate differing in one constant is
-rejected.
+[TransportFixture.lean](TransportFixture.lean) transports a proof module between two identical
+crates. The module declares a structure and includes `@[step]` specs and `@[simp]` projection
+lemmas. The fixture uses the transported structure API and proofs, then checks that a target whose
+payload structure changes a field from `U32` to `U64` is rejected without leaking any partial
+declarations.
 
 The command has not yet been tried on the rs-lending-xlm extractions, which
 pin a soroban-lean revision without it. The expected limits are:
 
 * the source and target must come from the same source, Aeneas version and
   flags, so that auxiliary names (`loop` bodies, `match_` numbering) line up;
-* declarations other than definitions and theorems, such as inductives in a
-  proof module, are rejected.
+* non-structure inductives (including mutual inductives) and declarations other than definitions,
+  theorems and structures are rejected.
 
 ### 3. Per-function equivalence lemmas
 

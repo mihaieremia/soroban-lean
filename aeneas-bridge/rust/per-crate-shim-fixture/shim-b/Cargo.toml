@@ -1,0 +1,12 @@
+[package]
+name = "fixture-b-soroban-sdk-aeneas-shim"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The source is shared with shim-a, but this package has a different crate identity.
+[lib]
+path = "../../soroban-sdk-aeneas-shim/src/lib.rs"
+
+[dependencies]
+soroban-sdk-aeneas-macros = { path = "../../soroban-sdk-aeneas-macros" }

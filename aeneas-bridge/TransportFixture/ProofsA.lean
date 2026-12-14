@@ -6,6 +6,22 @@ open Aeneas Aeneas.Std Result
 
 namespace ProofsA
 
+/-- A proof-module structure, rather than a structure supplied by the extraction module. -/
+structure WrappedPayload where
+  payload : crate_a.Payload
+  enabled : Bool
+
+/-- A definition whose transported body only type-checks when the target payload field is `U32`. -/
+def WrappedPayload.amount (wrapped : WrappedPayload) : Std.U32 := wrapped.payload.amount
+
+@[simp]
+theorem WrappedPayload.payload_mk (payload : crate_a.Payload) (enabled : Bool) :
+    (WrappedPayload.mk payload enabled).payload = payload := rfl
+
+@[simp]
+theorem WrappedPayload.amount_mk (payload : crate_a.Payload) (enabled : Bool) :
+    (WrappedPayload.mk payload enabled).amount = payload.amount := rfl
+
 /-- A proof-side helper definition (transported along with the theorems). -/
 def Bumped (x y : Std.U32) : Prop := y.val = x.val + 1
 

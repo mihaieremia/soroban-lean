@@ -8,3 +8,4 @@ members = [
     "stellar-oz-aeneas-shim",
 ]
 resolver = "2"
+exclude = ["per-crate-shim-fixture"]

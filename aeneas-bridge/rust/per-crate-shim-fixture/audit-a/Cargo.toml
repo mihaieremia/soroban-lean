@@ -1,0 +1,8 @@
+[package]
+name = "per-crate-shim-audit-a"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+soroban-sdk = { package = "fixture-a-soroban-sdk-aeneas-shim", path = "../shim-a" }
