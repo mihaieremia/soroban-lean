@@ -141,7 +141,13 @@ admission, and agreement between each raw callback and the decoded ledger
 at that program point. The [initializer extractor](../../cli/srbl_core/storage_transition.py)
 now generates these cells and the ordered writes from structured LLBC.
 The registry replay checks both generated artifacts and the original
-refinement claims. General helper and branch extraction, production host
+refinement claims. The [helper fixture](../../experiments/strict/HelperRegistry.rs)
+routes the same writes through a re-export, nested functions and a private
+associated method. The extractor binds shared references, propagates
+returned values and records each write's call path. The
+[focused check](../../experiments/strict/check_helpers.py) compares the
+generated action with the direct initializer's frozen hash.
+Generic and recursive helpers, mutable references, general branches, production host
 agreement, budget and compiled execution remain open.
 
 ## Strict storage projection

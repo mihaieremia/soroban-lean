@@ -31,6 +31,8 @@ class Initializer:
         self.writes = []
         self.calls = []
         self.pending = set()
+        self.frames = []
+        self.remaining = 100000
 
     def decl(self, group, index):
         require(type(index) is int and index >= 0, "invalid declaration index")
@@ -105,6 +107,45 @@ class Initializer:
         require(item["id"] == variant and not item["fields"], "non-unit variant")
         return (self.ty({"Untagged": {"Adt": ty}}), identifier(item["name"]))
 
+    def check_argument(self, ty, value):
+        raw = ty["Untagged"]
+        if isinstance(raw, dict) and "Ref" in raw:
+            _, ty, mode = raw["Ref"]
+            require(mode == "Shared", "mutable helper reference")
+            raw = ty["Untagged"]
+        if isinstance(raw, dict) and raw.get("Adt", {}).get("builtin") == "Tuple":
+            require(value == ("unit", None) and not raw["Adt"]["generics"]["types"], "non-unit helper tuple")
+            return
+        kind, payload = value
+        expected = {"env": "soroban_sdk::env::Env", "storage": "soroban_sdk::storage::Storage"}.get(kind, kind)
+        if kind == "store":
+            expected = "soroban_sdk::storage::" + payload.title()
+        require(self.ty(ty) == expected, "helper type mismatch")
+
+    def helper(self, callee, target, args, stmt):
+        fid = callee["def_id"]
+        parts = callee["item_meta"]["name"]
+        name = self.method(callee) if "Impl" in parts[-2] else path(parts)
+        sig = callee["signature"]
+        require(not sig["is_unsafe"] and not sig["is_variadic"], "unsupported helper signature")
+        require(not any(target["generics"][k] for k in ("types", "const_generics", "trait_refs")),
+                "generic helper requires specialization")
+        require(fid not in self.frames and len(self.frames) < 64, "recursive or deep helper call")
+        require(isinstance(callee["body"], dict) and "Structured" in callee["body"], "opaque helper " + name)
+        require(len(sig["inputs"]) == len(args), "helper arity mismatch")
+        for ty, value in zip(sig["inputs"], args):
+            self.check_argument(ty, value)
+        self.calls.append(dict(callee=name, declaration=fid, statement=stmt["id"],
+                               span=stmt["span"]["Untagged"]["data"], callers=list(self.frames),
+                               definition=callee["item_meta"]["span"]["Untagged"]["data"]))
+        self.frames.append(fid)
+        try:
+            result = self.run(callee, arguments=args)
+            self.check_argument(sig["output"], result)
+            return result
+        finally:
+            self.frames.pop()
+
     def call(self, item, local, stmt):
         unwind = item["on_unwind"]["statements"]
         require(unwind[-1]["kind"] == "UnwindResume" and all(
@@ -113,11 +154,14 @@ class Initializer:
         target = call["func"]["Regular"]
         fid = target["kind"]["Fun"]
         callee = self.decl("fun", fid)
-        require(not callee["item_meta"]["is_local"], "unresolved local helper")
-        name = self.method(callee)
         args = [local[a["Move"]["kind"]["Local"]] for a in call["args"]]
+        if callee["item_meta"]["is_local"]:
+            return self.helper(callee, target, args, stmt)
+        name = self.method(callee)
         types = target["generics"]["types"]
         site = dict(callee=name, declaration=fid, statement=stmt["id"], span=stmt["span"]["Untagged"]["data"])
+        if len(self.frames) > 1:
+            site["callers"] = list(self.frames)
         self.calls.append(site)
         if name == "soroban_sdk::map::Map::new" and args == [("env", None)]:
             return (("map", self.ty(types[0]), self.ty(types[1])), "empty")
@@ -134,15 +178,19 @@ class Initializer:
                 return ("unit", None)
         raise UnsupportedTransition("unsupported call " + name)
 
-    def run(self, fn, const=False):
+    def run(self, fn, const=False, arguments=None):
         body = fn["body"]["Structured"]
-        require(fn["item_meta"]["is_local"] and body["locals"]["arg_count"] == (0 if const else 1),
+        count = len(arguments) if arguments is not None else (0 if const else 1)
+        require(fn["item_meta"]["is_local"] and body["locals"]["arg_count"] == count,
                 "unsupported function signature")
-        local = {}
-        if not const:
+        local = dict(enumerate(arguments or (), 1))
+        if not const and arguments is None:
+            self.frames = [fn["def_id"]]
             require(self.ty(body["locals"]["locals"][1]["ty"]) == "soroban_sdk::env::Env", "expected Env")
             local[1] = ("env", None)
         ops = body["body"]["statements"]
+        self.remaining -= len(ops)
+        require(self.remaining >= 0, "transition expansion limit reached")
         require(ops[-1]["kind"] == "Return", "missing final return")
         for stmt in ops[:-1]:
             op = stmt["kind"]

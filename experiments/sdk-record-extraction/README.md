@@ -89,7 +89,13 @@ The supported shape is a straight-line, unit-returning initializer taking
 an Env. It recognizes SDK storage selectors and set, unit enum keys, empty
 address-to-record maps and signed 128-bit constants. The registry replay
 exercises two persistent writes. Other storage classes, arbitrary write
-counts and other type layouts need their own qualification. Unknown calls,
+counts and other type layouts need their own qualification. The extractor
+also follows structured, non-generic local functions and inherent methods,
+including shared references, with a separate local environment per call.
+Each nested write includes the declaration path from the root method.
+Run `python3 -B experiments/strict/check_helpers.py` for the nested
+registry fixture and mutation checks against the direct ledger lock.
+Recursion, mutable references, unknown calls,
 control flow and unsupported value shapes stop projection. The extractor
 relies on well-formed compiler input and the pinned dependency identities.
 It does not prove arbitrary MIR equivalence, ownership or cleanup semantics.

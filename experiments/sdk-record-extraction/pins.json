@@ -126,7 +126,7 @@
     "SorobanLean/ProofAudit.lean": "7d72396b5a41f52ec6c7dc2453c3acebc4e7bbc4afe1431f604771f204c7a60b",
     "aeneas-bridge/lake-manifest.json": "ce807ba97a5e70c9f7dd7a2211e4f5dd384f68752d19d79b5de9b2beecdcf87b",
     "cli/srbl_core/codec_generator.py": "990bc87a79d1970935d554e8f90c342894bac9d1874b33e072490ea49fcdd287",
-    "cli/srbl_core/storage_transition.py": "b59e66f31f9f1b5d6f4862b691e1c97acd188f1f86cee5cd0cffab4c6c493e13",
+    "cli/srbl_core/storage_transition.py": "e9e061a2e300439032307dcca4a0f8896a69d3ce1fef36ce587772478b8fb484",
     "experiments/sdk-record-extraction/Proof.lean": "e039e27ca9982c8133e671d8d7a38498278c177d2663efedcfec0c7481456144",
     "experiments/sdk-record-extraction/StateProof.lean": "409da16ccc3eef55e966584d906c43f6b6fa0b645c31ed5e8a62b2615ba13b62",
     "experiments/sdk-record-extraction/bind.py": "f3f6396948191f6dbc0df3443320d33a72cf22f2a3c4f1e7b837a43669d4b03b",
