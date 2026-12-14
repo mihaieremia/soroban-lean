@@ -198,14 +198,17 @@ def _pin(endpoint, bindings):
 
 # Exact module and source pins for the local positive-property trial. A new
 # revision needs an independently checked binding before running its Lean.
+# Re-pinned after the scan-wide diverging-call rewrite changed the generated
+# modules: each root definition is byte-identical to the 13 December trial and
+# the theorems replay.
 _PINNED = {
-    "pool::get_admin": "11dac0cf0d17d27f7a9230cb5d688f7647d14bf48624cccd68dc0c33f0fb045c",
-    "backstop::backstop_token": "b9b0d2c864d194cfb1cce6a03d20d4162d38f2a97e110fbd4b696888c56dc5cf",
-    "pool::get_reserve_list": "99a1e0f5709806452e3f02440be22553f4e7c769f0e2544c29efbd372b05d64b",
-    "backstop::reward_zone": "44f16491036273c26f02a354146ad17a7c907d9104ce302a0866eaec49b4b841",
-    "pool::propose_admin": "90b3bff3555c3bc53ca482b31fd0826684ea2a5bcfe1013386ff1c24b37dcee1",
-    "pool-factory::is_pool": "c1cf461f30ed67516a611d30614f894b3c50b3b56315d759adbf356c42341edc",
-    "backstop::drop": "88c79ae0ed3c365eeb98fef515fcfb029cf7c96f24c18ae556a8fc57d1147136",
+    "pool::get_admin": "8e49f665abd43425b9bea2302bda55c7b3e890f17ac36af78d63b61a4daabece",
+    "backstop::backstop_token": "c4a60b3d567b232a1fb2045b91d30604114ff82a03b26672d3cb939053819b79",
+    "pool::get_reserve_list": "e89305396732206587032a126ac455faedd431788cc46a87d72433e1256ff035",
+    "backstop::reward_zone": "c618a74c7598f24d9849c315c4b9d61b8e25acbf8ccc37bbcd99845eba3395be",
+    "pool::propose_admin": "6ce18b26f5c366b9ea6f615905ac37c6d8eeb0e353a29005713e2c4f03b51b72",
+    "pool-factory::is_pool": "52f2e231b068a0414b89e5eb685604ea04042f1baa06059f7553cfcaba400fea",
+    "backstop::drop": "3e49a135bdbb60210b3a55e9e9bfae210700fc45e9141a7ade8869b4970428cf",
 }
 
 

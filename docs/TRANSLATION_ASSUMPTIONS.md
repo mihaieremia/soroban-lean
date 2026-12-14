@@ -37,3 +37,27 @@ The patched macro crate is never placed in the user's workspace or Cargo
 registry. It lives in an extraction-only cache, refused inside either
 location, and is keyed by its tree digest. A copy that no longer matches its
 record fails verification.
+
+## Open: restate retired conditional claims over native translations
+
+Before these transformations, many Blend and Comet endpoints had no native
+translation. `prove-reviewed --extended` then checked conditional claims over
+the fallback artifacts: opaque-codec translations (`BlendCodec`, `CometCodec`),
+boundary wrappers with opaque helpers (`BlendCalls`, `CometCalls`,
+`BlendBridge`, `CometBridge`), the regenerated helper modules
+(`BlendHelpers`, `CometHelpers`) and the panic-successor recoveries
+(`UnitRecovery`, the `pool::accept_admin` enum recovery and factory init).
+The 13 December trial froze 41 such Blend claims and 36 Comet claims.
+
+Every one of those endpoints now translates natively, so the fallback
+artifacts are no longer produced, and `reviewed_extensions` applies only to
+endpoints without a native translation. The claims are therefore retired as
+superseded, not failed. `unit_recovery` and `enum_recovery` are removed, and
+the helper and bridge paths that depended on them fail closed with an
+explicit "retired" message.
+
+Open work: restate each retired property as a source claim over the native
+translation. The native Lean now includes the bodies those claims treated as
+opaque, so each needs a new reviewed template and a fresh replay before it can
+count again. Until then those endpoints report no claim for those
+properties.
