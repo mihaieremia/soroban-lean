@@ -199,11 +199,11 @@
           "reason": {
             "disposition": [
               "advisory_hypothesis",
-              "flagged_hypothesis"
-            ],
-            "diagnostic": "Advisory hypothesis only"
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
           },
-          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
+          "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
         }
       ]
     },
@@ -218,11 +218,11 @@
           "reason": {
             "disposition": [
               "advisory_hypothesis",
-              "flagged_hypothesis"
-            ],
-            "diagnostic": "Advisory hypothesis only"
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
           },
-          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
+          "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
         }
       ]
     },
@@ -237,11 +237,11 @@
           "reason": {
             "disposition": [
               "advisory_hypothesis",
-              "flagged_hypothesis"
-            ],
-            "diagnostic": "Advisory hypothesis only"
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
           },
-          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
+          "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
         }
       ]
     },
@@ -256,11 +256,11 @@
           "reason": {
             "disposition": [
               "advisory_hypothesis",
-              "flagged_hypothesis"
-            ],
-            "diagnostic": "Advisory hypothesis only"
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
           },
-          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
+          "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
         }
       ]
     }
