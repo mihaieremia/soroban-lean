@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 
-from . import contract_imports
+from . import contract_imports, diverging_calls
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
 from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
@@ -135,6 +135,18 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
         result = scan_stage(stage, argv, cwd, out, timeout)
         attempt["stages"].append(result)
         if stage == "charon" and result["status"] == "passed" and (out / "contract.llbc").is_file():
+            # Aeneas rejects a path that ends in a call returning `!`. Terminate
+            # such calls with a panic and keep the rewrite as a stated assumption.
+            try:
+                rewrite = diverging_calls.terminate(out / "contract.llbc")
+            except (OSError, ValueError, CheckError) as error:
+                attempt["artifacts"] = {"contract.llbc": digest(out / "contract.llbc")}
+                result = dict(result, status="failed", error=f"could not rewrite diverging calls: {error}")
+                attempt["stages"][-1] = result
+                attempt["status"] = "failed"
+                return attempt, []
+            if rewrite:
+                attempt["llbc_rewrite"] = rewrite
             # A failed Lean translation still has a useful dispatcher inventory.
             attempt["artifacts"] = {"contract.llbc": digest(out / "contract.llbc")}
         if result["status"] == "failed":
@@ -152,8 +164,10 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
         return attempt, []
     inventory_path = out / "rust-inventory.json"
     write_json(inventory_path, functions)
+    original = [out / "contract.charon.llbc"] if "llbc_rewrite" in attempt else []
     attempt["artifacts"] = {str(f.relative_to(out)): digest(f) for f in
-                            [out / "contract.llbc", inventory_path, *sorted((out / settings["module"]).glob("*.lean"))]}
+                            [out / "contract.llbc", *original, inventory_path,
+                             *sorted((out / settings["module"]).glob("*.lean"))]}
     attempt.update(status="generated", inventory=str(inventory_path),
                    lean=str(out / settings["module"] / "Funs.lean"))
     return attempt, functions
@@ -192,7 +206,21 @@ def scan_endpoint(endpoint, functions, mode, root=None):
             "opaque_callees": sorted({item["path"] for item in graph["reachable_static_functions"]
                                       if not item["body_available"]}),
             "unresolved_calls": graph["unresolved_calls"],
-            "missing_function_ids": graph["missing_function_ids"]}, None
+            "missing_function_ids": graph["missing_function_ids"],
+            "reachable_ids": [item["id"] for item in graph["reachable_static_functions"]]}, None
+
+
+def annotate_rewrite(evidence, attempt):
+    """State an LLBC rewrite on endpoint evidence; drop the internal reachability list."""
+    reachable = set(evidence.pop("reachable_ids"))
+    rewrite = attempt.get("llbc_rewrite")
+    if rewrite:
+        # Any function in this LLBC may be reached indirectly, so the assumption
+        # covers the whole artifact. List the statically reachable rewrites.
+        evidence["assumptions"] = [diverging_calls.ASSUMPTION]
+        evidence["diverging_calls"] = sorted({c["function"] for c in rewrite["calls"] if c["id"] in reachable})
+        evidence["llbc_rewrite"] = {k: rewrite[k] for k in ("name", "charon_llbc_sha256", "rewritten_llbc_sha256")}
+    return evidence
 
 
 def scan_dispatched_roots(endpoint, functions):
@@ -427,6 +455,7 @@ def scan_workspace(args):
             if evidence:
                 if "compatibility" in attempt:
                     evidence["compatibility"] = attempt["compatibility"]
+                annotate_rewrite(evidence, attempt)
                 if attempt.get("opaque_entrypoints"):
                     evidence["opaque_entrypoints"] = attempt["opaque_entrypoints"]
                 row["evidence"].append({"mode": mode, "artifact": attempt["lean"], **evidence})

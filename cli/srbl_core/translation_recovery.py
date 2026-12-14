@@ -16,7 +16,7 @@ from .evidence import fingerprint
 from .execution import CheckError, digest, require, write_json
 from .extraction import call_graph, link_sources, source_inventory
 from .native_extract import native_origin
-from .scan import scan_dispatchers, scan_dispatched_roots, scan_endpoint, scan_extract
+from .scan import annotate_rewrite, scan_dispatchers, scan_dispatched_roots, scan_endpoint, scan_extract
 
 _ERRORS = (CheckError, OSError, TypeError, KeyError, ValueError, subprocess.TimeoutExpired)
 
@@ -100,6 +100,7 @@ def _retry_package(workspace, package, project, rows, out, router):
             require(_identity(functions, row, True) == selected[name], "dispatcher or call closure changed")
             evidence, reason = scan_endpoint(name, functions, "native")
             require(evidence, reason)
+            annotate_rewrite(evidence, attempt)
             candidate = dict(evidence, mode="native", artifact=str(artifact))
             native_origin(dict(name=name, evidence=[candidate]))
             row["evidence"].append(candidate)
