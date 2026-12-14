@@ -28,13 +28,18 @@ SECURITY = {"rounding-redeem-ceil", "rounding-redeem-floor", "auth-missing-spend
 class Cases(unittest.TestCase):
     def test_public_cases_load_and_pin_every_row(self):
         cases = run_evals.discover("public", set())
-        self.assertEqual({c["id"] for c in cases}, {"map-alias-stale-read", "map-alias-fresh-read",
-                                                     "map-mutant-sign-flip", "map-mutant-dropped-write",
-                                                     *SECURITY})
+        shapes = ("stale-read", "fresh-read", "sign-flip", "dropped-write")
+        self.assertEqual({c["id"] for c in cases},
+                         {"map-alias-stale-read", "map-alias-fresh-read", "map-mutant-sign-flip",
+                          "map-mutant-dropped-write", *SECURITY} | {"map-intent-" + s for s in shapes})
         for case in cases:
             self.assertTrue(case["expect"]["exhaustive"])
-            self.assertEqual(case["expect"]["exit_code"], 3)
             self.assertTrue(case["goal"]["obligations"])
+            declared = case["id"].startswith("map-intent-")
+            self.assertEqual("_spec" in case, declared)
+            if case["id"].startswith("map-"):
+                expected = (0 if case["id"].endswith("fresh-read") else 1) if declared else 3
+                self.assertEqual(case["expect"]["exit_code"], expected)
 
     def test_security_twins_differ_and_gate_offline(self):
         cases = {c["id"]: c for c in run_evals.discover("public", set())}
@@ -65,7 +70,8 @@ class Cases(unittest.TestCase):
         base = json.loads((HERE / "evals/cases/map-alias-fresh-read.json").read_text())
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "c.json")
-            for change in (dict(command=["repo", "--out", "x"]), dict(toolchain=dict(env=dict(PATH="/x"))),
+            for change in (dict(command=["repo", "--out", "x"]), dict(command=["repo", "--spec", "x"]),
+                           dict(spec="../../../../etc/hostname"), dict(spec="missing.json"), dict(toolchain=dict(env=dict(PATH="/x"))),
                            dict(arms=["gpt"]), dict(extra=1), dict(source=dict(kind="git", commit="abc"))):
                 path.write_text(json.dumps(dict(base, **change)))
                 with self.assertRaises(run_evals.EvalError):
@@ -130,12 +136,123 @@ class Scoring(unittest.TestCase):
                 with self.subTest(select=select, status=status):
                     goal = dict(obligations=[dict(select=select, status=status, witness=witness)])
                     self.assertEqual(run_evals.evaluate(goal, self.outcome(row, OPEN))[0], [])
+        replayed = dict(obligations=[dict(select=dict(entrypoint="p::move", reachability="replayed"), status="refuted")])
+        self.assertIn("matched 0 rows", run_evals.evaluate(replayed, self.outcome(row))[0][0])
+        self.assertEqual(run_evals.evaluate(replayed, self.outcome(dict(row, reachability="replayed")))[0], [])
+        unchecked = dict(obligations=[dict(select=dict(entrypoint="p::move", unchecked=True), status="open")])
+        self.assertEqual(run_evals.evaluate(unchecked, self.outcome(dict(row, status="open", unchecked=True)))[0], [])
         missed = dict(obligations=[dict(select=dict(entrypoint="p::other"), status="refuted")])
         self.assertIn("matched 0 rows", run_evals.evaluate(missed, self.outcome(row))[0][0])
         checked = dict(obligations=[dict(select=dict(entrypoint="p::move"), status="checked")])
         self.assertIn("expected checked", run_evals.evaluate(checked, self.outcome(row))[0][0])
         with self.assertRaises(run_evals.EvalError):
             run_evals.check_expect("c", dict(obligations=[dict(select=dict(endpoint="p::move"), status="refuted")]))
+
+    def test_count_package_and_translation_bounds(self):
+        settled = dict(ROW, id="r1", entrypoints=["pool::borrow"], status="checked_under_model")
+        open_row = dict(ROW, id="r2", entrypoints=["pool::repay"], status="open", counterexample=None)
+        other = dict(ROW, id="r3", entrypoints=["other::x"], status="refuted_under_model")
+        outcome = dict(self.outcome(settled, open_row, other), translation={"translated": 9, "adapter_required": 21})
+        goal = dict(obligations=[dict(select=dict(group="advisory", package="pool"), status="settled", count=dict(min=1))],
+                    translation={"translated": {"min": 9}})
+        self.assertEqual(run_evals.evaluate(goal, outcome)[0], [])
+        goal["obligations"][0]["count"]["min"] = 2
+        goal["translation"]["translated"]["min"] = 10
+        failures = run_evals.evaluate(goal, outcome)[0]
+        self.assertIn("translation translated: 9, expected {'min': 10}", failures)
+        self.assertTrue(any("1 of 2 rows settled, expected at least 2" in f for f in failures))
+        for bad in (dict(translation={"translated": {"least": 1}}),
+                    dict(obligations=[dict(select=dict(package="p"), status="settled", count=dict(min=0))])):
+            with self.assertRaises(run_evals.EvalError):
+                run_evals.check_expect("c", bad)
+
+    def test_acceptance_steps(self):
+        definition = run_evals.load_acceptance(HERE / "evals/acceptance.json")
+        self.assertEqual([s["id"] for s in definition["steps"]],
+                         ["real-contract-catch", "lending-accounting", "security-skills", "translation-coverage",
+                          "sdk-versions"])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SRBL_PRIVATE_EVALS=tmp):
+            tagged = {c["id"] for c in run_evals.acceptance_cases(definition)}
+        self.assertEqual(tagged, {"map-alias-fresh-read", "blend-v2-translation", "rs-lending-pool-translation", *SECURITY})
+        self.assertNotIn("blend-v2-translation", {c["id"] for c in run_evals.discover("public", set())})
+        self.assertEqual([c["id"] for c in run_evals.discover("public", {"blend-v2-translation"})],
+                         ["blend-v2-translation"])
+
+        def receipt(case, suite, tags, passed=True, met=True, translation=None, arm="offline"):
+            return dict(case=case, suite=suite, arm=arm, tags=tags, expect=dict(passed=passed, failures=[]),
+                        goal=dict(met=met, failures=[]), translation=translation or {})
+        security = [receipt(name, "public", ["acceptance:security-skills", "acceptance:translation-coverage",
+                                             "corpus:synthetic"], met=False,
+                            translation=dict(translated_natively=1, codec_conditional=0, adapter_required=0))
+                    for name in sorted(SECURITY)]
+        receipts = [receipt("p1", "private", ["acceptance:real-contract-catch", "acceptance:translation-coverage",
+                                              "corpus:private"],
+                            translation=dict(translated_natively=7, codec_conditional=2, adapter_required=21)),
+                    receipt("p1", "private", ["acceptance:real-contract-catch"], arm="journal"),
+                    receipt("p2", "private", ["acceptance:lending-accounting"], met=False), *security,
+                    *(receipt(f"{corpus}-case", "public", ["acceptance:translation-coverage", f"corpus:{corpus}"],
+                              translation=dict(translated_natively=44, codec_conditional=0, adapter_required=0))
+                      for corpus in ("blend", "rs-lending"))]
+        repeats = {("journal", "p1"): ["same", "same"]}
+        report = run_evals.acceptance_report(definition, receipts, repeats)
+        actual = {s["id"]: (s["actual"], s["as_expected"]) for s in report["steps"]}
+        self.assertEqual(actual, {"real-contract-catch": ("met", True), "lending-accounting": ("unmet", True),
+                                  "security-skills": ("met", True), "translation-coverage": ("met", True),
+                                  "sdk-versions": ("unmet", True)})
+        self.assertEqual((report["met"], report["exit_code"]), (3, 0))
+        table = next(s for s in report["steps"] if s["id"] == "translation-coverage")["translation"]
+        self.assertEqual(table["private"], dict(endpoints=30, translated_natively=7, codec_conditional=2,
+                                                adapter_required=21, other={}, evidence=["offline/p1/receipt.json"]))
+        self.assertEqual(table["synthetic"]["translated_natively"], len(SECURITY))
+        text = run_evals.acceptance_markdown(report)
+        self.assertIn("Production host correspondence", text)
+        self.assertIn("| private | 30 | 7 | 2 | 21 | - | offline/p1/receipt.json |", text)
+        security[0]["expect"]["passed"] = False
+        receipts[0]["goal"]["met"] = False
+        receipts[0]["tags"].remove("corpus:private")
+        receipts[1]["goal"]["met"] = False
+        report = run_evals.acceptance_report(definition, receipts, repeats)
+        reasons = {s["id"]: s["reasons"] for s in report["steps"]}
+        self.assertTrue(any("expectations failed" in r for r in reasons["security-skills"]))
+        self.assertIn("corpus private: no fresh run", reasons["translation-coverage"])
+        self.assertEqual(report["exit_code"], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp, "a.json")
+            for step in (dict(definition["steps"][0], expected="maybe"), dict(definition["steps"][0], require="all")):
+                bad.write_text(json.dumps(dict(definition, steps=[step])))
+                with self.assertRaises(run_evals.EvalError):
+                    run_evals.load_acceptance(bad)
+
+    def test_acceptance_arms_and_repeats(self):
+        definition = dict(format=run_evals.ACCEPTANCE_FORMAT, steps=[
+            dict(id="s1", title="1", tag="t:1", suites=["private"], expected="met", arms=["journal"], repeat=2),
+            dict(id="s2", title="2", tag="t:2", suites=["private"], expected="met")])
+        case = dict(id="c", _suite="private", tags=["t:1", "t:2"], arms=["offline", "codex"])
+        jobs = [(a, r) for _, a, r in run_evals.acceptance_jobs(definition, [case])]
+        self.assertEqual(jobs, [("offline", 1), ("journal", 1), ("journal", 2)])
+
+        def receipt(arm):
+            return dict(case="c", suite="private", arm=arm, tags=case["tags"], expect=dict(passed=True, failures=[]),
+                        goal=dict(met=True, failures=[]))
+        receipts = [receipt("offline"), receipt("journal")]
+        same = {("journal", "c"): ["x", "x"]}
+        report = run_evals.acceptance_report(definition, receipts, same)
+        self.assertEqual([(s["actual"], s["cases"]) for s in report["steps"]], [("met", 1), ("met", 1)])
+        for repeats, reason in (({("journal", "c"): ["x", "y"]}, "receipts differ across repetitions"),
+                                ({("journal", "c"): ["x"]}, "1 of 2 repetitions")):
+            step = run_evals.acceptance_report(definition, receipts, repeats)["steps"][0]
+            self.assertEqual(step["actual"], "unmet")
+            self.assertTrue(any(reason in r for r in step["reasons"]), step["reasons"])
+
+    def test_translation_categories(self):
+        index = {"a": dict(translation="translated"), "b": dict(translation="adapter_required"),
+                 "c": dict(translation="translated", codec_translation=dict(status="conditional")),
+                 "d": dict(translation="adapter_required", boundary_translation=dict(status="conditional")),
+                 "e": dict(translation="failed")}
+        self.assertEqual(run_evals.translation_counts(index),
+                         dict(translated_natively=1, codec_conditional=2, adapter_required=1, failed=1))
+        self.assertEqual(run_evals.translation_counts({}),
+                         dict(translated_natively=0, codec_conditional=0, adapter_required=0))
 
     def test_arm_overrides_merge_by_selector(self):
         case = dict(expect=dict(exit_code=3, obligations=[dict(select=dict(id="a"), status="open"),

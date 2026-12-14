@@ -47,6 +47,36 @@ workspace and package selection before using Claude Code. Use
 two attempts, 20 requests, 120 seconds per request and 600 total provider
 seconds. Local compilation and proof checking have separate time limits.
 
+## Declare how a balance map should change
+
+Inferred storage drafts describe what the code does. A code defect, such as
+a flipped sign or a dropped write, yields a draft that matches the defect.
+To check intended behavior, pass an independent `srbl-map-intent-v1`
+document as `--spec`:
+
+```json
+{"format": "srbl-map-intent-v1", "intents": [{
+  "id": "rebalance-moves-value", "endpoint": "map-ledger::rebalance",
+  "map": {"field": "DataKey::Balances", "storage": "persistent"},
+  "deltas": [{"key": "credit_to", "amount": "credit", "sign": 1},
+             {"key": "debit_from", "amount": "debit", "sign": -1}]}]}
+```
+
+For every key `k`, the committed balance must equal the prior balance plus
+the signed amounts of the deltas whose key argument equals `k`. Missing
+entries count as zero. Keys and amounts name Address and integer arguments.
+Each intent becomes a locked requirement on its endpoint. It is settled
+against the endpoint's extracted map effects, including pinned helpers, under
+every aliasing pattern of the Address arguments.
+A checked intent is `checked_under_model`. A violated intent is
+`refuted_under_model`, with a witness of arguments, prior map and key, and
+the run fails with exit 1. Lean checks the claim or its negation in both
+cases. An endpoint outside the supported subset leaves the intent open.
+Production host correspondence remains an assumption of every verdict.
+`--draft-intent` asks the provider for the same kind of relation from the
+interface alone. Those rows are settled the same way and attributed to the
+provider, not to you.
+
 ## Trace endpoints across modules
 
 The built Wasm ABI defines the endpoint inventory. In `hybrid.json`, inspect

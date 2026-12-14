@@ -1,0 +1,50 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "blend-v2-translation",
+  "description": "Blend v2 pool and backstop at a pinned commit: every ABI endpoint must translate natively. The scan builds the contractimport! inputs first, terminates calls to functions returning !, and emits the generated #[contracttype] field-name tables as local arrays through an extraction-only soroban-sdk-macros override, stating each transformation on the rows that use it. Production host correspondence stays an assumption.",
+  "manual": true,
+  "tags": [
+    "acceptance:translation-coverage",
+    "corpus:blend"
+  ],
+  "source": {
+    "kind": "git",
+    "repo": "~/GitHub/blend-contracts-v2",
+    "commit": "620c5c3024937e79131684685953cfb29ceaa657"
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "1.86.0"
+    },
+    "require": {
+      "rustc": "rustc 1.86."
+    }
+  },
+  "command": [
+    "repo",
+    "--package",
+    "pool",
+    "--package",
+    "backstop",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline"
+  ],
+  "timeout_seconds": 7200,
+  "expect": {
+    "translation": {
+      "translated_natively": {
+        "min": 44,
+        "max": 44
+      },
+      "codec_conditional": {
+        "max": 0
+      },
+      "adapter_required": {
+        "max": 0
+      }
+    }
+  }
+}

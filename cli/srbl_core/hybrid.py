@@ -339,12 +339,26 @@ def _execute(args, out, replay_from=None):
     if getattr(args, "repository", False) and getattr(args, "indexed", True):
         from .repository import index_sources
         index = index_sources(scan)
+    shared = []
+
+    def settler():
+        """One settlement backend per run, so user and provider intents number their checks apart."""
+        if not shared:
+            from .intent_settlement import backend
+            shared.append(backend(index, args.soroban_lean, out, scan))
+        return shared[0]
     spec = read(args.spec) if args.spec else None
     if isinstance(spec, dict) and spec.get("kind") == "invariant" and spec.get("scope") == "contract":
         require(getattr(args, "repository", False), "use repo for contract invariants")
         require(not args.design, "contract invariants require a standalone specification")
         from .correspondence import contract_invariant
         document, targets = None, [dict(id=spec["name"], kind="invariant", specification=spec)]
+    elif isinstance(spec, dict) and spec.get("format") == "srbl-map-intent-v1":
+        require(index is not None, "use repo for declared map intents")
+        require(not args.design, "map intents require a standalone specification")
+        from .intent_settlement import declared
+        document, targets = None, [dict(id=row["id"], kind="map_intent", specification=row)
+                                   for row in declared(spec, scan)]
     else:
         document, targets = hybrid_models.split(spec, scan)
     if targets and not (document or args.design):
@@ -362,6 +376,9 @@ def _execute(args, out, replay_from=None):
         for i, item in enumerate(targets):
             if item["kind"] == "invariant":
                 models.append(contract_invariant(spec, scan, args.soroban_lean, out / "stateful" / str(i)))
+            elif item["kind"] == "map_intent":
+                from .intent_drafts import settle
+                models.extend(settle([item["specification"]], settler()))
             else:
                 models.append(hybrid_models.verify(item, scan, args.soroban_lean, out / "stateful" / str(i)))
     direct = [item for item in plan["obligations"] if address_slot.candidate(item)]
@@ -380,7 +397,7 @@ def _execute(args, out, replay_from=None):
         from . import intent_drafts
         note = args.intent_note.read_text() if getattr(args, "intent_note", None) else None
         rows = intent_drafts.draft(scan, router, intent_drafts.analyses_for(scan, index), design=note)
-        models.extend(intent_drafts.settle(rows))
+        models.extend(intent_drafts.settle(rows, settler()))
     repo = None
     if getattr(args, "repository", False):
         from .repository import collect

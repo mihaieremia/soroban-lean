@@ -117,7 +117,12 @@
           }
         ]
       }
-    ]
+    ],
+    "translation": {
+      "translated_natively": {
+        "min": 1
+      }
+    }
   },
   "goal": {
     "obligations": [
@@ -186,7 +191,9 @@
           },
           "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
         }
-      ]
+      ],
+      "exit_code": 3,
+      "status": "incomplete"
     },
     "codex-intent": {
       "obligations": [
@@ -205,7 +212,9 @@
           },
           "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
         }
-      ]
+      ],
+      "exit_code": 3,
+      "status": "incomplete"
     }
   },
   "arm_goal": {
@@ -235,5 +244,9 @@
         }
       ]
     }
-  }
+  },
+  "tags": [
+    "acceptance:translation-coverage",
+    "corpus:synthetic"
+  ]
 }

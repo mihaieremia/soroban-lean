@@ -1,0 +1,26 @@
+{
+  "format": "srbl-map-intent-v1",
+  "intents": [
+    {
+      "id": "rebalance-moves-value",
+      "endpoint": "map-ledger::rebalance",
+      "description": "credit_to gains credit and debit_from loses debit; every other balance is unchanged",
+      "map": {
+        "field": "DataKey::Balances",
+        "storage": "persistent"
+      },
+      "deltas": [
+        {
+          "key": "credit_to",
+          "amount": "credit",
+          "sign": 1
+        },
+        {
+          "key": "debit_from",
+          "amount": "debit",
+          "sign": -1
+        }
+      ]
+    }
+  ]
+}
