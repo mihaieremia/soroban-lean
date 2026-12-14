@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import tomllib
 
-from .execution import digest, require
+from .execution import digest, require, run
 from .infer import _Unsupported, _spans
 
 TRIPLES = ("wasm32-unknown-unknown", "wasm32v1-none")
@@ -105,13 +105,21 @@ def build_command(row, root):
             "--package", row["member"], "--target", row["triple"], *profile]
 
 
-def prepare(metadata, package, target, build, built):
+def toolchain(root):
+    """Return the rustc that Cargo uses in `root`, honouring rust-toolchain files and RUSTUP_TOOLCHAIN."""
+    fields = dict(line.split(": ", 1) for line in run(["rustc", "-vV"], root).splitlines()[1:] if ": " in line)
+    require(fields.get("release") and fields.get("commit-hash"), "rustc -vV did not report release and commit-hash")
+    return {k: fields[k] for k in ("release", "commit-hash", "host", "LLVM version") if k in fields}
+
+
+def prepare(metadata, package, target, build, built, compiler=toolchain):
     """Build workspace-member imports depth first; return evidence rows and failures.
 
     `build(stage, argv)` runs one command and returns a scan stage record.
     `built` caches member builds across importers in one scan. Import cycles
     and failures stay visible. An existing file the scan cannot reproduce is
     hashed and marked `unreproduced`; whether the importer reads it is unknown.
+    Each rebuilt pin records the compiler, target and profile that produced it.
     """
     root = Path(metadata["workspace_root"])
     target_dir = Path(metadata["target_directory"])
@@ -142,8 +150,10 @@ def prepare(metadata, package, target, build, built):
                     continue
                 if key not in built:
                     visit(*owners[member], chain + (member,))
-                    built[key] = build(f"import-{member}-{row['triple']}-{row['profile']}",
-                                       build_command(row, root))
+                    rustc = compiler(root)
+                    built[key] = dict(build(f"import-{member}-{row['triple']}-{row['profile']}",
+                                            build_command(row, root)),
+                                      toolchain=dict(rustc=rustc, target=row["triple"], profile=row["profile"]))
                 row["build"] = built[key]
                 if built[key]["status"] != "passed":
                     failures.append(row)
@@ -164,12 +174,20 @@ def prepare(metadata, package, target, build, built):
     return rows, failures
 
 
-def recheck(rows):
-    """Fail if a pinned import changed while the importer built."""
+def recheck(rows, root, compiler=toolchain):
+    """Fail if a pinned import, or the compiler that rebuilt it, changed since its pin."""
+    current = None
     for row in rows:
         if "sha256" in row:
             require(Path(row["path"]).is_file() and digest(Path(row["path"])) == row["sha256"],
                     f"contractimport input changed during the scan: {row['path']}")
+        pinned = row.get("build", {}).get("toolchain")
+        if pinned:
+            current = current or compiler(root)
+            require(current == pinned["rustc"],
+                    f"contractimport pin {row['path']} is stale: rebuilt with rustc {pinned['rustc']['release']} "
+                    f"({pinned['rustc']['commit-hash'][:12]}), now {current['release']} "
+                    f"({current['commit-hash'][:12]})")
 
 
 def explain(rows):

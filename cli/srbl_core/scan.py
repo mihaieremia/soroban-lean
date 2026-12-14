@@ -379,7 +379,7 @@ def scan_workspace(args):
                 retry.append((pkg, target))
                 continue
             try:
-                contract_imports.recheck(report["contract_imports"])
+                contract_imports.recheck(report["contract_imports"], root)
             except CheckError as error:
                 report.update(status="build_failed", error=str(error))
                 report["blockers"].append(dict(kind="contract_import", detail=str(error),

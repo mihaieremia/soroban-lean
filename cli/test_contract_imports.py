@@ -20,6 +20,12 @@ class ContractImports(unittest.TestCase):
         self.packages = []
         self.calls = []
         self.fail = set()
+        self.compiler = {"release": "1.86.0", "commit-hash": "05f9846f893b09a1be1fc8560e33fc3c815cfecb",
+                         "host": "x86_64-unknown-linux-gnu"}
+
+    def rustc(self, root):
+        self.assertEqual(root, self.root)
+        return dict(self.compiler)
 
     def crate(self, name, files, cdylib=True):
         directory = self.root / name
@@ -73,7 +79,7 @@ class ContractImports(unittest.TestCase):
         stale.parent.mkdir(parents=True)
         stale.write_bytes(b"stale")
         cache = {}
-        rows, failures = ci.prepare(self.metadata(), *pool, self.build, cache)
+        rows, failures = ci.prepare(self.metadata(), *pool, self.build, cache, self.rustc)
         self.assertEqual(failures, [])
         # Depth first: the import's own imports come before it; existing
         # artifacts are rebuilt, never trusted.
@@ -95,22 +101,39 @@ class ContractImports(unittest.TestCase):
         self.assertEqual(optimized["kind"], "not_a_cargo_output")
         self.assertNotIn("sha256", optimized)
         self.assertEqual(len(ci.explain(rows)), 1)
-        ci.recheck(rows)
+        ci.recheck(rows, self.root, self.rustc)
         stale.write_bytes(b"changed")
         with self.assertRaises(CheckError):
-            ci.recheck(rows)
+            ci.recheck(rows, self.root, self.rustc)
         # A second importer in the same scan reuses the member builds.
         self.calls.clear()
         backstop = next(p for p in self.packages if p["name"] == "backstop")
-        ci.prepare(self.metadata(), backstop, backstop["targets"][0], self.build, cache)
+        ci.prepare(self.metadata(), backstop, backstop["targets"][0], self.build, cache, self.rustc)
         self.assertEqual(self.calls, [])
+
+    def test_rebuilt_pin_records_toolchain_and_goes_stale(self):
+        pool, _ = self.blend()
+        rows, _ = ci.prepare(self.metadata(), *pool, self.build, {}, self.rustc)
+        member = next(r for r in rows if r.get("member") == "backstop")
+        self.assertEqual(member["build"]["toolchain"],
+                         dict(rustc=self.compiler, target="wasm32-unknown-unknown", profile="release"))
+        self.assertNotIn("build", next(r for r in rows if r["kind"] == "workspace_file"))
+        ci.recheck(rows, self.root, self.rustc)
+        self.compiler["release"] = "1.87.0"
+        with self.assertRaisesRegex(CheckError, "stale: rebuilt with rustc 1.86.0"):
+            ci.recheck(rows, self.root, self.rustc)
+
+    def test_toolchain_reads_rustc_in_the_workspace(self):
+        info = ci.toolchain(self.root)
+        self.assertRegex(info["release"], r"^\d+\.\d+\.\d+")
+        self.assertEqual(len(info["commit-hash"]), 40)
 
     def test_existing_unreproducible_file_is_hashed_and_marked(self):
         pool, _ = self.blend()
         optimized = self.root / "target/wasm32-unknown-unknown/optimized/pool.wasm"
         optimized.parent.mkdir(parents=True)
         optimized.write_bytes(b"old")
-        rows, failures = ci.prepare(self.metadata(), *pool, self.build, {})
+        rows, failures = ci.prepare(self.metadata(), *pool, self.build, {}, self.rustc)
         self.assertEqual(failures, [])
         row, = [r for r in rows if r["kind"] == "not_a_cargo_output"]
         self.assertEqual((row["origin"], row["sha256"]), ("unreproduced", sha256(b"old").hexdigest()))
@@ -118,7 +141,7 @@ class ContractImports(unittest.TestCase):
     def test_failures_cycles_and_files_stay_visible(self):
         pool, _ = self.blend()
         self.fail.add("pool-factory")
-        rows, failures = ci.prepare(self.metadata(), *pool, self.build, {})
+        rows, failures = ci.prepare(self.metadata(), *pool, self.build, {}, self.rustc)
         self.assertEqual([r["member"] for r in failures], ["pool-factory"])
         self.assertEqual(failures[0]["build"]["log"], "/logs/import-pool-factory-wasm32-unknown-unknown-release.log")
         # backstop still builds; its importer decides whether a failed input matters.
@@ -127,7 +150,7 @@ class ContractImports(unittest.TestCase):
         self.packages.clear()
         a = self.crate("a", {"x.rs": f'contractimport!(file = "{TARGET}b.wasm");'})
         self.crate("b", {"x.rs": f'contractimport!(file = "{TARGET}a.wasm");'})
-        _, failures = ci.prepare(self.metadata(), *a, self.build, {})
+        _, failures = ci.prepare(self.metadata(), *a, self.build, {}, self.rustc)
         self.assertEqual([(r["kind"], r["detail"]) for r in failures], [("import_cycle", "a -> b -> a")])
 
         self.packages.clear()
@@ -138,7 +161,7 @@ class ContractImports(unittest.TestCase):
             'contractimport!(file = "../target/x86_64-unknown-linux-gnu/release/c.wasm");\n'
             'contractimport!(file = concat!("a", ".wasm"));\n'
             f'contractimport!(file = "{TARGET[:-8]}release-with-logs/c.wasm");')})
-        rows, failures = ci.prepare(self.metadata(), *c, self.build, {})
+        rows, failures = ci.prepare(self.metadata(), *c, self.build, {}, self.rustc)
         kinds = [r["kind"] for r in rows]
         self.assertEqual(kinds[:5], ["missing_file", "outside_workspace", "unknown_target_artifact",
                                      "unsupported_target", "unsupported_literal"])
