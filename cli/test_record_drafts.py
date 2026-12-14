@@ -294,6 +294,32 @@ class RecordDrafts(unittest.TestCase):
         self.assertIn("unchecked_counterexample", row)
         self.assertTrue(any("not reached by native replay" in text for text in row["diagnostics"]))
 
+    def test_contract_address_alias_goes_to_native_replay(self):
+        def checked(directory, _library, _name, _body, _signature):
+            directory.mkdir(parents=True)
+            return "s" * 64, "p" * 64
+
+        # With __check_auth exported the payer may be the contract: the witness aliases user with @pool.
+        rows, resolved, closures, _ = drafts(FIXED, ("trade", "__check_auth"))
+        row = rows["record_tracks_custody"]
+        abi = dict(name="trade", outputs=["i128"], inputs=[
+            dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
+            dict(name="token_out", type="address"), dict(name="user", type="address")])
+        scan = dict(packages={"p": dict(endpoints=[dict(name="trade", abi=abi)])})
+        confirmed = dict(status="confirmed", reachability="replayed", input_sha256="i" * 64,
+                         source_sha256="r" * 64, command=["cargo", "test"],
+                         observed=dict(post_state="96", return_value="5"))
+        with tempfile.TemporaryDirectory() as out, \
+                patch("srbl_core.witness_replay.replay", return_value=confirmed) as replay, \
+                patch("srbl_core.map_drafts._check", side_effect=checked), \
+                patch("srbl_core.map_drafts.CUSTODY_OLEAN", "COLLECTIONS.md"):
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, scan)
+        witness = replay.call_args.args[6]
+        self.assertEqual(witness["arguments"]["user"], witness["arguments"]["@pool"])
+        self.assertEqual(row["status"], "refuted_under_model", row.get("diagnostics"))
+        self.assertEqual(row["reachability"], "replayed")
+        self.assertFalse(any("cannot place" in text for text in row.get("diagnostics", [])))
+
     @unittest.skipUnless(shutil.which("lake"), "requires the pinned Lean toolchain")
     def test_skipped_guard_or_call_keeps_refutation_open(self):
         rows, resolved, closures, _ = drafts(BUGGY)
