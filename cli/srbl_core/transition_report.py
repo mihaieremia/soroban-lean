@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import codec_generator, codec_replay, ledger_accounting, map_builder_transition, map_history
+from . import codec_generator, codec_replay, keyed_history, ledger_accounting, map_builder_transition, map_history
 from . import map_read_transition, storage_operations, transition_chain, transition_dispatch, ttl_transition
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
@@ -135,6 +135,12 @@ def plan(subject):
         generated, names, laws, assumption = ttl_transition.plan(model, schema, result)
     elif model["format"] == "srbl-storage-operation-v1":
         generated, names, laws, assumption = storage_operations.plan(model, schema, result)
+        if subject.get("writers"):
+            extra, history = keyed_history.generate(model, subject["writers"], schema, result)
+            generated = "import SorobanLean.SDK.KeyedInvariant\n" + generated
+            names += extra
+            laws += history
+            assumption += " Histories use decoded arguments, a fixed context and only the listed writers."
     elif model["format"] == "srbl-map-builder-v1":
         inputs, output = _check_builder(schema, result, model)
         generated = "import SorobanLean.SDK.GuestArguments\n" + map_builder_transition.render(model)
@@ -224,6 +230,10 @@ def plan(subject):
 
 def _subject(schema, model, projections):
     subject = dict(schema=schema, transition=model)
+    if model["format"] == "srbl-storage-operation-v1" and model["operation"] == "get":
+        writers = [w for _, w in sorted(projections.items()) if keyed_history.matches(w, model)]
+        if writers:
+            subject["writers"] = [{k: v for k, v in w.items() if k != "source"} for w in writers]
     if model["format"] == "srbl-map-builder-v1":
         initializers = [w for _, w in sorted(projections.items()) if ledger_accounting.matching_cells(w, model)[1]]
         if initializers:

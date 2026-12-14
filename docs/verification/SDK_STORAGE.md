@@ -491,3 +491,33 @@ the resulting state, immediate readback and preservation of other slots.
 The supported shape is a direct call with one local enum constructor built
 from inputs. Computed keys, record updates in closures, instance flush,
 resource costs and production execution correspondence remain open.
+
+### Keyed transaction histories
+
+For each direct getter SRBL selects direct setters and removals from the
+same extraction with the same durability, key type and variant. Setters
+must use the getter’s stored value type. The replay subject includes each
+selected writer trace. Strict inspection recomputes this list and checks
+the proof subject against it.
+
+In `KeyedStorage.rs`, the `position` history includes `save(owner, position)`,
+`replace(position, owner)` and `erase(owner)`. The temporary presence check
+and the instance removal are outside that history. Five generated claims
+cover this composition.
+
+* `History.binding` connects each decoded call to its typed edit.
+* `History.read_history` proves that every call has one outcome and the
+  getter observes the last successful edit of the queried key. It retains
+  the initial read, including errors, when no matching edit succeeds.
+* `History.return_history` checks guest readback and frame extension given
+  successful getter evaluation and output encoding.
+* `History.disjoint` preserves the full typed read across edits of other keys.
+* `History.preserves` requires the initial predicate and a proof for each
+  successful matching edit. This conditional induction rule leaves those
+  business requirements open.
+
+The sequence has arbitrary finite length. Calls use decoded inputs in a
+fixed restored context, with a separate transaction for each edit. The
+model permits another transaction after failure. The history covers only
+the enumerated operations. Ledger advancement, interleaved external calls,
+instance flush, fees, budgets and source correspondence remain separate.

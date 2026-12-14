@@ -36,7 +36,7 @@ def replay(root, fixture, out):
     if fixture == "BranchRegistry.rs":
         expected = {"read", "replace"}
     elif fixture == "KeyedStorage.rs":
-        expected = {"position", "exists", "clear", "save"}
+        expected = {"position", "exists", "clear", "save", "replace", "erase"}
     elif fixture == "WriteTtl.rs":
         expected = {"save_and_renew", "save_temp"}
     elif fixture == "TtlOperations.rs":
@@ -69,13 +69,18 @@ def replay(root, fixture, out):
             require(set(proof["statements"]) == {"RecordProof.Ledger." + n for n in required},
                     "different TTL claim inventory")
         if fixture == "KeyedStorage.rs":
-            slots = {"position": [0], "save": [0], "exists": [1, 0], "clear": [0, 1]}
+            slots = {"position": [0], "save": [0], "replace": [1], "erase": [0], "exists": [1, 0], "clear": [0, 1]}
             require(trace["slots"] == slots[name], "different key field order")
             require(all("RecordProof.Ledger." + n in proof["statements"] for n in ("key_admitted", "key_rejected")),
                     "missing keyed ABI obligations")
         if name == "read":
             require("RecordProof.Ledger.WriterHistory.history_sound" in proof["statements"], "missing history")
-        if name == "replace":
+        if name == "position":
+            require([w["endpoint"].split("::")[-1] for w in subject["writers"]] == ["erase", "replace", "save"],
+                    "incorrect position writers")
+            require(all("RecordProof.Ledger.History." + n in proof["statements"]
+                        for n in ("binding", "read_history", "return_history", "disjoint", "preserves")), "missing position history")
+        if name == "replace" and fixture == "BranchRegistry.rs":
             paths = model["writes"][0]["value"][1]["paths"]
             require(len(paths) == 2 and paths[0]["pairs"] != paths[1]["pairs"], "lost branch")
         write_json(dest / "report.json", dict(proof=proof, trace=trace, dispatch=dispatch[endpoint],

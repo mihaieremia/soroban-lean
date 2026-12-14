@@ -20,4 +20,10 @@ impl Registry {
     pub fn save(env: Env, owner: Address, position: Position) {
         env.storage().persistent().set(&DataKey::Position(owner), &position)
     }
+    pub fn replace(env: Env, position: Position, owner: Address) {
+        env.storage().persistent().set(&DataKey::Position(owner), &position)
+    }
+    pub fn erase(env: Env, owner: Address) {
+        env.storage().persistent().remove(&DataKey::Position(owner))
+    }
 }

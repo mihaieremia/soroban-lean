@@ -33,6 +33,25 @@ class KeyedStorage(unittest.TestCase):
         with self.assertRaisesRegex(UnsupportedTransition, "different storage operation ABI"):
             tr.plan(dict(schema=schema, transition=model))
 
+    def test_history_binding(self):
+        models = {n: tr.project(self.doc, src, n) for n, src in self.sources.items()}
+        subject = tr._subject(self.schema, models["position"], models)
+        writers = subject["writers"]
+        self.assertEqual([w["endpoint"].split("::")[-1] for w in writers], ["erase", "replace", "save"])
+        self.assertEqual([w.get("value_slot") for w in writers], [None, 0, 1])
+        proof = tr.plan(subject)
+        for claim in ("binding", "read_history", "return_history", "disjoint", "preserves"):
+            self.assertIn("RecordProof.Ledger.History." + claim, proof["theorems"])
+        self.assertIn("Writer1.target ctx a0 a1).key, some a0", proof["source"])
+        self.assertIn("Writer2.target ctx a0 a1).key, some a1", proof["source"])
+        for change in (dict(durability="temporary"), dict(key=("strict_registry::DataKey", "Pair")),
+                       dict(value_type="u32")):
+            with self.subTest(change=change):
+                wrong = dict(writers[-1], **change)
+                self.assertNotIn("writers", tr._subject(self.schema, models["position"], {"wrong": wrong}))
+                with self.assertRaisesRegex(UnsupportedTransition, "incompatible keyed history"):
+                    tr.plan(dict(subject, writers=[wrong]))
+
     def test_field_order(self):
         model = tr.project(self.doc, self.sources["exists"], "exists")
         self.assertEqual(model["slots"], [1, 0])

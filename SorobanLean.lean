@@ -154,6 +154,8 @@ import SorobanLean.SDK.TypedStorageLaws
 import SorobanLean.SDK.OrderedWrites
 import SorobanLean.SDK.WriteRead
 import SorobanLean.SDK.WriteSequence
+import SorobanLean.SDK.KeyedHistory
+import SorobanLean.SDK.KeyedInvariant
 import SorobanLean.SDK.LazyMapRead
 import SorobanLean.SDK.VecConstruction
 
