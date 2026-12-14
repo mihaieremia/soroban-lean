@@ -4,6 +4,7 @@ members = [
     "soroban-sdk-aeneas-macros",
     "soroban-sdk-aeneas-shim",
     "shim-fixtures",
+    "fixed-point-math-1.3.0",
     "stellar-macros-aeneas-shim",
     "stellar-oz-aeneas-shim",
 ]
