@@ -198,7 +198,8 @@ class Scoring(unittest.TestCase):
                           "sdk-versions"])
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SRBL_PRIVATE_EVALS=tmp):
             tagged = {c["id"] for c in run_evals.acceptance_cases(definition)}
-        self.assertEqual(tagged, {"map-alias-fresh-read", "blend-v2-translation", "rs-lending-pool-translation", *SECURITY})
+        self.assertEqual(tagged, {"map-alias-fresh-read", "blend-v2-translation", "rs-lending-pool-translation", *SECURITY,
+                                  "sdk20-map-ledger", "sdk22-map-ledger", "sdk30-map-ledger"})
         self.assertNotIn("blend-v2-translation", {c["id"] for c in run_evals.discover("public", set())})
         self.assertEqual([c["id"] for c in run_evals.discover("public", {"blend-v2-translation"})],
                          ["blend-v2-translation"])
@@ -218,13 +219,20 @@ class Scoring(unittest.TestCase):
                     *(receipt(f"{corpus}-case", "public", ["acceptance:translation-coverage", f"corpus:{corpus}"],
                               translation=dict(translated_natively=44, codec_conditional=0, adapter_required=0))
                       for corpus in ("blend", "rs-lending"))]
+        public_sdk = [receipt(f"sdk{n}-map-ledger", "public", ["acceptance:sdk-versions"]) for n in (20, 22, 30)]
+        private_sdk = [receipt(f"sdk-{n}-strict", "private", ["acceptance:sdk-versions"]) for n in ("a", "b", "c")]
+        receipts += public_sdk + private_sdk
         repeats = {("journal", "p1"): ["same", "same"]}
         report = run_evals.acceptance_report(definition, receipts, repeats)
         actual = {s["id"]: (s["actual"], s["as_expected"]) for s in report["steps"]}
         self.assertEqual(actual, {"real-contract-catch": ("met", True), "lending-accounting": ("met", True),
                                   "security-skills": ("met", True), "translation-coverage": ("met", True),
-                                  "sdk-versions": ("unmet", True)})
-        self.assertEqual((report["met"], report["exit_code"]), (4, 0))
+                                  "sdk-versions": ("met", True)})
+        self.assertEqual((report["met"], report["exit_code"]), (5, 0))
+        partial = run_evals.acceptance_report(definition, [r for r in receipts if r not in private_sdk], repeats)
+        step = next(s for s in partial["steps"] if s["id"] == "sdk-versions")
+        self.assertEqual((step["actual"], step["as_expected"], partial["exit_code"]), ("unmet", False, 1))
+        self.assertIn("3 tagged cases, need 6", step["reasons"])
         table = next(s for s in report["steps"] if s["id"] == "translation-coverage")["translation"]
         self.assertEqual(table["private"], dict(endpoints=30, translated_natively=7, codec_conditional=2,
                                                 adapter_required=21, other={}, evidence=["offline/p1/receipt.json"]))

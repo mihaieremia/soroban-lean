@@ -2,6 +2,9 @@
   "format": "srbl-eval-case-v1",
   "id": "sdk30-map-ledger",
   "description": "The fixed map-ledger twin pinned to soroban-sdk 30.0.0: the scan records the resolved SDK and host, builds with the toolchain selected for SDK line 30 and treats the package as modeled.",
+  "tags": [
+    "acceptance:sdk-versions"
+  ],
   "source": {
     "kind": "path",
     "path": "../fixtures/map-ledger",

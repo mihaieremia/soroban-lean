@@ -66,8 +66,9 @@
         "public",
         "private"
       ],
-      "expected": "unmet",
-      "pending": "Per-package SDK and host version detection is not on main yet."
+      "expected": "met",
+      "min_cases": 6,
+      "note": "Per-package SDK and host detection with the selected toolchain and semantics disposition: public map-ledger twins at SDK 20.5.0, 22.0.7 and 30.0.0, and private strict runs on real contracts at SDK 20, 22 and 28. Every claim of a non-modeled package carries the substitution assumption."
     }
   ]
 }
