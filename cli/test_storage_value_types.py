@@ -1,4 +1,4 @@
-"""Pass-through value types, keyed key aliases and ABI shapes."""
+"""Pass-through value types, keyed key aliases, ABI shapes and effect-free endpoints."""
 import shutil
 import tempfile
 import unittest
@@ -113,6 +113,30 @@ class ValueTypes(unittest.TestCase):
         self.assertEqual(storage_effects.abi_shape("BytesN<32>"), {"bytes_n": {"n": 32}})
         self.assertEqual(storage_effects.abi_shape("Option<Config>"), {"option": {"value_type": CONFIG}})
         self.assertIsNone(storage_effects.abi_shape("Result<u64,Error>"))
+
+
+class EffectFree(unittest.TestCase):
+    def test_constant_view_is_no_storage_effects(self):
+        _, detail = analyze("""
+    pub fn decimals(env: Env) -> u32 {
+        DECIMALS
+    }""", "decimals", [], ["u32"])
+        self.assertEqual(detail["status"], "no_supported_update")
+        self.assertEqual(detail["diagnostics"], [state_candidates.NO_STORAGE_EFFECTS])
+
+    def test_opaque_call_is_not_effect_free(self):
+        _, detail = analyze("""
+    pub fn init(env: Env, admin: Address) {
+        ownable::set_owner(&env, &admin);
+    }""", "init", [dict(name="admin", type="address")], [])
+        self.assertEqual(detail["status"], "unsupported_effects")
+
+    def test_stopped_parse_is_not_effect_free(self):
+        _, detail = analyze("""
+    pub fn f(env: Env) -> u32 {
+        renew_then!(env, 1)
+    }""", "f", [], ["u32"])
+        self.assertEqual(detail["status"], "unsupported_effects")
 
 
 if __name__ == "__main__":
