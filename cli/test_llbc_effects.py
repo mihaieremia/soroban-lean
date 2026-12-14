@@ -427,6 +427,95 @@ class LlbcEffectsTest(unittest.TestCase):
             self.assertEqual(scan_doc["counts"]["translated"], 1)
             self.assertEqual(scan_doc["counts"]["adapter_required"], 1)
 
+    def test_unwind_map_and_struct_sets_through_unwrap(self):
+        ep = {
+            "paths": [{
+                "index": 0,
+                "conditions": [],
+                "effects": [
+                    {"effect": "read", "op": "get", "durability": "persistent",
+                     "key": {"ctor": "contract::DataKey", "variant": "Balances", "fields": {}},
+                     "id": 0, "ty": "Map<Address,i128>"},
+                    {"effect": "write", "op": "set", "durability": "persistent",
+                     "key": {"ctor": "contract::DataKey", "variant": "Balances", "fields": {}},
+                     "value": {
+                         "map_set": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                         "key": {"arg": "to"},
+                         "value": {"op": "add", "args": [
+                             {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"}, "key": {"arg": "to"}},
+                              "kind": "unwrap_or", "default": {"const": 0, "ty": "I128"}},
+                             {"arg": "amount"},
+                         ], "overflow": "panic"},
+                     }, "ty": "Map<Address,i128>"},
+                ],
+            }],
+        }
+        recs = llbc_effects.to_records(ep, ep["paths"][0])
+        effect_records.validate([effect_records.to_dict(r) for r in recs])
+        self.assertEqual([r.op for r in recs], ["get", "let", "map_set", "set"])
+        self.assertEqual(recs[1].value, "r0.get(to).unwrap_or(0i128)")
+        self.assertEqual(recs[2].value, "(v0+amount)")
+
+        ep_struct = {
+            "paths": [{
+                "index": 0,
+                "conditions": [],
+                "effects": [
+                    {"effect": "read", "op": "get", "durability": "persistent",
+                     "key": {"ctor": "contract::DataKey", "variant": "Market", "fields": {"0": {"arg": "asset"}}},
+                     "id": 0, "ty": "Market"},
+                    {"effect": "write", "op": "set", "durability": "persistent",
+                     "key": {"ctor": "contract::DataKey", "variant": "Market", "fields": {"0": {"arg": "asset"}}},
+                     "value": {
+                         "with": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                         "field": "cash",
+                         "value": {"op": "add", "args": [
+                             {"field": "cash", "of": {"unwrap": {"read": 0}, "kind": "unwrap"}},
+                             {"arg": "amount"},
+                         ], "overflow": "checked"},
+                     }, "ty": "Market"},
+                ],
+            }],
+        }
+        srecs = llbc_effects.to_records(ep_struct, ep_struct["paths"][0])
+        effect_records.validate([effect_records.to_dict(r) for r in srecs])
+        self.assertEqual([r.op for r in srecs], ["get", "field_set", "set"])
+        self.assertEqual(srecs[1], effect_records.FieldSet(
+            variable="r0", member="cash", value="r0.cash.checked_add(amount).unwrap()"))
+
+    def test_analyze_zero_drafts_with_writes_is_no_supported_update(self):
+        scan = {
+            "status": "completed",
+            "workspace": "/tmp",
+            "packages": {
+                "pkg": {
+                    "status": "discovered",
+                    "endpoints": [{"name": "initialize", "abi": {"name": "initialize", "inputs": [{"name": "admin", "type": "Address"}], "outputs": []}}],
+                }
+            },
+        }
+        ir = {
+            "endpoints": {
+                "pkg::initialize": {
+                    "status": "extracted",
+                    "issues": [],
+                    "paths": [{
+                        "index": 0,
+                        "conditions": [],
+                        "effects": [
+                            {"effect": "auth", "address": {"arg": "admin"}, "args": []},
+                            {"effect": "write", "op": "set", "durability": "instance",
+                             "key": {"ctor": "pkg::DataKey", "variant": "Admin", "fields": {}},
+                             "value": {"arg": "admin"}, "ty": "Address"},
+                        ],
+                    }],
+                }
+            }
+        }
+        rows, coverage = llbc_effects.analyze(scan, {}, {}, selected=["pkg::initialize"], ir=ir)
+        self.assertEqual(rows, [])
+        self.assertEqual(coverage["pkg::initialize"]["status"], "no_supported_update")
+
 
 if __name__ == "__main__":
     unittest.main()

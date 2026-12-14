@@ -807,8 +807,12 @@ def endpoint(program, fid):
         issues = sorted(set(issues) | {"more than 16 paths"})
     for k, p in enumerate(paths):
         p["index"] = k
-    return dict(root=dict(def_id=fid, llbc_path=program.paths.get(fid)), params=params, status=status,
-                issues=issues, panicking_paths=panics, paths=paths if status == "extracted" else None)
+    res = dict(root=dict(def_id=fid, llbc_path=program.paths.get(fid)), params=params, status=status,
+               issues=issues, panicking_paths=panics, paths=paths if status == "extracted" else None)
+    members = program.record_members()
+    if members:
+        res["record_members"] = members
+    return res
 
 
 def extract_llbc(data, roots):
@@ -910,8 +914,11 @@ def _term_str(term, reads=None):
     if "token_client" in term:
         return _term_str(term["token_client"], reads)
     if "unwrap" in term:
-        inner = _term_str(term["unwrap"], reads)
+        inner_term = term["unwrap"]
         kind = term.get("kind", "unwrap")
+        if kind in ("unwrap", "expect") and isinstance(inner_term, dict) and "read" in inner_term:
+            return _term_str(inner_term, reads)
+        inner = _term_str(inner_term, reads)
         if kind == "unwrap_or" and "default" in term:
             return f"{inner}.unwrap_or({_term_str(term['default'], reads)})"
         return f"{inner}.{kind}()"
@@ -953,6 +960,12 @@ def _key_parts(key):
     return _term_str(key), None
 
 
+def _unwrap_read(cur):
+    while isinstance(cur, dict) and "unwrap" in cur and cur.get("kind") in ("unwrap", "expect"):
+        cur = cur["unwrap"]
+    return cur["read"] if isinstance(cur, dict) and "read" in cur else None
+
+
 def _unwind_map_sets(value):
     """If value is a chain of map_set over a read, return (base_read_id, [(key, val), ...])."""
     updates = []
@@ -960,9 +973,24 @@ def _unwind_map_sets(value):
     while isinstance(cur, dict) and "map_set" in cur:
         updates.append((cur["key"], cur["value"]))
         cur = cur["map_set"]
-    if updates and isinstance(cur, dict) and "read" in cur:
+    base_id = _unwrap_read(cur) if updates else None
+    if base_id is not None:
         updates.reverse()
-        return cur["read"], updates
+        return base_id, updates
+    return None, []
+
+
+def _unwind_with_sets(value):
+    """If value is a chain of struct field updates over a read, return (base_read_id, [(field, val), ...])."""
+    updates = []
+    cur = value
+    while isinstance(cur, dict) and "with" in cur:
+        updates.append((cur["field"], cur["value"]))
+        cur = cur["with"]
+    base_id = _unwrap_read(cur) if updates else None
+    if base_id is not None:
+        updates.reverse()
+        return base_id, updates
     return None, []
 
 
@@ -1026,8 +1054,16 @@ def to_records(endpoint_row, path):
                                 variable=map_var, index=k_str, value=_term_str(lifted, reads)))
                     out.append(effect_records.Set(field=field, address=addr, value=map_var))
                 else:
-                    out.append(effect_records.Set(
-                        field=field, address=addr, value=_term_str(eff.get("value"), reads)))
+                    struct_id, f_updates = _unwind_with_sets(eff.get("value"))
+                    if struct_id is not None:
+                        struct_var = reads.get(struct_id, f"r{struct_id}")
+                        for f_name, f_val in f_updates:
+                            out.append(effect_records.FieldSet(
+                                variable=struct_var, member=f_name, value=_term_str(f_val, reads)))
+                        out.append(effect_records.Set(field=field, address=addr, value=struct_var))
+                    else:
+                        out.append(effect_records.Set(
+                            field=field, address=addr, value=_term_str(eff.get("value"), reads)))
         elif kind == "token":
             method = eff["method"]
             args = eff.get("args", [])
@@ -1098,7 +1134,8 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
             if path.get("outcome") == "err":
                 continue
             row = dict(inputs=inputs, effects=[effect_records.to_dict(r) for r in recs],
-                       output=None, local_types=local_types, untyped_client_calls=0)
+                       output=None, local_types=local_types,
+                       record_members=ep.get("record_members", {}), untyped_client_calls=0)
             goals = list(state_candidates._goals(row, fields)) + list(keyed_drafts.goals(row, fields))
             for predicate, description in goals:
                 key = fingerprint([target, path["index"], predicate["collection"], predicate["operation"]])
@@ -1114,10 +1151,11 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
                 rows.append(item)
                 detail["status"] = "drafted"
                 detail["drafts"] += 1
-        if detail["drafts"] == 0 and not any(e.get("effect") in ("read", "write")
-                                             for p in ep["paths"] for e in p.get("effects", [])):
+        if detail["drafts"] == 0:
             detail["status"] = "no_supported_update"
-            detail["diagnostics"] = [state_candidates.NO_STORAGE_EFFECTS]
+            if not any(e.get("effect") in ("read", "write")
+                       for p in ep["paths"] for e in p.get("effects", [])):
+                detail["diagnostics"] = [state_candidates.NO_STORAGE_EFFECTS]
     return rows, coverage
 
 
