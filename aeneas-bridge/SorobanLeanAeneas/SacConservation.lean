@@ -679,4 +679,173 @@ theorem requireAuth_preserves_sacBal {env next : EnvState} {who : StellarAsset.A
   exact HostBridge.requireAuth_preserves_non_temp_slots h
     ⟨tokenId, .persistent, SacContractBalance.key owner⟩ (by simp)
 
+/-! ## Read existence, exact two-balance effect, and auth-state frames -/
+
+/-- `tokenBalance` on a contract reads that contract's balance entry: the entry decodes, the
+returned amount is its value (`0` when absent), and every balance entry readable before is
+readable, unchanged, afterwards. -/
+theorem tokenBalance_reads_contract_fresh {env next : EnvState}
+    {id : Auth.ContractId} {bal : Int}
+    (hBal : tokenBalance env (.contract id) = ok (bal, next)) :
+    ∃ opt,
+      SacContractBalance.read env.ctx.storage env.state.store id = .ok opt ∧
+      bal = sacBalanceVal opt ∧
+      ∀ owner opt',
+        SacContractBalance.read env.ctx.storage env.state.store owner = .ok opt' →
+        SacContractBalance.read next.ctx.storage next.state.store owner = .ok opt' := by
+  have hRead : ∃ opt, SacContractBalance.read env.ctx.storage env.state.store id = .ok opt := by
+    obtain ⟨_, hb, _⟩ := liftHost_val_env_ok hBal
+    obtain ⟨_, hExt, hRaw, _⟩ := StellarAsset.balance_extends_ttl hb
+    obtain ⟨⟨_, _⟩, hCb, _⟩ := SacContractBalance.map_eq_ok hRaw
+    unfold SacContractBalance.balance at hCb
+    obtain ⟨rawOpt, hRawRead, hCb⟩ := SacContractBalance.successfulBind hCb
+    rw [(StellarAsset.extend_preserves_fields hExt).1] at hRawRead
+    cases rawOpt with
+    | none =>
+      refine ⟨none, ?_⟩; unfold SacContractBalance.read; rw [hRawRead]
+      simp [Option.mapM, Pure.pure, Except.pure, Bind.bind, Except.bind]
+    | some raw =>
+      obtain ⟨_, _, hCb⟩ := SacContractBalance.successfulBind hCb
+      obtain ⟨v, hDec, _⟩ := SacContractBalance.successfulBind hCb
+      refine ⟨some v, ?_⟩; unfold SacContractBalance.read; rw [hRawRead]
+      simp [Option.mapM, Functor.map, Except.map, hDec, Bind.bind, Except.bind]
+  obtain ⟨opt, hOpt⟩ := hRead
+  exact ⟨opt, hOpt, tokenBalance_reads_contract_val hBal hOpt⟩
+
+/-- `tokenBalance` does not touch signed authorization entries. -/
+theorem tokenBalance_preserves_signedAuthorization {env next : EnvState}
+    {account : StellarAsset.Address} {bal : Int}
+    (hBal : tokenBalance env account = ok (bal, next)) :
+    next.state.signedAuthorization = env.state.signedAuthorization := by
+  obtain ⟨_, hb, rfl⟩ := liftHost_val_env_ok hBal
+  obtain ⟨_, hExt, hRaw, _⟩ := StellarAsset.balance_extends_ttl hb
+  exact ((StellarAsset.rawBalance_preserves_fields hRaw).2.1).trans
+    (StellarAsset.extend_preserves_fields hExt).2.1
+
+private theorem sacSlot_non_nonce (ctx : LedgerState.StorageContext) (owner : Auth.ContractId)
+    (key : AuthNonce.Key) :
+    ctx.slot .persistent (SacContractBalance.key owner) ≠ LedgerState.nonceSlot key := fun hEq => by
+  have hDur := congrArg Storage.Slot.durability hEq
+  simp [Storage.Context.slot, LedgerState.nonceSlot_durability] at hDur
+
+/-- A successful `tokenTransferFrom` out of a contract read the owner's balance entry. -/
+theorem tokenTransferFrom_contract_owner_read_exists {env next : EnvState}
+    {spender : StellarAsset.Address} {ownerId destId : Auth.ContractId} {amt : Int}
+    (hT : tokenTransferFrom env spender (.contract ownerId) (.contract destId) amt = ok next) :
+    ∃ ownerOpt, SacContractBalance.read env.ctx.storage env.state.store ownerId = .ok ownerOpt := by
+  obtain ⟨_, hTr, rfl⟩ := tokenTransferFrom_elim hT
+  obtain ⟨hNonneg, _, _, allowStore, _, _, _, hAuth, hExt, hAllow, hSpend, _, _, _⟩ :=
+    StellarAsset.transferFrom_ok_elim hTr
+  obtain ⟨_, hSpendSt, _⟩ := SacContractBalance.map_eq_ok hSpend
+  obtain ⟨prevOpt, _, hR1, _, _, _, _⟩ := SacContractBalance.spend_bal_effect hNonneg hSpendSt
+  let s := env.ctx.storage.slot .persistent (SacContractBalance.key ownerId)
+  have hNT : s.durability ≠ .temporary := by simp [s, Storage.Context.slot]
+  have hSlot : allowStore s = env.state.store s := by
+    rw [SacAllowance.spend_preserves_non_temp hAllow s hNT,
+      congrFun (StellarAsset.extend_preserves_fields hExt).1 s,
+      (LedgerState.authorizeAddressOpt_default_preserves hAuth).2 s
+        fun key hEq => hNT (hEq ▸ LedgerState.nonceSlot_durability key)]
+  exact ⟨prevOpt, (SacContractBalance.read_congr_slot hSlot).symm ▸ hR1⟩
+
+/-- A successful `sacTransfer` out of a contract read the sender's balance entry. -/
+theorem sacTransfer_contract_sender_read_exists {env next : EnvState}
+    {fromId : Auth.ContractId} {dest : StellarAsset.Address} {amt : Int}
+    (hT : sacTransfer env (.contract fromId) dest amt = ok next) :
+    ∃ fromOpt, SacContractBalance.read env.ctx.storage env.state.store fromId = .ok fromOpt := by
+  obtain ⟨st, hTr, rfl⟩ := sacTransfer_elim hT
+  obtain ⟨hNonneg, _, live, spent, _, _, hAuth, hExt, hSpend, _, _, _⟩ :=
+    StellarAsset.transfer_ok_elim hTr
+  obtain ⟨spentStore, hSpendSt, _⟩ := SacContractBalance.map_eq_ok hSpend
+  obtain ⟨prevOpt, _, hR1, _, _, _, _⟩ := SacContractBalance.spend_bal_effect hNonneg hSpendSt
+  have hLiveSlot :
+      live.store (env.ctx.storage.slot .persistent (SacContractBalance.key fromId)) =
+        env.state.store (env.ctx.storage.slot .persistent (SacContractBalance.key fromId)) := by
+    rw [(StellarAsset.extend_preserves_fields hExt).1]
+    exact (LedgerState.authorizeAddressOpt_default_preserves hAuth).2 _ (sacSlot_non_nonce _ _)
+  exact ⟨prevOpt, (SacContractBalance.read_congr_slot hLiveSlot).symm ▸ hR1⟩
+
+/-- A successful contract-to-contract `sacTransfer` read the destination's balance entry. -/
+theorem sacTransfer_contract_dest_read_exists {env next : EnvState}
+    {fromId destId : Auth.ContractId} {amt : Int}
+    (hT : sacTransfer env (.contract fromId) (.contract destId) amt = ok next) :
+    ∃ destOpt, SacContractBalance.read env.ctx.storage env.state.store destId = .ok destOpt := by
+  obtain ⟨st, hTr, rfl⟩ := sacTransfer_elim hT
+  obtain ⟨hNonneg, _, live, spent, received, _, hAuth, hExt, hSpend, hRec, _, _⟩ :=
+    StellarAsset.transfer_ok_elim hTr
+  obtain ⟨spentStore, hSpendSt, hSpEq⟩ := SacContractBalance.map_eq_ok hSpend
+  obtain ⟨_, _, _, _, _, _, hSpOther⟩ := SacContractBalance.spend_bal_effect hNonneg hSpendSt
+  obtain ⟨recStore, hRecSt, _⟩ := SacContractBalance.map_eq_ok hRec
+  obtain ⟨midOpt, _, hR1, _, _, _, _⟩ := SacContractBalance.receive_bal_effect hRecSt
+  have hLiveSlot :
+      live.store (env.ctx.storage.slot .persistent (SacContractBalance.key destId)) =
+        env.state.store (env.ctx.storage.slot .persistent (SacContractBalance.key destId)) := by
+    rw [(StellarAsset.extend_preserves_fields hExt).1]
+    exact (LedgerState.authorizeAddressOpt_default_preserves hAuth).2 _ (sacSlot_non_nonce _ _)
+  by_cases hSame : destId = fromId
+  · subst hSame
+    obtain ⟨prevOpt, _, hRS1, _, _, _, _⟩ := SacContractBalance.spend_bal_effect hNonneg hSpendSt
+    exact ⟨prevOpt, (SacContractBalance.read_congr_slot hLiveSlot).symm ▸ hRS1⟩
+  · have hSpSlot :
+        spent.store (env.ctx.storage.slot .persistent (SacContractBalance.key destId)) =
+          live.store (env.ctx.storage.slot .persistent (SacContractBalance.key destId)) := by
+      rw [← hSpEq]
+      exact hSpOther _ (sacSlot_ne_of_ne hSame env.ctx.storage)
+    exact ⟨midOpt, (SacContractBalance.read_congr_slot (hSpSlot.trans hLiveSlot)).symm ▸ hR1⟩
+
+/-- Exact effect of a contract-to-contract `sacTransfer` when both balance entries exist:
+the amount is in range, the sender loses exactly `amt`, the receiver gains exactly `amt`, both
+entries still exist, and every other contract's balance slot is unchanged. -/
+theorem sacTransfer_contract_exact_effect {env next : EnvState}
+    {lId pId : Auth.ContractId} {amt : Int}
+    {lBefore pBefore : SacContractBalance.BalanceValue}
+    (hNe : lId ≠ pId)
+    (hT : sacTransfer env (.contract lId) (.contract pId) amt = ok next)
+    (hReadL : SacContractBalance.read env.ctx.storage env.state.store lId = .ok (some lBefore))
+    (hReadP : SacContractBalance.read env.ctx.storage env.state.store pId = .ok (some pBefore)) :
+    0 ≤ amt ∧ amt ≤ lBefore.amount ∧
+    (∃ lAfter pAfter : SacContractBalance.BalanceValue,
+      SacContractBalance.read next.ctx.storage next.state.store lId = .ok (some lAfter) ∧
+      SacContractBalance.read next.ctx.storage next.state.store pId = .ok (some pAfter) ∧
+      lAfter.amount = lBefore.amount - amt ∧ pAfter.amount = pBefore.amount + amt ∧
+      lAfter.amount + pAfter.amount = lBefore.amount + pBefore.amount) ∧
+    (∀ other : Auth.ContractId, other ≠ lId → other ≠ pId →
+      next.state.store (env.ctx.storage.slot .persistent (SacContractBalance.key other)) =
+        env.state.store (env.ctx.storage.slot .persistent (SacContractBalance.key other))) := by
+  obtain ⟨hAmt0, lOpt', pOpt', hRL', hRP', hDiff, -, hCons⟩ :=
+    sacTransfer_contract_conserves_sum hT hReadL hReadP
+  have hAmtLe : amt ≤ lBefore.amount := by
+    simpa [sacBalanceVal] using sacTransfer_contract_amt_le hT hReadL
+  obtain ⟨st, hTr, rfl⟩ := sacTransfer_elim hT
+  obtain ⟨_, _, live, spent, received, _, hAuth, hExt, hSpend, hRec, _, rfl⟩ :=
+    StellarAsset.transfer_ok_elim hTr
+  obtain ⟨spentStore, hSpSt, hSpEq⟩ := SacContractBalance.map_eq_ok hSpend
+  obtain ⟨recStore, hRcSt, hRcEq⟩ := SacContractBalance.map_eq_ok hRec
+  have hSpStore : spent.store = spentStore := by rw [← hSpEq]
+  have hRcStore : received.store = recStore := by rw [← hRcEq]
+  rw [hSpStore] at hRcSt
+  have hLiveSlot : ∀ owner,
+      live.store (env.ctx.storage.slot .persistent (SacContractBalance.key owner)) =
+        env.state.store (env.ctx.storage.slot .persistent (SacContractBalance.key owner)) :=
+    fun owner => by
+      rw [congrFun (StellarAsset.extend_preserves_fields hExt).1]
+      exact (LedgerState.authorizeAddressOpt_default_preserves hAuth).2 _ (sacSlot_non_nonce _ _)
+  have hLiveL : SacContractBalance.read env.ctx.storage live.store lId = .ok (some lBefore) := by
+    rw [SacContractBalance.read_congr_slot (hLiveSlot lId)]; exact hReadL
+  obtain ⟨-, -, hFitsL, hValL, hSpOther⟩ :=
+    SacContractBalance.spend_existing_effect _ _ _ _ _ _ _ _ hLiveL hSpSt
+  obtain ⟨_, pAfter, _, hRecP, _, _, hRcOther⟩ := SacContractBalance.receive_bal_effect hRcSt
+  have hRecL : SacContractBalance.read env.ctx.storage recStore lId =
+      .ok (some { lBefore with amount := lBefore.amount - amt }) :=
+    SacContractBalance.read_of_valueAt_encode hLiveL
+      (by simpa [Storage.valueAt, hRcOther _ (sacSlot_ne_of_ne hNe env.ctx.storage)] using hValL)
+      hFitsL
+  rw [← hRcStore] at hRecL hRecP
+  dsimp only at hRL' hRP'
+  cases hRL'.symm.trans hRecL; cases hRP'.symm.trans hRecP
+  obtain ⟨hLA, hPA⟩ := hDiff hNe
+  refine ⟨hAmt0, hAmtLe, ⟨_, _, hRecL, hRecP, hLA, hPA, hCons⟩, fun other hNeL hNeP => ?_⟩
+  change received.store _ = env.state.store _
+  rw [hRcStore, hRcOther _ (sacSlot_ne_of_ne hNeP _),
+    hSpOther _ (sacSlot_ne_of_ne hNeL _), hLiveSlot other]
+
 end SorobanLeanAeneas.SacConservation

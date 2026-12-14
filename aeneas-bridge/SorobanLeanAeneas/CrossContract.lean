@@ -884,4 +884,188 @@ theorem okOrPanic_invokeTransferWriteEmit {Key Value DecodeError : Type} (env : 
       codec key value topic evData) :=
   okOrPanic_bind (okOrPanic_invokeContract _ _ _ _ _) (fun _ => Or.inl ⟨_, rfl⟩)
 
+/-! ## Contract-scoped reads (`storageGetOn`) and nested `require_auth` -/
+
+/-- Typed persistent storage read on a specific contract ID (the callee-side `storage().get`). -/
+def storageGetOn {Key Value DecodeError : Type} (env : EnvState) (cid : Auth.ContractId)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) : Result (Option Value) :=
+  HostBridge.storageGet (withContractEnv env cid) .persistent codec key
+
+theorem okOrPanic_storageGetOn {Key Value DecodeError : Type}
+    (env : EnvState) (cid : Auth.ContractId)
+    (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError) (key : Key) :
+    OkOrPanic (storageGetOn env cid codec key) := by
+  dsimp only [storageGetOn, HostBridge.storageGet]
+  split <;> [exact Or.inl ⟨_, rfl⟩; exact Or.inr rfl]
+
+/-- Frame: the read depends only on the storage context and the one slot it reads. -/
+theorem storageGetOn_congr_slot {Key Value DecodeError : Type} {before after : EnvState}
+    {cid : Auth.ContractId} {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} (hCtx : after.ctx.storage = before.ctx.storage)
+    (hSlot : after.state.store ⟨cid, .persistent, codec.encodeKey key⟩ =
+      before.state.store ⟨cid, .persistent, codec.encodeKey key⟩) :
+    storageGetOn after cid codec key = storageGetOn before cid codec key :=
+  storageGet_congr_slot (by simp [withContractEnv, withContractCtx, hCtx]) hSlot
+
+theorem storageGetOn_after_setOn {Key Value DecodeError : Type} {before after : EnvState}
+    {cid : Auth.ContractId} {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} {value : Value}
+    (hSet : storageSetOn before cid codec key value = ok after)
+    (hCodec : codec.decodeValue (codec.encodeValue value) = .ok value) :
+    storageGetOn after cid codec key = ok (some value) := by
+  unfold storageSetOn at hSet
+  obtain ⟨mid, hWrite, hRet⟩ := result_bind_ok hSet
+  simp only [ok.injEq] at hRet
+  subst after
+  have hCtx := storageSet_preserves_ctx hWrite
+  unfold storageGetOn
+  have hEnv : withContractEnv { before with state := mid.state } cid = mid := by
+    cases mid; simp_all only [withContractEnv]
+  rw [hEnv]
+  exact storageGet_after_set hWrite hCodec
+
+theorem storageGetOn_after_removeOn {Key Value DecodeError : Type} {before after : EnvState}
+    {cid : Auth.ContractId} {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {key : Key} (hRemove : storageRemoveOn before cid codec key = ok after) :
+    storageGetOn after cid codec key = ok none := by
+  unfold storageRemoveOn at hRemove
+  obtain ⟨mid, hWrite, hRet⟩ := result_bind_ok hRemove
+  simp only [ok.injEq] at hRet
+  subst after
+  have hCtx := storageRemove_preserves_ctx hWrite
+  unfold storageGetOn
+  have hEnv : withContractEnv { before with state := mid.state } cid = mid := by
+    cases mid; simp_all only [withContractEnv]
+  rw [hEnv]
+  exact storageGet_after_remove hWrite
+
+/-- A write to another slot leaves the read unchanged. -/
+theorem storageGetOn_after_setOn_other {Key Value DecodeError K₂ V₂ E₂ : Type}
+    {before after : EnvState} {cid cid₂ : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError}
+    {codec₂ : Storage.Codec K₂ RuntimeVal V₂ RuntimeVal E₂} {key : Key} {key₂ : K₂} {value₂ : V₂}
+    (hSet : storageSetOn before cid₂ codec₂ key₂ value₂ = ok after)
+    (hNe : (⟨cid, .persistent, codec.encodeKey key⟩ : Storage.Slot Auth.ContractId RuntimeVal) ≠
+      ⟨cid₂, .persistent, codec₂.encodeKey key₂⟩) :
+    storageGetOn after cid codec key = storageGetOn before cid codec key :=
+  storageGetOn_congr_slot (by rw [storageSetOn_preserves_ctx hSet])
+    (storageSetOn_preserves_other_slots hSet _ hNe)
+
+/-- An absent slot reads as `none` (whenever the read succeeds). -/
+theorem storageGetOn_eq_none_of_slot_none {Key Value DecodeError : Type}
+    {env : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {k : Key}
+    {opt : Option Value}
+    (hNone : env.state.store ⟨cid, .persistent, codec.encodeKey k⟩ = none)
+    (hGet : storageGetOn env cid codec k = ok opt) : opt = none := by
+  unfold storageGetOn HostBridge.storageGet Storage.get at hGet
+  cases hHas : Storage.has (withContractEnv env cid).ctx.storage
+      (withContractEnv env cid).state.store .persistent codec k with
+  | error e => simp [hHas, Result.fail_eq_vis] at hGet
+  | ok b =>
+    cases b
+    · simp [hHas] at hGet; exact hGet.symm
+    · exfalso
+      unfold Storage.has at hHas
+      simp only [withContractEnv, withContractCtx, Storage.Context.slot,
+        SorobanLean.Host.Storage.has_contract_data_spec, SorobanLean.Host.Storage.valueAt, hNone,
+        Option.map_none, Option.isSome_none] at hHas
+      cases hEnf : SorobanLean.Host.Storage.enforce
+          { currentContract := cid, footprint := env.ctx.storage.footprint,
+            temporaryMinLiveUntil := env.ctx.storage.temporaryMinLiveUntil,
+            persistentMinLiveUntil := env.ctx.storage.persistentMinLiveUntil }
+          ⟨cid, .persistent, codec.encodeKey k⟩ .readOnly <;>
+        simp [hEnf, Except.map] at hHas
+
+/-- With the slot in the footprint, the read is exactly the decode of the stored value (a decode
+error traps); the right-hand side no longer mentions the footprint. -/
+theorem storageGetOn_eq_slot_decode {Key Value DecodeError : Type} (env : EnvState)
+    (cid : Auth.ContractId) (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key)
+    (hReadable : env.ctx.storage.footprint ⟨cid, .persistent, codec.encodeKey key⟩ = some .readOnly ∨
+      env.ctx.storage.footprint ⟨cid, .persistent, codec.encodeKey key⟩ = some .readWrite) :
+    storageGetOn env cid codec key =
+      match env.state.store ⟨cid, .persistent, codec.encodeKey key⟩ with
+      | none => ok none
+      | some entry =>
+          match codec.decodeValue entry.value with
+          | .ok value => ok (some value)
+          | .error _ => fail .panic := by
+  rcases hReadable with hReadable | hReadable <;>
+    simp [storageGetOn, storageGet, Storage.get, Storage.has,
+      SorobanLean.Host.Storage.hasContractData,
+      SorobanLean.Host.Storage.getContractData,
+      SorobanLean.Host.Storage.valueAt,
+      SorobanLean.Host.Storage.enforce,
+      SorobanLean.Host.Storage.Access.permits,
+      SorobanLean.Host.Storage.Context.slot,
+      withContractEnv, withContractCtx, hReadable]
+  all_goals
+    cases hSlot : env.state.store ⟨cid, .persistent, codec.encodeKey key⟩ with
+    | none => simp
+    | some entry =>
+        have hPure : (pure entry.value : Except SorobanLean.Host.Storage.Error RuntimeVal) =
+            .ok entry.value := rfl
+        cases hDecode : codec.decodeValue entry.value <;>
+          simp [hDecode, hPure, Except.map, Except.mapError, Bind.bind, Except.bind]
+
+/-- An absent slot inside the footprint reads as `none`. -/
+theorem storageGetOn_empty_slot {Key Value DecodeError : Type} (env : EnvState)
+    (cid : Auth.ContractId) (codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError)
+    (key : Key) (hAbsent : env.state.store ⟨cid, .persistent, codec.encodeKey key⟩ = none)
+    (hReadable : env.ctx.storage.footprint ⟨cid, .persistent, codec.encodeKey key⟩ = some .readOnly ∨
+      env.ctx.storage.footprint ⟨cid, .persistent, codec.encodeKey key⟩ = some .readWrite) :
+    storageGetOn env cid codec key = ok none := by
+  rw [storageGetOn_eq_slot_decode env cid codec key hReadable, hAbsent]
+
+/-- A successful `storageSetOn` stores the encoded value in its slot, whatever was there. -/
+theorem storageSetOn_writes_value {Key Value DecodeError : Type}
+    {env next : EnvState} {cid : Auth.ContractId}
+    {codec : Storage.Codec Key RuntimeVal Value RuntimeVal DecodeError} {key : Key} {value : Value}
+    (hWrite : storageSetOn env cid codec key value = ok next) :
+    SorobanLean.Host.Storage.valueAt next.state.store ⟨cid, .persistent, codec.encodeKey key⟩ =
+      some (codec.encodeValue value) := by
+  unfold storageSetOn at hWrite
+  obtain ⟨after, hSet, hRet⟩ := result_bind_ok hWrite
+  simp only [ok.injEq] at hRet
+  subst next
+  unfold HostBridge.storageSet at hSet
+  obtain ⟨store, hPut, hAfter⟩ := HostBridge.liftStorageError_env_ok hSet
+  subst after
+  have hValue := (SorobanLean.Host.Storage.put_contract_data_effect
+    (withContractEnv env cid).ctx.storage env.state.store store
+    .persistent (codec.encodeKey key) (codec.encodeValue value) hPut).1
+  simpa only [withContractEnv, withContractCtx, SorobanLean.Host.Storage.Context.slot] using hValue
+
+/-- `require_auth` inside a nested call frame (the `ExceptT`/`StateM` monad of `LedgerState.call`
+bodies): authorizes `who` against the current frame, leaving state unchanged on failure. -/
+def nestedRequireAuth (baseCtx : LedgerState.Context) (who : StellarAsset.Address) :
+    ExceptT HostError (StateM LedgerState.State) Unit := fun st =>
+  match LedgerState.authorizeAddress baseCtx st who.toStrKey .current with
+  | .ok nextSt => (.ok (), nextSt)
+  | .error e => (.error e, st)
+
+theorem nestedRequireAuth_elim {baseCtx : LedgerState.Context} {who : StellarAsset.Address}
+    {st nextSt : LedgerState.State}
+    (h : (nestedRequireAuth baseCtx who).run st = (.ok (), nextSt)) :
+    LedgerState.authorizeAddress baseCtx st who.toStrKey .current = .ok nextSt ∧
+    nextSt.events = st.events ∧
+    (∀ slot, slot.durability ≠ .temporary → nextSt.store slot = st.store slot) := by
+  dsimp only [ExceptT.run, nestedRequireAuth] at h
+  cases hA : LedgerState.authorizeAddress baseCtx st who.toStrKey .current with
+  | error => rw [hA] at h; cases (Prod.mk.inj h).1
+  | ok s =>
+    rw [hA] at h; obtain ⟨_, rfl⟩ := Prod.mk.inj h
+    exact ⟨rfl, LedgerState.authorizeAddress_preserves_events hA, fun slot hNT =>
+      LedgerState.authorizeAddress_preserves_non_nonce_slots hA slot fun key hKey =>
+        hNT (hKey ▸ LedgerState.nonceSlot_durability key)⟩
+
+/-- A rejected nested `require_auth` leaves the state unchanged. -/
+theorem nestedRequireAuth_error {baseCtx : LedgerState.Context} {who : StellarAsset.Address}
+    {st : LedgerState.State} {e : HostError}
+    (hA : LedgerState.authorizeAddress baseCtx st who.toStrKey .current = .error e) :
+    (nestedRequireAuth baseCtx who).run st = (.error e, st) := by
+  simp [ExceptT.run, nestedRequireAuth, hA]
+
 end SorobanLeanAeneas.CrossContract
