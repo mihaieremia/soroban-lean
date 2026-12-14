@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from . import effect_records, extraction
+from . import effect_records, extraction, llbc_paths
 from .evidence import fingerprint
 
 FORMAT = "srbl-llbc-effects-v1"
@@ -173,7 +173,9 @@ class _State:
         self.conditions = []
         self.issues = []
         self.outcome = None    # None (running), "return", "panic", "break", "continue"
+        self.jump_depth = 0
         self.ret = None
+        self.modified_cells = set()
 
     def fork(self):
         other = copy.copy(self)
@@ -181,6 +183,7 @@ class _State:
         other.effects = list(self.effects)
         other.conditions = list(self.conditions)
         other.issues = list(self.issues)
+        other.modified_cells = set(self.modified_cells)
         return other
 
     def alloc(self, term=None):
@@ -275,11 +278,16 @@ class Extractor:
                 return names[index]
         return str(index)
 
-    def _read_path(self, state, cell, path):
+    def _read_path(self, state, cell, path, _seen=None):
+        seen = set() if _seen is None else _seen
+        key = (cell, tuple(path))
+        if key in seen:
+            return _opaque("ref_cycle")
+        seen.add(key)
         term = state.memory.get(cell)
         for field in path:
             if isinstance(term, dict) and "ref" in term:
-                term = self._read_path(state, term["ref"][0], list(term["ref"][1]))
+                term = self._read_path(state, term["ref"][0], list(term["ref"][1]), seen)
             term = _get(term, field)
         return term
 
@@ -290,10 +298,16 @@ class Extractor:
     def _write(self, place, term, frame, state):
         cell, path = self._place(place, frame, state)
         state.memory[cell] = _set(state.memory.get(cell), path, term)
+        state.modified_cells.add(cell)
 
     def _deref(self, term, state):
+        seen = set()
         while isinstance(term, dict) and "ref" in term:
-            term = self._read_path(state, term["ref"][0], list(term["ref"][1]))
+            key = (term["ref"][0], tuple(term["ref"][1]))
+            if key in seen:
+                return _opaque("ref_cycle")
+            seen.add(key)
+            term = self._read_path(state, term["ref"][0], list(term["ref"][1]), seen)
         return term
 
     # -- operands and rvalues -------------------------------------------------
@@ -438,26 +452,24 @@ class Extractor:
             state.outcome = "panic"
             return [state]
         if tag == "Assert":
-            assertion = kind["Assert"]["assert"]
-            cond = self._deref(self._operand(assertion["cond"], frame, state), state)
-            ok = state
-            fail = state.fork()
-            ok.conditions.append({"term": cond, "equals": assertion["expected"]})
-            fail.conditions.append({"term": cond, "equals": not assertion["expected"]})
-            fail.outcome = "panic"
-            return [ok, fail]
+            return llbc_paths.assert_states(kind["Assert"]["assert"], self, frame, state)
         if tag == "Switch":
             return self._switch(kind["Switch"], frame, state, depth, stack)
         if tag == "Loop":
+            if isinstance(kind, dict) and isinstance(kind.get("Loop"), dict) and "statements" in kind["Loop"]:
+                return llbc_paths.summarize_loop(kind["Loop"], frame, state, self, depth, stack)
             raise Unsupported("loop")
         if tag in ("Break", "Continue"):
-            raise Unsupported("loop")
+            state.outcome = tag.lower()
+            state.jump_depth = kind[tag] if isinstance(kind, dict) and isinstance(kind.get(tag), int) else 0
+            return [state]
         raise Unsupported(f"statement {tag}")
 
     def _switch(self, switch, frame, state, depth, stack):
         data, blocks = switch["data"], switch["branches"]
         scrutinee = data["scrutinee"]
-        if "Discriminant" in scrutinee:
+        is_disc = "Discriminant" in scrutinee
+        if is_disc:
             term = self._deref(self._read(scrutinee["Discriminant"], frame, state), state)
             subject = {"discriminant": term}
         else:
@@ -467,7 +479,14 @@ class Extractor:
         cases = []
         for value, index in data["branches"]:
             cases.append((self._case(value), index))
-        known = _known_variant(term) if "Discriminant" in scrutinee else _known_value(term)
+        if is_disc and isinstance(term, dict) and "try_branch" in term:
+            out = []
+            for idx, branch, cf_term in llbc_paths._try_switch_arms(term, cases, state):
+                if cf_term is not None:
+                    self._write(scrutinee["Discriminant"], cf_term, frame, branch)
+                out.extend(self._block(blocks[idx], frame, [branch], depth, stack))
+            return out
+        known = _known_variant(term) if is_disc else _known_value(term)
         out = []
         taken = [c for c, _ in cases]
         arms = [(c, i) for c, i in cases]
@@ -515,6 +534,24 @@ class Extractor:
             self._write(dest, _opaque("unresolved call"), frame, state)
             return [state]
         path = self.p.paths.get(fid, "")
+        derefed = [self._deref(a, state) for a in args]
+        try_val = llbc_paths.handle_try_call(path, derefed)
+        if try_val is not None:
+            self._write(dest, try_val, frame, state)
+            return [state]
+        res_val = llbc_paths.handle_from_residual(path, derefed)
+        if res_val is not None:
+            self._write(dest, res_val, frame, state)
+            return [state]
+        unwrap_kind = llbc_paths.is_unwrap_call(path)
+        if unwrap_kind is not None:
+            arg = derefed[0] if derefed else _opaque("unwrap")
+            out = []
+            for tag, branch, val in llbc_paths._unwrap_fork(unwrap_kind, arg, state):
+                if tag == "ok":
+                    self._write(dest, val, frame, branch)
+                out.append(branch)
+            return out
         sdk = self._sdk(path, args, state, depth, stack)
         if sdk is not None:
             kind, value = sdk
@@ -552,6 +589,7 @@ class Extractor:
                 cell, at = arg["ref"]
                 state.memory[cell] = _set(state.memory.get(cell), list(at),
                                           {"call": path, "args": values, "mutated": k})
+                state.modified_cells.add(cell)
         self._write(dest, value, frame, state)
         return [state]
 
@@ -592,12 +630,14 @@ class Extractor:
                 if isinstance(raw_args[0], dict) and raw_args[0].get("ref"):
                     cell, at = raw_args[0]["ref"]
                     state.memory[cell] = _set(state.memory.get(cell), list(at), updated)
+                    state.modified_cells.add(cell)
                 return "value", {"ctor": "tuple", "variant": None, "fields": {}}
             if op == "remove" and len(args) >= 2:
                 updated = {"map_remove": args[0], "key": args[1]}
                 if isinstance(raw_args[0], dict) and raw_args[0].get("ref"):
                     cell, at = raw_args[0]["ref"]
                     state.memory[cell] = _set(state.memory.get(cell), list(at), updated)
+                    state.modified_cells.add(cell)
                 return "value", {"ctor": "tuple", "variant": None, "fields": {}}
         for prefix, durability in _DURABILITY.items():
             if path.startswith(prefix + "::"):
@@ -727,14 +767,17 @@ def endpoint(program, fid):
                     status="unsupported", issues=[str(error)], paths=None)
     paths, panics = [], 0
     for s in states:
-        if s.outcome == "panic":
+        outcome = llbc_paths.classify_outcome(s)
+        if outcome == "panic":
             panics += 1
             continue
         effects = [_close(e, s) for e in s.effects]
         paths.append(dict(conditions=[_close(c, s) for c in s.conditions], effects=effects,
-                          result=_close(s.ret, s)))
+                          result=_close(s.ret, s), outcome=outcome))
     issues = sorted({e["reason"] for p in paths for e in p["effects"] if e.get("effect") == "opaque"})
     status = "extracted" if len(paths) <= MAX_PATHS else "too_many_paths"
+    if status == "too_many_paths":
+        issues = sorted(set(issues) | {"more than 16 paths"})
     for k, p in enumerate(paths):
         p["index"] = k
     return dict(root=dict(def_id=fid, llbc_path=program.paths.get(fid)), params=params, status=status,
@@ -903,8 +946,9 @@ def to_records(endpoint_row, path):
         kind = eff.get("effect")
         if kind == "read":
             field, addr = _key_parts(eff["key"])
-            bind = f"r{eff['id']}"
-            reads[eff["id"]] = bind
+            eid = eff.get("id", len(reads))
+            bind = f"r{eid}"
+            reads[eid] = bind
             cls = effect_records.Get if eff["op"] == "get" else effect_records.Has
             out.append(cls(field=field, address=addr, bind=bind))
         elif kind == "write":
@@ -938,7 +982,7 @@ def to_records(endpoint_row, path):
             args = eff.get("args", [])
             expected = effect_records.TOKEN_METHODS.get(method)
             if expected is not None and len(args) == expected:
-                bind = f"t{eff['id']}" if method == "balance" else None
+                bind = f"t{eff.get('id', len(out))}" if method == "balance" else None
                 out.append(effect_records.TokenCall(
                     token=_term_str(eff["token"], reads), method=method,
                     args=",".join(_term_str(a, reads) for a in args), bind=bind))
@@ -1057,6 +1101,8 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
         deps = dict(abi_sha256=fingerprint(abi), llbc_sha256=ep.get("llbc_sha256"),
                     effects_sha256=fingerprint(ep), source="llbc")
         for path, recs in records(ep):
+            if path.get("outcome") == "err":
+                continue
             row = dict(inputs=inputs, effects=[effect_records.to_dict(r) for r in recs],
                        output=None, local_types={}, untyped_client_calls=0)
             goals = list(state_candidates._goals(row, fields)) + list(keyed_drafts.goals(row, fields))
@@ -1099,6 +1145,8 @@ def accesses(row):
         return None
     out = set()
     for path in row["paths"]:
+        if path.get("outcome") == "err":
+            continue
         for effect in path["effects"]:
             if effect.get("effect") in ("read", "write"):
                 named = field(effect["key"])

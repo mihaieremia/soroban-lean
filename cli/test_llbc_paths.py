@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 
-from srbl_core import llbc_paths
+from srbl_core import llbc_effects, llbc_paths
 
 
 def _ident(name):
@@ -317,6 +317,75 @@ class TestLlbcPaths(unittest.TestCase):
         outcomes = {p["outcome"] for p in res_1532["paths"]}
         self.assertIn("ok", outcomes)
         self.assertIn("err", outcomes)
+
+    def test_llbc_effects_result_try_rollback_and_accesses(self):
+        body = _block(
+            _call(101, [_copy(1), _copy(2)], 3),
+            _call(5, [_copy(3)], 4),
+            _switch_disc(4, 3, [(0, 0), (1, 1)], [
+                _block(
+                    _call(1, [_copy(1)], 5),
+                    _call(2, [_copy(5)], 6),
+                    _call(4, [_copy(6), _copy(2), _copy(4)], 0),
+                    _assign_local(0, 4),
+                    _ret(),
+                ),
+                _block(_call(6, [_copy(4)], 0), _ret()),
+            ]),
+        )
+        helper = _fun(101, "ext::checked_read", is_local=False)
+        ep = llbc_effects.extract_llbc(
+            _base_llbc([helper, _fun(100, "p::try_ep", body, arg_count=2, locals_extra=6)]),
+            {"try_ep": 100},
+        )["try_ep"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual([p["outcome"] for p in ep["paths"]], ["ok", "err"])
+        self.assertEqual(ep["paths"][1]["effects"], [])
+        self.assertEqual(llbc_effects.accesses(ep), {("set", "?")})
+
+    def test_llbc_effects_loop_summary_and_fail_closed(self):
+        pure = _block(
+            _assign_const(3, _const_int(0)),
+            _loop(_assign_const(3, _const_int(1)), _break(0)),
+            _call(1, [_copy(1)], 4),
+            _call(2, [_copy(4)], 5),
+            _call(4, [_copy(5), _copy(2), _copy(3)], 0),
+            _ret(),
+        )
+        write_loop = _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _loop(_call(4, [_copy(4), _copy(2), _copy(2)], 0), _break(0)),
+            _ret(),
+        )
+        res = llbc_effects.extract_llbc(
+            _base_llbc([
+                _fun(100, "p::pure", pure, arg_count=2, locals_extra=5),
+                _fun(101, "p::wloop", write_loop, arg_count=2, locals_extra=5),
+            ]),
+            {"pure": 100, "wloop": 101},
+        )
+        self.assertEqual(res["pure"]["issues"], [])
+        writes = [e for e in res["pure"]["paths"][0]["effects"] if e["effect"] == "write"]
+        self.assertEqual(writes[0]["value"].get("opaque"), "loop_value")
+        self.assertEqual(res["wloop"]["issues"], ["loop_writes_storage"])
+
+    def test_llbc_effects_unwrap_optimized_splits_panic(self):
+        body = _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _call(3, [_copy(4), _copy(2)], 5),
+            _call(9, [_copy(5)], 6),
+            _call(4, [_copy(4), _copy(2), _copy(6)], 0),
+            _ret(),
+        )
+        ep = llbc_effects.extract_llbc(
+            _base_llbc([_fun(100, "p::unw", body, arg_count=2, locals_extra=6)]),
+            {"unw": 100},
+        )["unw"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["panicking_paths"], 1)
+        self.assertEqual(len(ep["paths"]), 1)
 
 
 if __name__ == "__main__":

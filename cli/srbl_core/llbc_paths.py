@@ -487,6 +487,101 @@ def _try_switch_arms(scrutinee_term, case_values, state):
     return results
 
 
+def assert_states(assertion, extractor, frame, state):
+    """Evaluate Assert, folding constant conditions and forking symbolic ones."""
+    cond = extractor._deref(extractor._operand(assertion["cond"], frame, state), state)
+    expected = bool(assertion["expected"])
+    known = _known_value(cond)
+    if known is not None:
+        if bool(known) == expected:
+            return [state]
+        fail = state.fork()
+        fail.outcome = "panic"
+        return [fail]
+    ok = state
+    fail = state.fork()
+    ok.conditions.append({"term": cond, "equals": expected})
+    fail.conditions.append({"term": cond, "equals": not expected})
+    fail.outcome = "panic"
+    return [ok, fail]
+
+
+def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=None):
+    """Analyze one loop body and either summarize (if storage-write-free) or fail closed."""
+    if loop_id is None:
+        n = getattr(extractor, "_loop_counter", 0) + 1
+        extractor._loop_counter = n
+        loop_id = f"loop_{n}"
+    probe = state.fork()
+    probe.effects = []
+    probe.conditions = []
+    probe.modified_cells = set()
+    try:
+        body_states = extractor._block(loop_block, frame, [probe], depth, stack)
+    except Exception as exc:
+        if type(exc).__name__ != "Unsupported":
+            raise
+        state.effects.append({
+            "effect": "opaque",
+            "reason": f"loop_unsummarizable: {exc}",
+            "may_write": True,
+            "loop_id": loop_id,
+            "loop_summary": None,
+        })
+        return [state]
+    if len(body_states) > MAX_LOOP_STATES:
+        state.effects.append({
+            "effect": "opaque",
+            "reason": "loop_too_many_paths",
+            "may_write": True,
+            "loop_id": loop_id,
+            "loop_summary": None,
+        })
+        return [state]
+    all_effects = [e for s in body_states for e in s.effects]
+    writes = [e for e in all_effects if _effect_may_write(e)]
+    outer_jumps = [s for s in body_states if s.outcome in ("break", "continue") and s.jump_depth > 0]
+    if writes or outer_jumps:
+        reason = "loop_writes_storage" if writes else "loop_outer_jump"
+        state.effects.append({
+            "effect": "opaque",
+            "reason": reason,
+            "may_write": True,
+            "loop_id": loop_id,
+            "loop_summary": None,
+        })
+        return [state]
+    seen_keys = set()
+    for eff in all_effects:
+        fp = fingerprint(eff)
+        if fp in seen_keys:
+            continue
+        seen_keys.add(fp)
+        if eff.get("effect") == "read":
+            state.effects.append(dict(eff, id=len(state.effects)))
+        else:
+            state.effects.append(eff)
+    modified = set()
+    for s in body_states:
+        modified.update(s.modified_cells)
+    for cell in modified:
+        if cell in state.memory:
+            state.memory[cell] = {"opaque": "loop_value", "loop_id": loop_id}
+            state.modified_cells.add(cell)
+    has_exit = any(s.outcome == "break" and s.jump_depth == 0 for s in body_states)
+    has_return = any(s.outcome == "return" for s in body_states)
+    out = []
+    if has_exit or not has_return:
+        out.append(state)
+    for s in body_states:
+        if s.outcome == "return":
+            ret_state = state.fork()
+            ret_state.outcome = "return"
+            ret_state.ret = s.ret
+            out.append(ret_state)
+    return out or [state]
+
+
 # ---------------------------------------------------------------------------
 # PathExtractor: symbolic execution with control flow & loop summaries.
 
@@ -729,21 +824,7 @@ class PathExtractor:
         raise Unsupported(f"statement {tag}")
 
     def _assert(self, assertion, frame, state):
-        cond = self._deref(self._operand(assertion["cond"], frame, state), state)
-        expected = bool(assertion["expected"])
-        known = _known_value(cond)
-        if known is not None:
-            if bool(known) == expected:
-                return [state]
-            fail = state.fork()
-            fail.outcome = "panic"
-            return [fail]
-        ok = state
-        fail = state.fork()
-        ok.conditions.append({"term": cond, "equals": expected})
-        fail.conditions.append({"term": cond, "equals": not expected})
-        fail.outcome = "panic"
-        return [ok, fail]
+        return assert_states(assertion, self, frame, state)
 
     def _switch(self, switch, frame, state, depth, stack):
         data, blocks = switch["data"], switch["branches"]
@@ -801,78 +882,7 @@ class PathExtractor:
 
     def _loop(self, loop_block, frame, state, depth, stack):
         """Analyze one loop body and either summarize (if storage-write-free) or fail closed."""
-        self._loop_counter += 1
-        loop_id = f"loop_{self._loop_counter}"
-        probe = state.fork()
-        probe.effects = []
-        probe.conditions = []
-        probe.modified_cells = set()
-        try:
-            body_states = self._block(loop_block, frame, [probe], depth, stack)
-        except Unsupported as exc:
-            state.effects.append({
-                "effect": "opaque",
-                "reason": f"loop_unsummarizable: {exc}",
-                "may_write": True,
-                "loop_id": loop_id,
-                "loop_summary": None,
-            })
-            return [state]
-        if len(body_states) > MAX_LOOP_STATES:
-            state.effects.append({
-                "effect": "opaque",
-                "reason": "loop_too_many_paths",
-                "may_write": True,
-                "loop_id": loop_id,
-                "loop_summary": None,
-            })
-            return [state]
-        all_effects = [e for s in body_states for e in s.effects]
-        writes = [e for e in all_effects if _effect_may_write(e)]
-        outer_jumps = [s for s in body_states if s.outcome in ("break", "continue") and s.jump_depth > 0]
-        if writes or outer_jumps:
-            reason = "loop_writes_storage" if writes else "loop_outer_jump"
-            state.effects.append({
-                "effect": "opaque",
-                "reason": reason,
-                "may_write": True,
-                "loop_id": loop_id,
-                "loop_summary": None,
-            })
-            return [state]
-        # Storage-write-free loop: record non-writing effects, havoc modified cells, continue.
-        seen_keys = set()
-        summary_reads = []
-        for eff in all_effects:
-            fp = fingerprint(eff)
-            if fp in seen_keys:
-                continue
-            seen_keys.add(fp)
-            if eff.get("effect") == "read":
-                eff_copy = dict(eff, id=len(state.effects))
-                state.effects.append(eff_copy)
-                summary_reads.append(eff_copy)
-            else:
-                state.effects.append(eff)
-        modified = set()
-        for s in body_states:
-            modified.update(s.modified_cells)
-        for cell in modified:
-            if cell in state.memory:
-                state.memory[cell] = {"opaque": "loop_value", "loop_id": loop_id}
-                state.modified_cells.add(cell)
-        has_exit = any(s.outcome == "break" and s.jump_depth == 0 for s in body_states)
-        has_return = any(s.outcome == "return" for s in body_states)
-        out = []
-        if has_exit or not has_return:
-            out.append(state)
-        for s in body_states:
-            if s.outcome == "return":
-                ret_state = state.fork()
-                ret_state.outcome = "return"
-                ret_state.ret = s.ret
-                out.append(ret_state)
-        return out or [state]
+        return summarize_loop(loop_block, frame, state, self, depth, stack)
 
     def _call(self, call, dest, frame, state, depth, stack):
         fid = self.p.callee(call["func"])
