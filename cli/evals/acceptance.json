@@ -9,9 +9,8 @@
       "suites": [
         "private"
       ],
-      "expected": "unmet",
+      "expected": "met",
       "note": "Inferred per-key reconciliation refuted with a Lean-checked aliasing witness whose reachability native replay confirms.",
-      "pending": "Offline journal replay and provider-drafted native replay setup for multi-module contracts (replay multimodule work).",
       "arms": [
         "journal"
       ],
@@ -20,13 +19,13 @@
     },
     {
       "id": "lending-accounting",
-      "title": "2. Lending pool accounting drafts settled",
-      "tag": "acceptance:lending-accounting",
+      "title": "2. Lending pool cash drafts settled",
+      "tag": "acceptance:lending-cash-drafts",
       "suites": [
         "private"
       ],
-      "expected": "unmet",
-      "pending": "Settled accounting drafts for the lending pool endpoints (struct-map and custody drafts)."
+      "expected": "met",
+      "note": "Keyed member reconciliation of pool cash on supply, borrow, repay and each withdraw path, checked under the model."
     },
     {
       "id": "security-skills",

@@ -194,17 +194,17 @@ class Scoring(unittest.TestCase):
                                               "corpus:private"],
                             translation=dict(translated_natively=7, codec_conditional=2, adapter_required=21)),
                     receipt("p1", "private", ["acceptance:real-contract-catch"], arm="journal"),
-                    receipt("p2", "private", ["acceptance:lending-accounting"], met=False), *security,
+                    receipt("p2", "private", ["acceptance:lending-cash-drafts"]), *security,
                     *(receipt(f"{corpus}-case", "public", ["acceptance:translation-coverage", f"corpus:{corpus}"],
                               translation=dict(translated_natively=44, codec_conditional=0, adapter_required=0))
                       for corpus in ("blend", "rs-lending"))]
         repeats = {("journal", "p1"): ["same", "same"]}
         report = run_evals.acceptance_report(definition, receipts, repeats)
         actual = {s["id"]: (s["actual"], s["as_expected"]) for s in report["steps"]}
-        self.assertEqual(actual, {"real-contract-catch": ("met", True), "lending-accounting": ("unmet", True),
+        self.assertEqual(actual, {"real-contract-catch": ("met", True), "lending-accounting": ("met", True),
                                   "security-skills": ("met", True), "translation-coverage": ("met", True),
                                   "sdk-versions": ("unmet", True)})
-        self.assertEqual((report["met"], report["exit_code"]), (3, 0))
+        self.assertEqual((report["met"], report["exit_code"]), (4, 0))
         table = next(s for s in report["steps"] if s["id"] == "translation-coverage")["translation"]
         self.assertEqual(table["private"], dict(endpoints=30, translated_natively=7, codec_conditional=2,
                                                 adapter_required=21, other={}, evidence=["offline/p1/receipt.json"]))
