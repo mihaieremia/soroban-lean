@@ -308,7 +308,10 @@ def case_env(case, arm, work, library, bindir):
     env = {"PATH": ":".join([str(bindir), *tool_path(arm)]), "HOME": os.environ["HOME"],
            "LANG": "C.UTF-8", "TMPDIR": str(work / "tmp"), "CARGO_NET_OFFLINE": "true",
            "GIT_ALLOW_PROTOCOL": "file", "MATHLIB_NO_CACHE_ON_UPDATE": "1", "SRBL_HOME": str(library),
-           "PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "never", "NO_COLOR": "1"}
+           "PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "never", "NO_COLOR": "1",
+           # An empty wrapper overrides a user-configured compiler cache: a cache daemon
+           # outlives the case that started it, together with that case's deleted TMPDIR.
+           "RUSTC_WRAPPER": ""}
     for key in ("USER", "AENEAS_HOME", "RUSTUP_HOME", "CARGO_HOME", "ELAN_HOME", "CODEX_HOME"):
         if key in os.environ:
             env[key] = os.environ[key]
@@ -530,6 +533,8 @@ class Normalizer:
 
 
 def arm_flags(arm, args, root):
+    if arm == JOURNAL_ARM:
+        return ["--mode", "offline", "--provider", "offline", "--replay-journal", str(root.parent / "journal.json")]
     if arm == "offline":
         return ["--mode", "offline", "--provider", "offline"]
     provider = provider_of(arm)
@@ -564,7 +569,13 @@ def run_case(case, arm, args, ctx, rep=1):
         (work / "tmp").mkdir()
         root.mkdir()
         receipt["inputs"] = materialize(case, workspace)
-        need(arm != JOURNAL_ARM, "the journal arm needs offline journal replay (--replay-journal), not on this branch yet")
+        if arm == JOURNAL_ARM:
+            need(args.replay_from is not None and args.replay_from.is_dir(),
+                 "the journal arm needs --replay-from with an earlier output directory")
+            transcript = args.replay_from.resolve() / args.replay_arm / case["id"] / "provider-transcript.json"
+            need(transcript.is_file(), f"no recorded {args.replay_arm} journal for {case['id']}")
+            shutil.copyfile(transcript, work / "journal.json")
+            receipt["replayed_journal_sha256"] = digest(transcript.read_bytes())
         spec_args = []
         if "_spec" in case:
             shutil.copyfile(case["_spec"], root / "spec.json")
@@ -618,12 +629,14 @@ def run_case(case, arm, args, ctx, rep=1):
     finally:
         if not args.keep_work:
             shutil.rmtree(work, ignore_errors=True)
-    expect = arm_expectation(case, arm)
+    expect = arm_expectation(case, args.replay_arm if arm == JOURNAL_ARM else arm)
     failures, _ = evaluate(expect, outcome, exhaustive_default=arm == "offline")
     if "error" in outcome:
         failures.insert(0, outcome["error"])
     # An arm's goal replaces the case goal: it states what catching the issue means for that arm.
-    goal = case.get("arm_goal", {}).get(arm, case.get("goal"))
+    # The journal arm replays another arm, so that arm's goal applies.
+    goal_arm = args.replay_arm if arm == JOURNAL_ARM else arm
+    goal = case.get("arm_goal", {}).get(goal_arm, case.get("goal"))
     goal_failures = evaluate(goal, outcome)[0] if goal else None
     receipt.update(exit_code=outcome["exit_code"], status=outcome["status"], rows=outcome["rows"],
                    translation=outcome.get("translation", {}), tags=sorted(case.get("tags", [])),
@@ -853,7 +866,12 @@ def main(argv=None):
     parser.add_argument("--suite", choices=("public", "private"), default="public")
     parser.add_argument("--acceptance", type=Path, help="Run the tagged cases of an acceptance definition")
     parser.add_argument("--case", action="append", default=[], help="Run only this case id (repeatable)")
-    parser.add_argument("--arm", action="append", choices=ARMS, help="Provider arm (repeatable, default offline)")
+    parser.add_argument("--arm", action="append", choices=(*ARMS, JOURNAL_ARM),
+                        help="Provider arm (repeatable, default offline). journal replays --replay-from offline")
+    parser.add_argument("--replay-from", type=Path,
+                        help="Earlier --out whose provider transcripts the journal arm replays")
+    parser.add_argument("--replay-arm", default="codex", choices=ARMS[1:],
+                        help="Arm of --replay-from to replay; its expectations and goal apply")
     parser.add_argument("--wheel", type=Path, help="Use this wheel instead of building one")
     parser.add_argument("--allow-dirty", action="store_true", help="Build from tracked working files")
     parser.add_argument("--soroban-lean", type=Path, help="Use this primed checkout instead of the cache")
@@ -916,7 +934,10 @@ def main(argv=None):
     if definition is not None:
         jobs = acceptance_jobs(definition, cases)
     else:
-        jobs = [(c, a, 1) for a in arms for c in cases if a in c["arms"]]
+        jobs = [(c, a, 1) for a in arms for c in cases
+                if a in c["arms"] or a == JOURNAL_ARM and args.replay_arm in c["arms"]]
+    need(not any(arm == JOURNAL_ARM for _, arm, _ in jobs) or (args.replay_from and args.replay_from.is_dir()),
+         "the journal arm needs --replay-from with an earlier output directory")
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         results = list(pool.map(lambda job: run_case(job[0], job[1], args, ctx, job[2]), jobs))
     receipts = [r for (r, _), (_, _, rep) in zip(results, jobs) if rep == 1]

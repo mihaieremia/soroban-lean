@@ -87,6 +87,8 @@ def configure(name, sub):
         sub.add_argument("--max-requests", type=int, default=32)
         sub.add_argument("--skills", choices=("auto", "off", "all"), default="auto",
                          help="Security skills sent to providers: by stage and trigger (auto), none, or every stage skill")
+        sub.add_argument("--replay-journal", type=Path,
+                         help="Replay a recorded provider journal (router.json) offline, matched by request digest")
         sub.add_argument("--provider-model", help="Codex model (default gpt-5.6-sol), passed as codex exec -m and recorded in the journal")
         sub.add_argument("--provider-config", action="append", default=[], metavar="KEY=VALUE",
                          help="Codex config override after the pinned daybreak=true, passed as codex exec -c and recorded (repeatable)")

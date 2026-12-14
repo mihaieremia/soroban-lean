@@ -55,6 +55,11 @@ class Cases(unittest.TestCase):
                 for arm, goal in cases[name]["arm_goal"].items():
                     self.assertEqual(goal["obligations"][0]["reason"]["disposition"], want, (name, arm))
 
+    def test_journal_arm_replays_offline(self):
+        from argparse import Namespace
+        flags = run_evals.arm_flags("journal", Namespace(), Path("/w/root"))
+        self.assertEqual(flags, ["--mode", "offline", "--provider", "offline", "--replay-journal", "/w/journal.json"])
+
     def test_materialize_applies_lock_and_patches(self):
         cases = {c["id"]: c for c in run_evals.discover("public", set())}
         with tempfile.TemporaryDirectory() as tmp:

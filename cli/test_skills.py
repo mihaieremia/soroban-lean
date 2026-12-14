@@ -15,7 +15,7 @@ from srbl_core.routing import Router
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-CLASSES = {"rounding", "authorization", "privileged-access", "money-flow", "entrypoint-arguments", "arithmetic",
+CLASSES = {"rounding", "authorization", "privileged-access", "money-flow", "entrypoint-arguments", "arithmetic", "replay-setup",
            "external-calls", "storage", "return-values", "approvals", "received-amounts"}
 DRAFT = {"hypothesis": "h", "references": [0], "scenarios": []}
 

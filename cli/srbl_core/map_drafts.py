@@ -323,6 +323,37 @@ def _gap(prog, predicate, pre, args, k):
     return _tracked(post.get(k), record) - _tracked(pre.get(k), record) - delta
 
 
+def reconcrete(prog, predicate, witness, values, tracked=None):
+    """The witness with drafted integer arguments and tracked pre value, if still a violation.
+
+    Keys and aliasing are kept. The gap is recomputed exactly as the search does,
+    so the returned witness is a model counterexample in its own right and the
+    Lean refutation is checked on these values.
+    """
+    primes = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41]
+    require(set(values) <= set(prog["ints"]) and all(type(v) is int for v in values.values()),
+            "drafted values must be integer endpoint arguments")
+    args = dict(witness["arguments"], **values)
+    key = witness["key"]
+    pre = {int(k): v for k, v in witness["pre"].items()}
+    if tracked is not None:
+        require(type(tracked) is int and key in pre, "drafted tracked value needs the witness entry")
+        pre[key] = (tracked, pre[key][1]) if prog["record"] else tracked
+    generic = {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}
+    zero = {n: 0 for n in prog["opaque"]}
+    if not (_gap(prog, predicate, pre, dict(args, **generic), key) or 0):
+        return None
+    d0 = _gap(prog, predicate, pre, dict(args, **zero), key)
+    unless = {n: _gap(prog, predicate, pre, {**args, **zero, n: 1}, key) - d0 for n in prog["opaque"]}
+    unless = {n: a for n, a in unless.items() if a}
+    post = run_program(prog, pre, dict(args, **generic))
+    out = dict(witness, arguments=args, pre=pre, post=post.get(key))
+    out.pop("unless", None)
+    if unless:
+        out["unless"] = dict(coefficients=unless, equals=-d0)
+    return out
+
+
 def counterexample(prog, predicate):
     """Search every aliasing pattern with generic values; return the first violation.
 
@@ -348,6 +379,11 @@ def counterexample(prog, predicate):
     found = None
     for part in _partitions(indexed):
         if any(POOL in cls and distinct & set(cls) for cls in part):
+            continue
+        # A token contract never holds a balance of itself: no move's token may
+        # share an address with that move's source or destination.
+        if custody and any(m["token"] in cls and (m["src"] in cls or m["dst"] in cls)
+                           for cls in part for m in prog["moves"]):
             continue
         base = {name: primes[i] for i, name in enumerate(prog["ints"])}
         for cls, members in enumerate(part + [[k] for k in others], start=1):
@@ -795,7 +831,7 @@ def _check(directory, library, name, body, signature):
     return expected[name], digest(directory / "Proof.lean")
 
 
-def discharge(rows, resolutions, out, library, closures=None, scan=None):
+def discharge(rows, resolutions, out, library, closures=None, scan=None, router=None):
     """Settle each supported map draft as checked or refuted under the extracted model."""
     for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions, closures)):
         replay_evidence = None
@@ -836,9 +872,36 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
                 endpoints = [ep["abi"] for ep in scan.get("packages", {}).get(package, {}).get("endpoints", [])
                              if ep.get("name") == name]
                 require(len(endpoints) == 1, "witness replay needs the scanned endpoint ABI")
+                sources = {}
+                for label, ep in (("target", name), *(("initializer", n) for n in
+                                                      ("init", "initialize", "__constructor"))):
+                    site = resolutions.get(f"{package}::{ep}") or {}
+                    if site.get("status") == "resolved" and isinstance(site.get("source"), str):
+                        sources[label] = site["source"]
+                        # Guards and initializer checks usually live in helpers.
+                        for helper in ((closures or {}).get(f"{package}::{ep}") or {}).get("helpers", [])[:8]:
+                            if isinstance(helper.get("path"), str) and isinstance(helper.get("source"), str):
+                                sources[f"{label}:{helper['path']}"] = helper["source"]
+                drafted = None
+                if router is not None:
+                    drafted = witness_replay.draft_setup(router, scan, package, endpoints[0], method, field, fields,
+                                                         sources, witness)
+                    target_values = (drafted[0] or {}).get("target") or {}
+                    if target_values:
+                        values = {n: int(v) for n, v in (target_values.get("arguments") or {}).items()}
+                        tracked = target_values.get("tracked")
+                        substituted = reconcrete(prog, row["predicate"], witness, values,
+                                                 None if tracked is None else int(tracked))
+                        if substituted is not None and substituted.get("unless"):
+                            if not _conditional_reachable(prog, substituted, closure)[0]:
+                                substituted = None
+                        if substituted is not None:
+                            row["witness_substitution"] = dict(source=witness_replay.SETUP_STAGE,
+                                                               arguments=sorted(values), tracked=tracked is not None)
+                            witness = substituted
                 replay_evidence = witness_replay.replay(
                     scan, package, endpoints[0], method, fields, field, witness, closure,
-                    out / "witness-replay")
+                    out / "witness-replay", router=router, sources=sources, drafted=drafted)
                 row["witness_replay"] = replay_evidence
                 if replay_evidence.get("status") != "confirmed":
                     reason = replay_evidence.get("reason") or "native replay produced no reason"
@@ -894,6 +957,8 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
                          "these arguments and values.")
         if replay_evidence is not None:
             extra.append(witness_replay.ASSUMPTION)
+            if (replay_evidence.get("setup") or {}).get("status") == "drafted":
+                extra.append(witness_replay.SETUP_ASSUMPTION)
         row["assumptions"] = list(dict.fromkeys(row["assumptions"] + extra))
         report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
                       verdict="refuted" if witness else "checked", counterexample=witness,
