@@ -320,6 +320,25 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual(recs[1].value, "r0.get(from).unwrap_or(0i128)")
         self.assertEqual(recs[2].value, "(v0-amount)")
 
+    def test_token_call_with_comma_operand_falls_back_to_opaque(self):
+        ep = {
+            "paths": [{
+                "index": 0,
+                "conditions": [],
+                "effects": [{
+                    "effect": "token",
+                    "method": "transfer",
+                    "token": {"arg": "token"},
+                    "args": [{"arg": "from"}, {"arg": "to"}, {"call": "fee", "args": [{"arg": "a"}, {"arg": "b"}]}],
+                    "id": 0,
+                }],
+            }],
+        }
+        recs = llbc_effects.to_records(ep, ep["paths"][0])
+        effect_records.validate([effect_records.to_dict(r) for r in recs])
+        self.assertEqual(recs[0].op, "opaque")
+        self.assertEqual(recs[0].kind, "external_call")
+
 
 if __name__ == "__main__":
     unittest.main()
