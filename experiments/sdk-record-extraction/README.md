@@ -90,9 +90,13 @@ an Env. It recognizes SDK storage selectors and set, unit enum keys, empty
 address-to-record maps and signed 128-bit constants. The registry replay
 exercises two persistent writes. Other storage classes, arbitrary write
 counts and other type layouts need their own qualification. The extractor
-also follows structured, non-generic local functions and inherent methods,
+also follows structured local functions and inherent methods,
 including shared references, with a separate local environment per call.
 Each nested write includes the declaration path from the root method.
+Concrete type parameters and SDK IntoVal bounds can pass through nested
+calls. The trace records each concrete instantiation. The extractor checks
+the implementation head and forwarded clause types, while the conversion
+body and its dependencies remain separate proof obligations.
 Run `python3 -B experiments/strict/check_helpers.py` for the nested
 registry fixture and mutation checks against the direct ledger lock.
 Recursion, mutable references, unknown calls,

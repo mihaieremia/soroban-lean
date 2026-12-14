@@ -147,7 +147,11 @@ associated method. The extractor binds shared references, propagates
 returned values and records each write's call path. The
 [focused check](../../experiments/strict/check_helpers.py) compares the
 generated action with the direct initializer's frozen hash.
-Generic and recursive helpers, mutable references, general branches, production host
+Two nested generic helpers are instantiated separately for an address map
+and an i128. The checker validates forwarded IntoVal clauses against the
+SDK blanket implementation and rejects missing or mismatched bindings.
+Const generics, other trait bounds, recursive helpers, mutable references,
+general branches, production host
 agreement, budget and compiled execution remain open.
 
 ## Strict storage projection

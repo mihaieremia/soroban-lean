@@ -36,7 +36,7 @@ class Initializer:
 
     def decl(self, group, index):
         require(type(index) is int and index >= 0, "invalid declaration index")
-        item = self.data[group + "_decls"][index]
+        item = self.data["trait_impls" if group == "trait_impl" else group + "_decls"][index]
         require(item["def_id"] == index, "declaration identity mismatch")
         return item
 
@@ -122,22 +122,81 @@ class Initializer:
             expected = "soroban_sdk::storage::" + payload.title()
         require(self.ty(ty) == expected, "helper type mismatch")
 
+    def specialize(self, fn, actual):
+        """Close a local helper's free type variables and forwarded IntoVal clauses."""
+        formal = fn["generics"]
+        types, refs = actual["types"], actual["trait_refs"]
+        require(not actual["const_generics"] and not formal["const_generics"]
+                and not formal["trait_type_constraints"], "unsupported helper constraints")
+        require([p["index"] for p in formal["types"]] == list(range(len(types))), "helper type arity mismatch")
+        require([p["clause_id"] for p in formal["trait_clauses"]] == list(range(len(refs))),
+                "helper bound arity mismatch")
+        if not types and not refs:
+            return fn, {}
+
+        def substitute(node):
+            if isinstance(node, list):
+                return [substitute(x) for x in node]
+            if not isinstance(node, dict):
+                return node
+            if set(node) == {"TypeVar"}:
+                index = node["TypeVar"]["Free"]
+                require(type(index) is int and 0 <= index < len(types), "unbound helper type")
+                return types[index]["Untagged"]
+            if "trait_decl_ref" in node and "Clause" in node["kind"]:
+                var, binder = node["kind"]["Clause"]
+                index = var["Free"]
+                require(not binder["regions"] and type(index) is int and 0 <= index < len(refs),
+                        "unbound helper clause")
+                ref = refs[index]["skip_binder"]["Untagged"]
+                require(substitute(node["trait_decl_ref"]) == ref["trait_decl_ref"],
+                        "forwarded helper bound mismatch")
+                return ref
+            return {k: substitute(v) for k, v in node.items()}
+
+        bindings = []
+        for clause, operand in zip(formal["trait_clauses"], refs):
+            expected = substitute(clause["trait_"]["skip_binder"])
+            ref = operand["skip_binder"]["Untagged"]
+            require(expected == ref["trait_decl_ref"], "helper bound mismatch")
+            trait = self.decl("trait", expected["id"])
+            require(path(trait["item_meta"]["name"]) == "soroban_sdk::env::IntoVal",
+                    "unsupported helper trait")
+            require("TraitImpl" in ref["kind"], "unresolved helper implementation")
+            impl = self.decl("trait_impl", ref["kind"]["TraitImpl"]["id"])
+            require(impl["impl_trait"]["id"] == expected["id"] and not impl["is_negative"],
+                    "different helper implementation")
+            impl_path = impl["item_meta"]["name"]
+            require(path(impl_path[:-1]) == "soroban_sdk::env" and
+                    impl_path[-1] == {"Impl": {"Trait": impl["def_id"]}}, "unexpected IntoVal implementation")
+            applied = ref["kind"]["TraitImpl"]["generics"]["types"]
+            params = impl["generics"]["types"]
+            require(len(applied) == len(params), "implementation type arity mismatch")
+            instantiated = []
+            for slot in impl["impl_trait"]["generics"]["types"]:
+                index = slot["Untagged"]["TypeVar"]["Free"]
+                require(type(index) is int and 0 <= index < len(applied), "unbound implementation type")
+                instantiated.append(applied[index])
+            require(instantiated == expected["generics"]["types"], "implementation substitution mismatch")
+            bindings.append(dict(trait=expected["id"], implementation=impl["def_id"]))
+        closed = dict(fn, signature=substitute(fn["signature"]), body=substitute(fn["body"]))
+        return closed, dict(type_arguments=types, conversion_bounds=bindings)
+
     def helper(self, callee, target, args, stmt):
         fid = callee["def_id"]
         parts = callee["item_meta"]["name"]
         name = self.method(callee) if "Impl" in parts[-2] else path(parts)
+        require(fid not in self.frames and len(self.frames) < 64, "recursive or deep helper call")
+        callee, bindings = self.specialize(callee, target["generics"])
         sig = callee["signature"]
         require(not sig["is_unsafe"] and not sig["is_variadic"], "unsupported helper signature")
-        require(not any(target["generics"][k] for k in ("types", "const_generics", "trait_refs")),
-                "generic helper requires specialization")
-        require(fid not in self.frames and len(self.frames) < 64, "recursive or deep helper call")
         require(isinstance(callee["body"], dict) and "Structured" in callee["body"], "opaque helper " + name)
         require(len(sig["inputs"]) == len(args), "helper arity mismatch")
         for ty, value in zip(sig["inputs"], args):
             self.check_argument(ty, value)
         self.calls.append(dict(callee=name, declaration=fid, statement=stmt["id"],
                                span=stmt["span"]["Untagged"]["data"], callers=list(self.frames),
-                               definition=callee["item_meta"]["span"]["Untagged"]["data"]))
+                               definition=callee["item_meta"]["span"]["Untagged"]["data"], **bindings))
         self.frames.append(fid)
         try:
             result = self.run(callee, arguments=args)

@@ -28,12 +28,17 @@ def check(doc):
     require(sha256(model["source"].encode()).hexdigest() == pins["generated_ledger"],
             "helper writes differ from the frozen direct initializer")
     helpers = {c["callee"].split("::")[-1]: c for c in model["calls"] if "definition" in c}
-    require(list(helpers) == ["initialize", "accounts", "supply", "zero"], "unresolved helper")
+    require(list(helpers) == ["initialize", "accounts", "save", "put", "supply", "zero"], "unresolved helper")
     require(helpers["accounts"]["callee"] == "strict_registry::setup::inner::Writes::accounts",
             "different inherent method")
+    generic = [c for c in model["calls"] if c.get("conversion_bounds")]
+    require(len(generic) == 4 and generic[0]["type_arguments"] == generic[1]["type_arguments"]
+            and generic[2]["type_arguments"] == generic[3]["type_arguments"]
+            and generic[0]["type_arguments"] != generic[2]["type_arguments"], "mixed generic applications")
     for w, leaf in zip(model["writes"], ("accounts", "supply"), strict=True):
         require(w["callers"] == [model["declaration"], helpers["initialize"]["declaration"],
-                                  helpers[leaf]["declaration"]], "different call path")
+                                  helpers[leaf]["declaration"], helpers["save"]["declaration"],
+                                  helpers["put"]["declaration"]], "different call path")
 
     def rejected(table, key, change, reason):
         old, table[key] = table[key], change
@@ -56,11 +61,22 @@ def check(doc):
     ops = parent["body"]["Structured"]["body"]["statements"]
     call = next(op["kind"]["Call"] for op in ops if op["id"] == helpers["supply"]["statement"])
     rejected(call["call"]["func"]["Regular"]["kind"], "Fun", parent["def_id"], "recursive")
+    supply = functions[helpers["supply"]["declaration"]]
+    save = next(op["kind"]["Call"]["call"]["func"]["Regular"] for op in
+                supply["body"]["Structured"]["body"]["statements"] if op["id"] == generic[2]["statement"])
+    gen = save["generics"]
+    rejected(gen, "types", [], "type arity mismatch")
+    rejected(gen, "trait_refs", [], "bound arity mismatch")
+    rejected(gen, "types", generic[0]["type_arguments"], "helper bound mismatch")
+    ref = gen["trait_refs"][0]["skip_binder"]["Untagged"]
+    rejected(ref, "kind", {"Clause": []}, "unresolved helper implementation")
+    applied = ref["kind"]["TraitImpl"]["generics"]["types"]
+    rejected(applied, 2, applied[0], "implementation substitution mismatch")
     literal = next(s["kind"]["Assign"][1]["Use"][0]["Const"]["Untagged"][0]["Integer"]["Signed"]
                    for s in zero["body"]["Structured"]["body"]["statements"] if "Assign" in s["kind"])
     literal[1] = "7"
     require("def value1 : BitVec 128 := 7" in extract()["source"], "helper return ignored")
-    print("Four local helpers, two ordered writes, four rejections and changed return checked.")
+    print("Six local helpers, two ordered writes, nine rejections and changed return checked.")
 
 
 if __name__ == "__main__":

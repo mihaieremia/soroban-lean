@@ -48,12 +48,28 @@ mod setup {
         struct Writes;
         impl Writes {
             fn accounts(store: &soroban_sdk::storage::Persistent, accounts: &Map<Address, Position>) {
-                store.set(&DataKey::Accounts, accounts);
+                save(store, &DataKey::Accounts, accounts);
             }
         }
 
         fn supply(store: &soroban_sdk::storage::Persistent) {
-            store.set(&DataKey::TotalSupply, &zero());
+            save(store, &DataKey::TotalSupply, &zero());
+        }
+
+        fn save<T: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
+            store: &soroban_sdk::storage::Persistent,
+            key: &DataKey,
+            value: &T,
+        ) {
+            put(store, key, value);
+        }
+
+        fn put<T: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
+            store: &soroban_sdk::storage::Persistent,
+            key: &DataKey,
+            value: &T,
+        ) {
+            store.set(key, value);
         }
 
         fn zero() -> i128 {
