@@ -760,7 +760,8 @@ def drafts_for(rows, resolutions, closures=None):
         site = resolutions[target]
         if row["dependencies"].get("inlined_helpers"):
             # Re-expand the same pinned closure; the effects fingerprint binds the result.
-            analysis, _, inlined = state_candidates.extract(_source(site), name, (closures or {}).get(target, {}))
+            analysis, _, inlined = state_candidates.extract(_source(site), name, (closures or {}).get(target, {}),
+                                                            bool(site.get("guards")))
             if inlined != row["dependencies"]["inlined_helpers"]:
                 continue
         else:

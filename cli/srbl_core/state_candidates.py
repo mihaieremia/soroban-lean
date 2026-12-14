@@ -384,7 +384,7 @@ def _goals(row, fields, self_auth=False):
                f"{balances['field']} entries ({ty}). Initial equality remains a separate goal.")
 
 
-def extract(source, name, closure):
+def extract(source, name, closure, guarded=False):
     """The base inventory, a forwarded chain, then a helper-expanded inventory.
 
     Returns (analysis, forwarded chain, inlined chain). The earlier forms win,
@@ -398,14 +398,18 @@ def extract(source, name, closure):
         return forwarded[0], forwarded[1], []
     # Token-calling helpers are spliced too when the result still parses, so
     # their transfers become typed custody effects; otherwise they stay opaque.
-    expanded, chain = storage_helpers.extended(source, name, closure, tokens=True)
+    expanded, chain = storage_helpers.extended(source, name, closure, tokens=True, guarded=guarded)
     if expanded and expanded["status"] == "supported":
         return expanded, [], chain
-    expanded, chain = storage_helpers.extended(source, name, closure)
+    expanded, chain = storage_helpers.extended(source, name, closure, guarded=guarded)
     if expanded and expanded["status"] == "supported":
         return expanded, [], chain
     reasons = expanded["diagnostics"] if expanded else [chain] if chain else []
     return dict(analysis, diagnostics=analysis["diagnostics"] + ["helper-expanded: " + r for r in reasons]), [], []
+
+
+EVENT_GAPS = ("Generated #[contractevent] declarations are outside the helper closure. Events are not modeled; "
+              "they publish and write no storage.")
 
 
 def opaque_assumptions(row, inlined):
@@ -416,6 +420,13 @@ def opaque_assumptions(row, inlined):
         kinds.add("inlined")
     return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "value", "call", "external_call", "token_call", "ttl", "event")
                               if k in kinds))
+
+
+def _abi_type(ty):
+    """A scalar ABI type, or the name of a contracttype (`{"udt": {"name": ...}}`)."""
+    if isinstance(ty, dict) and isinstance(ty.get("udt"), dict):
+        return ty["udt"].get("name")
+    return ty
 
 
 def infer(scan, resolutions, closures, selected=None):
@@ -455,7 +466,7 @@ def analyze(scan, resolutions, closures, selected=None):
         sites = storage_helpers.observations(closure)
         if sites:
             detail["helper_effects"] = sites
-        analysis, chain, inlined = extract(source, name, closure)
+        analysis, chain, inlined = extract(source, name, closure, bool(site.get("guards")))
         if chain:
             detail["helper_calls"] = chain
         if inlined:
@@ -464,10 +475,10 @@ def analyze(scan, resolutions, closures, selected=None):
             detail.update(status="unsupported_effects", diagnostics=analysis["diagnostics"])
             continue
         row = analysis["endpoints"][name]
-        args = [(k, v.lower()) for k, v in row["inputs"].items()]
+        args = [(k, v if storage_effects._struct(v) else v.lower()) for k, v in row["inputs"].items()]
         detail["status"] = "unsupported_or_mismatched_signature"
         if (not storage_effects.matches_output(row, abi["outputs"]) or
-                args != [(arg["name"], arg["type"]) for arg in abi["inputs"]]):
+                args != [(arg["name"], _abi_type(arg["type"])) for arg in abi["inputs"]]):
             continue
         deps = dict(abi_sha256=fingerprint(abi), method_sha256=pin, source_sha256=site["source_sha256"],
                     effects_sha256=fingerprint(analysis), closure_status=closure.get("status", "open"),
@@ -486,6 +497,9 @@ def analyze(scan, resolutions, closures, selected=None):
         excluded = self_auth.get(target.split("::")[0], False)
         if excluded and any(isinstance(e, effect_records.TokenCall) for e in effect_records.of(row)):
             deps["self_auth_exclusion"] = True
+        if inlined and any("::publish:" in g or "::spec_shaking_marker:" in g
+                           for g in storage_helpers.closure_gaps(closure, bool(guards))[1]):
+            extra.append(EVENT_GAPS)
         goals = list(_goals(row, analysis["fields"], deps.get("self_auth_exclusion", False)))
         if not goals and inlined:
             names = ", ".join(helper["path"] for helper in inlined)
