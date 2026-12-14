@@ -140,7 +140,10 @@ def plan(subject):
             generated = "import SorobanLean.SDK.KeyedInvariant\nimport SorobanLean.SDK.KeyedInterleave\n" + generated
             names += extra
             laws += history
-            assumption += " Histories use decoded arguments, a fixed context and the listed local writers. Adaptive scripts require a successful child slot frame or a distinct-contract direct edit. External dispatch is supplied."
+            assumption += (" Histories use decoded arguments, a fixed context and the listed local writers. "
+                           "Adaptive scripts require a successful child slot frame or a distinct-contract direct edit. "
+                           "Canonical dispatch covers selected writer names and runtime arguments at a supplied "
+                           "contract ID. Deployment identity and general external dispatch remain open.")
     elif model["format"] == "srbl-map-builder-v1":
         inputs, output = _check_builder(schema, result, model)
         generated = "import SorobanLean.SDK.GuestArguments\n" + map_builder_transition.render(model)

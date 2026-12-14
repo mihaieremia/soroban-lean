@@ -549,3 +549,30 @@ are reusable library lemmas, separate from the generated receipt claims.
 The storage conclusions do not assert that diagnostic events, authorization
 or resource counters are unchanged. Production dispatch, budgets and
 advancement between ledgers remain open.
+
+### Resolving calls to extracted writers
+
+The getter history also includes a resolver for the selected writer family.
+Given a contract ID and a modeled invocation, it matches the ABI method
+name and exact arity, decodes each runtime value using its ABI input codec,
+and re-encodes the call to check canonical equality. Duplicate writer names
+stop generation. The resolver is stricter than a decoder that accepts
+multiple representations of the same value.
+
+* `dispatch_roundtrip` and `dispatch_exact` prove that resolution to a
+  writer is equivalent to the supplied invocation being that writer’s
+  canonical encoding at the given ID.
+* `dispatch_rejected` proves that an unmatched request gives `none` and
+  leaves the entire state unchanged. This is a local resolution failure.
+  SRBL makes no claim about how a production host would handle it.
+* `dispatch_bound` checks the resolved child execution against the projected
+  edit. `dispatch_frame` proves slot preservation at another contract ID.
+* `dispatch_history` requires each external receipt’s request to carry proof
+  of resolution. This prevents a caller from supplying a different writer
+  for a method name or arguments inside that history.
+
+The keyed fixture appends `KeyedDispatchChecks.lean` to the replayed getter
+for independent checks of method names, both argument orders, malformed
+inputs and rejection before mutation. The modeled ID is supplied by the
+caller. These proofs do not establish which Wasm is deployed there, or
+cover other methods, raw guest handles, execution costs or VM dispatch.

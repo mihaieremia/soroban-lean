@@ -20,6 +20,13 @@ def build(root, fixture):
     return root
 
 
+def dispatch_controls(dest):
+    proof = dest / "replay/CodecProof.lean"
+    source = dest / "KeyedDispatchChecks.lean"
+    source.write_text(proof.read_text() + "\n" + (HERE / source.name).read_text())
+    run(["lake", "env", "lean", f"--root={dest}", source], ROOT, dest / "dispatch-controls.log", timeout=180)
+
+
 def replay(root, fixture, out):
     src = root / "src/lib.rs"
     require(digest(src) == digest(HERE / fixture), "different Rust fixture")
@@ -79,7 +86,9 @@ def replay(root, fixture, out):
             require([w["endpoint"].split("::")[-1] for w in subject["writers"]] == ["erase", "replace", "save"],
                     "incorrect position writers")
             require(all("RecordProof.Ledger.History." + n in proof["statements"]
-                        for n in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits")), "missing position history")
+                        for n in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits",
+                        "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history")), "missing position history")
+            dispatch_controls(dest)
         if name == "replace" and fixture == "BranchRegistry.rs":
             paths = model["writes"][0]["value"][1]["paths"]
             require(len(paths) == 2 and paths[0]["pairs"] != paths[1]["pairs"], "lost branch")
