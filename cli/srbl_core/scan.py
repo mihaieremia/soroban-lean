@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 
-from . import contract_imports, diverging_calls, fn_item_eta, macro_keys
+from . import contract_imports, diverging_calls, fn_item_eta, macro_keys, sdk_versions
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
 from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
@@ -47,10 +47,10 @@ def blocker(stage, detail, log=None):
     return {"kind": kind, "detail": detail, "recovery": recovery, **({"log": log} if log else {})}
 
 
-def scan_stage(stage, argv, cwd, out, timeout):
+def scan_stage(stage, argv, cwd, out, timeout, env=None):
     log = out / f"{stage}.log"
     try:
-        run(argv, cwd, log, timeout=timeout)
+        run(argv, cwd, log, env=env, timeout=timeout)
     except (OSError, CheckError, subprocess.TimeoutExpired) as error:
         lines = log.read_text(errors="replace").splitlines() if log.exists() else []
         lines = [re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip() for line in lines]
@@ -381,6 +381,12 @@ def _retry_codec(report, row, original, root, out, timeout, cargo_args, selector
         attempt.update(status="unlinked", error=str(error))
 
 
+def _build_env(report):
+    """Build with the toolchain selected for the package's SDK line, overriding rust-toolchain files."""
+    applied = report.get("toolchain_applied")
+    return sdk_versions.build_env(None, override=applied) if applied else None
+
+
 def scan_workspace(args):
     requested = args.workspace.resolve()
     try:
@@ -402,6 +408,7 @@ def scan_workspace(args):
                for pkg in metadata["packages"] if pkg["id"] in metadata["workspace_members"]}
     targets = [(pkg, target) for pkg, target in targets if pkg["name"] in selected]
     versions = doctor(root, only={"stellar", "charon", "aeneas"})
+    toolchains = sdk_versions.installed_toolchains()
     require(all(tool["ok"] for tool in versions.values()),
             "scan requires Stellar CLI and the pinned Charon and Aeneas versions; run srbl doctor")
     shim = bridge_paths(args.soroban_lean)[1] if args.soroban_lean else None
@@ -424,7 +431,15 @@ def scan_workspace(args):
         packages[name] = report
         try:
             require(initial_lock, f"missing Cargo.lock at {lockfile}")
-            resolve_project(root, name, project, args.timeout)
+            selection = sdk_versions.package_selection(lockfile, name, toolchains)
+            report["sdk_selection"] = selection
+            tool = selection.get("toolchain")
+            if tool and tool["installed"] is False:
+                report["blockers"].append(dict(
+                    kind="toolchain", detail=f"Rust {tool['rustc']} for SDK {', '.join(selection['sdk'])} is not installed",
+                    recovery=f"rustup toolchain install {tool['rustc']} --target {tool['target']}"))
+            report["toolchain_applied"] = tool["applied"] if tool else None
+            resolve_project(root, name, project, args.timeout, env=_build_env(report))
         except (CheckError, OSError, subprocess.TimeoutExpired) as error:
             report.update(status="build_failed", error=str(error))
             report["blockers"].append(blocker("dependencies", str(error)))
@@ -455,7 +470,8 @@ def scan_workspace(args):
         try:
             rows, failures = contract_imports.prepare(
                 metadata, pkg, target,
-                lambda stage, argv: scan_stage(stage, argv, root, directory, args.timeout), built_imports)
+                lambda stage, argv: scan_stage(stage, argv, root, directory, args.timeout,
+                                               env=_build_env(report)), built_imports)
         except (OSError, CheckError, ValueError) as error:
             rows, failures = [], [dict(importer=name, detail=str(error))]
         report["contract_imports"] = rows
@@ -489,7 +505,7 @@ def scan_workspace(args):
             build = scan_stage(f"wasm-{len(report['builds']) + 1}", [
                 "stellar", "contract", "build", "--manifest-path", contract, "--package", name,
                 "--locked", "--optimize=false", "--out-dir", directory, *flags[name],
-            ], root, directory, args.timeout)
+            ], root, directory, args.timeout, env=_build_env(report))
             report["builds"].append(build)
             if build["status"] != "passed":
                 retry.append((pkg, target))

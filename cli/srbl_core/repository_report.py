@@ -38,7 +38,8 @@ def _entry(row, judge):
         assumptions.extend(a for a in check.get("assumptions", []) if a not in assumptions)
     result = {k: row[k] for k in ("id", "entrypoints", "source", "intent", "status", "replay",
               "citation", "correspondence", "description", "kind", "model_report",
-              "source_report", "model_status", "model_evidence", "sha256", "dependencies_sha256", "ai_review", "hypothesis") if k in row}
+              "source_report", "model_status", "model_evidence", "sha256", "dependencies_sha256", "ai_review", "hypothesis",
+              "sdk_semantics") if k in row}
     for evidence in (row, *row.get("checks", [])):
         for key in ("successful_calls", "history_accounting"):
             if key in evidence:
@@ -143,6 +144,8 @@ def summary(report):
     scope = {k: repository[k] for k in ("packages", "excluded_packages", "storage_inference") if k in repository}
     if "strict" in report:
         scope["strict"] = report["strict"]
+    if "sdk_semantics" in report:
+        scope["sdk_semantics"] = report["sdk_semantics"]
     if "endpoint_index" in repository:
         index = repository["endpoint_index"]
         counts = Counter(t for r in advice for t in r["entrypoints"])
@@ -170,6 +173,16 @@ def _markdown(data):
              f"Requirements {len(data['requirements'])}", "",
              "Proof status concerns the stated model. Inferred rules describe code behavior. "
              "Production host and compiled execution correspondence remain open.", ""]
+    if data.get("sdk_semantics", {}).get("packages"):
+        lines.extend(["## SDK versions", "", "| Package | SDK | Host | Toolchain | Semantics | Note |",
+                      "|---|---|---|---|---|---|"])
+        for name, row in sorted(data["sdk_semantics"]["packages"].items()):
+            tool = row.get("toolchain_applied") or (f"{row['toolchain']} (not installed)" if row.get("toolchain")
+                                                    else "ambient (unverified)")
+            lines.append(f"| {_cell(name)} | {_cell(', '.join(row['sdk']) or 'none')} | "
+                         f"{_cell(', '.join(row['host']) or 'unresolved')} | {_cell(tool)} | "
+                         f"{_cell(row['semantics'])} | {_cell(row.get('assumption') or 'modeled')} |")
+        lines.extend(["", _cell(data["sdk_semantics"]["host_assumption"]), ""])
     if "strict" in data:
         strict = data["strict"]
         lines.extend(["## Strict verification", "", f"**{strict['status']}**", ""])

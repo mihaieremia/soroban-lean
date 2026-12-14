@@ -31,7 +31,8 @@ class Cases(unittest.TestCase):
         shapes = ("stale-read", "fresh-read", "sign-flip", "dropped-write")
         self.assertEqual({c["id"] for c in cases},
                          {"map-alias-stale-read", "map-alias-fresh-read", "map-mutant-sign-flip",
-                          "map-mutant-dropped-write", *SECURITY} | {"map-intent-" + s for s in shapes})
+                          "map-mutant-dropped-write", "sdk20-map-ledger", "sdk22-map-ledger", "sdk30-map-ledger",
+                          *SECURITY} | {"map-intent-" + s for s in shapes})
         for case in cases:
             self.assertTrue(case["expect"]["exhaustive"])
             self.assertTrue(case["goal"]["obligations"])
@@ -124,6 +125,25 @@ class Scoring(unittest.TestCase):
         failures = run_evals.evaluate(expect, dict(self.outcome(checked, OPEN), exit_code=0))[0]
         self.assertIn("exit code 0, expected 3", failures)
         self.assertTrue(any("witness missing" in f for f in failures))
+
+    def test_sdk_disposition_must_reach_every_affected_row(self):
+        note = "SDK 20.5.0 semantics not modeled; claims use SDK 30.0.0 / host 30.0.1 models"
+        packages = {"p": dict(sdk=["20.5.0"], host=["20.3.0"], semantics="substituted", toolchain="1.86.0",
+                              assumption=note)}
+        tagged = dict(ROW, sdk_semantics=[dict(package="p", sdk=["20.5.0"], semantics="substituted")],
+                      sdk_assumptions=[note])
+        expect = dict(sdk={"p": dict(sdk=["20.5.0"], semantics="substituted", toolchain="1.86.0")})
+        outcome = dict(self.outcome(tagged), sdk=packages)
+        self.assertEqual(run_evals.evaluate(expect, outcome)[0], [])
+        bare = dict(self.outcome(ROW), sdk=packages)
+        failures = run_evals.evaluate(expect, bare)[0]
+        self.assertTrue(any("lacks the substituted disposition" in f for f in failures))
+        self.assertTrue(any("lacks the SDK assumption" in f for f in failures))
+        wrong = dict(sdk={"p": dict(sdk=["20.5.0"], semantics="modeled")})
+        self.assertTrue(run_evals.evaluate(wrong, outcome)[0])
+        self.assertTrue(run_evals.evaluate(expect, dict(outcome, sdk={}))[0])
+        with self.assertRaises(run_evals.EvalError):
+            run_evals.check_expect("x", dict(sdk={"p": dict(semantics="assumed")}))
 
     def test_recorded_refutation_row_selectors_and_aliases(self):
         # Shape recorded from a refuted helper-backed draft: entrypoints is a list, status is

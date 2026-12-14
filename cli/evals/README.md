@@ -119,6 +119,10 @@ of the same case. `provider-transcript.json` holds every response.
   `predicate_missing` into an `advisory_hypothesis`, or a
   `flagged_hypothesis` when a provider reports a counter-scenario.
   `reason.disposition` may list the allowed values.
+- `expect.sdk` maps a package to its expected SDK disposition (`sdk`,
+  `host`, `semantics`, `toolchain`, `target`, `toolchain_applied`), compared
+  with `repository.json`. For a non-modeled package, every row touching the
+  package must carry the same disposition and its SDK assumption.
 - `expect` is the regression gate and fails the run. `goal` states what
   catching the issue means. An unmet goal is reported, and is a skipped
   JUnit test, but does not fail the run. A gap is measured rather than hidden.
@@ -208,6 +212,11 @@ Compare provider arms with and without skills by running the same arms with
 `--provider-skills auto` and `--provider-skills off` into two output
 directories. Receipts record the loaded skills per request and the library
 digest.
+
+The `sdkNN-map-ledger` cases pin the fixed twin to soroban-sdk 20.5.0,
+22.0.7 and 30.0.0 with lockfiles under `fixtures/locks`. They need the
+toolchains in the [SDK version table](../../docs/tutorials/sdk-versions.md)
+(1.86.0 for 20 and 22, a 1.100 release for 30) in the rustup home.
 
 ## Private cases
 

@@ -154,6 +154,10 @@ def assessment(report, packages, storage, transfer=None):
             gaps.append("storage correspondence")
         # No complete certificates currently flow into the repository runner.
         # An empty import table does not establish guest entry/return semantics.
+        semantics = package.get("sdk_semantics") or {}
+        if semantics.get("semantics") != "modeled":
+            gaps.append(f"SDK {', '.join(semantics.get('sdk') or []) or 'undetected'} semantics "
+                        f"({semantics.get('semantics', 'undetected')})")
         gaps.extend(["SDK correspondence", "production host"])
         compiled_ids = {row["claim"] for row in (transfer or {}).get("claims", [])
                         if row["endpoint"] == name and row["status"] == "proved_under_assumptions"
@@ -175,9 +179,11 @@ def assessment(report, packages, storage, transfer=None):
                                compiled="conditional" if row["id"] in compiled_ids else "open",
                                model_evidence=checked, model_statements=model.get("statements", {}),
                                scope=scope, replay=row.get("replay"), status=row["status"],
-                               assumptions=[*row.get("assumptions", []),
+                               sdk_semantics=semantics.get("semantics", "undetected"),
+                               assumptions=list(dict.fromkeys([*row.get("assumptions", []),
                                             *(a for c in row.get("checks", []) if c.get("endpoint") == name
-                                              for a in c.get("assumptions", []))]))
+                                              for a in c.get("assumptions", [])),
+                                            *([semantics["assumption"]] if semantics.get("assumption") else [])]))))
         endpoints[name] = dict(open=gaps, claims=claims, closure=closure.get("status", "open"),
                                storage_status=binding.get("status", "open"),
                                storage_statements=binding.get("statements", {}),
@@ -202,8 +208,13 @@ def attach(report, out, args):
     with codec_replay.session():
         for i, (name, project) in enumerate(sorted(scan["packages"].items())):
             dest = root / str(i)
-            packages[name] = dict(_attempt(lambda: _package(name, project, workspace, library, dest)),
-                                  directory=str(i))
+            from .sdk_versions import toolchain
+            with toolchain(project.get("toolchain_applied")):
+                packages[name] = dict(_attempt(lambda: _package(name, project, workspace, library, dest)),
+                                      directory=str(i))
+            packages[name]["sdk_semantics"] = project.get("sdk_selection") or dict(
+                semantics="undetected", sdk=project["project"].get("sdk") or [],
+                assumption="SDK semantics were not detected for this package; claims use the SDK 30 models.")
             transitions.update(transition_report.attach(report, out, library, workspace, name, project, packages[name]))
             wasm = Path(project["wasm"]["path"]).resolve()
             require(wasm.is_relative_to(out.resolve()) and digest(wasm) == project["wasm"]["sha256"],

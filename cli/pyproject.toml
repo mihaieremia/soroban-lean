@@ -23,7 +23,7 @@ py-modules = ["srbl"]
 packages = ["srbl_core"]
 
 [tool.setuptools.package-data]
-srbl_core = ["starters/*", "host30.json", "skills/*.md"]
+srbl_core = ["starters/*", "host30.json", "skills/*.md", "sdk_lines.json"]
 
 [tool.setuptools.dynamic]
 version = {attr = "srbl_core.__version__"}

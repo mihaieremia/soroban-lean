@@ -1,0 +1,58 @@
+{
+  "format": "srbl-sdk-lines-v1",
+  "modeled_line": "30",
+  "note": "Only line 30 has matching semantics. Other known lines build with their verified toolchain and are checked against the SDK 30 models under an explicit, per-claim assumption. Unknown lines are unsupported. Production host correspondence is an assumption for every line.",
+  "lines": {
+    "20": {
+      "sdk": ["20.5.0"],
+      "host": ["20.3.0"],
+      "protocol": 20,
+      "semantics": "substituted",
+      "toolchain": {
+        "rustc": "1.86.0",
+        "target": "wasm32v1-none",
+        "reason": "stable rustc rejects ethnum 1.5.0 (E0512 in TryFromIntError); 1.86.0 is the newest verified compiler"
+      }
+    },
+    "22": {
+      "sdk": ["22.0.7"],
+      "host": ["22.1.3"],
+      "protocol": 22,
+      "semantics": "substituted",
+      "toolchain": {
+        "rustc": "1.86.0",
+        "target": "wasm32v1-none",
+        "reason": "rust-toolchain pins such as 1.81 lack wasm32v1-none, which Stellar CLI 30 requires; 1.86.0 is verified"
+      }
+    },
+    "28": {
+      "sdk": ["28.0.0"],
+      "host": ["28.0.2"],
+      "protocol": 28,
+      "semantics": "substituted",
+      "toolchain": {
+        "rustc": "1.99.1",
+        "target": "wasm32v1-none",
+        "reason": "verified with SDK 28.0.0 consumer workspaces"
+      }
+    },
+    "30": {
+      "sdk": ["30.0.0"],
+      "host": ["30.0.0", "30.0.1"],
+      "protocol": 30,
+      "semantics": "modeled",
+      "models": {
+        "host_catalog": "srbl_core/host30.json",
+        "lean": "SorobanLean protocol 30 host and SDK models",
+        "shim": "aeneas-bridge/rust/soroban-sdk-aeneas-shim",
+        "sdk_inventory": "soroban-sdk 30.0.0 inventory (sdk_inventory.py)",
+        "native_codec": "native SDK 30.0.0 dictionary checker"
+      },
+      "toolchain": {
+        "rustc": "1.100",
+        "target": "wasm32v1-none",
+        "reason": "the pinned CI compiler line (compatibility.json: 1.100.0)"
+      }
+    }
+  }
+}

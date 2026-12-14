@@ -142,12 +142,19 @@ def load_case(path, suite):
     return data
 
 
+SDK_KEYS = {"sdk", "host", "semantics", "toolchain", "toolchain_applied", "target"}
+SDK_SEMANTICS = {"modeled", "substituted", "unsupported"}
+
+
 def check_expect(case_id, expect, required=False):
     if expect is None:
         need(not required, f"{case_id}: expect is required")
         return
-    need(isinstance(expect, dict) and set(expect) <= {"exit_code", "status", "obligations", "exhaustive", "translation"},
+    need(isinstance(expect, dict) and set(expect) <= {"exit_code", "status", "obligations", "exhaustive", "translation", "sdk"},
          f"{case_id}: invalid expectation block")
+    for package, want in expect.get("sdk", {}).items():
+        need(isinstance(want, dict) and set(want) <= SDK_KEYS and want.get("semantics") in SDK_SEMANTICS,
+             f"{case_id}: invalid sdk expectation for {package}")
     for row in expect.get("obligations", []):
         need(set(row) <= {"select", "status", "reason", "witness", "predicate", "note", "count"} and
              isinstance(row.get("select"), dict) and set(row["select"]) <= SELECT_KEYS
@@ -383,8 +390,36 @@ def rows_from(result, repository):
                 row["counterexample"] = source["counterexample"]
             if predicate:
                 row["predicate"] = predicate
+            if "sdk_semantics" in rec:
+                row["sdk_semantics"] = rec["sdk_semantics"]
+                row["sdk_assumptions"] = sorted(a for a in rec.get("assumptions", [])
+                                                if "semantics not modeled" in a or "is unsupported" in a)
             rows.append(row)
     return rows
+
+
+def sdk_failures(expected, packages, rows):
+    """Compare the per-package SDK disposition and require it on every affected row."""
+    failures = []
+    for package, want in expected.items():
+        got = packages.get(package)
+        if got is None:
+            failures.append(f"sdk {package}: no detected SDK disposition")
+            continue
+        for key, value in want.items():
+            if got.get(key) != value:
+                failures.append(f"sdk {package}: {key} {got.get(key)!r}, expected {value!r}")
+        if got.get("semantics") == "modeled":
+            continue
+        for row in rows:
+            if not any(t.split("::")[0] == package for t in row.get("entrypoints", [])):
+                continue
+            tagged = [x for x in row.get("sdk_semantics", []) if x.get("package") == package]
+            if not tagged or tagged[0].get("semantics") != got["semantics"]:
+                failures.append(f"sdk {package}: row {row['id']} lacks the {got['semantics']} disposition")
+            if got.get("assumption") not in row.get("sdk_assumptions", []):
+                failures.append(f"sdk {package}: row {row['id']} lacks the SDK assumption")
+    return failures
 
 
 def resolve(obj, path):
@@ -507,6 +542,8 @@ def evaluate(expect, outcome, *, exhaustive_default=True):
             failures.append(f"{label}: no diagnostic containing {reason['diagnostic']!r}")
         failures += constraint_failures(row.get("counterexample"), want.get("witness", []), label + " witness")
         failures += constraint_failures(row.get("predicate"), want.get("predicate", []), label + " predicate")
+    if "sdk" in expect:
+        failures += sdk_failures(expect["sdk"], outcome.get("sdk", {}), rows)
     if expect.get("exhaustive", False) and exhaustive_default and expect.get("obligations"):
         extra = sorted(r["id"] for r in rows if r["id"] not in used)
         if extra:
@@ -609,6 +646,7 @@ def run_case(case, arm, args, ctx, rep=1):
         outcome["rows"] = norm(rows_from(result, repository))
         index = (result.get("repository") or {}).get("endpoint_index") or {}
         outcome["translation"] = translation_counts(index)
+        outcome["sdk"] = norm((repository.get("sdk_semantics") or {}).get("packages", {}))
         provider = result.get("provider") or {}
         if provider:
             events = provider.get("events", [])
@@ -640,6 +678,7 @@ def run_case(case, arm, args, ctx, rep=1):
     goal_failures = evaluate(goal, outcome)[0] if goal else None
     receipt.update(exit_code=outcome["exit_code"], status=outcome["status"], rows=outcome["rows"],
                    translation=outcome.get("translation", {}), tags=sorted(case.get("tags", [])),
+                   sdk=outcome.get("sdk", {}),
                    expect=dict(passed=not failures, failures=failures),
                    goal=None if goal is None else dict(met=not goal_failures and "error" not in outcome,
                                                        failures=goal_failures))

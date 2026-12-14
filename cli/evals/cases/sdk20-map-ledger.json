@@ -1,0 +1,146 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "sdk20-map-ledger",
+  "description": "The fixed map-ledger twin pinned to soroban-sdk 20.5.0: the scan records the resolved SDK and host, builds with the toolchain selected for SDK line 20 and attaches the SDK-substitution assumption to every claim.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/map-ledger",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "cli/evals/fixtures/locks/map-ledger-sdk20.5.0.lock"
+      }
+    ],
+    "patches": [
+      {
+        "file": "Cargo.toml",
+        "old": "soroban-sdk = \"=28.0.0\"",
+        "new": "soroban-sdk = \"=20.5.0\""
+      },
+      {
+        "file": "Cargo.toml",
+        "old": "soroban-sdk = { version = \"=28.0.0\"",
+        "new": "soroban-sdk = { version = \"=20.5.0\""
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:map-ledger::rebalance"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing",
+          "diagnostic": "no matching source pattern"
+        },
+        "note": "No independent rule names this endpoint, so offline coverage stays incomplete."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_frame"
+        },
+        "status": "checked_under_model"
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_reconciliation"
+        },
+        "status": "checked_under_model",
+        "predicate": [
+          {
+            "equals": [
+              "observations.0.key",
+              "credit_to"
+            ]
+          },
+          {
+            "equals": [
+              "observations.0.sign",
+              1
+            ]
+          },
+          {
+            "equals": [
+              "observations.1.key",
+              "debit_from"
+            ]
+          },
+          {
+            "equals": [
+              "observations.1.sign",
+              -1
+            ]
+          }
+        ]
+      }
+    ],
+    "sdk": {
+      "map-ledger": {
+        "sdk": [
+          "20.5.0"
+        ],
+        "host": [
+          "20.3.0"
+        ],
+        "semantics": "substituted",
+        "toolchain": "1.86.0"
+      }
+    }
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_reconciliation"
+        },
+        "status": "checked_under_model"
+      }
+    ]
+  }
+}

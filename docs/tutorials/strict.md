@@ -12,6 +12,9 @@ The command creates a new run under `.srbl/runs` and prints its directory.
 Use `--out` for a specific fresh location. An incomplete check returns **3**.
 A failed requirement, changed inputs or tool error retains its own exit code.
 
+Each package's detected SDK and host versions, selected toolchain and
+semantics disposition are described in [SDK versions](sdk-versions.md).
+
 Strict verification currently **cannot issue an end-to-end pass**. The production
 host and SDK implementation certificates are open. An accepted model or source
 proof can still be inspected and replayed separately. An input is a trusted

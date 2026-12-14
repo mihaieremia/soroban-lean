@@ -101,10 +101,17 @@ class Orchestration(Knowledge):
         return text[:-len(audit)]
 
 
+def scan_timeout(args):
+    from .repository import SCAN_TIMEOUT
+    value = getattr(args, "scan_timeout", None) or SCAN_TIMEOUT
+    require(value > 0, "scan timeout must be positive")
+    return value
+
+
 def _scan(args, out, router):
     def attempt(root, dest):
         return scan_workspace(Namespace(workspace=root, package=getattr(args, "repo_packages", []), adapter=[],
-                                        soroban_lean=args.soroban_lean, timeout=600, out=dest,
+                                        soroban_lean=args.soroban_lean, timeout=scan_timeout(args), out=dest,
                                         strict_preflight=getattr(args, "strict", False)))
     workspace = args.workspace
     try:
@@ -259,15 +266,21 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
                            ("spec", args.spec), ("design", args.design))} | (
                       {"intent_note": str(args.intent_note.resolve())} if getattr(args, "intent_note", None) else {}),
                   require_coverage=args.require_coverage, independent_judge=args.independent_judge,
+                  scan_timeout=scan_timeout(args),
                   auto_repair=args.auto_repair, provider=router.summary(), obligations=results,
                   coverage=source["coverage"], assumptions=source["assumptions"],
                   diagnostics=source["diagnostics"], status=STATUS[code], exit_code=code,
                   artifacts={str(p.relative_to(out)): digest(p) for p in artifacts})
     if repository is not None:
+        report["repository"] = repository
+    scan_report = out / "scan/report.json"
+    if scan_report.is_file():
+        from .sdk_versions import annotate
+        annotate(report, json.loads(scan_report.read_text()))
+    if repository is not None:
         from .repository_report import accounting, render
         for path in _translation_artifacts(out):
             report["artifacts"][str(path.relative_to(out))] = digest(path)
-        report["repository"] = repository
         report["accounting"] = accounting(report)
         if getattr(args, "strict", False):
             from .correspondence import attach
@@ -482,7 +495,8 @@ def replay(args):
                        draft_intent=any(r.get("source") == "provider_intent" for r in old["obligations"]),
                        mode=old["mode"], independent_judge=old["independent_judge"],
                        require_coverage=old["require_coverage"], auto_repair=old["auto_repair"],
-                       jobs=args.jobs, previous=None, previous_attempt=base, timeout=600, attempts=old["provider"]["limits"]["attempts"])
+                       jobs=args.jobs, previous=None, previous_attempt=base, timeout=600, attempts=old["provider"]["limits"]["attempts"],
+                       scan_timeout=old.get("scan_timeout"))
     config.jobs = parallelism.proof_jobs(config)
     out = new_run(args.out)
     require(_inputs(config, out) == old["inputs"], "original inputs changed, use a fresh run")

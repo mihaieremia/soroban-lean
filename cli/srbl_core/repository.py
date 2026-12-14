@@ -7,6 +7,9 @@ from .evidence import fingerprint
 from .execution import require
 
 
+SCAN_TIMEOUT = 600
+
+
 def configure(sub):
     sub.add_argument("--workspace", type=Path, help="Trusted repository or Cargo workspace (default cwd)")
     sub.add_argument("--soroban-lean", type=Path, help="Primed checkout (default SRBL_HOME or cwd)")
@@ -19,6 +22,8 @@ def configure(sub):
     sub.add_argument("--attempts", type=int, default=2)
     sub.add_argument("--budget", type=int, default=600, help="Cumulative provider seconds")
     sub.add_argument("--timeout", type=int, default=120, help="Provider seconds per attempt")
+    sub.add_argument("--scan-timeout", type=int, default=SCAN_TIMEOUT,
+                     help=f"Seconds per scan stage: build, extraction and translation (default {SCAN_TIMEOUT})")
     sub.add_argument("--jobs", type=int, choices=range(1, 25), help=parallelism.HELP)
     sub.set_defaults(stop_after=None, storage_manifest=[], expect=None, rules=None)
 
