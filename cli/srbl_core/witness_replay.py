@@ -646,6 +646,10 @@ def generate(scan, package_name, abi, method, fields, field, witness, closure=No
                  else f"{witness['arguments'][name]}{typ}")
         call_args.append("&" + value)
     output = abi.get("outputs") or []
+    if len(output) == 1 and isinstance(output[0], dict) and set(output[0]) == {"result"}:
+        # Result<T, E>: try_ yields T on Ok; an Err return lands in the not-reached arm below.
+        ok = output[0]["result"].get("ok_type")
+        output = [] if ok == "void" else [ok]
     def integral(typ):
         if isinstance(typ, str):
             return _INTEGER.fullmatch(typ) is not None

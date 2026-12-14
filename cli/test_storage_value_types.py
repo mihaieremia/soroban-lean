@@ -106,7 +106,8 @@ class ValueTypes(unittest.TestCase):
         helpers = storage_helpers.Helpers(closure(text, root="p::f"))
         r = storage_effects.extract("pub fn f(env: Env) -> Result<u64, Error> { Ok(1) }", ["f"],
                                     address_keys=True, helpers=helpers)
-        self.assertIn("f: Result<T, E> outputs are outside the extended subset", r["diagnostics"])
+        # Only the success path that helper expansion produces is extracted (test_result_outputs).
+        self.assertIn("f: Result<T, E> bodies are extracted on the Ok path after helper expansion", r["diagnostics"])
 
     def test_abi_shapes(self):
         self.assertEqual(storage_effects.abi_shape("Vec<Address>"), {"vec": {"element_type": "address"}})

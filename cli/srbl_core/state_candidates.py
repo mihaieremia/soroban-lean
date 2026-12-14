@@ -40,6 +40,9 @@ ASSUMPTIONS = {
     "event": "TTL extensions and events do not change stored values.",
     "inlined": "Inlined local helpers follow their cited, content-pinned sources. Library calls outside the "
                "crate do not write this contract's storage.",
+    "result": "The endpoint returns Result<T, E>: a call that returns Err fails and the host rolls back every "
+              "effect, so each draft concerns the Ok path. Each `if C { return Err(..) }` is the guard !C, and "
+              "the Ok value is the call's result.",
 }
 
 
@@ -562,7 +565,10 @@ def opaque_assumptions(row, inlined):
         kinds.add("token_call")
     if inlined:
         kinds.add("inlined")
-    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "branch", "value", "call", "external_call", "token_call", "ttl", "event")
+    if row.get("error_type"):
+        kinds.add("result")
+    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "result", "guard", "branch", "value", "call",
+                                                        "external_call", "token_call", "ttl", "event")
                               if k in kinds))
 
 
