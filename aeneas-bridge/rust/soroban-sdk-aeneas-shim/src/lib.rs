@@ -368,7 +368,7 @@ pub enum ContractExecutable {
     ExternalRef(ContractExecutableRef),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Executable {
     Wasm(BytesN<32>),
     StellarAsset,
@@ -1537,6 +1537,106 @@ impl<const N: usize> BytesN<N> {
 }
 impl<K, V> Map<K, V> {
     pub fn values(&self) -> Vec<V> {
+        unimplemented!("host function")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Additions requested by downstream extractions. Appended so existing extracted
+// projects keep stable line references.
+// ---------------------------------------------------------------------------
+
+/// `IntoVal<Env, Vec<Val>>` for argument tuples (`(a, b, c).into_val(&env)`), as used to build
+/// `invoke_contract` / `require_auth_for_args` argument vectors. The SDK's per-element
+/// `IntoVal<Env, Val>` bounds are omitted, like the shim's other conversion constraints.
+macro_rules! impl_tuple_into_vec_val {
+    ($($name:ident),+) => {
+        impl<$($name),+> IntoVal<Env, Vec<Val>> for ($($name,)+) {
+            fn into_val(&self, _env: &Env) -> Vec<Val> {
+                unimplemented!("host function")
+            }
+        }
+    };
+}
+
+impl IntoVal<Env, Vec<Val>> for () {
+    fn into_val(&self, _env: &Env) -> Vec<Val> {
+        unimplemented!("host function")
+    }
+}
+impl_tuple_into_vec_val!(T0);
+impl_tuple_into_vec_val!(T0, T1);
+impl_tuple_into_vec_val!(T0, T1, T2);
+impl_tuple_into_vec_val!(T0, T1, T2, T3);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4, T5);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4, T5, T6);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4, T5, T6, T7);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4, T5, T6, T7, T8);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11);
+impl_tuple_into_vec_val!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12);
+
+/// `soroban_sdk::auth`: invoker-contract authorization entries for
+/// `Env::authorize_as_current_contract`.
+pub mod auth {
+    use super::{Address, Symbol, Val, Vec};
+
+    #[derive(Clone, Debug)]
+    pub struct ContractContext {
+        pub contract: Address,
+        pub fn_name: Symbol,
+        pub args: Vec<Val>,
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct SubContractInvocation {
+        pub context: ContractContext,
+        pub sub_invocations: Vec<InvokerContractAuthEntry>,
+    }
+
+    #[derive(Clone, Debug)]
+    pub enum InvokerContractAuthEntry {
+        Contract(SubContractInvocation),
+    }
+}
+
+impl Env {
+    pub fn authorize_as_current_contract(&self, _auth_entries: Vec<auth::InvokerContractAuthEntry>) {
+        unimplemented!("host function")
+    }
+    /// Stateful Aeneas-friendly variant threading `&mut Env` directly.
+    pub fn authorize_as_current_contract_mut(
+        &mut self,
+        _auth_entries: Vec<auth::InvokerContractAuthEntry>,
+    ) {
+        unimplemented!("host function")
+    }
+}
+
+impl<'a> token::StellarAssetClient<'a> {
+    pub fn try_trust(
+        &self,
+        _addr: &Address,
+    ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+        unimplemented!("host function")
+    }
+}
+
+impl token::StellarAssetClientMut {
+    pub fn try_trust(
+        &mut self,
+        _env: &mut Env,
+        _addr: &Address,
+    ) -> Result<Result<(), ConversionError>, Result<Error, InvokeError>> {
+        unimplemented!("host function")
+    }
+}
+
+impl<K, V> Map<K, V> {
+    /// Traps when `k` is absent.
+    pub fn get_unchecked(&self, _k: K) -> V {
         unimplemented!("host function")
     }
 }
