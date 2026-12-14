@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from srbl_core import skill_library
 from srbl_core.execution import CheckError
+from srbl_core import routing
 from srbl_core.routing import Router
 
 HERE = Path(__file__).resolve().parent
@@ -127,6 +128,42 @@ class Wiring(unittest.TestCase):
             self.assertEqual("SECURITY SKILLS" in prompt, expected)
             self.assertEqual("## skill: approvals" in prompt, expected)
             self.assertEqual(json.loads(prompt.splitlines()[-1]), dict(stage="discover", packet=packet))
+
+    def test_codex_model_and_config_are_explicit_and_journaled(self):
+        def answer(cmd, **opts):
+            Path(cmd[cmd.index("--output-last-message") + 1]).write_text(json.dumps(DRAFT))
+            return subprocess.CompletedProcess(cmd, 0, "")
+        self.run_mock.side_effect = answer
+        router = Router(self.root / "codex", provider="codex", permit=lambda s, p: True, synthetic_root=self.root,
+                        model="model-a", provider_config=["daybreak=true"])
+        router.request("discover", dict(rust="x"))
+        cmd, = self.run_mock.call_args.args
+        self.assertIn("--ignore-user-config", cmd)
+        self.assertEqual(cmd[cmd.index("-m") + 1], "model-a")
+        self.assertEqual(cmd[cmd.index("-c") + 1], "daybreak=true")
+        self.assertEqual((router.summary()["model"], router.summary()["config"]),
+                         ("model-a", ["daybreak=true", "daybreak=true"]))
+        pinned = Router(self.root / "pinned", provider="codex", permit=lambda s, p: True, synthetic_root=self.root)
+        pinned.request("discover", dict(rust="z"))
+        cmd, = self.run_mock.call_args.args
+        self.assertEqual(cmd[cmd.index("-m") + 1], routing.CODEX_MODEL)
+        self.assertEqual(pinned.summary()["config"], list(routing.CODEX_CONFIG))
+        with self.assertRaisesRegex(CheckError, "provider or fixture changed"):
+            Router(self.root / "codex", provider="codex", permit=lambda s, p: True, synthetic_root=self.root,
+                   model="model-b").request("discover", dict(rust="y"))
+        for bad in (dict(model="m; rm"), dict(provider_config=["x=$(id)"]), dict(provider_config=["--flag"])):
+            with self.assertRaises(CheckError):
+                Router(self.root / "bad", provider="codex", permit=lambda s, p: True, synthetic_root=self.root, **bad)
+        with self.assertRaises(CheckError):
+            Router(self.root / "bad", provider="recorded", responses=[DRAFT], model="m")
+
+
+
+class Packets(unittest.TestCase):
+    def test_macro_bang_stays_on_its_name(self):
+        from srbl_core.discovery_context import render
+        tokens = ["assert", "!", "(", "!", "s", ".", "has", "(", ")", ")", ";", "a", "!=", "b", ";", "v", "!", "[", "]"]
+        self.assertEqual(render(tokens), "assert! ( ! s . has ( ) ) ; a != b ; v! [ ]")
 
 
 if __name__ == "__main__":

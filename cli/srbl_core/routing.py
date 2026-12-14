@@ -94,9 +94,18 @@ def _claude(prompt, deadline, usage, allowance):
         return _decode(envelope["result"])
 
 
-def _codex(prompt, deadline, usage):
+# srbl ignores ~/.codex/config.toml for isolation, so it pins the Codex model
+# itself: without a pin Codex falls back to a default that declines security
+# review. --provider-model and --provider-config override; later -c wins.
+CODEX_MODEL = "gpt-5.6-sol"
+CODEX_CONFIG = ("daybreak=true",)
+_CODEX_CONFIG = re.compile(r"[a-z][a-z0-9_.]{0,63}=[A-Za-z0-9_.\"-]{1,64}")
+
+
+def _codex(prompt, deadline, usage, model=None, config=()):
     # Read-only sandbox in an empty directory, without user configuration,
-    # project rules, session persistence or inherited credentials.
+    # project rules, session persistence or inherited credentials. A model and
+    # config overrides are passed explicitly, so the journal identity names them.
     env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "CODEX_HOME") if k in os.environ}
     with tempfile.TemporaryDirectory(prefix="srbl-provider-") as scratch:
         final = Path(scratch) / "final.txt"
@@ -105,7 +114,8 @@ def _codex(prompt, deadline, usage):
             raise subprocess.TimeoutExpired("codex", 0)
         proc = subprocess.run(["codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check",
                                "--ignore-user-config", "--ignore-rules", "--json", "--output-last-message",
-                               str(final), "-"], cwd=scratch, env=env, input=prompt,
+                               str(final), *(["-m", model] if model else []),
+                               *[a for c in config for a in ("-c", c)], "-"], cwd=scratch, env=env, input=prompt,
                               capture_output=True, timeout=remaining, text=True)
         require(proc.returncode == 0, "Codex command failed")
         for line in proc.stdout.splitlines():
@@ -138,7 +148,7 @@ class Router:
 
     def __init__(self, directory, *, provider="offline", responses=None, attempts=2,
                  budget=60, timeout=30, max_requests=32, max_usd=None, synthetic_root=None, permit=None,
-                 authorization=None, skills="auto", force_skills=()):
+                 authorization=None, skills="auto", force_skills=(), model=None, provider_config=()):
         require(provider in ("offline", "recorded", "claude", "codex"), "unknown provider")
         require(provider != "codex" or max_usd is None, "Codex reports no cost estimate, bound it by requests and seconds")
         require(type(attempts) is int and attempts > 0 and type(max_requests) is int and max_requests > 0,
@@ -153,9 +163,19 @@ class Router:
                            max_requests=max_requests, max_usd=max_usd)
         self.permit = permit
         require(skills in skill_library.MODES, "unknown skills mode")
+        require(model is None or (provider == "codex" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", model)),
+                "a provider model applies to Codex only")
+        require(all(isinstance(c, str) and _CODEX_CONFIG.fullmatch(c) for c in provider_config)
+                and (not provider_config or provider == "codex"), "invalid Codex config override")
+        if provider == "codex":
+            model = model or CODEX_MODEL
+            provider_config = (*CODEX_CONFIG, *provider_config)
+        self.model, self.provider_config = model, tuple(provider_config)
         self.skills = skills
         self.force_skills = tuple(sorted(set(force_skills)))
         self.identity = dict(provider=provider)
+        if self.model or self.provider_config:
+            self.identity.update(model=self.model, config=list(self.provider_config))
         if provider != "offline":
             # A journal answered under one skill library never replays under another.
             library = skill_library.library_digest() if skills != "off" else None
@@ -212,7 +232,8 @@ class Router:
         with self._locked() as state:
             rows = state["events"]
             return dict(provider=self.provider, origin=state["identity"]["provider"],
-                        skills=state["identity"].get("skills"),
+                        skills=state["identity"].get("skills"), model=state["identity"].get("model"),
+                        config=state["identity"].get("config"),
                         requests=len(rows), elapsed=sum(r["elapsed"] for r in rows),
                         estimated_usd=_estimate(rows),
                         limits=self.limits.copy(), sha256=fingerprint(state),
@@ -235,7 +256,7 @@ class Router:
             if answer == {"_error": "timeout"}:
                 raise subprocess.TimeoutExpired("recorded", 0)
         elif self.provider == "codex":
-            answer = _codex(self._prompt(request, row), deadline, row)
+            answer = _codex(self._prompt(request, row), deadline, row, self.model, self.provider_config)
         else:
             answer = _claude(self._prompt(request, row), deadline, row, allowance)
         if answer == {"_error": "refused"}:

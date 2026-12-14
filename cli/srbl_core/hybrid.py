@@ -320,6 +320,7 @@ def _router(args, out, previous=None):
                   attempts=args.attempts, timeout=args.timeout, budget=args.budget,
                   max_requests=args.max_requests, max_usd=getattr(args, "provider_max_usd", None), synthetic_root=root, permit=permit,
                   skills=getattr(args, "skills", None) or "auto", force_skills=getattr(args, "skill", None) or (),
+                  model=getattr(args, "provider_model", None), provider_config=getattr(args, "provider_config", None) or (),
                   **({"authorization": authorization} if authorization is not None else {}))
 
 

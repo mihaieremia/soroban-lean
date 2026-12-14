@@ -42,7 +42,7 @@ def _method(text, method):
                 depth -= 1
                 require(depth >= 0, "missing method body")
                 if not depth:
-                    return " ".join(tokens)
+                    return discovery_context.render(tokens)
     except _Unsupported as exc:
         raise CheckError("missing, oversized or ambiguous public method") from exc
 

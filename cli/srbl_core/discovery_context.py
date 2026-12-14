@@ -1,4 +1,5 @@
 """Build bounded discovery packets using resolved Rust methods and reachable helpers."""
+import re
 from hashlib import sha256
 from pathlib import Path
 
@@ -9,6 +10,21 @@ from .manifest import project_path
 
 MAX_HELPERS = 12
 MAX_BYTES = 32000
+
+
+def render(tokens):
+    """Join lexer tokens with spaces, but keep a macro bang on its name.
+
+    `assert ! ( x > 0 )` reads to a model as "assert not"; `assert! ( x > 0 )` does not.
+    """
+    out = []
+    for i, token in enumerate(tokens):
+        if (token == "!" and out and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", out[-1])
+                and i + 1 < len(tokens) and tokens[i + 1] in ("(", "[", "{")):
+            out[-1] += "!"
+        else:
+            out.append(token)
+    return " ".join(out)
 
 
 def _snippet(root, row, name=None):
@@ -45,7 +61,7 @@ def _snippet(root, row, name=None):
                 require(depth > 0 or index == len(tokens)-1, "unexpected trailing method data")
             require(token != ";" or depth > 0, "missing method body")
         require(depth == 0, "invalid Rust method scope")
-        return " ".join(tokens), dict(file=row["file"], line=first, end_line=last,
+        return render(tokens), dict(file=row["file"], line=first, end_line=last,
                                       source_sha256=pin, method_sha256=digest)
     except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError, _Unsupported) as error:
         raise CheckError("unavailable or malformed discovery source") from error

@@ -479,6 +479,9 @@ def arm_flags(arm, args, root):
     if arm.endswith("-intent"):
         flags.append("--draft-intent")
     flags += ["--skills", args.provider_skills]
+    if provider == "codex":
+        flags += ["--provider-model", args.codex_model] if args.codex_model else []
+        flags += [a for c in args.codex_config for a in ("--provider-config", c)]
     return flags
 
 
@@ -530,6 +533,7 @@ def run_case(case, arm, args, ctx):
             events = provider.get("events", [])
             receipt["provider"] = dict(
                 provider=provider.get("provider"), requests=provider.get("requests"), skills=provider.get("skills"),
+                model=provider.get("model"), config=provider.get("config"),
                 estimated_usd=provider.get("estimated_usd"), limits=provider.get("limits"),
                 events=[{k: e.get(k) for k in ("stage", "status", "attempt", "request_sha256", "response_sha256",
                                                  "estimated_usd", "tokens", "skills") if k in e} for e in events])
@@ -664,6 +668,9 @@ def main(argv=None):
     parser.add_argument("--provider-timeout", type=int, default=120, help="Provider seconds per request")
     parser.add_argument("--provider-skills", choices=("auto", "off", "all"), default="auto",
                         help="Security skills the provider arms load (srbl --skills)")
+    parser.add_argument("--codex-model", help="Model for codex arms (srbl --provider-model)")
+    parser.add_argument("--codex-config", action="append", default=[], metavar="KEY=VALUE",
+                        help="Config override for codex arms (srbl --provider-config, repeatable)")
     parser.add_argument("--keep-work", action="store_true", help="Keep temporary workspaces for debugging")
     args = parser.parse_args(argv)
     arms = args.arm or ["offline"]
@@ -697,7 +704,8 @@ def main(argv=None):
                        suite=args.suite, arms=arms,
                        limits=dict(provider_max_usd=args.provider_max_usd, max_requests=args.max_requests,
                                    provider_budget=args.provider_budget, provider_timeout=args.provider_timeout),
-                       provider_skills=args.provider_skills)
+                       provider_skills=args.provider_skills, codex_model=args.codex_model,
+                       codex_config=args.codex_config)
     ctx = dict(out=out, wheel=wheel, wheel_sha256=environment["wheel_sha256"], library=library,
                library_info=library_info)
     jobs = [(c, a) for a in arms for c in cases if a in c["arms"]]
