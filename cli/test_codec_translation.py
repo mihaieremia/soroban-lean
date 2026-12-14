@@ -43,6 +43,17 @@ class CodecTranslation(unittest.TestCase):
         self.assertEqual(evidence["dispatcher"], "sample::__read::invoke_raw")
         self.assertEqual(len(evidence["conversions"]), 1)
         self.assertNotIn("path", evidence["compatibility"])
+        self.assertNotIn("llbc_rewrite", evidence)
+        # Codec evidence from a rewritten LLBC states the diverging-call assumption.
+        row = dict(name="read", evidence=[], status="adapter_required")
+        rewritten = dict(attempt, llbc_rewrite=dict(name="terminate_diverging_calls", charon_llbc_sha256="a" * 64,
+                                                    rewritten_llbc_sha256="b" * 64, calls=[]))
+        with patch.object(scan, "scan_extract", return_value=(rewritten, [])), \
+                patch.object(scan, "link_sources", return_value=self.functions):
+            scan._retry_codec(dict(attempts=[]), row, self.original, self.folder, self.folder / "again", 120,
+                              ["--locked"], "sample::read", ["sample::other"], None)
+        self.assertIn(scan.diverging_calls.ASSUMPTION, row["codec_translation"]["assumptions"])
+        self.assertEqual(row["codec_translation"]["llbc_rewrite"]["charon_llbc_sha256"], "a" * 64)
         self.assertEqual(report["attempts"][0]["compatibility"], compat)
 
     def test_identity_requires_exact_dispatch_binding_and_unique_lean_definition(self):
