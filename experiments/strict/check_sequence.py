@@ -16,9 +16,9 @@ from srbl_core.execution import digest, require, run, write_json
 from srbl_core.extraction import inventory
 
 
-def discover(workspace, wasm, package):
+def discover(workspace, wasm, package, replace=False):
     functions = inventory(wasm)
-    require(sorted(f["name"] for f in functions) == ["initialize", "read"], "different fixture ABI")
+    require(sorted(f["name"] for f in functions) == (["read", "replace"] if replace else ["initialize", "read"]), "different fixture ABI")
     project = dict(project=dict(contract="Cargo.toml", source="src/lib.rs", features=[], feature_flags=[]),
                    endpoints=[dict(name=f["name"], abi=f) for f in functions])
     resolved = source_resolution.resolve(dict(workspace=str(workspace), packages={package: project}))
@@ -26,12 +26,12 @@ def discover(workspace, wasm, package):
     return project, {key: dict(source=source_resolution.receipt(row)) for key, row in resolved.items()}
 
 
-def main(out):
+def main(out, replace=False):
     out.mkdir(parents=True, exist_ok=False)
     workspace = out / "contract"
     (workspace / "src").mkdir(parents=True)
     for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"),
-                     ("SequenceRegistry.rs", "src/lib.rs")):
+                     ("ReplaceRegistry.rs" if replace else "SequenceRegistry.rs", "src/lib.rs")):
         shutil.copyfile(HERE / src, workspace / dst)
     inputs = dict(sources={f: digest(workspace / f) for f in ("Cargo.toml", "src/lib.rs")},
                   lock=digest(workspace / "Cargo.lock"))
@@ -42,8 +42,8 @@ def main(out):
     run(["stellar", "contract", "build", "--locked", "--package", package, "--optimize=false",
          "--out-dir", base], workspace, out / "build.log", env=os.environ.copy(), timeout=600)
     wasm = base / "strict_registry.wasm"
-    project, index = discover(workspace, wasm, package)
-    report = dict(format="srbl-sequence-check-v2", inputs=inputs, wasm=digest(wasm),
+    project, index = discover(workspace, wasm, package, replace)
+    report = dict(format="srbl-replace-check-v1" if replace else "srbl-sequence-check-v2", inputs=inputs, wasm=digest(wasm),
                   repository=dict(inventory=sorted(index), endpoint_index=index))
     schema = type_compiler.extract(wasm, crate=workspace)
     write_json(base / "schema.json", schema)
@@ -60,19 +60,21 @@ def main(out):
 
 def verify(out, report):
     package = "strict-registry"
-    require(report["format"] in ("srbl-sequence-check-v1", "srbl-sequence-check-v2"), "unknown sequence receipt")
+    replace = report["format"] == "srbl-replace-check-v1"
+    require(replace or report["format"] in ("srbl-sequence-check-v1", "srbl-sequence-check-v2"), "unknown sequence receipt")
     rows = report["strict"]["endpoints"]
     require(sorted(rows) == report["repository"]["inventory"] ==
-            ["strict-registry::initialize", "strict-registry::read"], "different endpoint inventory")
+            (["strict-registry::read", "strict-registry::replace"] if replace else
+             ["strict-registry::initialize", "strict-registry::read"]), "different endpoint inventory")
     for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"),
-                     ("SequenceRegistry.rs", "src/lib.rs")):
+                     ("ReplaceRegistry.rs" if replace else "SequenceRegistry.rs", "src/lib.rs")):
         pin = report["inputs"]["lock"] if dst == "Cargo.lock" else report["inputs"]["sources"][dst]
         require(digest(HERE / src) == digest(out / "contract" / dst) == pin, "different source fixture")
     for rel, pin in report["artifacts"].items():
         file = (out / rel).resolve()
         require(file.is_relative_to(out) and digest(file) == pin, "changed artifact " + rel)
     base = out / "correspondence/0"
-    _, index = discover(out / "contract", base / "strict_registry.wasm", package)
+    _, index = discover(out / "contract", base / "strict_registry.wasm", package, replace)
     recorded = report["repository"]["endpoint_index"]
     if report["format"] == "srbl-sequence-check-v1":
         fields = ("file", "source_sha256", "line", "end_line", "status")
@@ -94,6 +96,26 @@ def verify(out, report):
     codecs = json.loads((base / "codecs/report.json").read_bytes())
     require(codecs["schema_sha256"] == fingerprint(schema) and codecs["status"] == "replayed",
             "different codec subject")
+    def check(src, pin):
+        require(digest(ROOT / src) == pin, "changed Lean dependency")
+    transition_report.inspect(out, report, package, out / "correspondence/0", check)
+    if replace:
+        writer = rows["strict-registry::replace"]["transition"]
+        reader = rows["strict-registry::read"]["transition"]
+        require(writer["status"] == reader["status"] == "checked_under_model" and
+                writer["correspondence"] == reader["correspondence"] == "open", "incorrect builder scope")
+        require(reader["chains"] == ["strict_registry::Registry::replace"], "missing map writer")
+        trace = json.loads((base / "transitions" / writer["directory"] / "trace.json").read_bytes())
+        write, = trace["writes"]
+        require(write["key"] == ["strict_registry::DataKey", "Accounts"] and
+                write["durability"] == "persistent" and write["value"] == [
+                    ["map", "soroban_sdk::address::Address", "strict_registry::Position"], [[0, 1], [2, 3]]],
+                "different map assignment order")
+        require(set(writer["statements"]) == {"RecordProof.Ledger.populated", "RecordProof.Ledger.failed_save"}
+                and "RecordProof.Ledger.Chain0.return_populated" in reader["statements"],
+                "missing map readback")
+        print("Two ordered map assignments and chained guest return checked under the model.")
+        return
     trace = json.loads((base / "transitions/0/trace.json").read_bytes())
     empty = [["map", "soroban_sdk::address::Address", "strict_registry::Position"], "empty"]
     require([(w["durability"], w["key"][1], w["value"]) for w in trace["writes"]] == [
@@ -101,9 +123,6 @@ def verify(out, report):
         ("persistent", "Accounts", empty), ("temporary", "Accounts", ["i128", 7]),
         ("persistent", "TotalSupply", ["i128", 0])], "different ordered effects")
 
-    def check(src, pin):
-        require(digest(ROOT / src) == pin, "changed Lean dependency")
-    transition_report.inspect(out, report, package, out / "correspondence/0", check)
     init = rows[package + "::initialize"]["transition"]
     read = rows[package + "::read"]["transition"]
     require(init["status"] == read["status"] == "checked_under_model", "transition replay incomplete")
@@ -129,9 +148,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--inspect", action="store_true", help="check the saved evidence without rebuilding")
+    parser.add_argument("--replace", action="store_true", help="build the populated map fixture")
     args = parser.parse_args()
     folder = args.out.resolve()
     if args.inspect:
         verify(folder, json.loads((folder / "report.json").read_bytes()))
     else:
-        main(folder)
+        main(folder, args.replace)

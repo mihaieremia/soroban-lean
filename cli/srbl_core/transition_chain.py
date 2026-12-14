@@ -1,4 +1,5 @@
 """Connect extracted persistent map reads to compatible ordered writes."""
+from . import map_builder_transition
 from .storage_transition import identifier, render
 
 
@@ -14,6 +15,8 @@ def matching_slot(writer, reader):
         if tuple(w["key"]) != tuple(reader["key"]):
             continue
         ty, value = w["value"]
+        if writer.get("format") == "srbl-map-builder-v1":
+            return i if writer["record"] == reader["record"] and value else None
         if tuple(ty) == ("map", "soroban_sdk::address::Address", reader["record"]) and value == "empty":
             return i
         return None
@@ -80,6 +83,10 @@ def generate(reader, writers, arg_codec, ret_codec):
         if slot is None:
             raise ValueError("unmatched readback producer")
         ns = f"Chain{i}"
+        if writer.get("format") == "srbl-map-builder-v1":
+            names += [ns + "." + law for law in ("populated", "failed_save", "return_populated")]
+            sections.append(map_builder_transition.chain(writer, ns, arg_codec, ret_codec))
+            continue
         names += [ns + "." + law for law in ("after_commit", "after_failure", "return_commit", "return_failure")]
         body = render(writer["writes"], writer["endpoint"].split("::")[0])
         body = body.split("namespace RecordProof.Ledger\n", 1)[1].split("end RecordProof.Ledger")[0]

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import codec_generator, codec_replay, map_read_transition, transition_chain, transition_dispatch
+from . import codec_generator, codec_replay, map_builder_transition, map_read_transition, transition_chain, transition_dispatch
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
 from .lean import theorem_commands
@@ -41,6 +41,8 @@ def project(doc, source, method, *, dispatch=None):
     flow = transition_dispatch.validate(scope, fn, method)
     if dispatch is not None:
         dispatch.update(flow)
+    if len(fn["signature"]["inputs"]) > 2:
+        return map_builder_transition.Builder(doc).extract(fn)
     if len(fn["signature"]["inputs"]) == 2:
         model = map_read_transition.Read(doc).extract(fn)
         return dict(model, source=map_read_transition.render(model))
@@ -122,7 +124,13 @@ def plan(subject):
     result = codec_generator.plan(schema)
     require(not result["diagnostics"], "incomplete codec schema")
     writes = model["writes"]
-    if model["format"] == "srbl-map-read-v1":
+    if model["format"] == "srbl-map-builder-v1":
+        _check_builder(schema, result, model)
+        generated = map_builder_transition.render(model)
+        names = ["populated", "failed_save"]
+        laws = map_builder_transition.laws(model)
+        assumption = "Decoded arguments and ordered Map.set calls. Readback assumes successful population and save."
+    elif model["format"] == "srbl-map-read-v1":
         generated = map_read_transition.render(model)
         names = map_read_transition.NAMES
         method = model["endpoint"].split("::")[-1]
@@ -136,6 +144,10 @@ def plan(subject):
         require(all(slots), "missing read ABI codec")
         laws = map_read_transition.laws(model, *slots)
         if subject.get("writers"):
+            for writer in subject["writers"]:
+                if writer["format"] == "srbl-map-builder-v1":
+                    _check_builder(schema, result, writer)
+                    generated = "import SorobanLean.SDK.MapBuilder\n" + generated
             extra, chained = transition_chain.generate(model, subject["writers"], *slots)
             generated = "import SorobanLean.SDK.WriteSequence\n" + generated
             names = names + extra
@@ -311,3 +323,13 @@ def inspect(folder, report, package, base, check):
                 require(checked[field] == receipt[field], f"different transition {field}")
         for src, pin in receipt["dependencies"].items():
             check(src, pin)
+
+
+def _check_builder(schema, result, model):
+    method = model["endpoint"].split("::")[-1]
+    functions = [fn for fn in schema.get("functions", []) if fn["name"] == method]
+    expected = [t.split("::")[-1] for t in model["inputs"]]
+    require(len(functions) == 1 and not functions[0]["outputs"] and
+            [arg["type"] for arg in functions[0]["inputs"]] == expected and
+            all(f"{method}::input:{i}" in result["abi_codecs"] for i in range(len(expected))),
+            "map writer ABI mismatch")

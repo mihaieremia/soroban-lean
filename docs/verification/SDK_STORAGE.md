@@ -261,3 +261,24 @@ the queried key's final value. For two edits on one key, `abi_repeated_key`
 returns a word decoding to `second (first previous)` given a valid argument
 and export capacity. A replacement can ignore its incoming value. These
 laws do not assert that any Rust writer implements the supplied edits.
+
+### Populating a fresh map from endpoint arguments
+
+Run `python3 experiments/strict/check_sequence.py --replace /tmp/srbl-replace`
+with a new output directory. Use `--inspect` on that directory to check the
+saved evidence. The fixture takes two address/record pairs, constructs a
+fresh map and saves it to persistent storage. The compiler projection
+tracks the argument indices through moves and mutable receiver borrows
+and checks that the saved map is the populated one.
+
+`StoredMap.populate_sound` proves that successful SDK model insertions
+implement ordered replacement. For the fixture, querying the second
+address yields the second record even if the addresses coincide. Any
+different first address retains the first record. The chained theorem
+uses those ordered updates to specify the decoded guest result at every
+address. It assumes decoded writer arguments, successful map population
+and ledger save, a valid read argument and sufficient export capacity.
+Failed saves preserve the previous map read. Extraction of this writer
+shape currently requires direct calls on one fresh map with one persistent
+save. Conversion implementations, compiler refinement and production
+host execution remain separate obligations.

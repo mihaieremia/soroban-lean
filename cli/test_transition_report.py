@@ -42,6 +42,34 @@ class TransitionTests(unittest.TestCase):
             with self.assertRaisesRegex(tr.UnsupportedTransition, "resolved inherent"):
                 tr.project({}, source, "init")
 
+    @unittest.skipUnless(os.getenv("SRBL_REPLACE_RUN"), "requires populated map receipt")
+    def test_map_builder(self):
+        folder = Path(os.environ["SRBL_REPLACE_RUN"])
+        report = tr.read(folder / "report.json")
+        source = report["repository"]["endpoint_index"]["strict-registry::replace"]["source"]
+        base = folder / "correspondence/0"
+        doc = tr.read(base / "transitions/contract.llbc")
+        model = tr.project(doc, source, "replace")
+        self.assertEqual(model["writes"][0]["value"][1], [[0, 1], [2, 3]])
+        schema = tr.read(base / "schema.json")
+        writer = next(fn for fn in schema["functions"] if fn["name"] == "replace")
+        writer["inputs"].reverse()
+        with self.assertRaisesRegex(CheckError, "map writer ABI mismatch"):
+            tr.plan(dict(schema=schema, transition=model))
+        fn = doc["translated"]["fun_decls"][model["declaration"]]
+        ops = fn["body"]["Structured"]["body"]["statements"]
+        sites = [c["statement"] for c in model["calls"] if c["callee"].endswith("Map::set")]
+        calls = [op["kind"]["Call"]["call"] for op in ops if op["id"] in sites]
+        types = calls[-1]["func"]["Regular"]["generics"]["types"]
+        types[2], types[3] = types[3], types[2]
+        with self.assertRaisesRegex(tr.UnsupportedTransition, "map conversion errors"):
+            tr.project(doc, source, "replace")
+        types[2], types[3] = types[3], types[2]
+        args = calls[-1]["args"]
+        args[1], args[2] = args[2], args[1]
+        with self.assertRaisesRegex(tr.UnsupportedTransition, "map specialization mismatch"):
+            tr.project(doc, source, "replace")
+
     @unittest.skipUnless(os.getenv("SRBL_TRANSITION_RUN"), "requires strict registry capture")
     def test_export_flow(self):
         folder = Path(os.environ["SRBL_TRANSITION_RUN"])
