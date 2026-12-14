@@ -121,7 +121,7 @@ class MacroKeys(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ["k1", "k2"])
         self.assertEqual(calls[0][1][:1], ["--locked"])
         self.assertEqual(calls[0][1][1], "--config")
-        self.assertEqual(calls[0][2], dict(start_from=["p::f"], opaque=["p::g"]))
+        self.assertEqual(calls[0][2], dict(start_from=["p::f"], opaque=["p::g"], includes=[]))
         self.assertEqual(first["macro_override"]["version"], "28.0.0")
         self.version = "27.0.0"
         broken = {}
