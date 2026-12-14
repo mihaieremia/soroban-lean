@@ -16,8 +16,9 @@ Outcomes: `ok` (a return whose value is not `Err`), `err` (a return of
 (a `Result` return whose variant the path does not determine).
 
 Loops are summarized: the paths of one iteration of the body, after havoc of
-every place the body assigns. A loop whose body can reach a storage write
-fails closed, as does any construct outside the pinned format.
+every place the body assigns or lends to a call, with the written-key family
+(the storage writes one iteration can make) on the summary step. Any construct
+outside the pinned format fails closed with a named reason.
 """
 import json
 import re
@@ -213,14 +214,27 @@ class _State:
     def __init__(self):
         self.steps, self.conditions = [], []
         self.versions, self.known = {}, {}
+        # (frame, local) of a reference -> (frame, local) root of the place it borrows.
+        self.points = {}
         self.frames = 0
 
     def copy(self):
         other = _State()
         other.steps, other.conditions = list(self.steps), list(self.conditions)
         other.versions, other.known = dict(self.versions), dict(self.known)
+        other.points = dict(self.points)
         other.frames = self.frames
         return other
+
+    def bump(self, root):
+        """A new version of `root` and of every place it (transitively) borrows."""
+        seen = set()
+        while root is not None and root not in seen:
+            seen.add(root)
+            self.versions[root] = self.versions.get(root, 0) + 1
+            for key in [k for k in self.known if k[:2] == root]:
+                del self.known[key]
+            root = self.points.get(root)
 
 
 class _Frame:
@@ -333,11 +347,16 @@ class Paths:
 
     def _assign(self, place, frame, state, known=None):
         root = self._root(place, frame)
-        if root is not None:
-            state.versions[root] = state.versions.get(root, 0) + 1
-            for key in [k for k in state.known if k[:2] == root]:
-                del state.known[key]
         whole = self._whole(place, frame)
+        if root is not None:
+            if whole is not None:
+                # Rebinding a whole local: it no longer borrows what it did.
+                state.points.pop(root, None)
+                state.versions[root] = state.versions.get(root, 0) + 1
+                for key in [k for k in state.known if k[:2] == root]:
+                    del state.known[key]
+            else:
+                state.bump(root)
         if whole is not None and known is not None:
             state.known[whole] = known
 
@@ -448,6 +467,17 @@ class Paths:
         if isinstance(term, dict) and term.get("checked") == "Panic":
             state.steps.append(dict(check=term["op"], args=term["args"], line=line, frame=frame.index))
         self._assign(place, frame, state, known)
+        whole = self._whole(place, frame)
+        if whole is not None and rkey in ("Ref", "RawPtr"):
+            target = self._root(rvalue[rkey]["place"], frame)
+            if target is not None:
+                state.points[whole] = target
+        elif whole is not None and rkey == "Use":
+            operand = rvalue["Use"][0] if isinstance(rvalue["Use"], list) else rvalue["Use"]
+            if next(iter(operand)) in ("Move", "Copy", "Read"):
+                source = self._whole(_operand_place(operand), frame)
+                if source in state.points:
+                    state.points[whole] = state.points[source]
         state.steps.append(dict(assign=self.place(place, frame, state), value=term, line=line, frame=frame.index))
         return state
 
@@ -462,6 +492,7 @@ class Paths:
                                 sort_keys=True)[:160]
             state = state.copy()
             args = [self.operand(a, frame, state) for a in call["args"]]
+            self._havoc_borrows(call["args"], frame, state)
             self._assign(dest, frame, state)
             state.steps.append(dict(call=None, unresolved=target, args=args, dest=self.place(dest, frame, state),
                                     line=line, frame=frame.index))
@@ -478,10 +509,19 @@ class Paths:
             return self._core(name, call, dest, frame, state, line)
         state = state.copy()
         args = [self.operand(a, frame, state) for a in call["args"]]
+        self._havoc_borrows(call["args"], frame, state)
         self._assign(dest, frame, state)
         state.steps.append(dict(call=name, args=args, dest=self.place(dest, frame, state), line=line,
                                 frame=frame.index))
         return [(state, ("next",))]
+
+    def _havoc_borrows(self, operands, frame, state):
+        """An opaque call may write through any reference it receives."""
+        for operand in operands:
+            if next(iter(operand)) in ("Move", "Copy", "Read"):
+                whole = self._whole(_operand_place(operand), frame)
+                if whole in state.points:
+                    state.bump(state.points[whole])
 
     def _core(self, name, call, dest, frame, state, line):
         """A standard-library combinator with a fixed variant table (see _CORE)."""
@@ -544,6 +584,10 @@ class Paths:
             state.versions[key] = 1
             if known is not None:
                 state.known[key] = known
+            if next(iter(operand)) in ("Move", "Copy", "Read"):
+                source = self._whole(_operand_place(operand), frame)
+                if source in state.points:
+                    state.points[key] = state.points[source]
             state.steps.append(dict(assign=dict(local=k, frame=inner.index, version=1), value=term,
                                     line=line, frame=inner.index))
         out = []
@@ -638,38 +682,64 @@ class Paths:
         return True
 
     def _loop(self, block, frame, state, line):
-        writer = self._loop_write(block)
-        if writer:
-            raise Unsupported(f"{self.p.names[frame.fun_id]}: loop at line {line} writes storage through {writer}")
+        """One summarized iteration after havoc of everything the body may change.
+
+        The summary step lists the written-key family: every storage write one
+        iteration can make, with its key and value terms over the havocked
+        locals. Steps of the iteration are representative, not executed once:
+        each carries the line of every loop it is inside.
+        """
         havoc = state.copy()
-        assigned = sorted(self._assigned(block, frame))
-        for key in assigned:
-            havoc.versions[key] = havoc.versions.get(key, 0) + 1
-            for known in [k for k in havoc.known if k[:2] == key]:
-                del havoc.known[known]
-        havoc.steps.append(dict(loop=line, havoc=[dict(local=k[1], frame=k[0], version=havoc.versions[k])
-                                                  for k in assigned], frame=frame.index))
-        out = []
+        roots = set(self._assigned(block, frame))
+        for root in list(roots) + self._borrowed_args(block, frame):
+            if root in havoc.points:
+                roots.add(havoc.points[root])
+        for root in sorted(roots):
+            havoc.bump(root)
+        summary = dict(loop=line, frame=frame.index, writes=[],
+                       havoc=[dict(local=k[1], frame=k[0], version=havoc.versions[k]) for k in sorted(roots)])
+        havoc.steps.append(summary)
+        start = len(havoc.steps)
+        out, seen = [], set()
         for end, outcome in self._block(block, frame, havoc):
+            for step in end.steps[start:]:
+                loops = step.setdefault("loops", [])
+                if not loops or loops[-1] != line:
+                    loops.append(line)
+                if step.get("call") and _STORAGE_WRITE.search(step["call"]):
+                    key = json.dumps([step["call"], step["args"]], sort_keys=True)
+                    if key not in seen:
+                        seen.add(key)
+                        defs = definitions(dict(steps=end.steps))
+                        summary["writes"].append(dict(call=step["call"], args=step["args"], line=step["line"],
+                                                      resolved=[resolve(a, defs, depth=6) for a in step["args"]]))
             if outcome[0] == "break":
                 out.append((end, ("next",) if outcome[1] == 0 else ("break", outcome[1] - 1)))
             elif outcome[0] == "continue":
                 if outcome[1] == 0:
-                    # Another iteration: summarized by the havoc above, so this path ends the loop too.
+                    # Another iteration: covered by the havoc, so this path is not an exit.
                     continue
                 out.append((end, ("continue", outcome[1] - 1)))
             elif outcome[0] == "next":
                 raise Unsupported(f"loop at line {line} falls through its body")
             else:
                 out.append((end, outcome))
+        if not any(o == ("next",) for _, o in out) and not any(o[0] in ("return", "fail") for _, o in out):
+            raise Unsupported(f"loop at line {line} has no exit")
         return out
 
-    def _loop_write(self, block):
-        for callee in _callees(block):
-            found = self.p.writes_storage(callee)
-            if found:
-                return found
-        return None
+    def _borrowed_args(self, block, frame):
+        """Locals passed as call arguments in a block (references an opaque call may write through)."""
+        found = []
+        for node in _walk_statements(block):
+            kind = node.get("kind")
+            if isinstance(kind, dict) and isinstance(kind.get("Call"), dict):
+                for operand in kind["Call"]["call"]["args"]:
+                    if next(iter(operand)) in ("Move", "Copy", "Read"):
+                        whole = self._whole(_operand_place(operand), frame)
+                        if whole:
+                            found.append(whole)
+        return found
 
     def _assigned(self, block, frame):
         keys, pending = set(), [block]
@@ -691,6 +761,18 @@ class Paths:
             elif isinstance(node, list):
                 pending.extend(node)
         return keys
+
+
+def _walk_statements(block):
+    pending = [block]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            if "kind" in node:
+                yield node
+            pending.extend(v for k, v in node.items() if k != "on_unwind")
+        elif isinstance(node, list):
+            pending.extend(node)
 
 
 def _fact(patterns, holds):
