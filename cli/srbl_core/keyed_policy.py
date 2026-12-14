@@ -3,7 +3,7 @@ from .evidence import fingerprint
 from .execution import CheckError, require
 from .invariant_compiler import _Projection, _identifier
 from .manifest import shape
-from .storage_operations import parameters
+from .storage_operations import checked_fields, parameters
 from . import record_values
 
 SIGNED = {"i32", "i64", "i128"}
@@ -95,6 +95,8 @@ theorem {name} (ctx : Context){params}{binders} (s t : State)
             claims.append(claim)
             bounds = [f"  have bound{j} := w{j}.toNat_lt" for j, ty in enumerate(writer["inputs"])
                       if ty in ("u32", "u64")]
+            for j, field in checked_fields(writer):
+                bounds.append(record_values.arithmetic_bounds(field, "w", j))
             if "value_slot" in writer:
                 for j, (field, info) in enumerate(record_values.numeric_fields(writer, subject["schema"]).items()):
                     if info["source"] in ("u32", "u64"):

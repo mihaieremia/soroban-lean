@@ -43,7 +43,7 @@ def replay(root, fixture, out, *, arithmetic=False):
     models, gaps = transition_report._projections(transition_report.read(llbc), sorted(index), index, dispatch)
     if fixture == "BranchRegistry.rs":
         expected = {"read", "replace"}
-    elif fixture == "ConstructedStorage.rs":
+    elif fixture in ("ConstructedStorage.rs", "ComputedStorage.rs"):
         expected = {"deposit", "position", "reset"}
     elif fixture == "KeyedStorage.rs":
         expected = {"position", "exists", "clear", "save", "replace", "erase"}
@@ -67,7 +67,7 @@ def replay(root, fixture, out, *, arithmetic=False):
                        entrypoints=keys)
             policy = transition_report.keyed_policy.bind(
                 subject, dict(repository=dict(inventory=keys), obligations=[row]))
-            require(policy["status"] == "open" and len(policy["writers"]) == (2 if fixture == "ConstructedStorage.rs" else 3), "missing policy premises")
+            require(policy["status"] == "open" and len(policy["writers"]) == (2 if fixture in ("ConstructedStorage.rs", "ComputedStorage.rs") else 3), "missing policy premises")
         proof = codec_replay._replay(subject, ROOT, dest, generator=transition_report.plan,
                                      scope="decoded_storage_projection")
         require(proof["status"] == "replayed", "unreplayed transition")
@@ -82,6 +82,10 @@ def replay(root, fixture, out, *, arithmetic=False):
             require(trace["slots"] == slots and trace["durability"] == ("temporary" if temp else "persistent")
                     and [w["callee"].split("::")[-1] for w in trace["writes"]] ==
                     ["set", "extend_ttl", "extend_ttl" if temp else "extend_ttl_with_limits"], "wrong renewals")
+        if fixture == "ComputedStorage.rs" and name != "reset":
+            prefix = "History.Writer0." if name == "position" else ""
+            require("RecordProof.Ledger." + prefix + "arithmetic_exact_0" in proof["statements"],
+                    "missing checked i128 correspondence")
         if fixture in ("TtlOperations.rs", "WriteTtl.rs"):
             required = ["ttl_exact", "ttl_deadline", "ttl_failure", "ttl_return", "ttl_guest_failure",
                         *(f"ttl_reject_{i}" for i in range(model["inputs"]))]
@@ -94,7 +98,7 @@ def replay(root, fixture, out, *, arithmetic=False):
                     "missing keyed ABI obligations")
         if name == "read":
             require("RecordProof.Ledger.WriterHistory.history_sound" in proof["statements"], "missing history")
-        if name == "position" and fixture == "ConstructedStorage.rs":
+        if name == "position" and fixture in ("ConstructedStorage.rs", "ComputedStorage.rs"):
             policy = transition_report.keyed_policy.replayed(policy, subject, proof["statements"])
             require(all(w["status"] == "checked_under_model" for w in policy["writers"]),
                     "undischarged constructed writer")
@@ -131,8 +135,9 @@ if __name__ == "__main__":
     parser.add_argument("--write-ttl", type=Path)
     parser.add_argument("--keyed", type=Path)
     parser.add_argument("--constructed", type=Path)
+    parser.add_argument("--computed", type=Path)
     parser.add_argument("--arithmetic", action="store_true", help="use RecordArithmetic.json with --only constructed")
-    parser.add_argument("--only", choices=["branch", "operations", "ttl", "write-ttl", "keyed", "constructed"])
+    parser.add_argument("--only", choices=["branch", "operations", "ttl", "write-ttl", "keyed", "constructed", "computed"])
     args = parser.parse_args()
     if args.arithmetic and args.only != "constructed":
         parser.error("--arithmetic requires --only constructed")
@@ -142,10 +147,11 @@ if __name__ == "__main__":
                                      (args.ttl, "ttl", "TtlOperations.rs"),
                                      (args.write_ttl, "write-ttl", "WriteTtl.rs"),
                                      (args.keyed, "keyed", "KeyedStorage.rs"),
+                                     (args.computed, "computed", "ComputedStorage.rs"),
                                      (args.constructed, "constructed", "ConstructedStorage.rs")):
             if args.only and args.only != label:
                 continue
             root = path.resolve() if path else build(args.out.resolve() / label, fixture)
             dest = args.out.resolve()
-            replay(root, fixture, dest / "constructed-proofs" if label == "constructed" else dest,
+            replay(root, fixture, dest / (label + "-proofs") if label in ("constructed", "computed") else dest,
                    arithmetic=args.arithmetic)

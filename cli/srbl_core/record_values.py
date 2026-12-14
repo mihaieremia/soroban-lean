@@ -39,7 +39,7 @@ def field(scope, decl, operand, local):
     place = operand["Move"]
     require(place["ty"] == decl["ty"], "different record field type")
     kind, value = local[place["kind"]["Local"]]
-    if kind == "widen":
+    if kind in ("widen", "computed"):
         require(value["type"] == ty, "different cast destination")
         return dict(value, name=name)
     require(kind == "input" and scope.inputs[value] == decl["ty"], "unsupported record field expression")
@@ -58,6 +58,8 @@ def expression(f, prefix):
     ty = f["type"]
     if "literal" in f:
         return str(f["literal"] % (2**128) if ty.endswith("128") else f["literal"])
+    if "binary" in f:
+        return f"BitVec.ofInt 128 {integer_term(f, prefix)}"
     arg = f"{prefix}{f['index']}"
     if ty == f["source"]:
         return arg
@@ -107,6 +109,8 @@ def _affine(expr, fields, products):
             return None
         if "literal" in f:
             return f["literal"], {}
+        if "binary" in f:
+            return 0, {(("computed", f["name"]), f["lower"], f["upper"]): 1}
         return 0, {(f["index"], *limits(f["source"])): 1}
     if op not in ("add", "sub", "mul"):
         return None
@@ -171,3 +175,41 @@ def sufficient(writer, expression, schema, products=None):
                 "eq": lo == hi == 0, "ne": 0 < lo or hi < 0}[op if positive else opposite[op]]
 
     return entails(expression)
+
+
+def binary(scope, expr, local):
+    mode, left, right = expr
+    require(isinstance(mode, dict) and len(mode) == 1, "expected checked integer operation")
+    op, behavior = next(iter(mode.items()))
+    require(op in ("Add", "Sub", "Mul") and behavior == "Panic", "unsupported arithmetic mode")
+    operands = []
+    for arg in (left, right):
+        place = arg["Copy"][0] if "Copy" in arg else arg["Move"]
+        kind, value = local[place["kind"]["Local"]]
+        require(kind == "widen" and value["type"] == scope.value_type(place["ty"]) == "i128",
+                "expected widened i128 operands")
+        operands.append(value)
+    a, b = [limits(x["source"])[1] for x in operands]
+    lo, hi = {"Add": (0, a+b), "Sub": (-b, a), "Mul": (0, a*b)}[op]
+    require(-(2**127) <= lo and hi < 2**127, "possible checked i128 overflow")
+    result = dict(type="i128", binary=op, operands=operands, lower=lo, upper=hi)
+    scope.computations.append(result)
+    return "computed", result
+
+
+def integer_term(field, prefix):
+    x, y = [f"({prefix}{v['index']}.toNat : Int)" for v in field["operands"]]
+    sign = {"Add": "+", "Sub": "-", "Mul": "*"}[field["binary"]]
+    return f"({x} {sign} {y})"
+
+
+def arithmetic_bounds(field, prefix, j):
+    term = integer_term(field, prefix)
+    lo, hi = field["lower"], field["upper"]
+    if field["binary"] == "Mul":
+        x, y = field["operands"]
+        a, b = limits(x["source"])[1], limits(y["source"])[1]
+        return (f"  have range{j} := SorobanLean.SDK.RecordBounds.product "
+                f"({prefix}{x['index']}.toNat : Int) ({prefix}{y['index']}.toNat : Int) "
+                f"0 {a} 0 {b} {lo} {hi} (by omega) (by omega) (by decide +kernel)")
+    return f"  have range{j} : ({lo} : Int) ≤ {term} ∧ {term} ≤ {hi} := by omega"

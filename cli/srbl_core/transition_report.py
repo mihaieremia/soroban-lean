@@ -135,6 +135,9 @@ def plan(subject):
         generated, names, laws, assumption = ttl_transition.plan(model, schema, result)
     elif model["format"] == "srbl-storage-operation-v1":
         generated, names, laws, assumption = storage_operations.plan(model, schema, result)
+        if any(storage_operations.checked_fields(w) for w in [model, *subject.get("writers", [])]):
+            generated = "import SorobanLean.SDK.CheckedRecord\n" + generated
+            assumption += " Checked i128 results fit the modeled width. Compiler lowering remains assumed."
         if subject.get("writers"):
             extra, history = keyed_history.generate(model, subject["writers"], schema, result)
             generated = "import SorobanLean.SDK.KeyedInvariant\nimport SorobanLean.SDK.KeyedInterleave\nimport SorobanLean.SDK.InstalledHistory\n" + generated

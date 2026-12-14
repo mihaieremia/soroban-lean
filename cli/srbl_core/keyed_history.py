@@ -31,6 +31,8 @@ def generate(reader, writers, schema, codecs):
                         "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history",
                         "installed_identity", "installed_rejected", "installed_bound", "installed_frame",
                         "installed_no_effect", "installed_separation", "installed_history")]
+    names.extend(f"History.Writer{i}.arithmetic_exact_{j}" for i, w in enumerate(writers)
+                 for j, _ in ops.checked_fields(w))
     laws = f"""
 namespace History
 open KeyedHistory SorobanLean.SDK.Invocation

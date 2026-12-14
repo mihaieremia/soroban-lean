@@ -163,6 +163,7 @@ import SorobanLean.SDK.InstalledHistory
 import SorobanLean.SDK.InstalledInvariant
 import SorobanLean.SDK.SnapshotRead
 import SorobanLean.SDK.RecordBounds
+import SorobanLean.SDK.CheckedRecord
 import SorobanLean.SDK.LazyMapRead
 import SorobanLean.SDK.VecConstruction
 

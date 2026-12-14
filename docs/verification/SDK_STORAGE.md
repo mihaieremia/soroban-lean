@@ -776,3 +776,25 @@ not establish that equivalent Rust arithmetic would avoid overflow.
 The 52 statements replayed for this stronger policy overlap the previous
 fixture's coverage. Tightening any arithmetic bound by one leaves the
 deposit premise open while reset still satisfies the predicate.
+
+### Checked arithmetic before a storage write
+
+Run `python3 -B experiments/strict/check_projections.py .srbl/record/computed-run --only computed`
+with a fresh directory. In `ComputedStorage.rs`, deposit stores the product
+of the amount and timestamp as a synthetic arithmetic example. Charon
+records two widening casts followed by a multiplication with overflow
+mode `Panic`. The amount is a u64 and the timestamp is a u32.
+
+The direct record projector accepts a checked i128 addition, subtraction
+or multiplication of two operands widened from u32 or u64 when their
+full ranges fit. It rejects a potentially overflowing product, a wrapping
+mode or a discarded arithmetic result. This path does not model a reachable
+arithmetic panic. The synthetic u64 by u64 control stays unsupported.
+
+For each computed field, `arithmetic_exact_*` proves that checked evaluation
+succeeds and that decoding the constructed field yields the integer result.
+`set_committed` links the same record to the modeled read after a successful
+write. The getter history rechecks the arithmetic claim in the corresponding
+writer namespace. The compiler capture and interpretation of its operators
+remain trusted. The proof does not establish equivalence of compiled Wasm,
+Rust panic handling or production resource charges.

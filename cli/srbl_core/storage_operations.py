@@ -29,6 +29,8 @@ class Operation(Initializer):
         return identifier(name.split("::", 1)[1])
 
     def rhs(self, expr, local):
+        if "BinaryOp" in expr and getattr(self, "scalar_cast", False):
+            return record_values.binary(self, expr["BinaryOp"], local)
         if "UnaryOp" in expr:
             if "Cast" in expr["UnaryOp"][0]:
                 self.scalar_cast = True
@@ -38,6 +40,9 @@ class Operation(Initializer):
             if "Move" in operand or "Copy" in operand:
                 place = operand["Move"] if "Move" in operand else operand["Copy"][0]
                 value = local[place["kind"]["Local"]]
+                if value[0] == "computed":
+                    require(self.value_type(place["ty"]) == "i128", "different arithmetic destination")
+                    return value
                 require(value[0] == "input" and self.inputs[value[1]] == place["ty"], "invalid key input")
                 return value
         if "Aggregate" in expr and expr["Aggregate"][1]:
@@ -107,6 +112,7 @@ class Operation(Initializer):
 
 def project(doc, fn):
     scope = Operation(doc)
+    scope.computations = []
     try:
         env, *scope.inputs = fn["signature"]["inputs"]
         if scope.inputs:
@@ -125,6 +131,9 @@ def project(doc, fn):
         return None
     if scope.inputs and not hasattr(scope, "slots"):
         return None
+    for computation in scope.computations:
+        require(any(f.get("operands") is computation["operands"] for f in getattr(scope, "record_fields", [])),
+                "discarded arithmetic result")
     op = scope.operation
     require(not scope.writes and len(scope.calls) == 3 and returned[0] == op,
             "unexpected effects or discarded storage result")
@@ -153,6 +162,7 @@ def project(doc, fn):
         used = set(scope.slots)
         if hasattr(scope, "record_fields"):
             model["record_fields"] = scope.record_fields
+            used.update(v["index"] for f in scope.record_fields for v in f.get("operands", []))
             used.update(f["index"] for f in scope.record_fields if "index" in f)
         elif op == "set":
             model["value_slot"] = scope.value_slot
@@ -169,6 +179,29 @@ def parameters(model, prefix="a"):
         params.append(f" ({prefix}{i} : Domain {codec})")
         args.append(f" {prefix}{i}")
     return "".join(params), "".join(args)
+
+
+def checked_fields(model):
+    return [(j, f) for j, f in enumerate(model.get("record_fields", [])) if "binary" in f]
+
+
+def arithmetic_laws(model):
+    params, _ = parameters(model)
+    proofs = []
+    for j, field in checked_fields(model):
+        z = record_values.integer_term(field, "a")
+        value = record_values.render(model) + ".f_" + identifier(field["name"])
+        bounds = [f"  have bound{i} := a{i}.toNat_lt" for i, t in enumerate(model["inputs"])
+                  if t in ("u32", "u64")]
+        proofs.append(f"""
+theorem arithmetic_exact_{j}{params} :
+    SorobanLean.SDK.RecordBounds.checkedI128 {z} = some {value} ∧
+    {value}.toInt = {z} := by
+{chr(10).join(bounds)}
+{record_values.arithmetic_bounds(field, "a", j)}
+  exact SorobanLean.SDK.RecordBounds.checked_exact {z} (by omega)
+""")
+    return "".join(proofs)
 
 
 def render(model):
@@ -192,7 +225,7 @@ def target (ctx : Context){params} : Cell {ty} (Domain {vc}) :=
   ⟨ctx, .{durability}, {ty}.codec.toKeyCodec, {vc}, .v_{identifier(variant)}{fields}⟩
 
 def operation (ctx : Context){params} := (target ctx{args}).{op}{value_arg}
-end RecordProof.Ledger
+{arithmetic_laws(model)}end RecordProof.Ledger
 """
 
 
@@ -339,5 +372,6 @@ theorem key_rejected (ctx : Context) (s t : State) (f : GuestAbi.Frame) ({words}
   unfold invokeKey at bad
   repeat' first | split at bad | exact failed_storage bad | cases bad <;> exact ⟨rfl, rfl⟩
 """
+    names.extend(f"arithmetic_exact_{j}" for j, _ in checked_fields(model))
     return render(model), names, laws, ("Restored ledger, enforced footprint, modeled operation and guest export. "
                                        "Instance effects precede dirty-map flush. Production traps and metering remain open.")
