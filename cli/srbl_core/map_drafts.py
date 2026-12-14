@@ -8,6 +8,7 @@ draft or its negation at that witness. Both verdicts concern the extracted
 effect model, not compiled execution, and stay conditional on extraction.
 """
 from itertools import count
+from hashlib import sha256
 import re
 import subprocess
 
@@ -120,7 +121,7 @@ def program(row, fields, field, member=None):
         raise Unsupported("unsupported argument type")
     local_types = row.get("local_types", {})
     scope, opaque, records = set(ints), [], {}
-    maps, version, steps, committed, skipped = {}, count(1), [], None, []
+    maps, version, steps, committed, skipped, skipped_effects = {}, count(1), [], None, [], []
 
     def free(bind):
         """An uninterpreted integer local: a parameter of the model."""
@@ -133,6 +134,9 @@ def program(row, fields, field, member=None):
             continue
         if isinstance(effect, effect_records.Opaque):
             skipped.append(effect.kind)
+            skipped_effects.append(dict(kind=effect.kind, text=effect.text,
+                                        **({"name": effect.bind} if effect.bind is not None else {}),
+                                        **({"helpers": effect.helpers} if effect.helpers is not None else {})))
             if effect.bind is not None:
                 free(effect.bind)
             continue
@@ -196,7 +200,8 @@ def program(row, fields, field, member=None):
     used = {name for step in steps for name in _names(step)}
     opaque = [name for name in dict.fromkeys(opaque) if name in used]
     return dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed,
-                record=bool(struct), opaque=opaque, skipped=sorted(set(skipped)))
+                record=bool(struct), opaque=opaque, skipped=sorted(set(skipped)),
+                skipped_effects=skipped_effects)
 
 
 def _names(node):
@@ -456,6 +461,140 @@ def proof(fn, prog, witness, predicate=None):
   omega"""
 
 
+_LITERAL = re.compile(r"(-?\d[\d_]*)(?:[iu](?:32|64|128))?")
+
+
+def _literal(text):
+    match = _LITERAL.fullmatch(text.strip())
+    return int(match[1].replace("_", "")) if match else None
+
+
+def _helper_literals(closure):
+    """Literal results of content-pinned, single-expression local helpers."""
+    values = {}
+    for helper in closure.get("helpers", []):
+        source = helper.get("source")
+        pin = helper.get("sha256")
+        path = helper.get("path")
+        if not (isinstance(source, str) and isinstance(pin, str) and isinstance(path, str)
+                and sha256(source.encode()).hexdigest() == pin and "{" in source):
+            continue
+        body = source.split("{", 1)[1].rsplit("}", 1)[0].strip()
+        if body.startswith("return "):
+            body = body[len("return "):].strip()
+        body = body.removesuffix(";").strip()
+        value = _literal(body)
+        if value is not None:
+            values[path] = value
+    return values
+
+
+def _opaque_literals(prog, closure):
+    helpers = _helper_literals(closure)
+    values = {}
+    for effect in prog["skipped_effects"]:
+        name = effect.get("name")
+        if effect["kind"] != "value" or name is None:
+            continue
+        value = _literal(effect["text"])
+        paths = (effect.get("helpers") or "").split()
+        if value is None and len(paths) == 1:
+            value = helpers.get(paths[0])
+        if value is not None:
+            values[name] = value
+    return values
+
+
+def _guard_condition(text):
+    """A simple successful-path integer condition, or None."""
+    match = re.fullmatch(r"(?:assert_ne|debug_assert_ne)!\((\w+),(-?\d[\d_]*(?:[iu](?:32|64|128))?)\)", text)
+    if match:
+        return match[1], "!=", _literal(match[2])
+    match = re.fullmatch(r"(?:assert|debug_assert)!\((.+)\)", text)
+    condition = match[1] if match else None
+    if condition is None:
+        match = re.fullmatch(r"assert_with_error!\([^,]+,([^,]+),.+\)", text)
+        condition = match[1] if match else None
+    if condition is None:
+        return None
+    condition = condition.strip().removeprefix("(").removesuffix(")")
+    match = re.fullmatch(r"(\w+)(!=|>=|<=|>|<)(-?\d[\d_]*(?:[iu](?:32|64|128))?)", condition)
+    if match:
+        return match[1], match[2], _literal(match[3])
+    match = re.fullmatch(r"(-?\d[\d_]*(?:[iu](?:32|64|128))?)(!=|>=|<=|>|<)(\w+)", condition)
+    if not match:
+        return None
+    reverse = {"!=": "!=", ">=": "<=", "<=": ">=", ">": "<", "<": ">"}
+    return match[3], reverse[match[2]], _literal(match[1])
+
+
+def _excludes(condition, name, target):
+    if condition is None or condition[0] != name:
+        return False
+    _, op, bound = condition
+    return (op == "!=" and target == bound) or (op == ">" and target <= bound) or (
+        op == ">=" and target < bound) or (op == "<" and target >= bound) or (
+        op == "<=" and target > bound)
+
+
+def _conditional_reachable(prog, witness, closure):
+    """Whether source facts place a successful call outside an `unless` plane.
+
+    Return (supported, guard indexes, reason). Literal helper bodies are used
+    only when their entire content-pinned body is that literal. A recognized
+    assertion is a successful-path constraint; every other guard stays opaque.
+    """
+    condition = witness["unless"]
+    coefficients = condition["coefficients"]
+    expected = condition["equals"]
+    literals = _opaque_literals(prog, closure)
+    fixed = sum(coefficient * literals[name] for name, coefficient in coefficients.items()
+                if name in literals)
+    unknown = [(name, coefficient) for name, coefficient in coefficients.items() if name not in literals]
+    if not unknown:
+        if fixed != expected:
+            return True, set(), "literal producer is outside the excluded equation"
+        return False, set(), "literal producer forces the excluded equation"
+    if len(unknown) != 1:
+        return False, set(), "no source constraint establishes a value outside the excluded equation"
+    name, coefficient = unknown[0]
+    remainder = expected - fixed
+    if remainder % coefficient:
+        return True, set(), "the excluded equation has no integer solution"
+    target = remainder // coefficient
+    for i, effect in enumerate(prog["skipped_effects"]):
+        if effect["kind"] == "guard" and _excludes(_guard_condition(effect["text"]), name, target):
+            return True, {i}, f"guard excludes {name} = {target}"
+    return False, set(), f"no source constraint establishes {name} != {target}"
+
+
+def _unchecked_reachability(prog, ignored, closure):
+    """Skipped effects that can prevent the concrete witness from reaching the commit."""
+    literal_names = set(_opaque_literals(prog, closure))
+    unsafe = []
+    for i, effect in enumerate(prog["skipped_effects"]):
+        if i in ignored:
+            continue
+        kind = effect["kind"]
+        call_value = kind == "value" and effect.get("helpers") and effect.get("name") not in literal_names
+        if kind not in ("guard", "call", "external_call") and not call_value:
+            continue
+        if kind == "guard":
+            label = f"guard `{effect['text']}`"
+        elif effect.get("helpers"):
+            label = "call " + effect["helpers"]
+        else:
+            label = f"call `{effect['text']}`"
+        unsafe.append(label)
+    return list(dict.fromkeys(unsafe))
+
+
+def _open(row, diagnostic, field, witness):
+    row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + ["map draft: " + diagnostic]))
+    row[field] = witness
+    row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})
+
+
 def _source(site):
     method = site["method"]
     return "pub " + method if site.get("trait_impl") and re.match(r"fn\b", method) else method
@@ -507,9 +646,10 @@ def _check(directory, library, name, body, signature):
     return expected[name], digest(directory / "Proof.lean")
 
 
-def discharge(rows, resolutions, out, library, closures=None):
+def discharge(rows, resolutions, out, library, closures=None, scan=None):
     """Settle each supported map draft as checked or refuted under the extracted model."""
     for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions, closures)):
+        replay_evidence = None
         try:
             prog = program(method, fields, field, row["predicate"]["collection"].get("member"))
             for site in row["predicate"].get("observations", []):
@@ -518,6 +658,40 @@ def discharge(rows, resolutions, out, library, closures=None):
                 if "amount" in site and site["amount"] not in prog["ints"] + prog["opaque"]:
                     raise Unsupported("draft delta is neither an argument nor a computed local")
             witness = counterexample(prog, row["predicate"])
+            ignored = set()
+            target, = row["entrypoints"]
+            closure = (closures or {}).get(target, {})
+            if witness is not None and witness.get("unless"):
+                reachable, ignored, reason = _conditional_reachable(prog, witness, closure)
+                if not reachable:
+                    _open(row, "conditional counterexample only: " + reason,
+                          "conditional_counterexample", witness)
+                    continue
+            unchecked = _unchecked_reachability(prog, ignored, closure) if witness is not None else []
+            if unchecked:
+                if scan is None:
+                    _open(row, "counterexample reachability unchecked: skipped guard/call " + "; ".join(unchecked),
+                          "unchecked_counterexample", witness)
+                    continue
+                from . import witness_replay
+                package, name = target.split("::", 1)
+                endpoints = [ep["abi"] for ep in scan.get("packages", {}).get(package, {}).get("endpoints", [])
+                             if ep.get("name") == name]
+                require(len(endpoints) == 1, "witness replay needs the scanned endpoint ABI")
+                replay_evidence = witness_replay.replay(
+                    scan, package, endpoints[0], method, fields, field, witness, closure,
+                    out / "witness-replay")
+                row["witness_replay"] = replay_evidence
+                if replay_evidence.get("status") != "confirmed":
+                    reason = replay_evidence.get("reason") or "native replay produced no reason"
+                    label = ("counterexample not reached by native replay: " if
+                             replay_evidence.get("status") == "not_reached" else
+                             "counterexample native replay unavailable: ")
+                    _open(row, label + reason, "unchecked_counterexample", witness)
+                    continue
+                # Preserve the fail-closed witness if the subsequent Lean
+                # refutation check itself cannot be completed.
+                row["unchecked_counterexample"] = witness
             statement = claim("step", prog, row["predicate"])
             if witness is not None:
                 statement = refutation("step", prog, row["predicate"], witness)
@@ -539,6 +713,8 @@ def discharge(rows, resolutions, out, library, closures=None):
         report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
                       verdict="refuted" if witness else "checked", counterexample=witness,
                       theorem=theorem, statement_sha256=statement_sha256, proof_sha256=proof_sha256)
+        if replay_evidence is not None:
+            report.update(reachability="replayed", witness_replay=replay_evidence)
         report["sha256"] = fingerprint(report)
         write_json(directory / "report.json", report)
         status = "refuted_under_model" if witness else "checked_under_model"
@@ -547,6 +723,10 @@ def discharge(rows, resolutions, out, library, closures=None):
                    theorem_types={theorem: statement_sha256})
         if witness:
             row["counterexample"] = witness
+        if replay_evidence is not None:
+            from . import witness_replay
+            row.pop("unchecked_counterexample", None)
+            row["reachability"] = "replayed"
         extra = list(ASSUMPTIONS)
         if prog["record"]:
             extra.append("Struct entries are (tracked member, rest) pairs. The rest is never computed, only "
@@ -559,5 +739,7 @@ def discharge(rows, resolutions, out, library, closures=None):
         if witness and "guard" in prog["skipped"]:
             extra.append("Guards are not modeled: the counterexample assumes a successful call can reach "
                          "these arguments and values.")
+        if replay_evidence is not None:
+            extra.append(witness_replay.ASSUMPTION)
         row["assumptions"] = list(dict.fromkeys(row["assumptions"] + extra))
         row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})

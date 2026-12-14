@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from srbl_core import map_drafts, source_resolution, state_candidates, storage_effects, storage_helpers
 from srbl_core.evidence import fingerprint
@@ -126,6 +127,12 @@ REORDERED = BUGGY.replace("""    records.set(token_in, in_rec);
 """, """    records.set(token_out, out_rec);
     records.set(token_in, in_rec);
 """)
+# The same conditional aliasing witness, but the opaque producer can only
+# return the one value excluded by that witness.
+ZERO_REORDERED = REORDERED.replace("""    let scaled = amount_in * (10_000 - fee) / 10_000;
+    out_rec.balance * scaled / (in_rec.balance + scaled)
+""", """    0
+""")
 # The second record is read again after the first write.
 FIXED = HELPERS + PROLOGUE + """    pull(&e, &token_in, &user, amount_in);
     push(&e, &token_out, &user, amount_out);
@@ -209,6 +216,63 @@ class Expansion(unittest.TestCase):
 
 
 class RecordDrafts(unittest.TestCase):
+    def test_native_replay_only_promotes_a_confirmed_witness(self):
+        def checked(directory, _library, _name, _body, _signature):
+            directory.mkdir(parents=True)
+            return "s" * 64, "p" * 64
+
+        rows, resolved, closures, _ = drafts(BUGGY)
+        row = rows["storage_reconciliation"]
+        abi = dict(name="trade", outputs=["i128"], inputs=[
+            dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
+            dict(name="token_out", type="address"), dict(name="user", type="address")])
+        scan = dict(packages={"p": dict(endpoints=[dict(name="trade", abi=abi)])})
+        confirmed = dict(status="confirmed", reachability="replayed", input_sha256="i" * 64,
+                         source_sha256="r" * 64, command=["cargo", "test"],
+                         observed=dict(post_state="96", return_value="5"))
+        with tempfile.TemporaryDirectory() as out, \
+                patch("srbl_core.witness_replay.replay", return_value=confirmed), \
+                patch("srbl_core.map_drafts._check", side_effect=checked):
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, scan)
+        self.assertEqual(row["status"], "refuted_under_model")
+        self.assertEqual(row["reachability"], "replayed")
+        self.assertEqual(row["witness_replay"]["observed"]["post_state"], "96")
+        self.assertTrue(any("testutils" in assumption for assumption in row["assumptions"]))
+
+        rows, resolved, closures, _ = drafts(BUGGY)
+        row = rows["storage_reconciliation"]
+        rejected = dict(status="not_reached", input_sha256="i" * 64, source_sha256="r" * 64,
+                        command=["cargo", "test"], reason="invocation rejected the aliased addresses")
+        with tempfile.TemporaryDirectory() as out, \
+                patch("srbl_core.witness_replay.replay", return_value=rejected):
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, scan)
+        self.assertEqual(row["status"], "open")
+        self.assertIn("unchecked_counterexample", row)
+        self.assertTrue(any("not reached by native replay" in text for text in row["diagnostics"]))
+
+    @unittest.skipUnless(shutil.which("lake"), "requires the pinned Lean toolchain")
+    def test_skipped_guard_or_call_keeps_refutation_open(self):
+        rows, resolved, closures, _ = drafts(BUGGY)
+        row = rows["storage_reconciliation"]
+        with tempfile.TemporaryDirectory() as out:
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures)
+        self.assertEqual(row["status"], "open")
+        self.assertTrue(any("counterexample reachability unchecked: skipped guard/call" in d
+                            for d in row["diagnostics"]), row.get("diagnostics"))
+        self.assertEqual(row["unchecked_counterexample"]["aliases"], [["token_in", "token_out"]])
+
+    @unittest.skipUnless(shutil.which("lake"), "requires the pinned Lean toolchain")
+    def test_unrealizable_opaque_delta_keeps_conditional_refutation_open(self):
+        rows, resolved, closures, _ = drafts(ZERO_REORDERED)
+        row = rows["storage_reconciliation"]
+        with tempfile.TemporaryDirectory() as out:
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures)
+        self.assertEqual(row["status"], "open")
+        witness = row["conditional_counterexample"]
+        self.assertEqual(witness["unless"], dict(coefficients={"amount_out": 1}, equals=0))
+        self.assertTrue(any("conditional counterexample" in d for d in row["diagnostics"]),
+                        row.get("diagnostics"))
+
     def test_aliasing_search(self):
         for text in (BUGGY, STALE):
             witness, prog, row = search(text)
@@ -297,15 +361,13 @@ pub fn quote(""").replace("    write_records(&e, records);", "    check(amount_o
                     verdicts[label, row["predicate"]["operation"]] = row["status"]
                     if row["status"] != "open":
                         self.assertEqual(row["replay"], "passed")
-                    else:
-                        print(row.get("diagnostics"))
         self.assertEqual(verdicts, {
             ("buggy", "storage_frame"): "checked_under_model",
-            ("buggy", "storage_reconciliation"): "refuted_under_model",
+            ("buggy", "storage_reconciliation"): "open",
             ("stale", "storage_frame"): "checked_under_model",
-            ("stale", "storage_reconciliation"): "refuted_under_model",
+            ("stale", "storage_reconciliation"): "open",
             ("reordered", "storage_frame"): "checked_under_model",
-            ("reordered", "storage_reconciliation"): "refuted_under_model",
+            ("reordered", "storage_reconciliation"): "open",
             ("fixed", "storage_frame"): "checked_under_model",
             ("fixed", "storage_reconciliation"): "checked_under_model"})
 
@@ -346,7 +408,7 @@ class RepositoryRun(unittest.TestCase):
                         verdicts[label, operation] = row["status"]
         self.assertEqual(verdicts, {
             ("buggy", "storage_frame"): "checked_under_model",
-            ("buggy", "storage_reconciliation"): "refuted_under_model",
+            ("buggy", "storage_reconciliation"): "open",
             ("fixed", "storage_frame"): "checked_under_model",
             ("fixed", "storage_reconciliation"): "checked_under_model"})
 
