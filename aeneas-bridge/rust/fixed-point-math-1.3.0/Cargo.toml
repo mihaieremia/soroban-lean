@@ -1,0 +1,13 @@
+[package]
+name = "soroban-fixed-point-math"
+version = "1.3.0"
+edition = "2021"
+publish = false
+description = "Unmodified soroban-fixed-point-math 1.3.0 sources, extracted against soroban-sdk-aeneas-shim"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+soroban-sdk = { package = "soroban-sdk-aeneas-shim", path = "../soroban-sdk-aeneas-shim" }

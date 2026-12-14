@@ -19,5 +19,6 @@ import SorobanLeanAeneas.CrossContract
 import SorobanLeanAeneas.ConcreteWitness
 import SorobanLeanAeneas.Tactics
 import SorobanLeanAeneas.Patterns
+import SorobanLeanAeneas.FixedPointMathSpecs
 
 #assert_standard_axioms SorobanLeanAeneas

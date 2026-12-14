@@ -126,13 +126,22 @@ def collect(scan, plan, models, library, out, *, index=None, router=None, effect
                 observations.append(row)
         observations.extend(protocol_flows.infer(scan, resolved, closures, sorted(selected)))
         if effects == "llbc":
-            from . import llbc_effects
+            from . import llbc_accounting, llbc_effects
             from .execution import write_json
             ir = llbc_effects.extract(scan)
             write_json(out / "effects-llbc.json", ir)
             extra["llbc_effects"] = llbc_effects.differential(ir, scan, resolved, closures, sorted(selected))
             drafts, extra["storage_inference"] = llbc_effects.analyze(
                 scan, resolved, closures, sorted(selected), ir=ir)
+            bridge = Path(library).resolve().parent / "aeneas-bridge"
+            acct_rows = llbc_accounting.infer(
+                ir.get("endpoints", {}),
+                aeneas_bridge_dir=bridge if bridge.is_dir() else None,
+                check_lean=bridge.is_dir(),
+                selected=sorted(selected),
+            )
+            observations = [r for r in observations if r.get("kind") != "accounting"]
+            observations.extend(acct_rows)
         else:
             drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
         from . import map_drafts
