@@ -87,9 +87,9 @@ def configure(name, sub):
         sub.add_argument("--max-requests", type=int, default=32)
         sub.add_argument("--skills", choices=("auto", "off", "all"), default="auto",
                          help="Security skills sent to providers: by stage and trigger (auto), none, or every stage skill")
-        sub.add_argument("--provider-model", help="Codex model, passed as codex exec -m and recorded in the journal")
+        sub.add_argument("--provider-model", help="Codex model (default gpt-5.6-sol), passed as codex exec -m and recorded in the journal")
         sub.add_argument("--provider-config", action="append", default=[], metavar="KEY=VALUE",
-                         help="Codex config override, passed as codex exec -c and recorded (repeatable)")
+                         help="Codex config override after the pinned daybreak=true, passed as codex exec -c and recorded (repeatable)")
         sub.add_argument("--skill", action="append", default=[], metavar="NAME",
                          help="Always load this security skill for its stages (repeatable)")
         sub.add_argument("--require-coverage", action="store_true", help="Reject excluded methods")

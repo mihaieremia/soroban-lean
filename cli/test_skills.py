@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from srbl_core import skill_library
 from srbl_core.execution import CheckError
+from srbl_core import routing
 from srbl_core.routing import Router
 
 HERE = Path(__file__).resolve().parent
@@ -140,7 +141,13 @@ class Wiring(unittest.TestCase):
         self.assertIn("--ignore-user-config", cmd)
         self.assertEqual(cmd[cmd.index("-m") + 1], "model-a")
         self.assertEqual(cmd[cmd.index("-c") + 1], "daybreak=true")
-        self.assertEqual((router.summary()["model"], router.summary()["config"]), ("model-a", ["daybreak=true"]))
+        self.assertEqual((router.summary()["model"], router.summary()["config"]),
+                         ("model-a", ["daybreak=true", "daybreak=true"]))
+        pinned = Router(self.root / "pinned", provider="codex", permit=lambda s, p: True, synthetic_root=self.root)
+        pinned.request("discover", dict(rust="z"))
+        cmd, = self.run_mock.call_args.args
+        self.assertEqual(cmd[cmd.index("-m") + 1], routing.CODEX_MODEL)
+        self.assertEqual(pinned.summary()["config"], list(routing.CODEX_CONFIG))
         with self.assertRaisesRegex(CheckError, "provider or fixture changed"):
             Router(self.root / "codex", provider="codex", permit=lambda s, p: True, synthetic_root=self.root,
                    model="model-b").request("discover", dict(rust="y"))

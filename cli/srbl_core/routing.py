@@ -94,6 +94,11 @@ def _claude(prompt, deadline, usage, allowance):
         return _decode(envelope["result"])
 
 
+# srbl ignores ~/.codex/config.toml for isolation, so it pins the Codex model
+# itself: without a pin Codex falls back to a default that declines security
+# review. --provider-model and --provider-config override; later -c wins.
+CODEX_MODEL = "gpt-5.6-sol"
+CODEX_CONFIG = ("daybreak=true",)
 _CODEX_CONFIG = re.compile(r"[a-z][a-z0-9_.]{0,63}=[A-Za-z0-9_.\"-]{1,64}")
 
 
@@ -162,12 +167,15 @@ class Router:
                 "a provider model applies to Codex only")
         require(all(isinstance(c, str) and _CODEX_CONFIG.fullmatch(c) for c in provider_config)
                 and (not provider_config or provider == "codex"), "invalid Codex config override")
+        if provider == "codex":
+            model = model or CODEX_MODEL
+            provider_config = (*CODEX_CONFIG, *provider_config)
         self.model, self.provider_config = model, tuple(provider_config)
         self.skills = skills
         self.force_skills = tuple(sorted(set(force_skills)))
         self.identity = dict(provider=provider)
-        if model or provider_config:
-            self.identity.update(model=model, config=list(self.provider_config))
+        if self.model or self.provider_config:
+            self.identity.update(model=self.model, config=list(self.provider_config))
         if provider != "offline":
             # A journal answered under one skill library never replays under another.
             library = skill_library.library_digest() if skills != "off" else None
