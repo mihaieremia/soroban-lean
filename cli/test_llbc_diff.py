@@ -152,6 +152,43 @@ class Canonical(unittest.TestCase):
             dict(kind="auth", op="require_auth", arg="from"),
         ])
 
+    def test_dump_text_batches_same_short_name_safely(self):
+        import json, tempfile
+        from unittest import mock
+        import llbc_effects_dump as dump
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from srbl_core import helper_closure, source_resolution, state_candidates
+
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d) / "ws"
+            ws.mkdir()
+            run_dir = Path(d) / "run"
+            (run_dir / "scan").mkdir(parents=True)
+            (run_dir / "scan" / "report.json").write_text(json.dumps({"workspace": str(ws)}))
+            resolved = {"pkg1::initialize": {"status": "resolved"}, "pkg2::initialize": {"status": "resolved"}}
+            calls = []
+
+            def fake_analyze(scan, res, clo, selected=None):
+                calls.append(list(selected))
+                for t in selected:
+                    key = "k1" if t.startswith("pkg1") else "k2"
+                    state_candidates.extract(t, "initialize", {})
+                    # override seen via extract mock below
+
+            def fake_extract(source, name, closure, guarded=False):
+                key = "DataKey::K1" if source.startswith("pkg1") else "DataKey::K2"
+                return (dict(status="supported", fields={"k": dict(key=key, storage="instance", type="Address")},
+                             endpoints={"initialize": dict(effects=[dict(op="set", field="k")])}), None, None)
+
+            with mock.patch.object(source_resolution, "resolve", return_value=resolved), \
+                 mock.patch.object(helper_closure, "resolve", return_value={}), \
+                 mock.patch.object(state_candidates, "extract", side_effect=fake_extract), \
+                 mock.patch.object(state_candidates, "analyze", side_effect=fake_analyze):
+                out = dump._dump_text(run_dir)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(out["pkg1::initialize"]["effects"][0]["key"], "DataKey::K1")
+        self.assertEqual(out["pkg2::initialize"]["effects"][0]["key"], "DataKey::K2")
+
     def test_markdown_surfaces_llbc_issues(self):
         text = dict(endpoints={"p::a": row(effects=[SET])})
         llbc = dict(endpoints={"p::a": dict(status="unsupported_effects", drafts=[], effects=[],

@@ -98,6 +98,14 @@ def supports_llbc(bindir, env):
     return "--effects" in proc.stdout
 
 
+def _make_venv(venv_dir, wheel):
+    venv.create(venv_dir, with_pip=True, symlinks=True)
+    bindir = venv_dir / "bin"
+    subprocess.run([bindir / "python", "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps",
+                    "--quiet", wheel], check=True, capture_output=True)
+    return bindir
+
+
 def run_arm(case, arm, ctx):
     """One isolated `srbl repo` run, kept under out/work, and its collected result."""
     work = ctx["out"] / "work" / arm / case["id"]
@@ -106,11 +114,10 @@ def run_arm(case, arm, ctx):
     (work / "tmp").mkdir(parents=True)
     workspace = work / "root" / "ws"
     ev.materialize(case, workspace)
-    venv.create(work / "venv", with_pip=True, symlinks=True)
-    bindir = work / "venv" / "bin"
-    subprocess.run([bindir / "python", "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps",
-                    "--quiet", ctx["wheel"]], check=True, capture_output=True)
+    bindir = ctx.get("bindir") or _make_venv(work / "venv", ctx["wheel"])
     env = ev.case_env(case, "offline", work, ctx["library"], bindir)
+    if ctx.get("scan_cache"):
+        env["SRBL_SCAN_CACHE_DIR"] = str(ctx["scan_cache"])
     if arm == "llbc" and not supports_llbc(bindir, env):
         return dict(arm=arm, stub="the wheel under test has no `srbl repo --effects`", endpoints={})
     run_dir = work / "run"
@@ -313,7 +320,11 @@ def main(argv=None):
     seed = next((r for r in sorted(ev.repo_roots()) if (r / ".lake").is_dir()), None)
     library, library_info = ev.prime_library(args.cache.resolve(), seed)
     out.mkdir(parents=True)
-    ctx = dict(out=out, wheel=wheel, library=library, keep_work=args.keep_work)
+    bindir = _make_venv(out / "_venv", wheel)
+    scan_cache = out / "_scan_cache"
+    scan_cache.mkdir(exist_ok=True)
+    ctx = dict(out=out, wheel=wheel, library=library, bindir=bindir, scan_cache=scan_cache,
+               keep_work=args.keep_work)
 
     def one(case):
         try:
@@ -331,6 +342,9 @@ def main(argv=None):
 
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         results = dict(pool.map(one, selected))
+    if not args.keep_work:
+        shutil.rmtree(out / "_venv", ignore_errors=True)
+        shutil.rmtree(scan_cache, ignore_errors=True)
     summary = summarize(results)
     summary.update(wheel_sha256=ev.digest(wheel.read_bytes()), library=library_info)
     ev.write(out / "report.json", dict(summary, results=results))

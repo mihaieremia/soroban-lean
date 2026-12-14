@@ -125,19 +125,41 @@ def _dump_text(run_dir):
 
     state_candidates.extract = observe
     targets = sorted(t for t, site in resolved.items() if isinstance(site, dict))
-    endpoints = {}
+    # Group targets so no two targets in the same batch share a short endpoint name.
+    batches = []
     for target in targets:
-        seen.clear()
-        try:
-            state_candidates.analyze(scan, resolved, closures, selected=[target])
-        except Exception as error:  # noqa: BLE001 - recorded per endpoint, the dump goes on
-            endpoints[target] = dict(error=f"{type(error).__name__}: {error}")
-            continue
+        short = target.split("::", 1)[1]
+        for batch, names in batches:
+            if short not in names:
+                batch.append(target)
+                names.add(short)
+                break
+        else:
+            batches.append(([target], {short}))
+
+    def _record(target):
         name = target.split("::", 1)[1]
         analyses = [a for n, a in seen if n == name]
         chosen = next((a for a in analyses if a.get("status") == "supported"), analyses[0] if analyses else None)
         endpoints[target] = dict(extracted=bool(chosen and chosen.get("status") == "supported"),
                                  effects=canonical(chosen, name))
+
+    endpoints = {}
+    for batch, _ in batches:
+        seen.clear()
+        try:
+            state_candidates.analyze(scan, resolved, closures, selected=batch)
+            for target in batch:
+                _record(target)
+        except Exception:  # noqa: BLE001 - fall back to per-target isolation on batch error
+            for target in batch:
+                seen.clear()
+                try:
+                    state_candidates.analyze(scan, resolved, closures, selected=[target])
+                except Exception as error:  # noqa: BLE001
+                    endpoints[target] = dict(error=f"{type(error).__name__}: {error}")
+                else:
+                    _record(target)
     return endpoints
 
 
