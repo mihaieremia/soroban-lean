@@ -163,9 +163,13 @@ _STORAGE_HANDLES = {"Persistent", "Temporary", "Instance"}
 
 
 def _statements(tokens):
-    """Split a block body at top-level semicolons; the last part is the tail."""
+    """Split a block body at top-level semicolons; the last part is the tail.
+
+    A block statement (`if … { } else { }`, `while`, `for`, `loop`) ends at its
+    closing brace when no `else` follows, as Rust allows without a semicolon.
+    """
     parts, current, depth = [], [], 0
-    for token in tokens:
+    for i, token in enumerate(tokens):
         if token in ("(", "[", "{"):
             depth += 1
         elif token in (")", "]", "}"):
@@ -174,8 +178,12 @@ def _statements(tokens):
         if token == ";" and not depth:
             parts.append(current)
             current = []
-        else:
-            current.append(token)
+            continue
+        current.append(token)
+        if (token == "}" and not depth and current[:1] in (["if"], ["while"], ["for"], ["loop"])
+                and tokens[i + 1:i + 2] != ["else"] and i + 1 < len(tokens)):
+            parts.append(current)
+            current = []
     _check(depth == 0)
     return parts, current
 
@@ -278,7 +286,10 @@ def _shorthand(tokens):
     out, stack = [], []
     for i, t in enumerate(tokens):
         if t == "{":
-            stack.append(bool(i and re.fullmatch(r"[A-Z]\w*", tokens[i - 1])))
+            # `T {` is a literal unless T is a type in a signature or an item header.
+            stack.append(bool(i and re.fullmatch(r"[A-Z]\w*", tokens[i - 1])
+                              and tokens[i - 2:i - 1] not in (["->"], ["impl"], ["struct"], ["enum"], ["for"],
+                                                              ["trait"], ["union"], ["mod"], [":"])))
         elif t == "}" and stack:
             stack.pop()
         literal = stack and stack[-1] and t not in ("{", "}")
@@ -542,6 +553,21 @@ class Helpers:
                     out[i] = f"{TOKEN_METHOD}{token}__{ident}"
         return out
 
+    def guard_clause(self, path):
+        """The helper's body starts with `if C { return E; }`: inlining splits it into two paths."""
+        tokens = self.sources[path]
+        if "{" not in tokens:
+            return False
+        body = tokens[tokens.index("{") + 1:-1]
+        if body[:1] != ["if"] or "{" not in body:
+            return False
+        open_ = body.index("{")
+        close = _close(body, open_)
+        if close is None or body[open_ + 1:open_ + 2] != ["return"] or body[close + 1:close + 2] == ["else"]:
+            return False
+        # Only a straight-line remainder splits cleanly; otherwise the call stays opaque, as before.
+        return not any(t in ("return", "while", "loop", "for", "match", "if") for t in body[close + 1:])
+
     def constructs(self, path):
         """The helper's whole body is one struct literal: a pure constructor or conversion."""
         tokens = self.sources[path]
@@ -746,7 +772,7 @@ def _call(tokens):
     return tokens[i], args, end, None, tokens[i - 2] if i >= 2 else None
 
 
-def expand(source, name, closure, depth=8, tokens=False, guarded=False, runner=None):
+def expand(source, name, closure, depth=8, tokens=False, guarded=False, runner=None, paths_mode=False):
     """Splice storage-touching local helpers into one flat body with unique let names.
 
     Returns the rewritten source and the ordered list of inlined helper
@@ -779,7 +805,8 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False, runner=N
         if (call[3] is None) != (receiver is None):
             return None, None
         mutates = receiver == "&mut self" or any(a[:2] == ["&", "mut"] for a in call[1])
-        if (mutates or helpers.touches_storage(helper["path"]) or helpers.constructs(helper["path"]) or
+        if (mutates or helpers.touches_storage(helper["path"]) or helpers.constructs(helper["path"])
+                or paths_mode and helpers.guard_clause(helper["path"]) or
                 inline_tokens and helpers.calls_tokens(helper["path"])):
             return call, helper
         return None, None
@@ -840,9 +867,37 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False, runner=N
         _check(not is_tail)
         return out_tokens
 
+    def frame_branch(statement):
+        """An `if C { A } [else { B }]` statement, kept whole as a checked opaque marker."""
+        return ["__srbl_frame_branch", "!", "("] + statement + [")", ";"]
+
+    def guard_return(h_body):
+        """`if C { return E; } rest`: (C, E, rest) for a leading guard-clause early return, else None."""
+        if h_body[:1] != ["if"] or "{" not in h_body:
+            return None
+        open_ = h_body.index("{")
+        close_ = _close(h_body, open_)
+        if close_ is None or h_body[close_ + 1:close_ + 2] == ["else"]:
+            return None
+        arm = h_body[open_ + 1:close_]
+        if arm[:1] != ["return"] or "return" in arm[1:]:
+            return None
+        value = arm[1:-1] if arm[-1:] == [";"] else arm[1:]
+        return h_body[1:open_], value, h_body[close_ + 1:]
+
+    def combine(alternatives, options):
+        out = [(a + o, ca + co) for a, ca in alternatives for o, co in options]
+        if len(out) > 16:
+            raise _Unsupported("more than 16 paths")
+        return out
+
     def splice(body, visible, level, owner):
-        out = []
+        """Alternatives (tokens, path conditions) for a body. One alternative per path."""
+        alternatives = [([], [])]
         for statement, is_tail in parts(body, visible, owner):
+            if statement[:1] == ["if"]:
+                alternatives = combine(alternatives, [(frame_branch(statement), [])])
+                continue
             bind, value = None, statement
             if statement[:1] == ["let"]:
                 eq = statement.index("=") if "=" in statement else None
@@ -850,27 +905,40 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False, runner=N
                 bind, value = statement[:eq + 1], statement[eq + 1:]
             call, helper = inlinable(value, owner)
             if not (helper and call[2] == len(value) - 1):
-                out.append(statement + ([] if is_tail else [";"]))
+                alternatives = combine(alternatives, [(statement + ([] if is_tail else [";"]), [])])
                 visible.update(_declared_all(statement))
                 continue
             path = helper["path"]
             if level >= depth:
                 raise _Unsupported(f"storage helpers nest deeper than {depth} at {path}")
             require(sha256(helper["source"].encode()).hexdigest() == helper["sha256"], "changed storage helper")
+            hoisted = []
             try:
                 h_tokens = list(_tokens(helper["source"]))
                 h_tokens = helpers.mark(path, h_tokens, _lines(helper["source"], helper.get("line") or 0))
                 h_formals, h_head, h_body = _signature(_shorthand(h_tokens))
-                actuals = ([call[3]] if call[3] else []) + [_actual(a) for a in call[1]]
+                actuals = [call[3]] if call[3] else []
+                for arg in call[1]:
+                    try:
+                        actuals.append(_actual(arg))
+                    except _Unsupported:
+                        # An expression argument: evaluate it first, in argument order, into a fresh local.
+                        _check(arg[:2] != ["&", "mut"] and "mut" not in arg)
+                        fresh = _fresh("arg", visible | set(arg))
+                        visible.add(fresh)
+                        hoisted += ["let", fresh, "="] + arg + [";"]
+                        actuals.append(fresh)
             except _Unsupported:
                 raise _Unsupported(f"{path}: signature or argument outside identifier forwarding") from None
             _check(len(actuals) == len(h_formals))
-            if "return" in h_body or any(t in ("while", "loop", "for", "if", "match") for t in h_body):
+            guard = guard_return(h_body)
+            rest_body = guard[2] if guard else h_body
+            if ("return" in rest_body or any(t in ("while", "loop", "for", "match") for t in rest_body)):
                 if call[3] is None and any(a[:2] == ["&", "mut"] for a in call[1]):
-                    out.append(havoc(path, call, value, is_tail))
+                    alternatives = combine(alternatives, [(havoc(path, call, value, is_tail), [])])
                     continue
-                raise _Unsupported(f"{path}: early return or control flow")
-            h_statements, h_tail = _statements(h_body)
+                raise _Unsupported(f"{path}: early return or control flow beyond a leading guard clause")
+            h_statements, h_tail = _statements(rest_body)
             types = helpers.formal_types(path)
             # Every Env value is the one host environment: bind Env formals to the method's env.
             actuals = [formals[0] if types.get(f, [])[-1:] == ["Env"] else a for f, a in zip(h_formals, actuals)]
@@ -880,61 +948,95 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False, runner=N
                 for local in _declared_all(st):
                     if local not in mapping:
                         mapping[local] = _fresh(local, taken) if local in visible else local
-            renamed = _rename(h_body, mapping)
             self_type = helpers.self_type(path)
-            if self_type:
-                # `Self { … }` names the impl's type, so literals of different impls stay apart.
-                renamed = [self_type if t == "Self" and renamed[k + 1:k + 2] in (["{"], ["::"]) else t
-                           for k, t in enumerate(renamed)]
+
+            def prepare(tokens_):
+                renamed_ = _rename(tokens_, mapping)
+                if self_type:
+                    # `Self { … }` names the impl's type, so literals of different impls stay apart.
+                    renamed_ = [self_type if t == "Self" and renamed_[k + 1:k + 2] in (["{"], ["::"]) else t
+                                for k, t in enumerate(renamed_)]
+                return renamed_
+
             chain.append(dict(path=helper["path"], citation=helper["citation"], sha256=helper["sha256"],
                               arguments={f: a if isinstance(a, str) else "".join(a)
                                          for f, a in zip(h_formals, actuals)}))
-            inner = splice(renamed, visible, level + 1, path)
-            if bind is None and not is_tail:
-                # A discarded result: keep its tail as a statement.
-                if inner and inner[-1] != ";":
-                    inner.append(";")
-            elif bind is not None and bind[1:2] == ["("]:
-                # `let (a, mut b) = helper(..)` with a tuple tail: one let per element.
-                _check(inner and inner[-1] != ";")
-                cut = _tail_start(inner)
-                tail = inner[cut:]
-                _check(tail[:1] == ["("] and _close(tail, 0) == len(tail) - 1)
-                elements, _ = _split_args(tail, 0)
-                pattern = [t for t in bind[2:bind.index(")")] if t != ","]
-                names = []
-                for j, t in enumerate(pattern):
-                    if t != "mut":
-                        names.append((pattern[j - 1] == "mut" if j else False, t))
-                _check(len(names) == len(elements))
-                lets = []
-                for (mutable, n), element in zip(names, elements):
-                    lets += ["let"] + (["mut"] if mutable else []) + [n, "="] + element + [";"]
-                    visible.add(n)
-                inner = inner[:cut] + lets
-            elif bind is not None:
-                _check(inner and inner[-1] != ";")
-                cut = _tail_start(inner)
-                returns = h_head[h_head.index("->") + 1:] if "->" in h_head else []
-                if ":" not in bind and returns and _untyped_read(inner[cut:]):
-                    # An untyped `.get(&k)` takes its type from the helper's declared result.
-                    bind = bind[:-1] + [":"] + returns + ["="]
-                inner = inner[:cut] + bind + inner[cut:] + [";"]
-                visible.add(_declared(bind))
-            out.append(inner)
-        return [t for part in out for t in part]
+            if guard:
+                # Two complementary paths: the guard holds and returns early, or it fails and the rest runs.
+                condition = _join_tokens(prepare(guard[0]))
+                inners = [(prepare(guard[1]), [dict(condition=condition, holds=True, at=path)]),
+                          (prepare(rest_body), [dict(condition=condition, holds=False, at=path)])]
+            else:
+                inners = [(prepare(h_body), [])]
+            options = []
+            for inner_body, conds in inners:
+                for inner, inner_conds in splice(inner_body, visible, level + 1, path):
+                    options.append((hoisted + bound(inner, bind, is_tail, h_head, visible), conds + inner_conds))
+            alternatives = combine(alternatives, options)
+        return alternatives
 
-    flat = splice(tokens[open_index + 1:close], set(formals), 0, closure["root"]["path"])
-    statements, tail = _statements(flat)
-    statements, tail = _unshadow(formals, statements, tail)
-    body = [t for s in statements for t in s + [";"]] + tail
-    return " ".join(head + ["{"] + body + ["}"]), chain, helpers
+    def bound(inner, bind, is_tail, h_head, visible):
+        """Attach an inlined body's tail to its binding (or keep it as a statement)."""
+        inner = list(inner)
+        if bind is None and not is_tail:
+            # A discarded result: keep its tail as a statement.
+            if inner and inner[-1] != ";":
+                inner.append(";")
+        elif bind is not None and bind[1:2] == ["("]:
+            # `let (a, mut b) = helper(..)` with a tuple tail: one let per element.
+            _check(inner and inner[-1] != ";")
+            cut = _tail_start(inner)
+            tail = inner[cut:]
+            _check(tail[:1] == ["("] and _close(tail, 0) == len(tail) - 1)
+            elements, _ = _split_args(tail, 0)
+            pattern = [t for t in bind[2:bind.index(")")] if t != ","]
+            names = []
+            for j, t in enumerate(pattern):
+                if t != "mut":
+                    names.append((pattern[j - 1] == "mut" if j else False, t))
+            _check(len(names) == len(elements))
+            lets = []
+            for (mutable, n), element in zip(names, elements):
+                lets += ["let"] + (["mut"] if mutable else []) + [n, "="] + element + [";"]
+                visible.add(n)
+            inner = inner[:cut] + lets
+        elif bind is not None:
+            _check(inner and inner[-1] != ";")
+            cut = _tail_start(inner)
+            returns = h_head[h_head.index("->") + 1:] if "->" in h_head else []
+            if ":" not in bind and returns and _untyped_read(inner[cut:]):
+                # An untyped `.get(&k)` takes its type from the helper's declared result.
+                bind = bind[:-1] + [":"] + returns + ["="]
+            inner = inner[:cut] + bind + inner[cut:] + [";"]
+            visible.add(_declared(bind))
+        return inner
+
+    paths = []
+    for flat, conditions in splice(tokens[open_index + 1:close], set(formals), 0, closure["root"]["path"]):
+        statements, tail = _statements(flat)
+        statements, tail = _unshadow(formals, statements, tail)
+        body = [t for s_ in statements for t in s_ + [";"]] + tail
+        paths.append((" ".join(head + ["{"] + body + ["}"]), conditions))
+    if paths_mode:
+        return paths, chain, helpers
+    if len(paths) != 1:
+        raise _Unsupported(f"{len(paths)} paths; path-sensitive analysis is required")
+    return paths[0][0], chain, helpers
 
 
 def _untyped_read(tokens):
     """A storage `.get(` without a turbofish in this expression."""
     return any(t == "get" and tokens[i - 1:i] == ["."] and tokens[i + 1:i + 2] == ["("] and "storage" in tokens
                for i, t in enumerate(tokens))
+
+
+def _join_tokens(tokens):
+    out = ""
+    for token in tokens:
+        if out and re.match(r"\w", token) and re.search(r"\w$", out):
+            out += " "
+        out += token
+    return out
 
 
 def _tail_start(tokens):
@@ -1034,3 +1136,22 @@ def batch_leg(source, name, closure):
         return leg_source, dict(leg=helper["path"], runner=runner["path"], unique_markets=citation)
     except (_Unsupported, ValueError):
         return None
+
+
+def extended_paths(source, name, closure, tokens=False, guarded=False, runner=None):
+    """Like extended, but one analysis per path: [(analysis, conditions)], inlined chain.
+
+    Paths split only at a leading guard-clause early return in an inlined
+    helper, into the guard holding and failing, so they are exhaustive.
+    Returns (None, reason) when the body cannot be expanded.
+    """
+    usable, _, others = closure_gaps(closure, guarded, runner)
+    if not usable:
+        return None, ("helper closure is partial: " + "; ".join(others)) if others else None
+    try:
+        paths, chain, helpers = expand(source, name, closure, tokens=tokens, guarded=guarded, runner=runner,
+                                       paths_mode=True)
+    except (_Unsupported, ValueError) as error:
+        return None, f"helper expansion failed: {str(error) or type(error).__name__}"
+    return [(storage_effects.extract(text, [name], address_keys=True, helpers=helpers), conditions)
+            for text, conditions in paths], chain

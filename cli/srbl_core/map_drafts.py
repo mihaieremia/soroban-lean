@@ -707,10 +707,10 @@ def _unchecked_reachability(prog, ignored, closure):
             continue
         kind = effect["kind"]
         call_value = kind == "value" and effect.get("helpers") and effect.get("name") not in literal_names
-        if kind not in ("guard", "call", "external_call") and not call_value:
+        if kind not in ("guard", "call", "external_call", "branch") and not call_value:
             continue
-        if kind == "guard":
-            label = f"guard `{effect['text']}`"
+        if kind in ("guard", "branch"):
+            label = f"{kind} `{effect['text']}`"
         elif effect.get("helpers"):
             label = "call " + effect["helpers"]
         else:

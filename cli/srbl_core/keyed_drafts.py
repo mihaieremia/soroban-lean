@@ -17,9 +17,11 @@ from . import effect_records, storage_effects
 
 _INTEGER = r"[iu](?:32|64|128)"
 _PATH = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+_LITERAL = re.compile(r"(-?[0-9][0-9_]*)(?:" + _INTEGER + r")?")
 _UNWRAP = r"\.(?:unwrap|unwrap_optimized)\(\)|\.unwrap_or_else\(\|\|panic(?:_with_error)?!\(.*\)\)"
-_CHECKED = re.compile(r"(.+?)\.checked_(add|sub)\(([A-Za-z_][\w.]*)\)(?:" + _UNWRAP + r")")
-_BINARY = re.compile(r"([A-Za-z_][\w.]*)([+-])([A-Za-z_][\w.]*)")
+_OPERAND = r"[A-Za-z_][\w.]*|-?[0-9][0-9_]*(?:" + _INTEGER + r")?"
+_CHECKED = re.compile(r"(.+?)\.checked_(add|sub)\((" + _OPERAND + r")\)(?:" + _UNWRAP + r")")
+_BINARY = re.compile(r"(" + _OPERAND + r")([+-])(" + _OPERAND + r")")
 
 
 class _Unknown(Exception):
@@ -53,7 +55,10 @@ class _Evaluator:
         self.keys = {}        # struct local -> {member: key path} for key-valued members
 
     def path(self, text):
-        """Value of a member path such as `cache.cash` or `entry.action.amount`."""
+        """Value of a member path such as `cache.cash` or `entry.action.amount`, or an integer literal."""
+        literal = _LITERAL.fullmatch(text)
+        if literal:
+            return _linear(terms=[(int(literal[1].replace("_", "")), 1)])
         text = text.replace(".clone()", "")
         parts = text.split(".")
         if parts[0] in self.values and len(parts) == 1:
@@ -73,7 +78,7 @@ class _Evaluator:
         raise _Unknown(f"{text} is unknown")
 
     def expression(self, text):
-        if _PATH.fullmatch(text.replace(".clone()", "")):
+        if _PATH.fullmatch(text.replace(".clone()", "")) or _LITERAL.fullmatch(text):
             return self.path(text)
         match = _CHECKED.fullmatch(text)
         if match:
@@ -92,8 +97,8 @@ class _Evaluator:
             raise _Unknown("a delta depends on stored members")
         sign = 1 if op == "add" else -1
         added = [(sign * c, n) for c, n in right["terms"]]
-        return _linear(left["base"], left["terms"] + added,
-                       left.get("flow", []) + [("add" if s > 0 else "sub", n) for s, n in added])
+        flow = [("add" if s > 0 else "sub", n) if n != 1 else ("const", s) for s, n in added]
+        return _linear(left["base"], left["terms"] + added, left.get("flow", []) + flow)
 
     def run(self, effects):
         writes = []
@@ -110,10 +115,16 @@ class _Evaluator:
                     # An opaque producer cuts member provenance when used as a struct. As a scalar
                     # it is an uninterpreted computed local: a symbolic delta, as in map drafts.
                     self.structs[e.bind] = _Cut(f"`{e.bind}` comes from opaque `{e.text[:60]}`")
-                    self.values[e.bind] = _linear(terms=[(1, e.bind)])
+                    try:
+                        # A copy or checked ± of tracked scalars keeps its linear form.
+                        value = self.expression(e.text)
+                        self.values[e.bind] = value if not value.get("opaque") else _linear(terms=[(1, e.bind)])
+                    except _Unknown:
+                        self.values[e.bind] = _linear(terms=[(1, e.bind)])
             elif isinstance(e, effect_records.Let):
-                if _PATH.fullmatch(e.value.replace(".clone()", "")) and e.value.split(".")[0] in self.structs \
-                        and "." not in e.value.replace(".clone()", ""):
+                source_ = e.value.replace(".clone()", "")
+                if (_PATH.fullmatch(source_) and "." not in source_ and source_ in self.structs
+                        and not isinstance(self.structs[source_], _Cut)):
                     source = e.value.replace(".clone()", "")
                     self.structs[e.bind] = dict(self.structs[source])
                     self.origin.pop(e.bind, None)
@@ -211,12 +222,13 @@ def goals(row, fields):
                 continue
             if not linear["terms"]:
                 continue
-            terms = [dict(sign=c, amount=n) for c, n in linear["terms"]]
+            terms = [dict(sign=c, amount=n) if n != 1 else dict(constant=c) for c, n in linear["terms"]]
             scope = dict(kind="keyed_member", storage=info.get("storage"), field=info.get("key"),
                          entry_type=info.get("type"), member=member, key=key)
             relation = dict(forall="call", arithmetic="Int",
                             eq=[{"member": "post"}, {"add": [{"member": "pre"}, {"sum": terms}]}])
-            changes = " ".join(f"{'+' if t['sign'] > 0 else '−'} {t['amount']}" for t in terms)
+            changes = " ".join(f"{'+' if t['sign'] > 0 else '−'} {t['amount']}" if "amount" in t else
+                               f"{'+' if t['constant'] > 0 else '−'} {abs(t['constant'])}" for t in terms)
             flow = [dict(op=op, label=label) for op, label in linear["flow"]]
             predicate = dict(operation="keyed_member_reconciliation", domain="success", collection=scope,
                              observations=dict(read=key, write=key, flow=flow), relation=relation)
@@ -237,20 +249,23 @@ ASSUMPTIONS = [
 def lean(predicate):
     """A Lean program replaying the member flow, and its claim post = pre + Σ ± delta."""
     terms = predicate["relation"]["eq"][1]["add"][1]["sum"]
-    names = list(dict.fromkeys(t["amount"] for t in terms))
+    names = list(dict.fromkeys(t["amount"] for t in terms if "amount" in t))
     ident = {n: "v_" + re.sub(r"\W", "_", n) for n in names}
     lines, current, k = [], "pre", 0
     for step in predicate["observations"]["flow"]:
         k += 1
         if step["op"] in ("read", "copy"):
             lines.append(f"  let c{k} := {current}  -- {step['op']} {step['label']}")
+        elif step["op"] == "const":
+            lines.append(f"  let c{k} := {current} + ({step['label']} : Int)")
         else:
             sym = "+" if step["op"] == "add" else "-"
             lines.append(f"  let c{k} := {current} {sym} {ident[step['label']]}")
         current = f"c{k}"
     params = " ".join(f"({ident[n]} : Int)" for n in names)
     program = f"def step (pre : Int) {params} : Int :=\n" + "\n".join(lines) + f"\n  {current}"
-    total = " + ".join(f"({'-' if t['sign'] < 0 else ''}{ident[t['amount']]})" for t in terms) or "0"
+    total = " + ".join(f"({'-' if t['sign'] < 0 else ''}{ident[t['amount']]})" if "amount" in t else
+                       f"({t['constant']} : Int)" for t in terms) or "0"
     args = " ".join(ident[n] for n in names)
     claim = f"∀ (pre : Int) {params}, step pre {args} = pre + ({total})"
     return program, claim

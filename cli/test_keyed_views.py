@@ -165,5 +165,81 @@ class KeyedMembers(unittest.TestCase):
             self.assertEqual(keyed[0]["status"], "checked_under_model", keyed[0].get("diagnostics"))
 
 
+FEE = CREDIT.replace("""pub fn credit(env: &Env, market: &MarketKey, amount: i128) {
+    let mut snapshot = read_snapshot(env, market);
+    snapshot.cash = snapshot.cash.checked_add(amount).unwrap();
+    write_snapshot(env, market, &snapshot);
+}""", """pub fn net(gross: i128, fee: i128, charged: bool) -> i128 {
+    if !charged || fee == 0 {
+        return gross;
+    }
+    gross.checked_sub(fee).unwrap()
+}
+
+pub fn credit(env: &Env, market: &MarketKey, amount: i128) {
+    let mut snapshot = read_snapshot(env, market);
+    let fee = 7i128;
+    let charged = amount > 100;
+    let paid = net(amount, fee, charged);
+    if paid > 0 {
+        check(paid);
+    }
+    snapshot.cash = snapshot.cash.checked_add(paid).unwrap();
+    write_snapshot(env, market, &snapshot);
+}
+
+pub fn check(paid: i128) {
+    assert!(paid >= 0);
+}""")
+
+
+class KeyedPaths(unittest.TestCase):
+    def run_scan(self, text):
+        ep = dict(name="get_cash", abi=dict(name="get_cash", outputs=[], inputs=[
+            dict(name="market", type={"udt": {"name": "MarketKey"}}), dict(name="amount", type="i128")]))
+        package = dict(status="discovered", endpoints=[ep], project=dict(source="lib.rs"))
+        root = tempfile.mkdtemp()
+        Path(root, "lib.rs").write_text(text)
+        scan = dict(workspace=root, status="completed", packages=dict(p=package))
+        resolved = source_resolution.resolve(scan)
+        graph = closure(text, root="p::get_cash")
+        expanded, _ = storage_helpers.extended_paths(
+            "pub fn get_cash" + text.split("pub fn get_cash")[1].rsplit("}", 1)[0], "get_cash", graph)
+        shutil.rmtree(root)
+        return expanded
+
+    def test_guard_clause_splits_into_complementary_paths(self):
+        paths = self.run_scan(FEE)
+        self.assertEqual(len(paths), 2)
+        conditions = [c for _, cs in paths for c in cs]
+        self.assertEqual({c["holds"] for c in conditions}, {True, False})
+        self.assertEqual(len({c["condition"] for c in conditions}), 1)
+        terms = []
+        for analysis, _ in paths:
+            self.assertEqual(analysis["status"], "supported", analysis["diagnostics"])
+            row = analysis["endpoints"]["get_cash"]
+            # The storage-free `if` stays a checked frame branch.
+            self.assertIn("branch", {e.get("kind") for e in row["effects"]})
+            (predicate, _), = list(keyed_drafts.goals(row, analysis["fields"]))
+            terms.append(predicate["relation"]["eq"][1]["add"][1]["sum"])
+        self.assertEqual(terms[0], [dict(sign=1, amount="amount")])
+        self.assertEqual(terms[1], [dict(sign=1, amount="amount"), dict(constant=-7)])
+        if shutil.which("lake"):
+            for (analysis, _), sums in zip(paths, terms):
+                row = analysis["endpoints"]["get_cash"]
+                (predicate, description), = list(keyed_drafts.goals(row, analysis["fields"]))
+                item = dict(id="k", status="open", predicate=predicate, assumptions=[], sha256="0")
+                with tempfile.TemporaryDirectory() as out:
+                    keyed_drafts.discharge([item], Path(out), ROOT)
+                self.assertEqual(item["status"], "checked_under_model", item.get("diagnostics"))
+
+    def test_branch_that_writes_storage_fails_closed(self):
+        writes = FEE.replace("        check(paid);\n", "        write_snapshot(env, market, &snapshot);\n")
+        paths = self.run_scan(writes)
+        for analysis, _ in paths:
+            self.assertEqual(analysis["status"], "blocked")
+            self.assertTrue(any("storage" in d for d in analysis["diagnostics"]), analysis["diagnostics"])
+
+
 if __name__ == "__main__":
     unittest.main()
