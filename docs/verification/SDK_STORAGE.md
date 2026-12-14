@@ -298,3 +298,11 @@ outside the written keys. The chained guest result starts with the prior
 lookup function and applies each assignment in compiler order. Mutation
 of a map with malformed unrelated records, production panic lowering,
 metering and correspondence with executable Rust remain open.
+
+Use `--helpers` in place of `--update` for the nested writer fixture.
+SRBL resolves local structured helper bodies and tracks the same map
+through mutable reborrows and shared borrows for saving. The trace records
+the caller declarations and both invocations of the same leaf helper.
+The supported shape has one map. Opaque bodies, recursive calls, multiple
+mutable map arguments and escaping map references keep the projection open.
+The model still relies on the compiler's borrow checking.

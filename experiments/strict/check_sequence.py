@@ -26,19 +26,22 @@ def discover(workspace, wasm, package, replace=False):
     return project, {key: dict(source=source_resolution.receipt(row)) for key, row in resolved.items()}
 
 
-def fixture(replace, update):
+def fixture(replace, update, helpers):
+    if helpers:
+        return "UpdateHelpers.rs"
     if update:
         return "UpdateRegistry.rs"
     return "ReplaceRegistry.rs" if replace else "SequenceRegistry.rs"
 
 
-def main(out, replace=False, update=False):
+def main(out, replace=False, update=False, helpers=False):
+    update = update or helpers
     replace = replace or update
     out.mkdir(parents=True, exist_ok=False)
     workspace = out / "contract"
     (workspace / "src").mkdir(parents=True)
     for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"),
-                     (fixture(replace, update), "src/lib.rs")):
+                     (fixture(replace, update, helpers), "src/lib.rs")):
         shutil.copyfile(HERE / src, workspace / dst)
     inputs = dict(sources={f: digest(workspace / f) for f in ("Cargo.toml", "src/lib.rs")},
                   lock=digest(workspace / "Cargo.lock"))
@@ -51,7 +54,8 @@ def main(out, replace=False, update=False):
     wasm = base / "strict_registry.wasm"
     project, index = discover(workspace, wasm, package, replace)
     version = "srbl-replace-check-v1" if replace else "srbl-sequence-check-v2"
-    report = dict(format="srbl-update-check-v1" if update else version, inputs=inputs, wasm=digest(wasm),
+    version = "srbl-update-check-v1" if update else version
+    report = dict(format="srbl-update-helpers-v1" if helpers else version, inputs=inputs, wasm=digest(wasm),
                   repository=dict(inventory=sorted(index), endpoint_index=index))
     schema = type_compiler.extract(wasm, crate=workspace)
     write_json(base / "schema.json", schema)
@@ -66,9 +70,25 @@ def main(out, replace=False, update=False):
     verify(out, report)
 
 
+def check_paths(trace):
+    local = [c for c in trace["calls"] if "definition" in c]
+    require([c["callee"] for c in local] == ["strict_registry::state::" + name
+            for name in ("load", "apply", "put", "put", "save")], "different writer helper chain")
+    load, apply, put, again, save = [c["declaration"] for c in local]
+    root = trace["declaration"]
+    require(put == again and local[2]["statement"] != local[3]["statement"], "lost repeated call")
+    sets = [c for c in trace["calls"] if c["callee"] == "soroban_sdk::map::Map::set"]
+    require([c["arguments"] for c in sets] == [[0, 1], [2, 3]] and
+            all(c["callers"] == [root, apply, put] for c in sets), "different mutation provenance")
+    get, = [c for c in trace["calls"] if c["callee"].endswith("Persistent::get")]
+    require(get["callers"] == [root, load] and trace["writes"][0]["callers"] == [root, save],
+            "different storage provenance")
+
+
 def verify(out, report):
     package = "strict-registry"
-    update = report["format"] == "srbl-update-check-v1"
+    helpers = report["format"] == "srbl-update-helpers-v1"
+    update = helpers or report["format"] == "srbl-update-check-v1"
     replace = update or report["format"] == "srbl-replace-check-v1"
     require(replace or report["format"] in ("srbl-sequence-check-v1", "srbl-sequence-check-v2"), "unknown sequence receipt")
     rows = report["strict"]["endpoints"]
@@ -76,7 +96,7 @@ def verify(out, report):
             (["strict-registry::read", "strict-registry::replace"] if replace else
              ["strict-registry::initialize", "strict-registry::read"]), "different endpoint inventory")
     for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"),
-                     (fixture(replace, update), "src/lib.rs")):
+                     (fixture(replace, update, helpers), "src/lib.rs")):
         pin = report["inputs"]["lock"] if dst == "Cargo.lock" else report["inputs"]["sources"][dst]
         require(digest(HERE / src) == digest(out / "contract" / dst) == pin, "different source fixture")
     for rel, pin in report["artifacts"].items():
@@ -115,6 +135,8 @@ def verify(out, report):
                 writer["correspondence"] == reader["correspondence"] == "open", "incorrect builder scope")
         require(reader["chains"] == ["strict_registry::Registry::replace"], "missing map writer")
         trace = json.loads((base / "transitions" / writer["directory"] / "trace.json").read_bytes())
+        if helpers:
+            check_paths(trace)
         write, = trace["writes"]
         require(write["key"] == ["strict_registry::DataKey", "Accounts"] and
                 write["durability"] == "persistent" and write["value"] == [
@@ -164,6 +186,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--inspect", action="store_true", help="check the saved evidence without rebuilding")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--helpers", action="store_true", help="update through nested mutable helpers")
     mode.add_argument("--update", action="store_true", help="load and update a persistent map")
     mode.add_argument("--replace", action="store_true", help="build the populated map fixture")
     args = parser.parse_args()
@@ -171,4 +194,4 @@ if __name__ == "__main__":
     if args.inspect:
         verify(folder, json.loads((folder / "report.json").read_bytes()))
     else:
-        main(folder, args.replace, args.update)
+        main(folder, args.replace, args.update, args.helpers)

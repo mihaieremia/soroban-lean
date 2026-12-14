@@ -5,11 +5,41 @@ ADDRESS = "soroban_sdk::address::Address"
 
 
 class Builder(Initializer):
+    def check_argument(self, ty, value):
+        raw = ty["Untagged"]
+        if isinstance(raw, dict) and "Ref" in raw and raw["Ref"][2] == "Mut":
+            require(value[0] == "receiver" and value[1][1] is self.entries and
+                    self.ty(raw["Ref"][1]) == value[1][0], "mutable helper map mismatch")
+            return
+        if value[0] == "shared_map":
+            require(isinstance(raw, dict) and "Ref" in raw and raw["Ref"][2] == "Shared",
+                    "expected shared map parameter")
+            value = value[1]
+        super().check_argument(ty, value)
+
     def rhs(self, expr, local):
-        if expr.get("Ref", {}).get("kind") == "TwoPhaseMut":
-            index = expr["Ref"]["place"]["kind"]["Local"]
-            require(self.entries is not None and local[index][1] is self.entries, "different map receiver")
-            return ("receiver", index)
+        if "Ref" in expr:
+            ref = expr["Ref"]
+            place = ref["place"]["kind"]
+            indirect = "Projection" in place
+            if indirect:
+                base, op = place["Projection"]
+                require(op == "Deref", "unsupported map projection")
+                place = base["kind"]
+            src = local[place["Local"]]
+            if ref["kind"] in ("Mut", "TwoPhaseMut"):
+                if indirect:
+                    require(src[0] == "receiver", "invalid mutable reborrow")
+                    return src
+                require(self.entries is not None and src[1] is self.entries, "different map receiver")
+                return ("receiver", src)
+            if ref["kind"] == "Shared" and self.entries is not None:
+                if src[0] in ("receiver", "shared_map"):
+                    require(indirect, "nested map reference")
+                    return ("shared_map", src[1])
+                if src[1] is self.entries:
+                    require(not indirect, "invalid map dereference")
+                    return ("shared_map", src)
         if "Use" in expr and "Move" in expr["Use"][0]:
             src = expr["Use"][0]["Move"]["kind"]["Local"]
             value = local.pop(src)
@@ -21,18 +51,24 @@ class Builder(Initializer):
         target = item["call"]["func"]["Regular"]
         fid = target["kind"]["Fun"]
         fn = self.decl("fun", fid)
-        require(not fn["item_meta"]["is_local"], "unresolved builder helper")
-        name = self.method(fn)
         unwind = item["on_unwind"]["statements"]
         require(unwind[-1]["kind"] == "UnwindResume" and all(
             "StorageDead" in s["kind"] for s in unwind[:-1]), "effectful unwind")
+        if fn["item_meta"]["is_local"]:
+            args = [local.pop(a["Move"]["kind"]["Local"]) for a in item["call"]["args"]]
+            require(sum(v[0] == "receiver" for v in args) <= 1, "multiple mutable map arguments")
+            result = self.helper(fn, target, args, stmt)
+            require(result[0] not in ("receiver", "shared_map"), "escaping map reference")
+            return result
+        name = self.method(fn)
+        provenance = dict(callers=list(self.frames)) if len(self.frames) > 1 else {}
         if name in ("soroban_sdk::storage::Persistent::get", "core::option::Option::unwrap"):
             args = [local[a["Move"]["kind"]["Local"]] for a in item["call"]["args"]]
             types = target["generics"]["types"]
             actual = ["Never" if t == {"Untagged": "Never"} else self.ty(t) for t in types]
             ty = ("map", ADDRESS, self.record)
             self.calls.append(dict(callee=name, declaration=fid, statement=stmt["id"],
-                                   span=stmt["span"]["Untagged"]["data"]))
+                                   span=stmt["span"]["Untagged"]["data"], **provenance))
             require(self.entries is None and not self.writes, "multiple maps")
             if name.endswith("::get"):
                 receiver, key = args
@@ -46,6 +82,10 @@ class Builder(Initializer):
             self.entries = []
             return ty, self.entries
         if name != "soroban_sdk::map::Map::set":
+            if name == "soroban_sdk::storage::Persistent::set":
+                slot = item["call"]["args"][2]["Move"]["kind"]["Local"]
+                require(local[slot][0] == "shared_map", "expected borrowed map for persistent save")
+                local = {**local, slot: local[slot][1]}
             result = super().call(item, local, stmt)
             if name == "soroban_sdk::map::Map::new":
                 require(self.loaded is None and self.entries is None and not self.writes, "multiple maps")
@@ -54,7 +94,7 @@ class Builder(Initializer):
             return result
         receiver, key, value = [local.pop(a["Move"]["kind"]["Local"]) for a in item["call"]["args"]]
         require(receiver[0] == "receiver" and not self.writes, "unexpected set receiver or order")
-        ty, entries = local[receiver[1]]
+        ty, entries = receiver[1]
         types = target["generics"]["types"]
         actual = [self.ty(t) for t in types[:2]]
         errors = ["Never" if t == {"Untagged": "Never"} else self.ty(t) for t in types[2:]]
@@ -66,7 +106,7 @@ class Builder(Initializer):
                 "expected argument pair")
         entries.append([key[1], value[1]])
         self.calls.append(dict(callee=name, declaration=fid, statement=stmt["id"],
-                               span=stmt["span"]["Untagged"]["data"], arguments=entries[-1]))
+                               span=stmt["span"]["Untagged"]["data"], arguments=entries[-1], **provenance))
         return ("unit", None)
 
     def extract(self, fn):

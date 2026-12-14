@@ -58,6 +58,29 @@ class TransitionTests(unittest.TestCase):
             tr.plan(dict(schema=schema, transition=model))
         fn = doc["translated"]["fun_decls"][model["declaration"]]
         ops = fn["body"]["Structured"]["body"]["statements"]
+        if report["format"] == "srbl-update-helpers-v1":
+            decls = doc["translated"]["fun_decls"]
+            helpers = [c for c in model["calls"] if "definition" in c]
+            _, apply, put, again, _ = helpers
+            self.assertEqual(put["declaration"], again["declaration"])
+            leaf = decls[put["declaration"]]
+            original, leaf["body"] = leaf["body"], "Opaque"
+            with self.assertRaisesRegex(tr.UnsupportedTransition, "opaque helper"):
+                tr.project(doc, source, "replace")
+            leaf["body"] = original
+            borrow = next(op["kind"]["Assign"][1]["Ref"] for op in ops
+                          if "Assign" in op["kind"] and op["kind"]["Assign"][1].get("Ref", {}).get("kind") == "Mut")
+            borrow["kind"] = "Shared"
+            with self.assertRaisesRegex(tr.UnsupportedTransition, "invalid mutable reborrow"):
+                tr.project(doc, source, "replace")
+            borrow["kind"] = "Mut"
+            forwarded = next(op["kind"]["Call"]["call"]["args"] for op in ops if op["id"] == apply["statement"])
+            forwarded[2], forwarded[4] = forwarded[4], forwarded[2]
+            changed = tr.project(doc, source, "replace")
+            self.assertEqual(changed["writes"][0]["value"][1], [[0, 3], [2, 1]])
+            self.assertNotEqual(changed["source"], model["source"])
+            forwarded[2], forwarded[4] = forwarded[4], forwarded[2]
+            ops = leaf["body"]["Structured"]["body"]["statements"]
         if report["format"] == "srbl-update-check-v1":
             self.assertEqual(model["loaded"], model["writes"][0]["key"])
             scope = tr.Initializer(doc)
