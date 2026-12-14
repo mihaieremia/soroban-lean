@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from . import diverging_calls
+from . import diverging_calls, fn_item_eta
 from .execution import digest, require, write_json
 from .extraction import call_graph, link_sources
 from .manifest import IDENT
@@ -64,6 +64,13 @@ def isolate(workspace, package, ep, lean):
     require(not lean.exists() or not any(lean.iterdir()), "need a fresh native extraction directory")
 
     selectors = []
+    if origin.get("source_rewrite"):
+        # The scan translated this method from an eta-expanded copy. Rebuild the
+        # same copy from its record and extract there.
+        copy = lean.with_name(lean.name + "-eta-workspace")
+        require(not copy.exists(), "eta workspace copy already exists")
+        fn_item_eta.rematerialize(workspace, origin["source_rewrite"], copy)
+        workspace = copy
 
     def extract(selector):
         selectors.append(selector)
@@ -103,4 +110,7 @@ def isolate(workspace, package, ep, lean):
     result = dict(origin, translation_review=review(lean, origin, root, selectors))
     result.pop("llbc_rewrite", None)
     result["assumptions"] = [a for a in result.get("assumptions", []) if a != diverging_calls.ASSUMPTION]
-    return root, diverging_calls.merge(result, lean / "contract.llbc")
+    result = diverging_calls.merge(result, lean / "contract.llbc")
+    if origin.get("source_rewrite"):
+        result = fn_item_eta.merge(result, workspace)
+    return root, result

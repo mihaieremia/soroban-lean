@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 
-from . import contract_imports, diverging_calls
+from . import contract_imports, diverging_calls, fn_item_eta
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
 from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
@@ -219,11 +219,13 @@ def scan_endpoint(endpoint, functions, mode, root=None):
 def annotate_rewrite(evidence, attempt):
     """State an LLBC rewrite on endpoint evidence; drop the internal reachability list."""
     reachable = set(evidence.pop("reachable_ids"))
+    if attempt.get("source_copy"):
+        fn_item_eta.merge(evidence, attempt["source_copy"])
     rewrite = attempt.get("llbc_rewrite")
     if rewrite:
         # Any function in this LLBC may be reached indirectly, so the assumption
         # covers the whole artifact. List the statically reachable rewrites.
-        evidence["assumptions"] = [diverging_calls.ASSUMPTION]
+        evidence.setdefault("assumptions", []).append(diverging_calls.ASSUMPTION)
         evidence["diverging_calls"] = sorted({c["function"] for c in rewrite["calls"] if c["id"] in reachable})
         evidence["llbc_rewrite"] = diverging_calls.summarize(rewrite)
     return evidence
@@ -243,6 +245,30 @@ EVENT_SELECTORS = ("{impl soroban_sdk::events::Event for _}::topics",
                    "{impl soroban_sdk::events::Event for _}::data")
 EVENT_ASSUMPTION = ("#[contractevent] topic and data encodings (Event::topics, Event::data) are opaque. "
                     "Emitted event contents are not modeled.")
+
+
+def _retry_eta(root, out, metadata, failed, timeout, cargo_args):
+    """Repeat a failed scoped extraction in a copy with the rejected function items eta-expanded."""
+    llbc = out.parent / Path(failed["stages"][0]["log"]).parent.name / "contract.llbc"
+    try:
+        edits = fn_item_eta.plan(llbc, root, fn_item_eta.failed_shims(failed))
+        if not edits:
+            return None
+        copy = out.with_name(out.name + "-workspace")
+        record = fn_item_eta.materialize(root, edits, copy)
+    except (OSError, ValueError, CheckError) as error:
+        failed["eta_error"] = str(error)
+        return None
+    flags = failed["flags"]["charon"]
+    selectors = [flags[i + 1] for i, f in enumerate(flags) if f == "--start-from"]
+    opaque = [flags[i + 1] for i, f in enumerate(flags) if f == "--opaque"]
+    # Reuse the original build cache; the copy differs only in the edited files.
+    shared = ["--config", "build.target-dir=" + json.dumps(str(metadata["target_directory"]))]
+    attempt, functions = scan_extract("native", copy, out, timeout, [*cargo_args, *shared],
+                                      start_from=selectors, opaque=opaque)
+    attempt["source_copy"] = str(copy)
+    attempt["source_rewrite"] = {k: record[k] for k in ("name", "edits", "files")}
+    return attempt, functions
 
 
 def _codec_failure(attempt):
@@ -557,6 +583,18 @@ def scan_workspace(args):
                     if "compatibility" in attempt:
                         body["compatibility"] = attempt["compatibility"]
                     apply(report, body, body_functions, endpoints={endpoint}, root_fn=root_fn)
+                    if row["status"] == "adapter_required" and fn_item_eta.failed_shims(body):
+                        # A function item passed as a closure: retry once in a
+                        # workspace copy with only that argument eta-expanded.
+                        eta = _retry_eta(root, directory / f"eta-{index + 1}", metadata, body,
+                                         args.timeout, cargo_args)
+                        if eta is not None:
+                            eta_attempt, eta_functions = eta
+                            eta_attempt.update(endpoint=endpoint, selector=root_fn["selector"],
+                                               opaque_entrypoints=opaque)
+                            if "compatibility" in attempt:
+                                eta_attempt["compatibility"] = attempt["compatibility"]
+                            apply(report, eta_attempt, eta_functions, endpoints={endpoint}, root_fn=root_fn)
                     if row["status"] != "adapter_required":
                         continue
                     if _codec_failure(body):
