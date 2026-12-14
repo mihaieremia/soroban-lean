@@ -1077,16 +1077,17 @@ def to_records(endpoint_row, path):
         elif kind == "token":
             method = eff["method"]
             args = eff.get("args", [])
+            arg_strs = [_term_str(a, reads) for a in args]
             expected = effect_records.TOKEN_METHODS.get(method)
-            if expected is not None and len(args) == expected:
+            if expected is not None and len(arg_strs) == expected and not any("," in s for s in arg_strs):
                 bind = f"t{eff.get('id', len(out))}" if method == "balance" else None
                 out.append(effect_records.TokenCall(
                     token=_term_str(eff["token"], reads), method=method,
-                    args=",".join(_term_str(a, reads) for a in args), bind=bind))
+                    args=",".join(arg_strs), bind=bind))
             else:
                 out.append(effect_records.Opaque(
                     kind="external_call",
-                    text=f"{_term_str(eff['token'], reads)}.{method}({', '.join(_term_str(a, reads) for a in args)})"))
+                    text=f"{_term_str(eff['token'], reads)}.{method}({', '.join(arg_strs)})"))
         elif kind == "auth":
             out.append(effect_records.RequireAuth(address=_term_str(eff["address"], reads)))
         elif kind == "ttl":
