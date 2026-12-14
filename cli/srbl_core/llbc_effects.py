@@ -50,6 +50,17 @@ _TOKEN_METHODS = ("transfer", "transfer_from", "approve", "balance", "allowance"
 _ADDRESS = "soroban_sdk::address::{soroban_sdk::address::Address}::"
 _EVENTS = "soroban_sdk::events::{soroban_sdk::events::Events}::publish"
 _EVENTS_PUBLISH_EVENT = "soroban_sdk::events::{soroban_sdk::events::Events}::publish_event"
+_EVENT_TRAIT_PUBLISH = "soroban_sdk::events::Event::publish"
+_DEPLOY = "soroban_sdk::deploy::"
+_DEPLOY_BUILDERS = (_DEPLOY + "{soroban_sdk::deploy::Deployer}::with_current_contract",
+                    _DEPLOY + "{soroban_sdk::deploy::Deployer}::with_address",
+                    _DEPLOY + "{soroban_sdk::deploy::Deployer}::with_stellar_asset")
+_DEPLOY_OPS = (_DEPLOY + "{soroban_sdk::deploy::Deployer}::update_current_contract",
+               _DEPLOY + "{soroban_sdk::deploy::Deployer}::update_current_contract_wasm",
+               _DEPLOY + "{soroban_sdk::deploy::DeployerWithAddress}::deploy_contract",
+               _DEPLOY + "{soroban_sdk::deploy::DeployerWithAddress}::deploy_v2",
+               _DEPLOY + "{soroban_sdk::deploy::DeployerWithAddress}::deploy",
+               _DEPLOY + "{soroban_sdk::deploy::DeployerWithAsset}::deploy")
 _MAP = "soroban_sdk::map::{soroban_sdk::map::Map}::"
 _FN_TRAITS = ("core::ops::function::FnOnce::call_once",
               "core::ops::function::FnMut::call_mut",
@@ -745,7 +756,7 @@ class Extractor:
                 op = path[len(client) + 2:]
                 if op == "new":
                     return "value", {"token_client": args[1] if len(args) > 1 else _opaque("client")}
-                if op in _TOKEN_METHODS:
+                if op in _TOKEN_METHODS or (op.startswith("try_") and op[4:] in _TOKEN_METHODS):
                     token = (args[0] or {}).get("token_client") if isinstance(args[0], dict) else None
                     effect = {"effect": "token", "method": op, "token": token or _opaque("client"),
                               "args": args[1:], "id": len(state.effects)}
@@ -768,6 +779,18 @@ class Extractor:
             ev = args[1] if len(args) > 1 else None
             state.effects.append({"effect": "event", "topics": ev, "data": ev})
             return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+        if path == _EVENT_TRAIT_PUBLISH:
+            ev = args[0] if args else None
+            state.effects.append({"effect": "event", "topics": ev, "data": ev})
+            return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+        if path in _DEPLOY_BUILDERS:
+            return "value", {"handle": "deployer_builder", "args": args[1:]}
+        if path in _DEPLOY_OPS:
+            effect = {"effect": "external_call", "contract": None,
+                      "function": path.rsplit("::", 1)[-1], "args": args[1:], "id": len(state.effects),
+                      "fallible": False}
+            state.effects.append(effect)
+            return "value", {"external_result": effect["id"]}
         if any(path.startswith(p) for p in _PANICS):
             return "panic", None
         if path.startswith("core::option::") or path.startswith("core::result::"):
