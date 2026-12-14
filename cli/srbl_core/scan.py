@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 
-from . import contract_imports, diverging_calls, fn_item_eta, llbc_lower, macro_keys, sdk_versions
+from . import contract_imports, diverging_calls, fn_item_eta, llbc_lower, macro_keys, scan_cache, sdk_versions
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
 from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
@@ -452,6 +452,26 @@ def scan_workspace(args):
     targets = contract_targets(metadata)
     names = {package["name"] for package, _ in targets}
     selected = set(args.package) or names
+    endpoint_filter = set(getattr(args, "endpoint", None) or ())
+    if getattr(args, "changed", False) and not args.package:
+        changed = scan_cache.changed_packages(root, metadata, targets)
+        if changed is not None:
+            selected = selected & changed
+    if getattr(args, "changed", False) and not selected:
+        out = args.out.resolve()
+        out.mkdir(parents=True, exist_ok=False)
+        path = out / "report.json"
+        empty = {"status": "completed", "workspace": str(root), "revision": commit_info(root),
+                 "members": {pkg["name"]: {"contract": Path(pkg["manifest_path"]).relative_to(root).as_posix(),
+                                           "status": "excluded" if pkg["name"] in names else "non_cdylib"}
+                             for pkg in metadata["packages"] if pkg["id"] in metadata["workspace_members"]},
+                 "package_counts": dict(members=len(metadata["workspace_members"]), contracts=len(names),
+                                        selected=0, discovered=0, failed=0),
+                 "lockfile": {"path": str(lockfile), "before_sha256": initial_lock, "after_sha256": initial_lock},
+                 "counts": dict.fromkeys(("translated", "translated_with_shim", "translated_with_adapter", "adapter_required"), 0),
+                 "packages": {}, "report": str(path)}
+        write_json(path, empty)
+        return empty
     require(selected and selected <= names, f"no cdylib target for: {', '.join(sorted(selected - names)) or root}")
     flags = feature_selection(args, selected)
     members = {pkg["name"]: {"contract": Path(pkg["manifest_path"]).relative_to(root).as_posix(),
@@ -546,7 +566,26 @@ def scan_workspace(args):
                     **({"log": build["log"]} if build.get("log") else {})))
             continue
         ready.append((pkg, target))
-    pending = ready
+    use_cache = scan_cache.enabled(args)
+    cache_keys, cache_hits = {}, set()
+    wasm_pending = []
+    for pkg, target in ready:
+        name = pkg["name"]
+        report = packages[name]
+        if use_cache:
+            key = scan_cache.package_key(
+                root, metadata, pkg, flags=flags[name], toolchain=report.get("toolchain_applied"),
+                versions=versions, initial_lock=initial_lock, shim=shim,
+                strict_preflight=getattr(args, "strict_preflight", False),
+                endpoints=endpoint_filter, contract_imports=report.get("contract_imports", ()))
+            cache_keys[name] = key
+            cached = scan_cache.restore(key, out / name)
+            if cached is not None:
+                packages[name] = cached
+                cache_hits.add(name)
+                continue
+        wasm_pending.append((pkg, target))
+    pending = wasm_pending
     while pending:
         retry = []
         for pkg, target in pending:
@@ -572,6 +611,8 @@ def scan_workspace(args):
             wasm = directory / (target["name"].replace("-", "_") + ".wasm")
             try:
                 endpoints = inventory(wasm)
+                if endpoint_filter:
+                    endpoints = [item for item in endpoints if item["name"] in endpoint_filter]
                 report["wasm"] = {"path": str(wasm), "sha256": digest(wasm)}
             except (OSError, CheckError, ValueError) as error:
                 report.update(status="interface_unavailable", error=str(error))
@@ -625,7 +666,7 @@ def scan_workspace(args):
     for pkg, target in targets:
         name = pkg["name"]
         report = packages[name]
-        if report["status"] != "discovered" or not report["endpoints"]:
+        if name in cache_hits or report["status"] != "discovered" or not report["endpoints"]:
             continue
         directory = out / name
         cargo_args = ["--locked", "--package", name, "--lib", *flags[name]]
@@ -768,6 +809,8 @@ def scan_workspace(args):
                 scratch.mkdir()
                 (scratch / "Cargo.toml").write_text(manifest)
                 apply(report, *scan_extract("shim", scratch, scratch, args.timeout), endpoints=unresolved)
+        if use_cache and name in cache_keys:
+            scan_cache.store(cache_keys[name], directory, report)
 
     for index, (path, adapter_root, manifest) in enumerate(adapters):
         name = manifest["package"]

@@ -195,6 +195,9 @@ def main():
             sub.add_argument("--workspace", type=Path, default=Path.cwd())
             sub.add_argument("--out", type=Path, required=True, help="New directory for extraction artifacts and report")
             sub.add_argument("--package", action="append", default=[], help="Scan this Cargo package; repeat to select several")
+            sub.add_argument("--endpoint", action="append", default=[], help="Scan only this contract endpoint; repeat for several")
+            sub.add_argument("--changed", action="store_true", help="Scan only packages with uncommitted git changes")
+            sub.add_argument("--no-cache", action="store_true", help="Bypass the content-addressed scan artifact cache")
             sub.add_argument("--soroban-lean", type=Path, help="Try the SDK shim from this checkout when native extraction falls short")
             sub.add_argument("--adapter", type=Path, action="append", default=[],
                              help="Also extract a reviewed srbl manifest (path relative to workspace); repeat for several")
