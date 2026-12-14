@@ -28,9 +28,100 @@ def extract_commands(m, out):
     ]
 
 
+_TY_KINDS = {"Adt", "Ref", "TypeVar", "Array", "Slice", "Scalar", "RawPtr", "FnPtr", "Never", "Str",
+             "Literal", "TraitType", "DynTrait", "FnDef", "PtrMetadata", "Error"}
+
+
+def _hash_consed(data):
+    """Charon serializes each type or span once as {"Value": [id, x]}; later uses are {"Deduplicated": id}.
+
+    Types and spans have separate id spaces, told apart by payload shape.
+    """
+    types, spans, pending = {}, {}, [data]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            value = node.get("Value")
+            if len(node) == 1 and isinstance(value, list) and len(value) == 2 and isinstance(value[0], int):
+                payload = value[1]
+                if isinstance(payload, dict) and len(payload) == 1 and next(iter(payload)) in _TY_KINDS:
+                    types.setdefault(value[0], payload)
+                elif isinstance(payload, dict) and isinstance(payload.get("data"), dict) and "beg" in payload["data"]:
+                    spans.setdefault(value[0], payload)
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return types, spans
+
+
+def _ty(node, table):
+    """Unwrap one Untagged / Value / Deduplicated type node."""
+    for _ in range(8):
+        if not isinstance(node, dict) or len(node) != 1:
+            return node
+        key, value = next(iter(node.items()))
+        if key == "Untagged":
+            node = value
+        elif key == "Value" and isinstance(value, list) and len(value) == 2:
+            node = value[1]
+        elif key == "Deduplicated":
+            node = table.get(value)
+        else:
+            return node
+    return None
+
+
+def item_path(parts, type_names, table):
+    """`a::b::{Ty}::m` with an inherent impl's self type rendered by name; other impls as `{impl}`."""
+    out = []
+    for part in parts:
+        if "Ident" in part:
+            out.append(part["Ident"][0])
+        elif "Impl" in part:
+            impl = part["Impl"]
+            ty = _ty((impl.get("Ty") or {}).get("skip_binder"), table) if isinstance(impl, dict) else None
+            adt = ty.get("Adt") if isinstance(ty, dict) else None
+            name = type_names.get(adt.get("id")) if isinstance(adt, dict) else None
+            out.append("{" + name + "}" if name else "{impl}")
+    return "::".join(out)
+
+
+def _call_sites(body, decls, type_names, table, spans):
+    """Each statically resolved call with its callee path and source lines."""
+    sites, pending = [], [body]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            kind = node.get("kind")
+            call = kind["Call"].get("call") if isinstance(kind, dict) and isinstance(kind.get("Call"), dict) else None
+            if isinstance(call, dict) and "span" in node:
+                target = call.get("func", {}).get("Regular", {}).get("kind", {}).get("Fun")
+                span = node["span"]
+                if isinstance(span, dict) and "Deduplicated" in span:
+                    span = spans.get(span["Deduplicated"], {})
+                elif isinstance(span, dict) and "Value" in span:
+                    span = span["Value"][1]
+                span = span.get("Untagged", span) if isinstance(span, dict) else {}
+                data = span.get("data", {}) if isinstance(span, dict) else {}
+                beg, end = data.get("beg") or {}, data.get("end") or {}
+                callee = decls.get(target)
+                if callee is not None and beg.get("line") and end.get("line"):
+                    sites.append(dict(line=beg["line"], end_line=end["line"],
+                                      callee=item_path(callee["item_meta"]["name"], type_names, table)))
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return sorted(sites, key=lambda s: (s["line"], s["end_line"], s["callee"]))
+
+
 def source_inventory(llbc, scan_metadata=False):
     """Summarize statically resolved direct calls in the pinned Charon format."""
     data = json.loads(llbc.read_text())["translated"]
+    if scan_metadata:
+        table, spans = _hash_consed(data)
+        type_names = {t["def_id"]: "::".join(p["Ident"][0] for p in t["item_meta"]["name"] if "Ident" in p)
+                      for t in filter(None, data.get("type_decls", []))}
+        decls = {f["def_id"]: f for f in filter(None, data["fun_decls"])}
     files = {f["id"]: f["name"].get("Local") for f in data["files"] if f}
     functions = {}
     simple_impls = scan_trait_impls(data) if scan_metadata else {}
@@ -59,6 +150,8 @@ def source_inventory(llbc, scan_metadata=False):
                 functions[fun["def_id"]]["selector"] = f"{{impl {trait} for _}}::{names[-1]}"
         if not functions[fun["def_id"]]["body_available"]:
             continue
+        if scan_metadata and meta["is_local"]:
+            functions[fun["def_id"]]["call_sites"] = _call_sites(fun["body"], decls, type_names, table, spans)
         pending = [fun["body"]]
         while pending:
             node = pending.pop()

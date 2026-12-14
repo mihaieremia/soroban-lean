@@ -6,6 +6,7 @@ have the same runtime key. A persisted map is its own accounting domain.
 """
 from collections import Counter, defaultdict
 from hashlib import sha256
+from pathlib import Path
 import re
 
 from . import effect_records, storage_effects, storage_helpers
@@ -29,11 +30,35 @@ ASSUMPTIONS = {
     "external_call": "Cross-contract calls cannot write this contract's storage, because Soroban rejects "
                      "contract re-entry. They are frame-irrelevant to every draft here.",
     "call": "Calls to local helpers whose cited sources reach no storage write leave stored values unchanged.",
+    "token_call": "Token-client calls resolve, by their Charon type path, to the SAC or OpenZeppelin "
+                  "fungible interface. They cannot write this contract's storage, because Soroban rejects "
+                  "contract re-entry.",
     "ttl": "TTL extensions and events do not change stored values.",
     "event": "TTL extensions and events do not change stored values.",
     "inlined": "Inlined local helpers follow their cited, content-pinned sources. Library calls outside the "
                "crate do not write this contract's storage.",
 }
+
+
+CUSTODY_ASSUMPTIONS = [
+    "Each move's call site resolves to the SAC or OpenZeppelin fungible client interface. That fixes the "
+    "interface, not the contract behind it: the runtime token addresses are unchecked arguments.",
+    "checked_under_model holds only if every token address passed at runtime is a Stellar Asset Contract or an "
+    "unmodified OpenZeppelin FungibleToken, so a successful call moves exactly its amount (Custody.MoveEffect). "
+    "Fee-on-transfer, rebasing, clawback-enabled or arbitrary SEP-41 tokens void it unless each admitted "
+    "token is verified separately.",
+    "The holder is e.current_contract_address(). Addresses outside the exclusions below may alias it.",
+    "Only the listed moves change the contract's custody within the call.",
+]
+# Each excluded aliasing is stated where it is used, so a reader sees why it is outside the search.
+CUSTODY_SELF_CALL = ("No token operand is the contract: a token call on the contract's own address would "
+                     "be a self-call, which requires re-entry and the host forbids it.")
+CUSTODY_SELF_AUTH = ("The contract is not an authorized caller ({names}): its Wasm exports no __check_auth, so "
+                     "it satisfies its own require_auth only as the direct invoker, which requires re-entry and "
+                     "the host forbids it.")
+CUSTODY_AUTH_ALIASES = ("Authorizing addresses may be the contract: its Wasm exports __check_auth or its exports "
+                        "were not read, so a pre-verified authorization entry can satisfy its require_auth "
+                        "without re-entry. The search lets them alias it.")
 
 
 def record_update(value, variable, amounts):
@@ -189,6 +214,92 @@ def _updates(row, fields):
     return groups
 
 
+def wasm_exports(path):
+    """Exported function names of a Wasm module, or None if it cannot be read."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    if data[:8] != b"\0asm\x01\0\0\0":
+        return None
+
+    def byte(i):
+        if i >= len(data):
+            raise ValueError("truncated Wasm")
+        return data[i]
+
+    def leb(i):
+        value = shift = 0
+        while True:
+            b = byte(i)
+            i += 1
+            value |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                return value, i
+
+    try:
+        i, names = 8, []
+        while i < len(data):
+            section = byte(i)
+            size, i = leb(i + 1)
+            end = i + size
+            if section == 7:
+                count, i = leb(i)
+                for _ in range(count):
+                    length, i = leb(i)
+                    if i + length > len(data):
+                        raise ValueError("truncated Wasm")
+                    name = data[i:i + length].decode()
+                    kind = byte(i + length)
+                    _, i = leb(i + length + 1)
+                    if kind == 0:
+                        names.append(name)
+            i = end
+        return names
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _custody(row, keys, self_auth=False):
+    """The token moves of a method and the addresses that cannot be the contract, or None.
+
+    A move needs an Address-argument token, Address-argument or contract
+    holders and an integer argument or computed-local amount. At least one
+    token must key the record. Any unrecognized cross-contract call declines.
+    """
+    inputs, local_types = row["inputs"], row.get("local_types", {})
+    effects = effect_records.of(row)
+    computed = {e.bind for e in effects if isinstance(e, (effect_records.Opaque, effect_records.TokenCall))
+                and e.bind and re.fullmatch(_INTEGER, local_types.get(e.bind, ""))}
+    if any(isinstance(e, effect_records.Opaque) and e.kind == "external_call" for e in effects):
+        return None
+    if row.get("untyped_client_calls", 0):
+        # Some client call (another contract, a burn, an opaque helper) is not a typed move.
+        return None
+    moves, tokens = [], []
+    holder = lambda a: a == effect_records.POOL or inputs.get(a) == "Address"
+    for e in effects:
+        if not isinstance(e, effect_records.TokenCall):
+            continue
+        if inputs.get(e.token) != "Address":
+            return None
+        tokens.append(e.token)
+        args = e.operands()
+        if e.method in ("transfer", "transfer_from"):
+            src, dst, amount = args[-3:]
+            if not (holder(src) and holder(dst)) or not (re.fullmatch(_INTEGER, inputs.get(amount, "")) or
+                                                         amount in computed):
+                return None
+            moves.append(dict(token=e.token, src=src, dst=dst, amount=amount))
+    if not moves or not set(keys) & {m["token"] for m in moves}:
+        return None
+    # A token call on the contract's own address is re-entry. Without __check_auth the contract
+    # authorizes only as the direct invoker, which re-entry would also need.
+    authorized = [e.address for e in effects if isinstance(e, effect_records.RequireAuth)] if self_auth else []
+    return moves, list(dict.fromkeys(tokens + authorized))
+
+
 def _entry_type(fields, storage, key):
     """The entry struct of the struct-valued map stored under this key."""
     for info in fields.values():
@@ -197,7 +308,7 @@ def _entry_type(fields, storage, key):
     return None
 
 
-def _goals(row, fields):
+def _goals(row, fields, self_auth=False):
     pairs = defaultdict(list)
     for domain, sites in _updates(row, fields).items():
         kind, storage, field, ty = domain[:4]
@@ -218,6 +329,18 @@ def _goals(row, fields):
         yield (dict(base, operation="storage_frame", relation=frame),
                f"Preserve every unrelated entry in {entries}, including absence. "
                f"Exclude the runtime keys of {', '.join(keys)}.")
+        if kind == "map" and (len(domain) == 4 or member):
+            custody = _custody(row, keys, self_auth)
+            if custody:
+                moves, distinct = custody
+                relation = dict(forall="token", missing=0, arithmetic="Int", holder="current_contract_address",
+                                eq=[{"sub": [{"balance": "post"}, {"balance": "pre"}]},
+                                    {"custody_delta": "moves"}])
+                listed = ", ".join(f"{m['token']} {m['src']}→{m['dst']} {m['amount']}" for m in moves)
+                yield (dict(base, operation="record_tracks_custody", moves=moves, distinct_from_pool=distinct,
+                            relation=relation),
+                       f"Track custody: each {label} entry changes by the contract's net balance change of "
+                       f"that token ({listed}). Include every move when tokens or holders coincide.")
         if not all("sign" in site for site in sites):
             continue
         terms = [{k: site[k] for k in ("key", "amount", "sign")} for site in sites]
@@ -273,6 +396,11 @@ def extract(source, name, closure):
     forwarded = storage_helpers.forwarded(source, name, closure)
     if forwarded:
         return forwarded[0], forwarded[1], []
+    # Token-calling helpers are spliced too when the result still parses, so
+    # their transfers become typed custody effects; otherwise they stay opaque.
+    expanded, chain = storage_helpers.extended(source, name, closure, tokens=True)
+    if expanded and expanded["status"] == "supported":
+        return expanded, [], chain
     expanded, chain = storage_helpers.extended(source, name, closure)
     if expanded and expanded["status"] == "supported":
         return expanded, [], chain
@@ -282,9 +410,11 @@ def extract(source, name, closure):
 
 def opaque_assumptions(row, inlined):
     kinds = {e.kind for e in effect_records.of(row) if isinstance(e, effect_records.Opaque)}
+    if any(isinstance(e, effect_records.TokenCall) for e in effect_records.of(row)):
+        kinds.add("token_call")
     if inlined:
         kinds.add("inlined")
-    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "value", "call", "external_call", "ttl", "event")
+    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "value", "call", "external_call", "token_call", "ttl", "event")
                               if k in kinds))
 
 
@@ -298,6 +428,14 @@ def analyze(scan, resolutions, closures, selected=None):
     targets = sorted(inventory if selected is None else set(selected))
     require(set(targets) <= inventory.keys(), "unknown storage candidate target")
     rows, coverage = [], {}
+    self_auth = {}
+    for package, project in scan["packages"].items():
+        wasm = (project.get("wasm") or {}).get("path")
+        exports = None
+        if isinstance(wasm, str):
+            path = Path(wasm)
+            exports = wasm_exports(path if path.is_absolute() else Path(scan["workspace"]) / path)
+        self_auth[package] = exports is not None and "__check_auth" not in exports
     for target in targets:
         detail = dict(status="unresolved_source", drafts=0, outputs=inventory[target].get("outputs"))
         coverage[target] = detail
@@ -345,7 +483,10 @@ def analyze(scan, resolutions, closures, selected=None):
         if inlined:
             deps["inlined_helpers"] = inlined
         extra = opaque_assumptions(row, inlined)
-        goals = list(_goals(row, analysis["fields"]))
+        excluded = self_auth.get(target.split("::")[0], False)
+        if excluded and any(isinstance(e, effect_records.TokenCall) for e in effect_records.of(row)):
+            deps["self_auth_exclusion"] = True
+        goals = list(_goals(row, analysis["fields"], deps.get("self_auth_exclusion", False)))
         if not goals and inlined:
             names = ", ".join(helper["path"] for helper in inlined)
             detail["diagnostics"] = [f"inlined storage helper {names} leaves no supported single-commit update"]
@@ -372,6 +513,14 @@ def analyze(scan, resolutions, closures, selected=None):
                 item["assumptions"][-1] = ("Inlined helper effects follow the cited sources. "
                                            "SDK, host and token balance correspondence remain open.")
             item["assumptions"] += extra
+            if predicate["operation"] == "record_tracks_custody":
+                item["assumptions"] += CUSTODY_ASSUMPTIONS + [CUSTODY_SELF_CALL]
+                authorized = [n for n in predicate["distinct_from_pool"]
+                              if n not in {m["token"] for m in predicate["moves"]}]
+                if authorized:
+                    item["assumptions"].append(CUSTODY_SELF_AUTH.format(names=", ".join(authorized)))
+                elif any(isinstance(e, effect_records.RequireAuth) for e in effect_records.of(row)):
+                    item["assumptions"].append(CUSTODY_AUTH_ALIASES)
             if chain:
                 item["citation"] += " → " + " → ".join(h["citation"] for h in chain)
                 item["assumptions"][-1] = ("Forwarded arguments follow the cited direct calls. "

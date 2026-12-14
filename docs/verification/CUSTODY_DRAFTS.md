@@ -1,10 +1,9 @@
 # Custody drafts: records that track token custody
 
-Status: library side implemented
-(`aeneas-bridge/SorobanLeanAeneas/Custody.lean`, `CustodySac.lean`). CLI
-integration is proposed here and not yet built. `storage_effects.py`,
-`state_candidates.py`, `map_drafts.py`, `effect_records.py` and
-`storage_helpers.py` are being changed on another branch.
+Status: implemented. Library side in
+`aeneas-bridge/SorobanLeanAeneas/Custody.lean` and `CustodySac.lean`; CLI side in
+`storage_effects.py`, `state_candidates.py` and `map_drafts.py`
+(`record_tracks_custody`). The CLI rules below describe what is built.
 
 ## The invariant
 
@@ -53,12 +52,19 @@ produced when a method call's receiver is a token client.
 
 Recognition rules:
 
-* **Receiver type.** Accept `soroban_sdk::token::Client`, `TokenClient`,
-  `StellarAssetClient` and the OpenZeppelin fungible client. Accept both a
-  constructed receiver (`Client::new(&e, &t).m(..)`) and a bound one
-  (`let c = Client::new(&e, &t); c.m(..)`). Resolve the type by path, not by
-  method name. A `#[contractclient]` client of another trait may also have a
-  `transfer` method, and it is not custody.
+* **Receiver type, per call site.** Each source call is matched, by its source
+  lines, to one statically resolved call in the Charon LLBC. Its callee path
+  includes the inherent impl's self type, and must be
+  `soroban_sdk::token::TokenClient`, `soroban_sdk::token::StellarAssetClient` or
+  a `stellar_tokens::fungible::…` client. Accept both a constructed receiver
+  (`Client::new(&e, &t).m(..)`) and a bound one
+  (`let c = Client::new(&e, &t); c.m(..)`). Struct names are never trusted: a
+  `#[contractclient]` or `contractimport!` client is also called `Client`, may
+  have a `transfer` method, and is not custody.
+* **Every client call must be typed.** Any call on a `*Client` impl or a raw
+  `invoke_contract` in the helper closure that is not a typed move, balance read
+  or approval (`burn`, `mint`, `clawback`, `try_*`, another contract's client,
+  a token call in a helper that stays opaque) declines the custody draft.
 * **Operands.** `t`, `from` and `to` must resolve to an input argument, a
   stored field read earlier in the same method, or
   `e.current_contract_address()`. The last one is the pool, `pool` in Lean.
@@ -100,10 +106,22 @@ constructor's writes.
 
 Each draft carries these assumptions, in addition to those of `map_drafts`:
 
-* The token at each move is the SAC or an OpenZeppelin FungibleToken, so a
-  successful call moves exactly `amt` (`MoveEffect`).
+* The call site fixes the client interface, not the contract behind it. Token
+  addresses are runtime arguments and are not checked. `checked_under_model`
+  holds only if every token address is a SAC or an unmodified OpenZeppelin
+  FungibleToken, so a successful call moves exactly `amt` (`MoveEffect`).
+  Fee-on-transfer, rebasing, clawback-enabled or arbitrary SEP-41 tokens void it.
+  The assumptions are also written into each `map-drafts/draft-*/report.json`.
 * The pool is `e.current_contract_address()`. As an Address it may alias any
-  argument, so the aliasing search includes it.
+  argument, so the aliasing search includes it, with two exclusions:
+  * It is never a token operand: a call to itself needs re-entry, which the
+    host forbids.
+  * It is never an address that `require_auth`s the call, *only if the Wasm
+    exports no `__check_auth`*. Otherwise (or if the exports cannot be read)
+    a pre-verified authorization entry can satisfy the pool's own
+    `require_auth` in a child invocation without re-entry
+    (`SorobanLean/Host/SignedAuthorization.lean`), so those addresses may
+    alias it.
 * Only the moves listed change the pool's custody within the call. This is the
   straight-line, no-helper subset.
 

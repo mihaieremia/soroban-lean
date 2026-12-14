@@ -357,6 +357,10 @@ class _Method:
 _GUARDS = {"assert_with_error", "assert", "assert_eq", "assert_ne", "debug_assert"}
 _MAP_READS = {"get", "contains_key", "len", "keys", "values", "clone", "is_empty"}
 _ENV_PURE = {"events", "ledger", "current_contract_address"}
+# Token clients and methods are accepted only as renamed by Helpers.mark, which
+# checks each call site's exact LLBC callee (impl self type included).
+_TOKEN_CLIENTS = {"__srbl_token_client"}
+_TOKEN_METHOD = re.compile(r"__srbl_token__(\w+?)__(\d+)")
 
 
 def _join(tokens):
@@ -386,6 +390,8 @@ class _Extended(_Method):
         self.helpers = helpers
         self.keys = {}
         self.members = {}
+        self.clients = {}
+        self.typed_sites = set()
 
     def type_(self):
         return _type(self.p, structs=True)
@@ -535,6 +541,77 @@ class _Extended(_Method):
             p.expect(")")
         return value
 
+    def _operand(self, tokens):
+        """An Address or amount operand: a name, or @pool for the current contract address."""
+        if tokens[:1] == ["&"]:
+            tokens = tokens[1:]
+        if tokens == [self.env, ".", "current_contract_address", "(", ")"]:
+            return effect_records.POOL
+        if tokens[1:] in ([], [".", "clone", "(", ")"]) and tokens[:1] and (
+                tokens[0] in self.inputs or tokens[0] in self.types) and tokens[0] not in self.clients:
+            return tokens[0]
+        return None
+
+    def _split(self, tokens, open_index):
+        """Top-level argument token lists of the group opening at open_index, and its close."""
+        args, current, depth = [], [], 0
+        for i in range(open_index + 1, len(tokens)):
+            token = tokens[i]
+            if not depth and token in (",", ")"):
+                if current:
+                    args.append(current)
+                if token == ")":
+                    return args, i
+                current = []
+                continue
+            depth += token in ("(", "[", "{")
+            depth -= token in (")", "]", "}")
+            current.append(token)
+        raise _Unsupported
+
+    def token_call(self, tokens):
+        """(token, method, operands) of a resolved token-client call spanning tokens, else None."""
+        i = 0
+        while tokens[i + 1:i + 2] == ["::"] and tokens[i + 2:i + 3] != ["new"]:
+            i += 2
+        if tokens[i:i + 1] and tokens[i] in _TOKEN_CLIENTS and tokens[i + 1:i + 4] == ["::", "new", "("]:
+            args, close = self._split(tokens, i + 3)
+            if len(args) != 2 or args[0] not in ([self.env], ["&", self.env]):
+                return None
+            token = self._operand(args[1])
+            rest = close + 1
+        elif tokens[:1] and tokens[0] in self.clients:
+            token, rest = self.clients[tokens[0]], 1
+        else:
+            return None
+        if token in (None, effect_records.POOL) or tokens[rest:rest + 1] != ["."]:
+            return None
+        marked = _TOKEN_METHOD.fullmatch(tokens[rest + 1]) if tokens[rest + 1:rest + 2] else None
+        if not marked or tokens[rest + 2:rest + 3] != ["("]:
+            return None
+        method = marked[1]
+        args, close = self._split(tokens, rest + 2)
+        if close != len(tokens) - 1 or effect_records.TOKEN_METHODS.get(method) != len(args):
+            return None
+        operands = [self._operand(a) for a in args]
+        if None in operands:
+            return None
+        self.typed_sites.add(int(marked[2]))
+        return token, method, operands
+
+    def _client(self, tokens):
+        """The token of `Client::new(&e, &t)` spanning tokens, else None."""
+        i = 0
+        while tokens[i + 1:i + 2] == ["::"] and tokens[i + 2:i + 3] != ["new"]:
+            i += 2
+        if not (tokens[i:i + 1] and tokens[i] in _TOKEN_CLIENTS and tokens[i + 1:i + 4] == ["::", "new", "("]):
+            return None
+        args, close = self._split(tokens, i + 3)
+        if close != len(tokens) - 1 or len(args) != 2 or args[0] not in ([self.env], ["&", self.env]):
+            return None
+        token = self._operand(args[1])
+        return None if token == effect_records.POOL else token
+
     def binding(self):
         p = self.p
         start = p.i
@@ -547,6 +624,20 @@ class _Extended(_Method):
         _check(re.fullmatch(r"[a-zA-Z_]\w*", name) and name != self.env and name not in self.types
                and name not in self.stores and name not in self.keys)
         rest = tokens[2 if mutable else 1:]
+        if rest[:1] == ["="]:
+            client = self._client(rest[1:])
+            call = None if client else self.token_call(rest[1:])
+            if client:
+                self.clients[name] = client
+                self.types[name] = "opaque"
+                p.i = end
+                return
+            if call and call[1] == "balance":
+                self.types[name] = "i128"
+                self.effects.append(dict(op="token_call", token=call[0], method="balance",
+                                         args=",".join(call[2]), bind=name))
+                p.i = end
+                return
         if not mutable and rest[:1] == ["="] and (len(rest) == 2 and re.fullmatch(r"[A-Z][A-Z_0-9]*", rest[1])
                                                   or len(rest) == 4 and rest[2] == "::"):
             # A storage key alias, e.g. `let key = DataKey::Pool;`.
@@ -580,6 +671,11 @@ class _Extended(_Method):
 
     def parse(self):
         row = super().parse()
+        sites = self.helpers.client_sites
+        if sites:
+            typed = {self.helpers.marked[i] for i in self.typed_sites}
+            # Client calls left untyped (other clients, other methods, opaque helpers) block custody.
+            row["untyped_client_calls"] = len(sites - typed)
         if self.members:
             row["record_members"] = {f"{s}.{m}": t for (s, m), t in sorted(self.members.items())}
         return row
@@ -599,6 +695,8 @@ class _Extended(_Method):
                          "loop", "break", "continue"):
                 reject(f"`{token}` may change state or control flow outside the model")
             ty = self.types.get(token)
+            if token in self.clients:
+                tags.add("external")
             after = tokens[i + 2:i + 3] or [""]
             before = tokens[max(i - 2, 0):i] if i >= 2 else [""] + tokens[:i]
             if token in self.types and tokens[i - 1:i] not in (["."], ["::"]) and nxt == ["."]:
@@ -618,7 +716,7 @@ class _Extended(_Method):
                     tags |= self.helpers.tag(helper["path"])
                     paths.append(helper["path"])
                 elif qualified and re.fullmatch(r"[A-Z]\w*", before[0]):
-                    if token == "new" and before[0] in ("Client", "TokenClient"):
+                    if token == "new" and (before[0].endswith("Client") or before[0] in _TOKEN_CLIENTS):
                         tags.add("external")
                 else:
                     reject(f"`{token}` is neither a unique closure helper nor an associated function")
@@ -653,6 +751,11 @@ class _Extended(_Method):
                 text = _join(p.tokens[value_start:end])
             self.effects.append(dict(op="field_set", variable=word, member=member, value=text))
             p.i = end + 1
+            return True
+        call = self.token_call(tokens)
+        if call:
+            p.i = end + 1
+            self.effects.append(dict(op="token_call", token=call[0], method=call[1], args=",".join(call[2])))
             return True
         if tokens[1:2] == ["!"]:
             _check(word in _GUARDS and tokens[2:3] == ["("] and self._group(start + 2) == end - 1)

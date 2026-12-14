@@ -29,6 +29,14 @@ ASSUMPTIONS = [
 ]
 
 
+POOL = effect_records.POOL
+CUSTODY_OLEAN = ".lake/build/lib/lean/SorobanLeanAeneas/Custody.olean"
+CUSTODY_ASSUMPTIONS = [
+    "The custody claim instantiates Custody.custodyDelta; tracksCustody_iff_of_trace lifts it to TracksCustody "
+    "for any successful trace whose token calls are bound to the cited SAC or OpenZeppelin operations.",
+]
+
+
 class Unsupported(Exception):
     """The effects leave this exact map-program subset."""
 
@@ -122,6 +130,7 @@ def program(row, fields, field, member=None):
     local_types = row.get("local_types", {})
     scope, opaque, records = set(ints), [], {}
     maps, version, steps, committed, skipped, skipped_effects = {}, count(1), [], None, [], []
+    moves, external = [], False
 
     def free(bind):
         """An uninterpreted integer local: a parameter of the model."""
@@ -137,8 +146,21 @@ def program(row, fields, field, member=None):
             skipped_effects.append(dict(kind=effect.kind, text=effect.text,
                                         **({"name": effect.bind} if effect.bind is not None else {}),
                                         **({"helpers": effect.helpers} if effect.helpers is not None else {})))
+            external |= effect.kind == "external_call"
             if effect.bind is not None:
                 free(effect.bind)
+            continue
+        if isinstance(effect, effect_records.TokenCall):
+            # A frame for the map. Transfers become custody moves, in order.
+            skipped.append("token_call")
+            # A token call can fail (balance, allowance, authorization): reachability treats it as external.
+            skipped_effects.append(dict(kind="external_call", text=f"{effect.token}.{effect.method}({effect.args})",
+                                        **({"name": effect.bind} if effect.bind is not None else {})))
+            if effect.bind is not None:
+                free(effect.bind)
+            if effect.method in ("transfer", "transfer_from"):
+                src, dst, amount = effect.operands()[-3:]
+                moves.append(dict(token=effect.token, src=src, dst=dst, amount=amount))
             continue
         if (isinstance(effect, (effect_records.Get, effect_records.Has)) and effect.field != field
                 and effect.address is None):
@@ -197,11 +219,12 @@ def program(row, fields, field, member=None):
             raise Unsupported(f"unsupported effect {effect.op}")
     if committed is None:
         raise Unsupported("map is not committed")
-    used = {name for step in steps for name in _names(step)}
+    used = {name for step in steps for name in _names(step)} | {m["amount"] for m in moves}
     opaque = [name for name in dict.fromkeys(opaque) if name in used]
     return dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed,
                 record=bool(struct), opaque=opaque, skipped=sorted(set(skipped)),
-                skipped_effects=skipped_effects)
+                skipped_effects=skipped_effects, moves=moves,
+                external=external or bool(row.get("untyped_client_calls", 0)))
 
 
 def _names(node):
@@ -276,14 +299,27 @@ def holds(predicate, pre, args, post, k, record=False):
     return _tracked(post.get(k), record) == _tracked(pre.get(k), record) + delta
 
 
+def custody_delta(moves, args, t, holder):
+    """Custody.custodyDelta: signed amounts of the moves of token t, zero for a self-move."""
+    total = 0
+    for m in moves:
+        if args[m["token"]] == t:
+            amount = args[m["amount"]]
+            total += (amount if args[m["dst"]] == holder else 0) - (amount if args[m["src"]] == holder else 0)
+    return total
+
+
 def _gap(prog, predicate, pre, args, k):
-    """post − (pre + matching deltas) of the tracked value at k, or None if the call aborts."""
+    """post − (pre + expected change) of the tracked value at k, or None if the call aborts."""
     post = run_program(prog, pre, args)
     if post is None:
         return None
     record = prog["record"]
-    delta = sum(site["sign"] * args[site["amount"]] for site in predicate["observations"]
-                if args[site["key"]] == k)
+    if predicate["operation"] == "record_tracks_custody":
+        delta = custody_delta(prog["moves"], args, k, args[POOL])
+    else:
+        delta = sum(site["sign"] * args[site["amount"]] for site in predicate["observations"]
+                    if args[site["key"]] == k)
     return _tracked(post.get(k), record) - _tracked(pre.get(k), record) - delta
 
 
@@ -299,17 +335,26 @@ def counterexample(prog, predicate):
     free = prog["ints"] + prog["opaque"]
     require(len(free) <= len(primes) // 2 and len(prog["keys"]) <= 6, "too many arguments to search")
     record = prog["record"]
-    reconcile = predicate["operation"] == "storage_reconciliation"
-    # Only keys the program indexes can alias meaningfully; the rest stay apart.
-    indexed = [k for k in prog["keys"] if any(step[0] in ("read", "get", "set") and k in step for step in prog["steps"])]
+    custody = predicate["operation"] == "record_tracks_custody"
+    reconcile = custody or predicate["operation"] == "storage_reconciliation"
+    # Only keys the program indexes, move operands and the contract can alias
+    # meaningfully; the rest stay apart.
+    indexed = [k for k in prog["keys"] if any(step[0] in ("read", "get", "set") and k in step for step in prog["steps"])
+               or custody and any(k in (m["token"], m["src"], m["dst"]) for m in prog["moves"])]
+    if custody:
+        indexed.append(POOL)
     others = [k for k in prog["keys"] if k not in indexed]
+    distinct = set(predicate.get("distinct_from_pool", []))
     found = None
     for part in _partitions(indexed):
+        if any(POOL in cls and distinct & set(cls) for cls in part):
+            continue
         base = {name: primes[i] for i, name in enumerate(prog["ints"])}
         for cls, members in enumerate(part + [[k] for k in others], start=1):
             for name in members:
                 base[name] = cls
         universe = range(1, len(part) + len(others) + 2)
+        # Keys range over the classes; tokens never named by an argument stay absent.
         full = {k: (100 * k + 1, 1000 * k + 7) if record else 100 * k + 1 for k in universe}
         generic = {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}
         zero = {n: 0 for n in prog["opaque"]}
@@ -331,7 +376,8 @@ def counterexample(prog, predicate):
                         continue
                     unless, d0 = {}, 0
                 post = run_program(prog, pre, dict(base, **generic))
-                witness = dict(arguments={n: base[n] for n in prog["inputs"]}, pre=pre, key=k,
+                witness = dict(arguments={n: base[n] for n in prog["inputs"] + ([POOL] if custody else [])},
+                               pre=pre, key=k,
                                post=post.get(k), aliases=[sorted(p) for p in part if len(p) > 1],
                                opaque=sorted(prog["opaque"]))
                 if unless:
@@ -400,7 +446,42 @@ def _body(prog, predicate, post):
     return f"({post} k).getD 0 = (pre k).getD 0 + ({' + '.join(terms)})"
 
 
+def _lean_var(name):
+    return "cpool" if name == POOL else f"v_{name}"
+
+
+def _moves(prog):
+    items = [f"⟨{_lean_var(m['token'])}, {_lean_var(m['src'])}, {_lean_var(m['dst'])}, {_lean_var(m['amount'])}⟩"
+             for m in prog["moves"]]
+    return f"([{', '.join(items)}] : List (Move Int Int))"
+
+
+def _custody_body(prog, post):
+    if prog["record"]:
+        record = f"(({post} t).map Prod.fst).getD 0 - ((pre t).map Prod.fst).getD 0"
+    else:
+        record = f"({post} t).getD 0 - (pre t).getD 0"
+    return f"{record} = custodyDelta {_moves(prog)} t cpool"
+
+
+def _distinct(predicate):
+    return [f"cpool ≠ v_{n}" for n in predicate.get("distinct_from_pool", [])]
+
+
+def custody_claim(fn, prog, predicate):
+    entry = _entry(prog)
+    binders = " ".join(f"(v_{n} : Int)" for n in _params(prog))
+    call = f"({fn} pre {' '.join('v_' + n for n in _params(prog))})"
+    guards = "".join(f"{d} → " for d in _distinct(predicate))
+    if prog["record"]:
+        return (f"∀ (pre : Int → Option {entry}) {binders} (cpool : Int) (post : Int → Option {entry}) (t : Int), "
+                f"{guards}{call} = some post → {_custody_body(prog, 'post')}")
+    return f"∀ (pre : Int → Option {entry}) {binders} (cpool : Int) (t : Int), {guards}{_custody_body(prog, call)}"
+
+
 def claim(fn, prog, predicate):
+    if predicate["operation"] == "record_tracks_custody":
+        return custody_claim(fn, prog, predicate)
     entry = _entry(prog)
     binders = " ".join(f"(v_{n} : Int)" for n in _params(prog))
     call = f"({fn} pre {' '.join('v_' + n for n in _params(prog))})"
@@ -413,7 +494,8 @@ def claim(fn, prog, predicate):
 def refutation(fn, prog, predicate, witness=None):
     """A witness that fails the draft for every value of the computed locals off its `unless` hyperplane."""
     entry = _entry(prog)
-    if not prog["opaque"] and not prog["record"]:
+    custody = predicate["operation"] == "record_tracks_custody"
+    if not prog["opaque"] and not prog["record"] and not custody:
         return f"¬ ({claim(fn, prog, predicate)})"
     outer = " ".join(f"(v_{n} : Int)" for n in prog["inputs"])
     inner = " ".join(f"(v_{n} : Int)" for n in prog["opaque"])
@@ -422,6 +504,12 @@ def refutation(fn, prog, predicate, witness=None):
     if witness and witness.get("unless"):
         terms = " + ".join(f"({a} : Int) * v_{n}" for n, a in sorted(witness["unless"]["coefficients"].items()))
         forall += f"{terms} ≠ ({witness['unless']['equals']} : Int) → "
+    if custody:
+        facts = " ∧ ".join(_distinct(predicate))
+        facts = f"({facts}) ∧ " if facts else ""
+        body = (f"∃ post, {call} = some post ∧ ¬ ({_custody_body(prog, 'post')})" if prog["record"]
+                else f"¬ ({_custody_body(prog, call)})")
+        return f"∃ (pre : Int → Option {entry}) {outer} (cpool : Int) (t : Int), {facts}{forall}{body}"
     return (f"∃ (pre : Int → Option {entry}) {outer} (k : Int), {forall}∃ post, {call} = some post ∧ "
             f"¬ ({_body(prog, predicate, 'post')})")
 
@@ -434,7 +522,49 @@ def _witness_fn(pre):
     return f"(fun x : Int => {expr})"
 
 
+_CUSTODY_SIMP = "custodyDelta, Move.delta, List.map, List.sum_cons, List.sum_nil"
+
+
+def custody_proof(fn, prog, witness, predicate):
+    names = " ".join("v_" + n for n in _params(prog))
+    hyps = " ".join(f"hd{i}" for i, _ in enumerate(_distinct(predicate)))
+    if witness is None and prog["record"]:
+        # simp_all can loop on duplicate entry reads, so equalities are
+        # substituted and conditionals split in bounded passes instead.
+        return f"""  intro pre {names} cpool post t {hyps} h
+  simp only [{_CUSTODY_SIMP}]
+  simp only [{fn}] at h
+  repeat' split at h
+  all_goals (first | contradiction | (injection h with h; subst h; (try simp only [upd] at *); repeat' split))
+  all_goals (try subst_vars)
+  all_goals (try (simp only [ite_true, ite_false, ne_eq, Option.some.injEq] at *))
+  all_goals (try subst_vars)
+  all_goals (try (simp [*] at *))
+  all_goals (try subst_vars)
+  all_goals (try (simp [*] at *))
+  all_goals (try (split_ifs at * <;> (try simp only [Option.some.injEq] at *) <;> (try subst_vars) <;> (try simp at *) <;> omega))
+  all_goals (try (simp only [Prod.ext_iff] at *; omega))
+  all_goals (try omega)"""
+    if witness is None:
+        return f"""  intro pre {names} cpool t {hyps}
+  simp only [{fn}, upd, {_CUSTODY_SIMP}]
+  repeat' split
+  all_goals (try simp_all) <;> (try omega)"""
+    args = ", ".join(str(witness["arguments"][n]) for n in prog["inputs"])
+    facts = ", by decide" if _distinct(predicate) else ""
+    intro = f"\n  intro {' '.join('v_' + n for n in prog['opaque'])}" if prog["opaque"] else ""
+    if witness.get("unless"):
+        intro += " off"
+    # simp may close the goal outright; omega handles what remains.
+    finish = ("  refine ⟨_, rfl, ?_⟩\n  simp [upd, custodyDelta, Move.delta]\n  all_goals omega" if prog["record"]
+              else f"  simp [{fn}, upd, custodyDelta, Move.delta]\n  all_goals omega")
+    return (f"  refine ⟨{_witness_fn(witness['pre'])}, {args}, {witness['arguments'][POOL]}, {witness['key']}"
+            f"{facts}, ?_⟩{intro}\n{finish}")
+
+
 def proof(fn, prog, witness, predicate=None):
+    if predicate is not None and predicate["operation"] == "record_tracks_custody":
+        return custody_proof(fn, prog, witness, predicate)
     args = " ".join(f"({witness['arguments'][n]} : Int)" for n in prog["inputs"]) if witness else ""
     if witness is None and not prog["record"]:
         return f"""  intros
@@ -595,6 +725,22 @@ def _open(row, diagnostic, field, witness):
     row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})
 
 
+def _custody_ready(prog, predicate):
+    """The draft's moves are the program's, every operand is a model parameter, and no call is unknown."""
+    if prog["external"]:
+        raise Unsupported("an unrecognized cross-contract call may move custody")
+    if prog["moves"] != predicate["moves"]:
+        raise Unsupported("custody moves differ from the extracted token calls")
+    for move in prog["moves"]:
+        if move["token"] not in prog["keys"]:
+            raise Unsupported(f"move token {move['token']} is not an Address argument")
+        for holder in (move["src"], move["dst"]):
+            if holder != POOL and holder not in prog["keys"]:
+                raise Unsupported(f"move holder {holder} is not an Address argument or the contract")
+        if move["amount"] not in prog["ints"] + prog["opaque"]:
+            raise Unsupported(f"move amount {move['amount']} is neither an argument nor a computed local")
+
+
 def _source(site):
     method = site["method"]
     return "pub " + method if site.get("trait_impl") and re.match(r"fn\b", method) else method
@@ -605,7 +751,8 @@ def drafts_for(rows, resolutions, closures=None):
     for row in rows:
         predicate = row.get("predicate") or {}
         if (row.get("status") != "open" or row.get("kind") != "accounting" or len(row["entrypoints"]) != 1
-                or predicate.get("operation") not in ("storage_frame", "storage_reconciliation")
+                or predicate.get("operation") not in ("storage_frame", "storage_reconciliation",
+                                                      "record_tracks_custody")
                 or predicate["collection"]["kind"] != "map" or row["dependencies"].get("helper_calls")):
             continue
         target, = row["entrypoints"]
@@ -622,7 +769,8 @@ def drafts_for(rows, resolutions, closures=None):
             continue
         method = analysis["endpoints"][name]
         bare = {k: v for k, v in predicate.items() if k != "result"}
-        if not any(p == bare for p, _ in state_candidates._goals(method, analysis["fields"])):
+        self_auth = row["dependencies"].get("self_auth_exclusion", False)
+        if not any(p == bare for p, _ in state_candidates._goals(method, analysis["fields"], self_auth)):
             continue
         field = next((f for f, v in analysis["fields"].items()
                       if v["key"] == predicate["collection"]["field"]
@@ -657,6 +805,9 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
                     raise Unsupported("draft key is not an Address argument")
                 if "amount" in site and site["amount"] not in prog["ints"] + prog["opaque"]:
                     raise Unsupported("draft delta is neither an argument nor a computed local")
+            custody = row["predicate"]["operation"] == "record_tracks_custody"
+            if custody:
+                _custody_ready(prog, row["predicate"])
             witness = counterexample(prog, row["predicate"])
             ignored = set()
             target, = row["entrypoints"]
@@ -671,6 +822,12 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
             if unchecked:
                 if scan is None:
                     _open(row, "counterexample reachability unchecked: skipped guard/call " + "; ".join(unchecked),
+                          "unchecked_counterexample", witness)
+                    continue
+                if custody and witness["arguments"][POOL] in {
+                        v for k, v in witness["arguments"].items() if k != POOL}:
+                    # Replay registers the contract at a fresh address; it cannot place an argument there.
+                    _open(row, "counterexample aliases the contract address, which native replay cannot place",
                           "unchecked_counterexample", witness)
                     continue
                 from . import witness_replay
@@ -697,36 +854,29 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
                 statement = refutation("step", prog, row["predicate"], witness)
             theorem = f"Draft{i}.claim"
             entry = _entry(prog)
-            header = ("import SorobanLean.ProofAudit\n\nnamespace Draft" + str(i) + "\n\n"
+            imports = ("import SorobanLean.ProofAudit\nimport SorobanLeanAeneas.Custody\n\n"
+                       "open SorobanLeanAeneas.Custody\n" if custody else "import SorobanLean.ProofAudit\n")
+            header = (imports + "\nnamespace Draft" + str(i) + "\n\n"
                       f"def upd (m : Int → Option {entry}) (k : Int) (v : {entry}) : Int → Option {entry} :=\n"
                       "  fun x => if x = k then some v else m x\n\n"
                       + lean_program("step", prog) + "\n\n")
             signature = header + f"def claim : Prop := {statement}\n\nend Draft{i}\n"
             body = (header + f"theorem claim : {statement} := by\n"
-                    + proof("step", prog, witness) + f"\n\nend Draft{i}\n")
+                    + proof("step", prog, witness, row["predicate"]) + f"\n\nend Draft{i}\n")
             directory = out / "map-drafts" / f"draft-{i}"
-            statement_sha256, proof_sha256 = _check(directory, library, theorem, body, signature)
+            # Custody claims use the bridge library, which requires soroban_lean.
+            lean_root = library / "aeneas-bridge" if custody else library
+            # `lake env` in an unbuilt bridge would fetch and build Aeneas; decline instead.
+            if custody and not (lean_root / CUSTODY_OLEAN).is_file():
+                raise CheckError("the custody library is not built: run `lake build` in aeneas-bridge")
+            statement_sha256, proof_sha256 = _check(directory, lean_root, theorem, body, signature)
         except (Unsupported, CheckError, OSError, subprocess.TimeoutExpired) as error:
             row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + [f"map draft: {error}"]))
             row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})
             continue
-        report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
-                      verdict="refuted" if witness else "checked", counterexample=witness,
-                      theorem=theorem, statement_sha256=statement_sha256, proof_sha256=proof_sha256)
-        if replay_evidence is not None:
-            report.update(reachability="replayed", witness_replay=replay_evidence)
-        report["sha256"] = fingerprint(report)
-        write_json(directory / "report.json", report)
-        status = "refuted_under_model" if witness else "checked_under_model"
-        row.update(status=status, proof=status, replay="passed", proposal_sha256=row["sha256"],
-                   model_report=str((directory / "report.json").relative_to(out)), receipt=report["sha256"],
-                   theorem_types={theorem: statement_sha256})
-        if witness:
-            row["counterexample"] = witness
+        proposal = row["sha256"]
         if replay_evidence is not None:
             from . import witness_replay
-            row.pop("unchecked_counterexample", None)
-            row["reachability"] = "replayed"
         extra = list(ASSUMPTIONS)
         if prog["record"]:
             extra.append("Struct entries are (tracked member, rest) pairs. The rest is never computed, only "
@@ -736,10 +886,29 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
                          "holds for every value they take, except where its stated `unless` equation holds.")
         if prog["skipped"]:
             extra.append("Skipped effects (" + ", ".join(prog["skipped"]) + ") write no modeled storage.")
+        if custody:
+            extra += CUSTODY_ASSUMPTIONS
         if witness and "guard" in prog["skipped"]:
             extra.append("Guards are not modeled: the counterexample assumes a successful call can reach "
                          "these arguments and values.")
         if replay_evidence is not None:
             extra.append(witness_replay.ASSUMPTION)
         row["assumptions"] = list(dict.fromkeys(row["assumptions"] + extra))
+        report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
+                      verdict="refuted" if witness else "checked", counterexample=witness,
+                      theorem=theorem, statement_sha256=statement_sha256, proof_sha256=proof_sha256,
+                      assumptions=row["assumptions"])
+        if replay_evidence is not None:
+            report.update(reachability="replayed", witness_replay=replay_evidence)
+        report["sha256"] = fingerprint(report)
+        write_json(directory / "report.json", report)
+        status = "refuted_under_model" if witness else "checked_under_model"
+        row.update(status=status, proof=status, replay="passed", proposal_sha256=proposal,
+                   model_report=str((directory / "report.json").relative_to(out)), receipt=report["sha256"],
+                   theorem_types={theorem: statement_sha256})
+        if witness:
+            row["counterexample"] = witness
+        if replay_evidence is not None:
+            row.pop("unchecked_counterexample", None)
+            row["reachability"] = "replayed"
         row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})
