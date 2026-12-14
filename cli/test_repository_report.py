@@ -55,6 +55,16 @@ class RepositoryViews(unittest.TestCase):
         check["replay"] = "missing"
         self.assertEqual(views.assurance(self.report)["counts"]["source"], 0)
 
+    def test_record_premises_remain_visible(self):
+        policy = dict(status="open", writers=[dict(endpoint="p::erase", operation="remove",
+                                                 premise="exclude_matching_removal")], premises=["initial"])
+        entry = dict(transition=dict(status="checked_under_model", record_policy=policy),
+                     storage_status="open", dependencies=dict(unresolved=0), open=["production host"])
+        self.report["strict"] = dict(status="incomplete", packages={}, endpoints={"p::cap": entry})
+        _, md, xml = self.render()
+        self.assertIn("Exclude successful removals of this key", md)
+        self.assertIn("exclude_matching_removal", ET.tostring(xml, encoding="unicode"))
+
     def test_source_gate_requires_every_selected_endpoint_and_claim(self):
         pin = "b" * 64
         self.row.update(source_report="source/source.json", checks=[

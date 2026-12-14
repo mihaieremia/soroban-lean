@@ -146,12 +146,12 @@ def project(doc, fn):
     return dict(model, source=render(model))
 
 
-def parameters(model):
+def parameters(model, prefix="a"):
     params, args = [], []
     for i, t in enumerate(model.get("inputs", [])):
         codec = "ValCodec." + _SCALARS[t] if t in _SCALARS else "T_" + identifier(t) + ".codec"
-        params.append(f" (a{i} : Domain {codec})")
-        args.append(f" a{i}")
+        params.append(f" ({prefix}{i} : Domain {codec})")
+        args.append(f" {prefix}{i}")
     return "".join(params), "".join(args)
 
 

@@ -1,0 +1,140 @@
+"""Specialize the existing JSON record invariant to the decoded getter and writers."""
+from .evidence import fingerprint
+from .execution import CheckError, require
+from .invariant_compiler import _Projection, _identifier
+from .manifest import shape
+from .storage_operations import parameters
+
+SIGNED = {"i32", "i64", "i128"}
+UNSIGNED = {"u32", "u64", "u128"}
+
+
+def project(subject, spec):
+    shape(spec, ("name", "kind", "scope", "expression", "preserve"), "record invariant")
+    _identifier(spec["name"])
+    require(spec["kind"] == "invariant" and spec["scope"] == "contract", "expected contract invariant")
+    reader = subject["transition"]
+    slot = _identifier(reader["endpoint"].split("::")[-1])
+    compiler = _Projection()
+    term = compiler.expr(spec["expression"])
+    require(compiler.state_only and compiler.kinds == {slot: "records"} and not compiler.names["external"],
+            "requires a state predicate on fields of this getter alone")
+    record = _identifier(reader["value_type"])
+    types = [t for t in subject["schema"]["types"] if t["name"] == record and t["kind"] == "struct"]
+    require(len(types) == 1, "getter must return a known record")
+    members = {f["name"]: f["type"] for f in types[0]["fields"]}
+    assignments = []
+    for field in sorted(compiler.groups["records"][slot]):
+        ty = members.get(field)
+        require(isinstance(ty, str) and ty in SIGNED | UNSIGNED, f"unsupported numeric field {field}")
+        value = f"v.f_{field}"
+        projected = f"{value}.toInt" if ty in SIGNED else f"Int.ofNat {value}.toNat"
+        assignments.append(f"f_{field} := {projected}")
+    declarations = compiler.prelude(term, False).split("namespace SrblInvariant\n", 1)[1]
+    return record, slot, declarations, ", ".join(assignments)
+
+
+def bind(subject, report):
+    if subject["transition"]["format"] != "srbl-storage-operation-v1" or not subject.get("writers"):
+        return None
+    rows = [r for r in report.get("obligations", []) if r.get("source") == "invariant"]
+    if not rows:
+        return None
+    require(len(rows) == 1, "expected a single locked invariant")
+    row = rows[0]
+    spec = row["predicate"]
+    require(row["sha256"] == fingerprint(spec), "changed record predicate")
+    inventory = sorted(report["repository"]["inventory"])
+    require(row["entrypoints"] == inventory, "different invariant endpoint inventory")
+    metadata = dict(spec_sha256=row["sha256"], status="open", inventory=inventory)
+    try:
+        preserve = spec["preserve"]
+        shape(preserve, ("endpoints", "on_success", "on_failure"), "invariant coverage")
+        require(preserve["on_success"] is True and preserve["on_failure"] is True and
+                (preserve["endpoints"] == "*" or sorted(preserve["endpoints"]) == inventory),
+                "incomplete invariant coverage")
+        project(subject, spec)
+    except (CheckError, KeyError, TypeError, ValueError) as err:
+        return dict(metadata, diagnostic=str(err))
+    subject["record_policy"] = spec
+    return dict(metadata, interpretation="getter_name_present_record", writers=[
+        dict(endpoint=w["endpoint"], operation=w["operation"], status="open",
+             premise="exclude_matching_removal" if w["operation"] == "remove" else "prove_input_predicate")
+        for w in subject["writers"]], premises=["initial", "snapshot_changes", "same_contract_calls",
+                                              "remaining_endpoints", "source_correspondence"])
+
+
+def generate(subject):
+    record, slot, decls, fields = project(subject, subject["record_policy"])
+    params, args = parameters(subject["transition"])
+    query = "target ctx" + args
+    claims = ["policy_committed", "policy_failed", "policy_history"]
+    reductions = []
+    for i, writer in enumerate(subject["writers"]):
+        binders, values = parameters(writer, "w")
+        name = "policy_writer_" + str(i)
+        claims.append(name)
+        expected = ("False" if writer["operation"] == "remove" else
+                    f"RecordPolicy.invariant (RecordPolicy.project w{writer['value_slot']})")
+        reductions.append(f"""
+theorem {name} (ctx : Context){params}{binders} (s t : State)
+    (same : ({query}).key = (Writer{i}.target ctx{values}).key)
+    (ok : runTx (Writer{i}.operation ctx{values}) s = (.ok (), t)) :
+    policy (({query}).read t) ↔ {expected} := by
+  have post := policy_committed ctx{args} (.call{i}{values}) s t ok
+  have key : ({query}).key = (edit ctx{args} (.call{i}{values})).key := same
+  rw [key, ite_eq_left rfl] at post
+  exact post
+""")
+    return ["History." + n for n in claims], f"""
+namespace History
+open KeyedHistory SorobanLean.SDK.PinnedDispatch.History
+
+namespace RecordPolicy
+{decls}
+def project (v : T_{record}) : State := {{ slot_{slot} := {{ {fields} }} }}
+end RecordPolicy
+
+def policy : Except HostError (Option T_{record}) → Prop
+  | .ok (some v) => RecordPolicy.invariant (RecordPolicy.project v)
+  | _ => False
+
+theorem policy_committed (ctx : Context){params} (a : Call) (s t : State)
+    (ok : runTx (action ctx a) s = (.ok (), t)) :
+    policy (({query}).read t) ↔
+      if ({query}).kc.encode ({query}).key = ({query}).kc.encode (edit ctx{args} a).key
+      then policy (.ok (edit ctx{args} a).value) else policy (({query}).read s) := by
+  rw [binding ctx{args}] at ok
+  rw [KeyedHistory.step _ _ ok]
+  unfold predict
+  simp only
+  split <;> simp_all only [iff_self]
+
+{chr(10).join(reductions)}
+
+theorem policy_failed (ctx : Context){params} (a : Call) (s t : State) (e : HostError)
+    (bad : runTx (action ctx a) s = (.error e, t)) :
+    policy (({query}).read t) ↔ policy (({query}).read s) := by
+  rw [read_after_failure _ bad]
+
+theorem policy_history {params}
+    (xs : SorobanLean.SDK.PinnedDispatch.History.Script Call T_{record}) (s t : Snapshot)
+    (rs : List (SorobanLean.SDK.PinnedDispatch.History.Receipt Call T_{record}))
+    (ran : SorobanLean.SDK.PinnedDispatch.History.execute (installedStep{args}) xs s = (rs, t))
+    (initial : policy ((target s.ctx{args}).read s.state))
+    (boundary : ∀ pre post, .boundary pre post ∈ rs →
+      policy ((target pre.ctx{args}).read pre.state) → policy ((target post.ctx{args}).read post.state))
+    (write : ∀ ctx a, .call (.write a) (.write (.ok ())) ∈ rs →
+      ({query}).key = (edit ctx{args} a).key → policy (.ok (edit ctx{args} a).value))
+    (same : ∀ ctx i recover pre r post, .call (.external i recover) (.external r) ∈ rs →
+      ctx.contractId = i.contract → runInstalled ctx{args} i recover pre = (some r, post) →
+      policy (({query}).read pre) → policy (({query}).read post)) :
+    policy ((target t.ctx{args}).read t.state) := by
+  have checked := installed_history{args} xs s
+  rw [ran] at checked
+  change Checked (installedSpec{args}) s rs t at checked
+  unfold installedSpec at checked
+  exact checked.preserve policy initial boundary write same
+
+end History
+"""

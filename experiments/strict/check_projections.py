@@ -23,7 +23,8 @@ def build(root, fixture):
 def dispatch_controls(dest):
     proof = dest / "replay/CodecProof.lean"
     source = dest / "KeyedDispatchChecks.lean"
-    source.write_text(proof.read_text() + "\n" + (HERE / source.name).read_text())
+    source.write_text(proof.read_text() + "\n" + (HERE / source.name).read_text() +
+                      "\n" + (HERE / "KeyedPolicyChecks.lean").read_text())
     run(["lake", "env", "lean", f"--root={dest}", source], ROOT, dest / "dispatch-controls.log", timeout=180)
 
 
@@ -56,6 +57,15 @@ def replay(root, fixture, out):
         dest = out / name
         trace = {k: v for k, v in model.items() if k != "source"}
         subject = transition_report._subject(schema, trace, models)
+        policy = None
+        if fixture == "KeyedStorage.rs" and name == "position":
+            spec = transition_report.read(HERE / "KeyedStorage.json")
+            keys = sorted(index)
+            row = dict(source="invariant", predicate=spec, sha256=transition_report.fingerprint(spec),
+                       entrypoints=keys)
+            policy = transition_report.keyed_policy.bind(
+                subject, dict(repository=dict(inventory=keys), obligations=[row]))
+            require(policy["status"] == "open" and len(policy["writers"]) == 3, "missing policy premises")
         proof = codec_replay._replay(subject, ROOT, dest, generator=transition_report.plan,
                                      scope="decoded_storage_projection")
         require(proof["status"] == "replayed", "unreplayed transition")
@@ -90,11 +100,14 @@ def replay(root, fixture, out):
                         "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history",
                         "installed_identity", "installed_rejected", "installed_bound", "installed_frame",
                         "installed_no_effect", "installed_separation", "installed_history")), "missing position history")
+            require(all("RecordProof.Ledger.History.policy_" + n in proof["statements"]
+                        for n in ("committed", "failed", "history", "writer_0", "writer_1", "writer_2")),
+                    "missing policy claim")
             dispatch_controls(dest)
         if name == "replace" and fixture == "BranchRegistry.rs":
             paths = model["writes"][0]["value"][1]["paths"]
             require(len(paths) == 2 and paths[0]["pairs"] != paths[1]["pairs"], "lost branch")
-        write_json(dest / "report.json", dict(proof=proof, trace=trace, dispatch=dispatch[endpoint],
+        write_json(dest / "report.json", dict(proof=proof, trace=trace, policy=policy, dispatch=dispatch[endpoint],
                                               wasm=digest(wasm), llbc=digest(llbc), source=digest(src)))
         print(name, len(proof["statements"]), flush=True)
 

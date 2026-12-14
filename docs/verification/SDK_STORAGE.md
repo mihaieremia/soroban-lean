@@ -641,3 +641,47 @@ and preservation by external invocations of the same contract. Rejections,
 failed local edits, queries, disjoint edits and separate-contract invocations
 need no additional preservation premises. This rule does not establish a
 business predicate automatically.
+
+### JSON predicates on keyed records
+
+The strict transition pass specializes a locked contract invariant when
+all observations are integer fields of one record and the storage name
+matches the getter’s ABI name. It reuses the contract expression compiler
+and projects the actual typed record into its mathematical integer fields.
+Supported fields are signed or unsigned 32, 64 and 128 bit integers.
+The proof is universal in the getter’s key arguments.
+
+The interpretation requires a present record. Absence and decoding errors
+do not establish the policy. This is an explicit modeling choice for the
+conditional proof. A getter name alone cannot establish storage layout or
+user intent. Other expressions retain their general invariant obligations.
+
+The `position_limits` fixture requires a nonnegative balance and an
+`updated_at` value at most 4294967295. Run it in a fresh output directory
+from the repository root with the offline dependencies installed.
+
+```bash
+out=$(mktemp -d)
+mkdir -p "$out/contract/src"
+cp experiments/strict/KeyedStorage.rs "$out/contract/src/lib.rs"
+cp experiments/strict/Contract.toml "$out/contract/Cargo.toml"
+cp experiments/strict/contract.lock "$out/contract/Cargo.lock"
+SRBL_HOME="$PWD" CARGO_NET_OFFLINE=true python3 -B cli/srbl.py repo \
+  --workspace "$out/contract" --spec experiments/strict/KeyedStorage.json \
+  --strict --out "$out/run" --json > "$out/result.json" || test "$?" = 3
+python3 -B experiments/strict/check_keyed_policy.py "$out/run"
+```
+
+The expected verdict is incomplete. `policy_committed` splits by key
+equality, and `policy_failed` proves preservation on failure. The three
+`policy_writer_*` claims reduce successful matching writes to the actual
+input record, or to false for removal. A successful matching erase cannot
+preserve this policy. The theorem does not establish that erase is reachable.
+`policy_history` composes the rule for installed histories under explicit
+initial, writer, snapshot and same-contract invocation premises.
+
+The getter’s `record_policy` in the transition report lists each selected
+writer and its remaining premise. Strict inspection regenerates the policy
+and writer list from the locked specification, schema and compiler capture.
+The Markdown and JUnit reports keep those premises open. These conditional
+proofs never promote the contract-level verdict.

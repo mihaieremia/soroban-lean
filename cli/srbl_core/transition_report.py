@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import codec_generator, codec_replay, keyed_history, ledger_accounting, map_builder_transition, map_history
+from . import codec_generator, codec_replay, keyed_history, keyed_policy, ledger_accounting, map_builder_transition, map_history
 from . import map_read_transition, storage_operations, transition_chain, transition_dispatch, ttl_transition
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
@@ -140,6 +140,14 @@ def plan(subject):
             generated = "import SorobanLean.SDK.KeyedInvariant\nimport SorobanLean.SDK.KeyedInterleave\nimport SorobanLean.SDK.InstalledHistory\n" + generated
             names += extra
             laws += history
+            if subject.get("record_policy"):
+                claims, policy = keyed_policy.generate(subject)
+                generated = "import SorobanLean.SDK.InstalledInvariant\n" + generated
+                names += claims
+                laws += policy
+                assumption += (" The record slot denotes the same-named getter. Absence and decoding failure "
+                               "do not satisfy the policy. Initial, successful edit, boundary and same-contract "
+                               "preservation premises remain open.")
             assumption += (" Histories use decoded arguments, a fixed context and the listed local writers. "
                            "Adaptive scripts require a successful child slot frame or a distinct-contract direct edit. "
                            "Canonical dispatch covers selected writer names and runtime arguments at a supplied "
@@ -310,6 +318,9 @@ def attach(report, out, library, workspace, name, project_info, package):
             if model["format"] in ("srbl-storage-operation-v1", "srbl-ttl-v1"):
                 row.update(operation=model["operation"], durability=model["durability"])
             subject = _subject(schema, model, projections)
+            policy = keyed_policy.bind(subject, report)
+            if policy is not None:
+                row["record_policy"] = policy
             if subject.get("writers"):
                 row["chains"] = [w["endpoint"] for w in subject["writers"]]
                 if model["format"] == "srbl-storage-operation-v1":
@@ -388,6 +399,7 @@ def inspect(folder, report, package, base, check):
             require(not path.is_absolute() and ".." not in path.parts, "invalid writer Wasm path")
             pin = _writer_artifact(subject["schema"], report["strict"]["packages"][package], pinned(folder / path))
             require(artifact["sha256"] == pin, "different writer Wasm digest")
+        require(row.get("record_policy") == keyed_policy.bind(subject, report), "different record policy")
         expected = plan(subject)
         require(receipt["schema_sha256"] == fingerprint(subject), "changed transition subject")
         require(receipt["scope"] == "decoded_storage_projection" and receipt["status"] == "replayed"

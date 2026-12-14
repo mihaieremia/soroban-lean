@@ -203,6 +203,20 @@ def _markdown(data):
                 detail += " · " + projection["diagnostic"]
             cells = (target, row["storage_status"], detail, row["dependencies"]["unresolved"], ", ".join(row["open"]))
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        for target, row in strict["endpoints"].items():
+            policy = row.get("transition", {}).get("record_policy")
+            if not policy:
+                continue
+            lines.extend(["", f"### Open record invariant · {_cell(target)}", ""])
+            if "diagnostic" in policy:
+                lines.append(_cell(policy["diagnostic"]))
+                continue
+            lines.append("The storage name selects this getter. The record must be present and decode successfully.")
+            for writer in policy["writers"]:
+                obligation = ("Exclude successful removals of this key." if writer["operation"] == "remove" else
+                              "Show that the stored input satisfies the predicate.")
+                lines.append(f"- {_cell(writer['endpoint'])} · {obligation}")
+            lines.append("Also open · " + ", ".join(_cell(x.replace("_", " ")) for x in policy["premises"]))
         lines.extend(["", "See `correspondence/report.json` for dependencies and assumptions.", ""])
     for row in data["requirements"]:
         model = row.get("model_evidence")
@@ -355,6 +369,11 @@ def _junit(data):
         testcase("requirements", row["id"], outcome, disposition, row["diagnostics"])
     if "strict" in data:
         for name, entry in data["strict"]["endpoints"].items():
+            policy = entry.get("transition", {}).get("record_policy")
+            if policy:
+                reasons = [policy["diagnostic"]] if "diagnostic" in policy else [
+                    *policy["premises"], *(w["endpoint"] + " · " + w["premise"] for w in policy["writers"])]
+                testcase("record_invariant", name, "failure", "open", reasons)
             if entry["open"]:
                 testcase("correspondence", name, "failure", "incomplete", entry["open"])
     for row in data["advisory"]:

@@ -72,6 +72,35 @@ class KeyedStorage(unittest.TestCase):
             with self.assertRaisesRegex(UnsupportedTransition, "invalid writer Wasm digest"):
                 tr.plan(dict(subject, schema=dict(self.schema, wasm_sha256=malformed)))
 
+    def test_locked_policy(self):
+        from srbl_core.execution import CheckError
+        models = {n: tr.project(self.doc, src, n) for n, src in self.sources.items()}
+        inventory = sorted("strict-registry::" + n for n in self.sources)
+        fixture = Path(__file__).resolve().parents[1] / "experiments/strict/KeyedStorage.json"
+        spec = tr.read(fixture)
+        row = dict(source="invariant", predicate=spec, sha256=tr.fingerprint(spec), entrypoints=inventory)
+        report = dict(repository=dict(inventory=inventory), obligations=[row])
+        subject = tr._subject(self.schema, models["position"], models)
+        metadata = tr.keyed_policy.bind(subject, report)
+        self.assertEqual(metadata["status"], "open")
+        self.assertEqual(metadata["writers"][0]["premise"], "exclude_matching_removal")
+        plan = tr.plan(subject)
+        self.assertIn("f_balance := v.f_balance.toInt", plan["source"])
+        self.assertIn("f_updated_at := Int.ofNat v.f_updated_at.toNat", plan["source"])
+        self.assertIn("RecordProof.Ledger.History.policy_history", plan["theorems"])
+        self.assertIn("RecordPolicy.project w0", plan["source"])
+        self.assertIn("RecordPolicy.project w1", plan["source"])
+        row["predicate"] = copy.deepcopy(spec)
+        row["predicate"]["expression"]["and"][0]["ge"][1] = 50
+        with self.assertRaisesRegex(CheckError, "changed record predicate"):
+            tr.keyed_policy.bind(subject, report)
+        for field in (dict(storage="position", field="unknown"), dict(storage="other", field="balance")):
+            row["predicate"]["expression"] = {"ge": [{"field": field}, 0]}
+            row["sha256"] = tr.fingerprint(row["predicate"])
+            fresh = tr._subject(self.schema, models["position"], models)
+            self.assertIn("diagnostic", tr.keyed_policy.bind(fresh, report))
+            self.assertNotIn("record_policy", fresh)
+
     def test_field_order(self):
         model = tr.project(self.doc, self.sources["exists"], "exists")
         self.assertEqual(model["slots"], [1, 0])

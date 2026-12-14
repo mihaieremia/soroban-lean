@@ -1,0 +1,12 @@
+{
+  "name": "position_limits",
+  "kind": "invariant",
+  "scope": "contract",
+  "expression": {
+    "and": [
+      {"ge": [{"field": {"storage": "position", "field": "balance"}}, 0]},
+      {"le": [{"field": {"storage": "position", "field": "updated_at"}}, 4294967295]}
+    ]
+  },
+  "preserve": {"endpoints": "*", "on_success": true, "on_failure": true}
+}
