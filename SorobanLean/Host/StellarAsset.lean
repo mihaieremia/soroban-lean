@@ -600,12 +600,38 @@ theorem rawBalance_preserves_other_slots {ctx live next who value}
       exact Storage.extend_contract_data_ttl_other_slot _ _ _ _ _ _ _ _
         (SacContractBalance.mapError_eq_ok renewed) _ (outside id)
 
+/-- `rawBalance` renews at most one TTL and changes no stored value. -/
+theorem rawBalance_preserves_valueAt {ctx live next who value}
+    (raw : rawBalance ctx live who = .ok (value, next)) (slot : Storage.Slot Auth.ContractId RuntimeVal) :
+    Storage.valueAt next.store slot = Storage.valueAt live.store slot := by
+  cases who with
+  | account id => rw [(rawBalance_preserves_fields raw).2.2 id rfl]
+  | contract id =>
+    obtain ⟨⟨_, _⟩, hBal, hMap⟩ := SacContractBalance.map_eq_ok raw; cases hMap
+    obtain ⟨_ | _, _, hBal⟩ := successfulBind hBal
+    · cases hBal; rfl
+    · obtain ⟨ext, renewed, hBal⟩ := successfulBind hBal
+      obtain ⟨_, _, hBal⟩ := successfulBind hBal; cases hBal
+      by_cases hSlot : slot = ctx.storage.slot .persistent (SacContractBalance.key id)
+      · subst hSlot
+        exact (SacContractBalance.extend_effect _ _ _ _ _ renewed).1
+      · simp only [Storage.valueAt, Storage.extend_contract_data_ttl_other_slot _ _ _ _ _ _ _ _
+          (SacContractBalance.mapError_eq_ok renewed) _ hSlot]
+
 theorem balance_extends_ttl {ctx : LedgerState.Context} {state next : LedgerState.State}
     {who : Address} {value : Int} (ok : balance ctx state who = .ok (value, next)) :
     ∃ live, extend ctx state = .ok live ∧ rawBalance ctx live who = .ok (value, next) ∧
       next.contractTtl = live.contractTtl := by
   obtain ⟨live, extended, read⟩ := successfulBind ok
   exact ⟨live, extended, read, (rawBalance_preserves_fields read).1⟩
+
+/-- The SAC `balance` call renews TTLs only: every stored value is unchanged. -/
+theorem balance_preserves_valueAt {ctx : LedgerState.Context} {state next : LedgerState.State}
+    {who : Address} {value : Int} (ok : balance ctx state who = .ok (value, next))
+    (slot : Storage.Slot Auth.ContractId RuntimeVal) :
+    Storage.valueAt next.store slot = Storage.valueAt state.store slot := by
+  obtain ⟨live, extended, raw, _⟩ := balance_extends_ttl ok
+  rw [rawBalance_preserves_valueAt raw slot, (extend_preserves_fields extended).1]
 
 theorem authorized_extends_ttl {ctx : LedgerState.Context} {state next : LedgerState.State}
     {who : Address} {flag : Bool} (ok : authorized ctx state who = .ok (flag, next)) :
