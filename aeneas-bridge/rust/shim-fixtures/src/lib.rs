@@ -98,3 +98,27 @@ pub mod executable_eq {
         addr.executable() == Some(Executable::StellarAsset)
     }
 }
+
+pub mod map_env {
+    use soroban_sdk::{Map, Vec};
+
+    /// Builds a vector from a map's own environment, as stand-ins that only see the map do.
+    pub fn values_vec(m: &Map<u32, i128>) -> Vec<i128> {
+        let mut out = Vec::new(m.env());
+        for (_, v) in m.iter() {
+            out.push_back(v);
+        }
+        out
+    }
+}
+
+pub mod bytes_copy_into_slice {
+    use soroban_sdk::Bytes;
+
+    /// Reads a 32-byte payload into a fixed array.
+    pub fn to_array32(b: &Bytes) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        b.copy_into_slice(&mut out);
+        out
+    }
+}

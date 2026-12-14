@@ -110,6 +110,7 @@ def append (b : Bytes) := Vec.append b
 def extend_from_array {N : Std.Usize} (b : Bytes) (a : Std.Array Std.U8 N) :=
   Vec.extend_from_array b a
 def extend_from_slice (b : Bytes) := Vec.extend_from_slice b
+def copy_into_slice (b : Bytes) := SdkModels.Bytes.copy_into_slice b
 end Bytes
 
 namespace BytesN
@@ -136,6 +137,7 @@ def len (m : Map K V) := SdkModels.Map.len m
 def is_empty (m : Map K V) := SdkModels.Map.is_empty m
 def keys (m : Map K V) := SdkModels.Map.keys m
 def values (m : Map K V) : Result (Vec V) := ok (m.map Prod.snd)
+def env (m : Map K V) : Result Env := SdkModels.Map.env m
 end Map
 
 end SorobanCollectionModel
