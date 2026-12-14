@@ -286,7 +286,7 @@ def annotate_rewrite(evidence, attempt):
 
 
 def scan_dispatched_roots(endpoint, functions):
-    callees = {callee for fn in scan_dispatchers(endpoint, functions) for callee in fn["calls"]}
+    callees = {callee for fn in scan_dispatchers(endpoint, functions) for callee in fn.get("calls", ())}
     return [fn for fn in functions if fn["name"] == endpoint and fn["id"] in callees]
 
 
@@ -559,15 +559,21 @@ def retry_endpoints(scan, selected_targets, timeout=600):
         if not pending:
             continue
         meta = report["lazy_aeneas"]
-        inventory, _ = helper_graph._load(report, ("native", "native-compatible"))
-        functions = list(inventory.functions.values())
+        llbc_path = Path(meta["directory"]) / "native-compatible" / "contract.llbc"
+        if not llbc_path.is_file():
+            llbc_path = Path(meta["directory"]) / "native" / "contract.llbc"
+        if llbc_path.is_file():
+            functions = source_inventory(llbc_path, scan_metadata=True)
+        else:
+            inventory, _ = helper_graph._load(report, ("native", "native-compatible"))
+            functions = list(inventory.functions.values())
         attempt = next((a for a in reversed(report.get("attempts", [])) if a.get("mode") == "native"), {})
         roots_by_ep = {r["name"]: scan_dispatched_roots(r["name"], functions) for r in report["endpoints"]
                        if r["name"] in pending}
         external = {ep: rs[0]["path"] for ep, rs in roots_by_ep.items() if len(rs) == 1 and not rs[0]["local"]}
         body_roots = {ep: rs[0] for ep, rs in roots_by_ep.items()
                       if len(rs) == 1 and rs[0]["local"] and rs[0].get("selector")}
-        metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--locked"], cwd=root)["stdout"])
+        metadata = cargo_metadata(root, root / "Cargo.toml")
         _retry_package_endpoints(report, root, Path(meta["directory"]), metadata, timeout,
                                  meta["cargo_args"], attempt, functions, body_roots, external, only=pending)
         changed = True
