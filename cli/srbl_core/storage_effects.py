@@ -109,7 +109,24 @@ def abi_shape(ty):
     return None
 
 
+def _error_shape(name):
+    """ABI shapes of a contracterror: the SDK maps a type named exactly `Error` to the builtin."""
+    shapes = [{"udt": {"name": name}}]
+    if name == "Error":
+        shapes.append("error")
+    return shapes
+
+
 def matches_output(row, outputs):
+    if row.get("error_type"):
+        # The Ok path only: the ABI must be Result<ok, error>, never a bare value.
+        if len(outputs) != 1 or not isinstance(outputs[0], dict) or set(outputs[0]) != {"result"}:
+            return False
+        result = outputs[0]["result"]
+        output = row.get("output")
+        ok = "void" if output is None else abi_shape(output)
+        return (ok is not None and result.get("ok_type") == ok
+                and result.get("error_type") in _error_shape(row["error_type"]))
     types = result_types(row.get("output"))
     if types is None:
         # A pass-through value (struct, Option, Vec, BytesN): the exact ABI shape.
@@ -524,7 +541,26 @@ class _Extended(_Method):
         super().env_type()
 
     def output_type(self):
-        return _value_type(self.p)
+        p = self.p
+        if p.peek() != "Result":
+            return _value_type(p)
+        # Result<T, E>: helper expansion keeps only the Ok path (an Err return rolls the call back),
+        # so the extracted output is T (None for `()`) and E is checked against the ABI.
+        p.take()
+        p.expect("<")
+        if p.accept("("):
+            p.expect(")")
+            ok = None
+        else:
+            ok = _value_type(p)
+        p.expect(",")
+        if p.accept("soroban_sdk"):
+            p.expect("::")
+        error = p.take()
+        _check(re.fullmatch(r"[A-Z]\w*", error) and error not in _SCALARS)
+        p.expect(">")
+        self.error_type = error
+        return ok
 
     def key(self):
         p = self.p
@@ -890,7 +926,14 @@ class _Extended(_Method):
         return name
 
     def parse(self):
+        self.error_type = None
+        start = self.p.i
         row = super().parse()
+        if self.error_type:
+            # Only the success path from helper expansion is a valid body; Ok/Err left over means it was not.
+            if any(t in ("Ok", "Err") for t in self.p.tokens[start:self.p.i]):
+                raise _Unsupported("Result<T, E> bodies are extracted on the Ok path after helper expansion")
+            row["error_type"] = self.error_type
         sites = self.helpers.client_sites
         if sites:
             typed = {self.helpers.marked[i] for i in self.typed_sites}

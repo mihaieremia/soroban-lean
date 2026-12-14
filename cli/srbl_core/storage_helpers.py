@@ -162,6 +162,67 @@ _KEYWORDS = {"let", "mut", "fn", "pub", "return", "if", "else", "match", "for", 
 _STORAGE_HANDLES = {"Persistent", "Temporary", "Instance"}
 
 
+def _returns_result(head):
+    """An endpoint declared `-> Result<…>` (contracterror outputs)."""
+    if "->" not in head:
+        return False
+    out = head[head.index("->") + 1:]
+    if out[:3] == ["soroban_sdk", "::", "Result"] or out[:5] == ["core", "::", "result", "::", "Result"]:
+        return True
+    return out[:1] == ["Result"]
+
+
+def _err_guard(statement):
+    """`if C { return Err(..) [;] }` with no else: the condition C, else None."""
+    if statement[:1] != ["if"] or "{" not in statement:
+        return None
+    open_ = statement.index("{")
+    close_ = _block(statement, open_)
+    if close_ != len(statement) - 1:
+        return None
+    arm = statement[open_ + 1:close_]
+    if arm[-1:] == [";"]:
+        arm = arm[:-1]
+    if arm[:3] != ["return", "Err", "("] or _close(arm, 2) != len(arm) - 1:
+        return None
+    condition = statement[1:open_]
+    return condition if condition else None
+
+
+def result_success_path(body):
+    """The success path of an endpoint returning `Result<T, E>`.
+
+    A contract call that returns `Err` fails and the host rolls back every
+    effect, so a draft about one successful call sees only the `Ok` path:
+    `if C { return Err(..); }` becomes the guard `assert!(!(C))`, and the
+    tail `Ok(v)` (or a final `return Ok(v);`) becomes `v`. Any other `Err`,
+    `Ok` or `?` is outside this subset and fails closed.
+    """
+    statements, tail = _statements(body)
+    if not tail and statements and statements[-1][:1] == ["return"]:
+        tail = statements[-1][1:]
+        statements = statements[:-1]
+    out = []
+    for statement in statements:
+        condition = _err_guard(statement)
+        if condition is not None:
+            out.append(["assert", "!", "(", "!", "("] + condition + [")", ")"])
+            continue
+        if "Err" in statement or "Ok" in statement:
+            raise _Unsupported("Err or Ok outside a leading `if … { return Err(…) }` guard and the Ok tail")
+        out.append(statement)
+    if "?" in [t for s_ in out for t in s_] + tail:
+        raise _Unsupported("`?` on a Result needs the Err paths of the callee")
+    if tail[:2] == ["Ok", "("] and _close(tail, 1) == len(tail) - 1:
+        value = tail[2:-1]
+        tail = [] if value == ["(", ")"] else value
+    else:
+        raise _Unsupported("a Result endpoint must end in Ok(…)")
+    if "Err" in tail or "Ok" in tail:
+        raise _Unsupported("Err or Ok inside the Ok value")
+    return [t for s_ in out for t in s_ + [";"]] + tail
+
+
 def _statements(tokens):
     """Split a block body at top-level semicolons; the last part is the tail.
 
@@ -1011,8 +1072,11 @@ def expand(source, name, closure, depth=8, tokens=False, guarded=False, runner=N
             visible.add(_declared(bind))
         return inner
 
+    body_tokens = tokens[open_index + 1:close]
+    if _returns_result(head):
+        body_tokens = result_success_path(body_tokens)
     paths = []
-    for flat, conditions in splice(tokens[open_index + 1:close], set(formals), 0, closure["root"]["path"]):
+    for flat, conditions in splice(body_tokens, set(formals), 0, closure["root"]["path"]):
         statements, tail = _statements(flat)
         statements, tail = _unshadow(formals, statements, tail)
         body = [t for s_ in statements for t in s_ + [";"]] + tail
