@@ -49,7 +49,7 @@ def extract_collection(workspace, package, ep, origin, folder, library):
     stage = bridge / "scripts/bind_collections.py"
     run([sys.executable, "-I", stage, module, lean], audit, folder / "bindings.log", timeout=60)
     write_json(lean / "rust-inventory.json", functions)
-    sources = [stage, bridge / "SorobanCollectionExternals.lean",
+    sources = [stage, bridge / "SorobanCollectionExternals.lean", bridge / "SorobanCollectionModel.lean",
                *(bridge / "rust").glob("soroban-sdk-aeneas-*/src/*.rs")]
     return root, dict(native=origin["lean"][0], kind="collection",
         inputs={str(p.relative_to(bridge)): digest(p) for p in sources},

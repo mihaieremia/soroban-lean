@@ -3,9 +3,16 @@
 Use this opt-in model for trusted projects whose SDK calls only manipulate
 `Vec`, `Bytes`, `BytesN` and read-only maps. The extraction shim declares Rust
 methods for the benefit of Charon. The actual verification semantics live in
-[SorobanCollectionExternals.lean](SorobanCollectionExternals.lean).
-The module defines names in the generated SDK namespace, so import it only
-when those names have no other definitions in the project.
+[SorobanCollectionModel.lean](SorobanCollectionModel.lean), in the neutral
+namespace `SorobanCollectionModel`.
+[SorobanCollectionExternals.lean](SorobanCollectionExternals.lean) binds them
+to the library shim's generated namespace `soroban_sdk_aeneas_shim`, so import
+it only when those names have no other definitions in the project.
+
+Aeneas names externals after the shim crate. A project with its own shim crate
+(for example `aeneas_pool_shim`) imports `SorobanCollectionModel` and runs
+`bind_soroban_collections aeneas_pool_shim` once, which copies every model
+definition and theorem into that namespace with the same signatures.
 
 [Automatic verification](../docs/tutorials/automatic.md) selects this bridge for
 eligible collection-only SDK dependencies and reports adapter-based results.
@@ -38,6 +45,7 @@ python3 "$SOROBAN_LEAN/aeneas-bridge/scripts/bind_collections.py" extracted/Cont
 (cd lean && lake build ContractAeneas)
 ```
 
+For a shim crate with another name, add `--namespace <crate namespace>`.
 The script requires Aeneas split files with both external templates and a
 fresh destination. It copies `Types.lean` and `Funs.lean` unchanged, stages
 model imports and emits typed checks in place of template axioms. Unsupported
