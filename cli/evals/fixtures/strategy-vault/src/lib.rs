@@ -17,6 +17,7 @@ pub struct Vault;
 impl Vault {
     /// Record the administrator, the vault token and the strategy once.
     pub fn initialize(env: Env, admin: Address, asset: Address, strategy: Address) {
+        admin.require_auth();
         let store = env.storage().instance();
         assert!(!store.has(&DataKey::Admin));
         store.set(&DataKey::Admin, &admin);

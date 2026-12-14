@@ -74,7 +74,18 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-94d93eaeac0eeb92b1e8",
+          "id": "flow-authorization-d4f9004eeab0676d172c",
+          "operation": "require_auth"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-7b69755d767f86f51987",
           "operation": "set"
         },
         "status": "open",
@@ -85,7 +96,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-23bc35e04d6fd64c35e3",
+          "id": "flow-storage-b594223d2071e918d944",
           "operation": "set"
         },
         "status": "open",

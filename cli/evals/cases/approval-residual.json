@@ -74,51 +74,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-2f230a42bc6c471dfc8e",
-          "operation": "set"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-storage-973ece8c33e2780016b1",
-          "operation": "set"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-storage-9f2cdceec03e82acebca",
-          "operation": "set"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-storage-3e386d44af465094f1f8",
-          "operation": "get"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-authorization-9bab961b89cbc8e60795",
+          "id": "flow-authorization-a0e1427dc010ca680bfe",
           "operation": "require_auth"
         },
         "status": "open",
@@ -129,7 +85,40 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-c607ee2d6c643f87955f",
+          "id": "flow-storage-9429232bcf212225d989",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-8cee14fc3e4cd3100bee",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-e1ca7c2c28830e5cd992",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-d4eab10f136531880325",
           "operation": "get"
         },
         "status": "open",
@@ -140,7 +129,18 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-39012faed2eea0d95ed3",
+          "id": "flow-authorization-0685f344281be8a048d0",
+          "operation": "require_auth"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-1a8c5cd40c55de8dd4a9",
           "operation": "get"
         },
         "status": "open",
@@ -151,51 +151,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-cross_contract-a0d6c685d8c664776d77",
-          "operation": "invoke"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-cross_contract-6167cc4f363877690254",
-          "operation": "invoke"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-cross_contract-eba138ce69c3afe3926e",
-          "operation": "invoke"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-cross_contract-b3f83e5f48bae507e379",
-          "operation": "invoke"
-        },
-        "status": "open",
-        "reason": {
-          "disposition": "proof_open"
-        }
-      },
-      {
-        "select": {
-          "group": "advisory",
-          "id": "flow-storage-034b7f54ec2aa36332b0",
+          "id": "flow-storage-fc6519037066e0ff2576",
           "operation": "get"
         },
         "status": "open",
@@ -206,7 +162,62 @@
       {
         "select": {
           "group": "advisory",
-          "id": "flow-storage-e169cf522089bdf7e947",
+          "id": "flow-cross_contract-a252103dbbb80bf16d4d",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-257083ec25bfd4351006",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-bf4f596976efed374ea2",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-cross_contract-22e1e27fdf06a24fb28d",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-671e3cdeeeda07fd25c3",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-72f70f1926a55d879d22",
           "operation": "set"
         },
         "status": "open",
