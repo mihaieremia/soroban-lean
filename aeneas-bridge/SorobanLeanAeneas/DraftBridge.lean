@@ -15,8 +15,8 @@ unchanged means that every write on that call satisfies `P`, for every `write`.
 
 This file holds the lemmas and tactics that discharge such obligations: `guard`, `key_guard`,
 the delta facts of `Option::unwrap`, `Option::unwrap_or_else`, `massert`, `lift`, and checked
-or unchecked integer arithmetic, plus `draft_bridge`, which walks the shared prefix of the two
-calls (including `if`/`then`/`else` branches under path guards) and closes the guarded write. -/
+integer arithmetic, plus `draft_bridge`, which walks the shared prefix of the two calls
+(including `if`/`then`/`else` branches under path guards) and closes the guarded write. -/
 
 namespace SorobanLeanAeneas.DraftBridge
 
@@ -74,50 +74,71 @@ theorem checked_sub_uval {ty} {a b z : UScalar ty}
 
 end SorobanLeanAeneas.DraftBridge
 
+section Tactics
+
+open Lean Elab Tactic Meta Aeneas.Std
+
+private def unpackByHead (heads : List (Name × Name)) : TacticM Unit := do
+  let mut added := true
+  while added do
+    added := false
+    let found ← withMainContext do
+      let lctx ← getLCtx
+      for ldecl in lctx do
+        if ldecl.isImplementationDetail then continue
+        let some (_, lhs, _) := ldecl.type.eq? | continue
+        let some fn := lhs.getAppFn.constName? | continue
+        for (headName, lemmaName) in heads do
+          if fn == headName then
+            try
+              let pf ← mkAppM lemmaName #[mkFVar ldecl.fvarId]
+              let mvarId ← getMainGoal
+              let (_, mvarId') ← mvarId.note `h_db pf
+              let mvarId'' ← mvarId'.clear ldecl.fvarId
+              replaceMainGoal [mvarId'']
+              return true
+            catch _ => pure ()
+      return false
+    added := found
+
+elab "draft_bridge_unpack_wraps" : tactic =>
+  unpackByHead [
+    (``Aeneas.Std.core.option.Option.unwrap, ``SorobanLeanAeneas.DraftBridge.unwrap_eq_ok),
+    (``Aeneas.Std.lift, ``SorobanLeanAeneas.DraftBridge.lift_eq_ok),
+    (``Aeneas.Std.massert, ``SorobanLeanAeneas.ResultLemmas.massert_eq_ok)
+  ]
+
+elab "draft_bridge_unpack_arith" : tactic =>
+  unpackByHead [
+    (``Aeneas.Std.core.num.checked_add_IScalar, ``SorobanLeanAeneas.DraftBridge.checked_add_val),
+    (``Aeneas.Std.core.num.checked_sub_IScalar, ``SorobanLeanAeneas.DraftBridge.checked_sub_val),
+    (``Aeneas.Std.I128.checked_add, ``SorobanLeanAeneas.DraftBridge.checked_add_i128_val),
+    (``Aeneas.Std.I128.checked_sub, ``SorobanLeanAeneas.DraftBridge.checked_sub_i128_val),
+    (``Aeneas.Std.core.num.checked_add_UScalar, ``SorobanLeanAeneas.DraftBridge.checked_add_uval),
+    (``Aeneas.Std.core.num.checked_sub_UScalar, ``SorobanLeanAeneas.DraftBridge.checked_sub_uval)
+  ]
+
+end Tactics
+
 set_option hygiene false in
-/-- Unpack `Option.unwrap`, `lift`, `massert`, and `I128`/`IScalar`/`UScalar` arithmetic
-hypotheses in the local context. -/
-macro "draft_bridge_unpack" : tactic => `(tactic| (
-  repeat (first
-    | (have := SorobanLeanAeneas.DraftBridge.unwrap_eq_ok ‹core.option.Option.unwrap _ = ok _›
-       clear ‹core.option.Option.unwrap _ = ok _›)
-    | (have := SorobanLeanAeneas.DraftBridge.lift_eq_ok ‹lift _ = ok _›
-       clear ‹lift _ = ok _›)
-    | (have := SorobanLeanAeneas.ResultLemmas.massert_eq_ok ‹massert _ = ok ()›
-       clear ‹massert _ = ok ()›))
-  try simp_all only [Option.some.injEq]
-  try subst_vars
-  repeat (first
-    | (have := SorobanLeanAeneas.DraftBridge.checked_add_val ‹core.num.checked_add_IScalar _ _ = some _›
-       clear ‹core.num.checked_add_IScalar _ _ = some _›)
-    | (have := SorobanLeanAeneas.DraftBridge.checked_sub_val ‹core.num.checked_sub_IScalar _ _ = some _›
-       clear ‹core.num.checked_sub_IScalar _ _ = some _›)
-    | (have := SorobanLeanAeneas.DraftBridge.checked_add_i128_val ‹I128.checked_add _ _ = some _›
-       clear ‹I128.checked_add _ _ = some _›)
-    | (have := SorobanLeanAeneas.DraftBridge.checked_sub_i128_val ‹I128.checked_sub _ _ = some _›
-       clear ‹I128.checked_sub _ _ = some _›)
-    | (have := SorobanLeanAeneas.DraftBridge.checked_add_uval ‹core.num.checked_add_UScalar _ _ = some _›
-       clear ‹core.num.checked_add_UScalar _ _ = some _›)
-    | (have := SorobanLeanAeneas.DraftBridge.checked_sub_uval ‹core.num.checked_sub_UScalar _ _ = some _›
-       clear ‹core.num.checked_sub_UScalar _ _ = some _›)
-    | (have := SorobanLeanAeneas.ResultLemmas.i128_add_eq_ok ‹(_ + _ : Result Std.I128) = ok _›
-       clear ‹(_ + _ : Result Std.I128) = ok _›)
-    | (have := SorobanLeanAeneas.ResultLemmas.i128_sub_eq_ok ‹(_ - _ : Result Std.I128) = ok _›
-       clear ‹(_ - _ : Result Std.I128) = ok _›))))
+macro "draft_bridge_step" : tactic => `(tactic| (
+  repeat (
+    obtain ⟨_, hx, h⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h
+    simp only [hx, Aeneas.Std.bind_ok] at h ⊢)))
 
 set_option hygiene false in
 /-- Walk the shared prefix of `h : f write = ok r` and the goal `f (guard P write) = ok r`,
 handling path guards (`ite`), intermediate binds, and tail writes, then derive the delta facts
 and close the guarded write. -/
 macro "draft_bridge" : tactic => `(tactic| (
-  try simp only [*, ↓reduceIte, Bool.true_eq_false, Bool.false_eq_true] at h ⊢
-  repeat (first
-    | (obtain ⟨_, hx, h⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h
-       simp only [hx, Aeneas.Std.bind_ok] at h ⊢)
-    | (try simp only [*, ↓reduceIte] at h ⊢
-       obtain ⟨_, hx, h⟩ := SorobanLeanAeneas.ResultLemmas.bind_eq_ok h
-       simp only [hx, Aeneas.Std.bind_ok] at h ⊢))
-  draft_bridge_unpack
+  draft_bridge_step
+  try (
+    simp only [*, ↓reduceIte, Bool.true_eq_false, Bool.false_eq_true] at h ⊢
+    draft_bridge_step)
+  draft_bridge_unpack_wraps
+  try simp_all only [Option.some.injEq, Aeneas.Std.Result.ok.injEq]
+  try subst_vars
+  draft_bridge_unpack_arith
   first
     | exact h
     | (rw [SorobanLeanAeneas.DraftBridge.guard_of] <;> first

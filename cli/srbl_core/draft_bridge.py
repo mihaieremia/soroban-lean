@@ -334,6 +334,7 @@ def check(i, row, scan, out, library):
     bridge = library / "aeneas-bridge"
     (bridge / BRIDGE_OLEAN).is_file() or _fail("the draft bridge library is not built: run `lake build "
                                                "SorobanLeanAeneas.DraftBridge` in aeneas-bridge")
+    from . import diverging_calls
     from .map_drafts import _check
     theorem = f"Bridge{i}.claim"
     signature = header + f"def claim : Prop :=\n  {statement}\n\nend Bridge{i}\n"
@@ -344,6 +345,7 @@ def check(i, row, scan, out, library):
                    deltas=[dict(sign=s, constant=True) if p is None else dict(sign=s, argument=p)
                            for s, p in table["deltas"]],
                    parametrized=table["reaching"])
+    diverging_calls.bind(binding, folder / "shim" / "contract.llbc")
     return dict(status=STATUS, theorem=theorem, statement_sha256=statement_sha256, proof_sha256=proof_sha256,
                 binding=binding, funs_sha256=digest(module / "Funs.lean"),
                 proof=str((folder / "lean" / "Proof.lean").relative_to(out)))
@@ -357,7 +359,7 @@ def discharge(rows, scan, out, library):
     for i, row in enumerate(drafts):
         try:
             result = check(i, row, scan, out, library)
-        except (CheckError, OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
+        except (CheckError, OSError, subprocess.TimeoutExpired, ValueError) as error:
             reason = str(error) or type(error).__name__
             row["bridge"] = dict(status="not_bridged", reason=reason)
             row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + [f"draft bridge: {reason}"]))
