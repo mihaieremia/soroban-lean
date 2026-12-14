@@ -85,6 +85,8 @@ def generate(reader, writers, arg_codec, ret_codec, writer_slots):
         ns = f"Chain{i}"
         if writer.get("format") == "srbl-map-builder-v1":
             names += [ns + "." + law for law in ("populated", "failed_save", "return_populated", "after_guest_write")]
+            if "loaded" in writer:
+                names += [ns + ".raw_post", ns + ".after_raw_write"]
             sections.append(map_builder_transition.chain(writer, ns, arg_codec, ret_codec,
                                                          *writer_slots[writer["endpoint"]]))
             continue

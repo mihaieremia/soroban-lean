@@ -292,12 +292,17 @@ or more direct `set` calls on that map and a persistent save to the same
 key. The loader distinguishes failed reads, absent maps and failed map
 mutations. The missing-map case models unwrap failure before the save.
 
-Successful readback assumes a canonical initial map and successful
+Typed readback assumes a canonical initial map and successful
 preparation and save. The `untouched` theorem preserves every prior lookup
 outside the written keys. The chained guest result starts with the prior
-lookup function and applies each assignment in compiler order. Mutation
-of a map with malformed unrelated records, production panic lowering,
-metering and correspondence with executable Rust remain open.
+lookup function and applies each assignment in compiler order. The raw alternative
+`raw_post` assumes an ordered initial map and successful preparation and
+save. It preserves every untouched raw lookup and computes the selected
+record outcome by folding assignments over the prior lookup, including
+any conversion error. `after_raw_write` carries that result through the
+guest reader for arbitrary input words. An assignment can replace a
+malformed record without decoding it. Production panic lowering, metering
+and correspondence with executable Rust remain open.
 
 Use `--helpers` in place of `--update` for the nested writer fixture.
 SRBL resolves local structured helper bodies and tracks the same map
@@ -335,3 +340,13 @@ typed updates after any extension of both tables that preserves their
 prefixes. The proof covers allocation during argument export and tolerates
 later allocations. It does not establish which allocations the production
 host performs or what they cost.
+
+### Ordered assignment accounting
+
+[MapAccounting](../../SorobanLean/SDK/MapAccounting.lean) proves that a
+successful batch changes the map's finite sum by the independently
+computed `netChange`. The reference reads each old amount from a lookup
+function and updates that function after each assignment. A repeated key
+therefore subtracts the immediately preceding amount. This library lemma
+is parameterized by a raw-value measure. It does not choose a balance field
+or establish correspondence with an external supply cell.

@@ -134,6 +134,8 @@ import SorobanLean.SDK.FieldFrame
 import SorobanLean.SDK.GuestRead
 import SorobanLean.SDK.GuestArguments
 import SorobanLean.SDK.MapBuilder
+import SorobanLean.SDK.MapReadback
+import SorobanLean.SDK.MapAccounting
 import SorobanLean.SDK.CrossContract
 import SorobanLean.SDK.InstanceTtl
 import SorobanLean.SDK.MapOperations

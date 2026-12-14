@@ -235,6 +235,28 @@ def chain(model, ns, arg_codec, ret_codec, slots, output):
     decoding = "\n    ".join(f"(h{i} : {codec}.fromGuest frame w{i} = .ok a{i})"
                              for i, codec in enumerate(slots))
     hs = " ".join(f"h{i}" for i in range(len(slots)))
+    lazy = "" if "loaded" not in model else raw_post(model) + f"""
+theorem after_raw_write {args} (ctx : Context) (s t : State)
+    (frame : GuestAbi.Frame) ({words} : Value.Word)
+    {decoding}
+    (before : CollectionAbi.Entries) (initial : (target ctx).read s = .ok (some before))
+    (ordered : CollectionAbi.Ordered before)
+    (committed : invokeWrite ctx s frame {words} = .returned Value.fromVoid frame t)
+    (f : GuestAbi.Frame) (arg : Value.Word) :
+    invokeRead ctx t f arg =
+      GuestRead.invoke {arg_codec} {ret_codec}
+        (fun owner => .ok (StoredMap.lookupAfter owner (pairs {inputs}) (lookup before owner))) f arg := by
+  obtain ⟨m, built, saved⟩ := (abi_commit {inputs} ctx s frame {words} {hs} t).mp committed
+  obtain ⟨load, selected, _⟩ := raw_post {inputs} ctx s t before m initial ordered built saved
+  change (outerAccounts ctx).read t = .ok (some m) at load
+  have same : readLedger ctx t =
+      fun owner => .ok (StoredMap.lookupAfter owner (pairs {inputs}) (lookup before owner)) := by
+    funext owner
+    simp only [readLedger, load]
+    exact congrArg Except.ok (selected owner)
+  unfold invokeRead
+  rw [same]
+"""
     view = f"((pairs {inputs}).foldl StoredMap.replaceAt {previous}) owner"
     return f"""
 namespace {ns}
@@ -265,7 +287,7 @@ theorem after_guest_write {args} (ctx : Context) (s t : State)
       {ret_codec}.fromGuest g w = .ok ({view}) := by
   obtain ⟨m, built, saved⟩ := (abi_commit {inputs} ctx s frame {words} {hs} t).mp committed
   exact return_populated {inputs} ctx s t m {extra}built saved owner f arg decoded capacity
-end {ns}
+{lazy}end {ns}
 """
 
 def loaded_laws(model):
@@ -437,4 +459,31 @@ theorem abi_export_full {args} (start : GuestAbi.Frame)
     (full : 2^31 < start.objects.length + {n} ∨ 2^31 < start.relative.length + {n}) :
     GuestAbi.encodeVec start [{values}] = .error .unsupportedValue := by
 {boxed_proof}  exact export_arguments_full start _ boxed (by simp) full
+"""
+
+
+def raw_post(model):
+    args, inputs = binders(model)
+    return f"""
+theorem raw_post {args} (ctx : Context) (s t : State) (before after : CollectionAbi.Entries)
+    (initial : (target ctx).read s = .ok (some before)) (ordered : CollectionAbi.Ordered before)
+    (built : prepare ctx s (pairs {inputs}) = .ok after)
+    (saved : runTx ((target ctx).set after) s = (.ok (), t)) :
+    (target ctx).read t = .ok (some after) ∧
+    (∀ q, Map.get StoredMap.cmp schema.value.decode after (schema.key.encode q) =
+      StoredMap.lookupAfter q (pairs {inputs})
+        (Map.get StoredMap.cmp schema.value.decode before (schema.key.encode q))) ∧
+    (∀ q, (∀ p ∈ pairs {inputs}, q ≠ schema.key.encode p.1) →
+      Map.get StoredMap.cmp (Except.ok (ε := HostError)) after q =
+        Map.get StoredMap.cmp (Except.ok (ε := HostError)) before q) := by
+  have step : StoredMap.populate schema before (pairs {inputs}) = .ok after := by
+    simp only [prepare, initial] at built
+    cases result : StoredMap.populate schema before (pairs {inputs}) with
+    | error e => simp [result, Except.mapError] at built
+    | ok m =>
+      simp [result, Except.mapError] at built
+      rw [built]
+  exact ⟨(target ctx).set_readback (commit_run saved),
+    StoredMap.populate_lookup schema _ ordered step,
+    fun q outside => StoredMap.populate_frame schema _ ordered step q outside _⟩
 """

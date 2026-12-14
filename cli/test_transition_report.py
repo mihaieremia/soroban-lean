@@ -58,6 +58,12 @@ class TransitionTests(unittest.TestCase):
         self.assertTrue({"abi_commit", "abi_post", "abi_build_failure", "abi_save_failure", "abi_export", "abi_export_full"} <= names)
         self.assertEqual({name for name in names if name.startswith("reject_input_")},
                          {f"reject_input_{i}" for i in range(len(writer["inputs"]))})
+        if "loaded" in model:
+            self.assertIn("raw_post", names)
+            claim = generated["source"].split("theorem raw_post", 1)[1].split(":= by", 1)[0]
+            self.assertIn("CollectionAbi.Ordered before", claim)
+            self.assertIn("StoredMap.lookupAfter", claim)
+            self.assertNotIn("OrderedMap.entries", claim)
         source_text = generated["source"].split("def invokeWrite", 1)[1].split("theorem", 1)[0]
         bindings = generated["abi_codecs"]
         offsets = [source_text.index(f"{bindings[f'replace::input:{i}']}.fromGuest frame w{i}")

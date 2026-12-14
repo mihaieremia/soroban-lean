@@ -135,9 +135,10 @@ def plan(subject):
         assumption = ("Modeled guest argument admission in a supplied frame and ordered Map.set calls. "
                       "Boxed input export permits frame extension. Actual intermediate allocation and trap lowering remain open.")
         if "loaded" in model:
-            names += ["missing_map", "load_failure", "untouched"]
-            laws += map_builder_transition.loaded_laws(model)
-            assumption += " Successful updates require a present canonical map at the same key."
+            generated = "import SorobanLean.SDK.MapReadback\n" + generated
+            names += ["missing_map", "load_failure", "untouched", "raw_post"]
+            laws += map_builder_transition.loaded_laws(model) + map_builder_transition.raw_post(model)
+            assumption += " Typed readback requires a canonical map. Raw readback needs only an ordered map at the same key."
     elif model["format"] == "srbl-map-read-v1":
         generated = map_read_transition.render(model)
         names = map_read_transition.NAMES
@@ -156,6 +157,8 @@ def plan(subject):
             for writer in subject["writers"]:
                 if writer["format"] == "srbl-map-builder-v1":
                     writer_slots[writer["endpoint"]] = _check_builder(schema, result, writer)
+                    if "loaded" in writer:
+                        generated = "import SorobanLean.SDK.MapReadback\n" + generated
                     generated = "import SorobanLean.SDK.MapBuilder\n" + generated
             extra, chained = transition_chain.generate(model, subject["writers"], *slots, writer_slots)
             generated = "import SorobanLean.SDK.WriteSequence\n" + generated
@@ -176,7 +179,7 @@ def plan(subject):
         laws += transition_chain.final_values(writes)
         assumption = "Ordered decoded writes projected from Wasm-target rlib LLBC."
     if any("loaded" in w for w in subject.get("writers", [])):
-        assumption += " Loaded writer chains assume a canonical initial map and successful update and save."
+        assumption += " Typed writer chains assume a canonical map. Raw chains assume ordering and a successful writer return."
     result["theorems"] = ["RecordProof.Ledger." + name for name in names]
     header, body = generated.split("namespace RecordProof.Ledger", 1)
     result["source"] = "\n".join([header.replace("import CodecProof\n", ""),

@@ -146,7 +146,9 @@ def verify(out, report):
                     "abi_save_failure", "abi_export", "abi_export_full", *[f"reject_input_{i}" for i in range(4)]]
         if update:
             require(trace["loaded"] == write["key"], "different map source")
-            expected.extend(["missing_map", "load_failure", "untouched"])
+            expected.extend(["missing_map", "load_failure", "untouched", "raw_post"])
+            require({"RecordProof.Ledger.Chain0.raw_post", "RecordProof.Ledger.Chain0.after_raw_write"}
+                    <= reader["statements"].keys(), "missing raw readback")
         else:
             require("loaded" not in trace, "unexpected initial map")
         require(set(writer["statements"]) == {"RecordProof.Ledger." + n for n in expected}
