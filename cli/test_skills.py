@@ -128,6 +128,28 @@ class Wiring(unittest.TestCase):
             self.assertEqual("## skill: approvals" in prompt, expected)
             self.assertEqual(json.loads(prompt.splitlines()[-1]), dict(stage="discover", packet=packet))
 
+    def test_codex_model_and_config_are_explicit_and_journaled(self):
+        def answer(cmd, **opts):
+            Path(cmd[cmd.index("--output-last-message") + 1]).write_text(json.dumps(DRAFT))
+            return subprocess.CompletedProcess(cmd, 0, "")
+        self.run_mock.side_effect = answer
+        router = Router(self.root / "codex", provider="codex", permit=lambda s, p: True, synthetic_root=self.root,
+                        model="model-a", provider_config=["daybreak=true"])
+        router.request("discover", dict(rust="x"))
+        cmd, = self.run_mock.call_args.args
+        self.assertIn("--ignore-user-config", cmd)
+        self.assertEqual(cmd[cmd.index("-m") + 1], "model-a")
+        self.assertEqual(cmd[cmd.index("-c") + 1], "daybreak=true")
+        self.assertEqual((router.summary()["model"], router.summary()["config"]), ("model-a", ["daybreak=true"]))
+        with self.assertRaisesRegex(CheckError, "provider or fixture changed"):
+            Router(self.root / "codex", provider="codex", permit=lambda s, p: True, synthetic_root=self.root,
+                   model="model-b").request("discover", dict(rust="y"))
+        for bad in (dict(model="m; rm"), dict(provider_config=["x=$(id)"]), dict(provider_config=["--flag"])):
+            with self.assertRaises(CheckError):
+                Router(self.root / "bad", provider="codex", permit=lambda s, p: True, synthetic_root=self.root, **bad)
+        with self.assertRaises(CheckError):
+            Router(self.root / "bad", provider="recorded", responses=[DRAFT], model="m")
+
 
 if __name__ == "__main__":
     unittest.main()
