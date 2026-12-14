@@ -137,10 +137,10 @@ def plan(subject):
         generated, names, laws, assumption = storage_operations.plan(model, schema, result)
         if subject.get("writers"):
             extra, history = keyed_history.generate(model, subject["writers"], schema, result)
-            generated = "import SorobanLean.SDK.KeyedInvariant\n" + generated
+            generated = "import SorobanLean.SDK.KeyedInvariant\nimport SorobanLean.SDK.KeyedInterleave\n" + generated
             names += extra
             laws += history
-            assumption += " Histories use decoded arguments, a fixed context and only the listed writers."
+            assumption += " Histories use decoded arguments, a fixed context and the listed local writers. Adaptive scripts require a successful child slot frame or a distinct-contract direct edit. External dispatch is supplied."
     elif model["format"] == "srbl-map-builder-v1":
         inputs, output = _check_builder(schema, result, model)
         generated = "import SorobanLean.SDK.GuestArguments\n" + map_builder_transition.render(model)

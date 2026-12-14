@@ -156,6 +156,8 @@ import SorobanLean.SDK.WriteRead
 import SorobanLean.SDK.WriteSequence
 import SorobanLean.SDK.KeyedHistory
 import SorobanLean.SDK.KeyedInvariant
+import SorobanLean.SDK.KeyedInterleave
+import SorobanLean.SDK.KeyedRecovery
 import SorobanLean.SDK.LazyMapRead
 import SorobanLean.SDK.VecConstruction
 

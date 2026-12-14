@@ -79,7 +79,7 @@ def replay(root, fixture, out):
             require([w["endpoint"].split("::")[-1] for w in subject["writers"]] == ["erase", "replace", "save"],
                     "incorrect position writers")
             require(all("RecordProof.Ledger.History." + n in proof["statements"]
-                        for n in ("binding", "read_history", "return_history", "disjoint", "preserves")), "missing position history")
+                        for n in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits")), "missing position history")
         if name == "replace" and fixture == "BranchRegistry.rs":
             paths = model["writes"][0]["value"][1]["paths"]
             require(len(paths) == 2 and paths[0]["pairs"] != paths[1]["pairs"], "lost branch")

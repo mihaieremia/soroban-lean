@@ -27,7 +27,7 @@ def generate(reader, writers, schema, codecs):
     params, args = ops.parameters(reader)
     query = "target ctx" + args
     output = codecs["abi_codecs"][reader["endpoint"].split("::")[-1] + "::output:0"]
-    names = ["History." + n for n in ("binding", "read_history", "return_history", "disjoint", "preserves")]
+    names = ["History." + n for n in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits")]
     laws = f"""
 namespace History
 open KeyedHistory SorobanLean.SDK.Invocation
@@ -86,6 +86,30 @@ theorem return_history (ctx : Context){params} (s t : State) (xs : List Call) (r
   apply get_return ctx{args} t t v _ f g w out
   unfold runTx
   rw [(read_history ctx{args} s t xs rs run).2, ok]
+
+open KeyedHistory.Interleave
+
+theorem adaptive_calls {{X : Type}} (ctx : Context){params} (dispatch : X → External)
+    (frames : ∀ x, Framed ({query}) (dispatch x))
+    (xs : Script Call X _) (s : State) :
+    let (rs, t) := executeScript ({query}) (action ctx) dispatch (operation ctx{args}) xs s
+    agrees ({query}) (edit ctx{args}) rs (({query}).read s) (({query}).read t) :=
+  adaptive ({query}) (action ctx) dispatch (operation ctx{args}) (edit ctx{args})
+    (binding ctx{args}) rfl frames xs s
+
+def foreign (ctx : Context){params} (x : Auth.Invocation RuntimeVal × Bool × Call) :=
+  foreignEdit x.1 x.2.1 ({query}) (edit ctx{args} x.2.2)
+
+theorem foreign_edits (ctx : Context){params}
+    (xs : Script Call ({{i : Auth.Invocation RuntimeVal // ctx.storage.currentContract ≠ i.contract}} × Bool × Call) _)
+    (s : State) :
+    let dispatch := fun x : ({{i : Auth.Invocation RuntimeVal // ctx.storage.currentContract ≠ i.contract}} × Bool × Call) =>
+      foreign ctx{args} (x.1.val, x.2)
+    let (rs, t) := executeScript ({query}) (action ctx) dispatch (operation ctx{args}) xs s
+    agrees ({query}) (edit ctx{args}) rs (({query}).read s) (({query}).read t) := by
+  apply adaptive_calls
+  intro x
+  exact foreign_frame ({query}) x.1.val x.2.1 ({query}) (edit ctx{args} x.2.2) x.1.property
 
 end History
 """

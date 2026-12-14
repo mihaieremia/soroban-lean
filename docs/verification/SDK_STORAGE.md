@@ -521,3 +521,31 @@ fixed restored context, with a separate transaction for each edit. The
 model permits another transaction after failure. The history covers only
 the enumerated operations. Ledger advancement, interleaved external calls,
 instance flush, fees, budgets and source correspondence remain separate.
+
+### Adaptive queries and external invocations
+
+The getter also receives two claims for finite scripts. Each step may select
+the next operation using its actual typed return or error. The script runs
+each write, query or external invocation in a separate modeled transaction.
+The invocation itself enters a child frame. The history checks every query
+receipt and the final read against the predicted value.
+
+* `History.adaptive_calls` accepts a supplied dispatch. For every successful
+  child body, the caller must prove that the queried raw slot is unchanged.
+  Reentry rejection and child failure use the modeled rollback rules.
+* `History.foreign_edits` discharges that premise for a direct typed set or
+  removal using the selected edit in a different storage namespace. The
+  caller supplies the target and chooses ordinary or recovering invocation.
+  This models an edit under the child context. It does not infer a deployed
+  implementation from the target function name or argument list.
+
+The SDK library additionally provides `Interleave.recovered_retry` and
+`Interleave.abort_no_retry`. For an admitted invocation with a failed
+child, these check an error-driven fallback policy. A recoverable error
+returned by try-invocation selects a new write using the error code. A
+fatal error or failure of ordinary invocation skips that write. Both paths
+query the resulting storage and retain the exact query outcome. These
+are reusable library lemmas, separate from the generated receipt claims.
+The storage conclusions do not assert that diagnostic events, authorization
+or resource counters are unchanged. Production dispatch, budgets and
+advancement between ledgers remain open.

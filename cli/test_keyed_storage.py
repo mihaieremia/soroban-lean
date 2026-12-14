@@ -40,7 +40,7 @@ class KeyedStorage(unittest.TestCase):
         self.assertEqual([w["endpoint"].split("::")[-1] for w in writers], ["erase", "replace", "save"])
         self.assertEqual([w.get("value_slot") for w in writers], [None, 0, 1])
         proof = tr.plan(subject)
-        for claim in ("binding", "read_history", "return_history", "disjoint", "preserves"):
+        for claim in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits"):
             self.assertIn("RecordProof.Ledger.History." + claim, proof["theorems"])
         self.assertIn("Writer1.target ctx a0 a1).key, some a0", proof["source"])
         self.assertIn("Writer2.target ctx a0 a1).key, some a1", proof["source"])
