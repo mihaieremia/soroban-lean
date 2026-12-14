@@ -82,25 +82,34 @@ def check_statement(response, statement):
 
 
 def excerpt(source, statement, limit=40000):
-    """Top-level definitions that the statement names, then their direct callees, within limit."""
+    """Top-level definitions the statement names (conclusion first), then their callees, within limit.
+
+    Extracted code lives in namespaces, so `pkg.mod.f` also matches a definition named `mod.f`."""
     blocks = {}
     for match in re.finditer(r"(?m)^(?:@\[[^\n]*\]\s*)?(?:noncomputable\s+|private\s+|protected\s+)*"
                              r"(?:def|abbrev|structure|inductive|theorem)\s+(\S+)", source):
         end = re.compile(r"(?m)^(?=\S)").search(source, match.end() + 1)
         blocks.setdefault(match.group(1), source[match.start():end.start() if end else len(source)])
-    names = re.findall(r"[A-Za-z_«][\w.'«»]*", statement)
-    chosen, size, queue, seen = [], 0, list(names), set()
+
+    def lookup(name):
+        parts = name.split(".")
+        return next((".".join(parts[k:]) for k in range(len(parts)) if ".".join(parts[k:]) in blocks), None)
+
+    ident = r"[A-Za-z_«][\w.'«»]*"
+    conclusion = statement.rsplit("→", 1)[-1]
+    queue = re.findall(ident, conclusion) + re.findall(ident, statement)
+    chosen, size, seen = [], 0, set()
     while queue:
-        name = queue.pop(0)
-        if name in seen:
+        name = lookup(queue.pop(0))
+        if name is None or name in seen:
             continue
         seen.add(name)
-        block = blocks.get(name)
-        if block is None or size + len(block) > limit:
+        block = blocks[name]
+        if size + len(block) > limit:
             continue
         chosen.append(block)
         size += len(block)
-        queue.extend(n for n in re.findall(r"[A-Za-z_«][\w.'«»]*", block) if n in blocks)
+        queue.extend(re.findall(ident, block))
     return "\n".join(chosen)
 
 
