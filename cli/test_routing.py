@@ -188,6 +188,37 @@ class RoutingTests(unittest.TestCase):
         self.run_mock.assert_called_once()
         self.assertEqual(self.run_mock.call_args.kwargs["input"], "")
 
+    def test_reserved_requests_survive_earlier_stages(self):
+        router = self.fake([DRAFT] * 4, max_requests=3)
+        self.assertEqual(router.reserve("replay_setup", 1, "one draft"), 1)
+        router.request("discover", dict(PACKET, line="a"))
+        router.request("discover", dict(PACKET, line="b"))
+        with self.assertRaisesRegex(CheckError, "1 remaining requests are reserved for replay_setup"):
+            router.request("discover", dict(PACKET, line="c"))
+        self.assertEqual(router.request("replay_setup", dict(PACKET, line="d")), DRAFT)
+        with self.assertRaisesRegex(CheckError, "provider budget exhausted"):
+            router.request("replay_setup", dict(PACKET, line="e"))
+        self.assertIn("provider budget: 1 of 3 requests reserved for replay_setup (one draft)", router.notes)
+
+    def test_hybrid_reserves_setup_requests_and_reports_shortfall(self):
+        from argparse import Namespace
+        from srbl_core import hybrid
+        scan = dict(packages=dict(p=dict(endpoints=[dict(name=f"e{i}") for i in range(30)])))
+        index = dict(resolved={}, closures={})
+        args = Namespace(mode="hybrid")
+        with patch("srbl_core.state_candidates.analyze", return_value=([], {})), \
+                patch("srbl_core.map_drafts.drafts_for", return_value=iter([1, 2])):
+            router = self.fake([DRAFT], max_requests=20)
+            hybrid._reserve_replay_setup(args, scan, router, index)
+        self.assertEqual(router.reserved, {"replay_setup": 2})
+        self.assertTrue(any("cannot cover discovery of 30 endpoints and 2 replay setups" in n for n in router.notes))
+        with patch("srbl_core.state_candidates.analyze", return_value=([], {})), \
+                patch("srbl_core.map_drafts.drafts_for", return_value=iter([1])):
+            roomy = Router(self.root / "roomy", provider="recorded", responses=[DRAFT], max_requests=90)
+            hybrid._reserve_replay_setup(args, scan, roomy, index)
+        self.assertEqual(roomy.reserved, {"replay_setup": 1})
+        self.assertFalse(any("cannot cover" in n for n in roomy.notes))
+
     def test_isolated_mock_subscription(self):
         auth = dict(loggedIn=True, authMethod="claude.ai", apiProvider="firstParty", subscriptionType="max")
         def result(data):
