@@ -9,6 +9,9 @@ dispatch on the record class, where every optional key is an explicit None:
 - address is set only for Address-keyed fields.
 - let, map_set, field_set, require_auth and opaque have no field.
 - field_set assigns one member of a local struct value, e.g. a map entry.
+- token_call is a call on a token client resolved by type path (SAC or
+  OpenZeppelin fungible). args are its operands, comma-separated: names, or
+  @pool for e.current_contract_address(). balance carries bind.
 - opaque is a statement the model does not interpret: a guard, an event, a
   TTL extension, a cross-contract call or a computed value. kind says which.
   It carries bind for a computed value and helpers for the cited local
@@ -92,15 +95,31 @@ OPAQUE_KINDS = ("guard", "event", "ttl", "external_call", "call", "value")
 
 
 @dataclass(frozen=True)
+class TokenCall:
+    token: str
+    method: str
+    args: str
+    bind: Optional[str] = None
+    op = "token_call"
+
+    def operands(self):
+        return self.args.split(",") if self.args else []
+
+
+TOKEN_METHODS = {"transfer": 3, "transfer_from": 4, "balance": 1, "approve": 4}
+POOL = "@pool"
+
+
+@dataclass(frozen=True)
 class RequireAuth:
     address: str
     op = "require_auth"
 
 
-Effect = Union[Get, Has, Set, Remove, Let, MapSet, FieldSet, Opaque, RequireAuth]
+Effect = Union[Get, Has, Set, Remove, Let, MapSet, FieldSet, Opaque, TokenCall, RequireAuth]
 Storage = (Get, Has, Set, Remove)
 Write = (Set, Remove)
-KINDS = {cls.op: cls for cls in (Get, Has, Set, Remove, Let, MapSet, FieldSet, Opaque, RequireAuth)}
+KINDS = {cls.op: cls for cls in (Get, Has, Set, Remove, Let, MapSet, FieldSet, Opaque, TokenCall, RequireAuth)}
 
 
 def parse(raw) -> Effect:
@@ -129,6 +148,8 @@ def parse(raw) -> Effect:
         raise CheckError("get effect with result_index must bind the result")
     if isinstance(record, Opaque) and record.kind not in OPAQUE_KINDS:
         raise CheckError(f"unknown opaque effect kind {record.kind!r}")
+    if isinstance(record, TokenCall) and len(record.operands()) != TOKEN_METHODS.get(record.method, -1):
+        raise CheckError(f"token call {record.method!r} has the wrong arity")
     return record
 
 
@@ -159,7 +180,7 @@ def field_of(record: Effect) -> Optional[str]:
 
 def bind_of(record: Effect) -> Optional[str]:
     """The local a read, let or opaque value introduces, None for an unbound tail read."""
-    return record.bind if isinstance(record, (Get, Has, Let, Opaque)) else None
+    return record.bind if isinstance(record, (Get, Has, Let, Opaque, TokenCall)) else None
 
 
 def value_of(record: Effect) -> Optional[str]:

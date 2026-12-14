@@ -173,7 +173,10 @@ def closure(text, root="p::trade"):
         helpers.append(dict(path="p::" + name, source=source, sha256=sha256(source.encode()).hexdigest(),
                             called_by=sorted(callers[name]), file="lib.rs", line=line,
                             citation=f"lib.rs#L{line}"))
-    return dict(status="complete", root=dict(path=root), helpers=helpers, sha256="c" * 64)
+    # Charon resolves token-client methods to their interface paths.
+    external = sorted({"soroban_sdk::token::" + m for m in re.findall(r"Client::new\(e, token\)\.(\w+)", text)}
+                      | ({"soroban_sdk::token::new"} if "Client::new" in text else set()))
+    return dict(status="complete", root=dict(path=root), helpers=helpers, external=external, sha256="c" * 64)
 
 
 def drafts(text):
@@ -189,6 +192,20 @@ def drafts(text):
     rows, coverage = state_candidates.analyze(scan, resolved, closures)
     shutil.rmtree(root)
     return {r["predicate"]["operation"]: r for r in rows}, resolved, closures, coverage
+
+
+def drafts_with(text, graph):
+    ep = dict(name="trade", abi=dict(name="trade", outputs=["i128"], inputs=[
+        dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
+        dict(name="token_out", type="address"), dict(name="user", type="address")]))
+    package = dict(status="discovered", endpoints=[ep], project=dict(source="lib.rs"))
+    root = tempfile.mkdtemp()
+    Path(root, "lib.rs").write_text(text)
+    scan = dict(workspace=root, status="completed", packages=dict(p=package))
+    resolved = source_resolution.resolve(scan)
+    rows, coverage = state_candidates.analyze(scan, resolved, {"p::trade": graph})
+    shutil.rmtree(root)
+    return {r["predicate"]["operation"]: r for r in rows}, resolved, {"p::trade": graph}, coverage
 
 
 def search(text, operation="storage_reconciliation"):
@@ -294,7 +311,8 @@ class RecordDrafts(unittest.TestCase):
         rows, _, _, coverage = drafts(BUGGY)
         row = rows["storage_reconciliation"]
         inlined = [h["path"] for h in row["dependencies"]["inlined_helpers"]]
-        self.assertEqual(inlined, ["p::execute_trade", "p::read_fee", "p::read_records", "p::write_records"])
+        self.assertEqual(inlined, ["p::execute_trade", "p::read_fee", "p::read_records", "p::pull", "p::push",
+                                   "p::write_records"])
         self.assertEqual(coverage["p::trade"]["status"], "drafted")
         text = " ".join(row["assumptions"])
         for phrase in ("Soroban rejects contract re-entry", "Assertions are not modeled", "uninterpreted"):
@@ -348,9 +366,40 @@ pub fn quote(""").replace("    write_records(&e, records);", "    check(amount_o
         self.assertEqual(list(map_drafts.drafts_for([rows["storage_reconciliation"]], resolved, changed)), [])
         self.assertEqual(list(map_drafts.drafts_for([rows["storage_reconciliation"]], resolved)), [])
 
+    def test_custody_search(self):
+        for text in (BUGGY, STALE, REORDERED):
+            witness, prog, row = search(text, "record_tracks_custody")
+            args = witness["arguments"]
+            self.assertEqual(args["token_in"], args["token_out"])
+            self.assertNotEqual(args["@pool"], args["token_in"])
+            self.assertEqual([m["src"] for m in row["predicate"]["moves"]], ["user", "@pool"])
+            self.assertIn(state_candidates.CUSTODY_ASSUMPTIONS[0], row["assumptions"])
+            self.assertIn(state_candidates.CUSTODY_SELF_CALL, row["assumptions"])
+            self.assertIn(state_candidates.CUSTODY_SELF_AUTH.format(names="user"), row["assumptions"])
+        self.assertIn("unless", search(REORDERED, "record_tracks_custody")[0])
+        self.assertIsNone(search(FIXED, "record_tracks_custody")[0])
+        # Without the authorization fact the payer may be the contract: a self-move nets zero custody.
+        _, prog, row = search(FIXED, "record_tracks_custody")
+        predicate = dict(row["predicate"], distinct_from_pool=["token_in", "token_out"])
+        witness = map_drafts.counterexample(prog, predicate)
+        self.assertEqual(witness["arguments"]["user"], witness["arguments"]["@pool"])
+
+    def test_unresolved_token_type_declines_custody(self):
+        text = FIXED
+        rows, resolved, closures, _ = drafts(text)
+        closures["p::trade"]["external"] = []
+        # Same source, but Charon resolved no token-interface method: the calls stay opaque.
+        rows, _, _, _ = drafts_with(text, closures["p::trade"])
+        self.assertNotIn("record_tracks_custody", rows)
+        self.assertIn("storage_reconciliation", rows)
+
     @unittest.skipUnless(shutil.which("lake"), "requires the pinned Lean toolchain")
     def test_lean_settles_record_drafts(self):
         verdicts = {}
+        built = (ROOT / "aeneas-bridge" / map_drafts.CUSTODY_OLEAN).is_file()
+        # Refutations stay open: their reachability depends on skipped guards and token calls.
+        custody = {(label, "record_tracks_custody"): "checked_under_model" if label == "fixed" and built else "open"
+                   for label in ("buggy", "stale", "reordered", "fixed")}
         for label, text in (("buggy", BUGGY), ("stale", STALE), ("reordered", REORDERED), ("fixed", FIXED)):
             rows, resolved, closures, _ = drafts(text)
             items = list(rows.values())
@@ -369,7 +418,8 @@ pub fn quote(""").replace("    write_records(&e, records);", "    check(amount_o
             ("reordered", "storage_frame"): "checked_under_model",
             ("reordered", "storage_reconciliation"): "open",
             ("fixed", "storage_frame"): "checked_under_model",
-            ("fixed", "storage_reconciliation"): "checked_under_model"})
+            ("fixed", "storage_reconciliation"): "checked_under_model",
+            **custody})
 
 
 CARGO = """[package]
@@ -398,19 +448,21 @@ class RepositoryRun(unittest.TestCase):
                 subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True,
                                capture_output=True)
                 subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("srbl.py")), "repo",
-                                "--workspace", str(root), "--soroban-lean", str(ROOT), "--strict",
+                                "--workspace", str(root), "--soroban-lean", os.environ.get("SRBL_LEAN_HOME", str(ROOT)), "--strict",
                                 "--out", str(root / "out")], cwd=root, capture_output=True, timeout=3000)
                 report = json.loads((root / "out/repository.json").read_text())
                 for row in report["advisory"]:
                     operation = row["id"].split("-")[1] if row["id"].startswith("state-") else None
                     if row["entrypoints"] == ["record-pool::trade"] and operation in (
-                            "storage_frame", "storage_reconciliation"):
+                            "storage_frame", "storage_reconciliation", "record_tracks_custody"):
                         verdicts[label, operation] = row["status"]
         self.assertEqual(verdicts, {
             ("buggy", "storage_frame"): "checked_under_model",
             ("buggy", "storage_reconciliation"): "open",
+            ("buggy", "record_tracks_custody"): "open",
             ("fixed", "storage_frame"): "checked_under_model",
-            ("fixed", "storage_reconciliation"): "checked_under_model"})
+            ("fixed", "storage_reconciliation"): "checked_under_model",
+            ("fixed", "record_tracks_custody"): "checked_under_model"})
 
 
 if __name__ == "__main__":

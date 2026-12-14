@@ -29,11 +29,27 @@ ASSUMPTIONS = {
     "external_call": "Cross-contract calls cannot write this contract's storage, because Soroban rejects "
                      "contract re-entry. They are frame-irrelevant to every draft here.",
     "call": "Calls to local helpers whose cited sources reach no storage write leave stored values unchanged.",
+    "token_call": "Token-client calls resolve, by their Charon type path, to the SAC or OpenZeppelin "
+                  "fungible interface. They cannot write this contract's storage, because Soroban rejects "
+                  "contract re-entry.",
     "ttl": "TTL extensions and events do not change stored values.",
     "event": "TTL extensions and events do not change stored values.",
     "inlined": "Inlined local helpers follow their cited, content-pinned sources. Library calls outside the "
                "crate do not write this contract's storage.",
 }
+
+
+CUSTODY_ASSUMPTIONS = [
+    "Each move's token is the SAC or an OpenZeppelin FungibleToken, so a successful call moves exactly its "
+    "amount (Custody.MoveEffect); fee-on-transfer tokens are out of scope.",
+    "The holder is e.current_contract_address(). Addresses outside the exclusions below may alias it.",
+    "Only the listed moves change the contract's custody within the call.",
+]
+# Each excluded aliasing is stated where it is used, so a reader sees why it is outside the search.
+CUSTODY_SELF_CALL = ("No token operand is the contract: a token call on the contract's own address would "
+                     "be a self-call, which requires re-entry and the host forbids it.")
+CUSTODY_SELF_AUTH = ("The contract is not an authorized caller ({names}): a contract satisfies its own "
+                     "require_auth only as the direct invoker, which requires re-entry and the host forbids it.")
 
 
 def record_update(value, variable, amounts):
@@ -189,6 +205,41 @@ def _updates(row, fields):
     return groups
 
 
+def _custody(row, keys):
+    """The token moves of a method and the addresses that cannot be the contract, or None.
+
+    A move needs an Address-argument token, Address-argument or contract
+    holders and an integer argument or computed-local amount. At least one
+    token must key the record. Any unrecognized cross-contract call declines.
+    """
+    inputs, local_types = row["inputs"], row.get("local_types", {})
+    effects = effect_records.of(row)
+    computed = {e.bind for e in effects if isinstance(e, (effect_records.Opaque, effect_records.TokenCall))
+                and e.bind and re.fullmatch(_INTEGER, local_types.get(e.bind, ""))}
+    if any(isinstance(e, effect_records.Opaque) and e.kind == "external_call" for e in effects):
+        return None
+    moves, tokens = [], []
+    holder = lambda a: a == effect_records.POOL or inputs.get(a) == "Address"
+    for e in effects:
+        if not isinstance(e, effect_records.TokenCall):
+            continue
+        if inputs.get(e.token) != "Address":
+            return None
+        tokens.append(e.token)
+        args = e.operands()
+        if e.method in ("transfer", "transfer_from"):
+            src, dst, amount = args[-3:]
+            if not (holder(src) and holder(dst)) or not (re.fullmatch(_INTEGER, inputs.get(amount, "")) or
+                                                         amount in computed):
+                return None
+            moves.append(dict(token=e.token, src=src, dst=dst, amount=amount))
+    if not moves or not set(keys) & {m["token"] for m in moves}:
+        return None
+    # A contract authorizes only as the direct invoker, and calling its own address is re-entry.
+    authorized = [e.address for e in effects if isinstance(e, effect_records.RequireAuth)]
+    return moves, list(dict.fromkeys(tokens + authorized))
+
+
 def _entry_type(fields, storage, key):
     """The entry struct of the struct-valued map stored under this key."""
     for info in fields.values():
@@ -218,6 +269,18 @@ def _goals(row, fields):
         yield (dict(base, operation="storage_frame", relation=frame),
                f"Preserve every unrelated entry in {entries}, including absence. "
                f"Exclude the runtime keys of {', '.join(keys)}.")
+        if kind == "map" and (len(domain) == 4 or member):
+            custody = _custody(row, keys)
+            if custody:
+                moves, distinct = custody
+                relation = dict(forall="token", missing=0, arithmetic="Int", holder="current_contract_address",
+                                eq=[{"sub": [{"balance": "post"}, {"balance": "pre"}]},
+                                    {"custody_delta": "moves"}])
+                listed = ", ".join(f"{m['token']} {m['src']}→{m['dst']} {m['amount']}" for m in moves)
+                yield (dict(base, operation="record_tracks_custody", moves=moves, distinct_from_pool=distinct,
+                            relation=relation),
+                       f"Track custody: each {label} entry changes by the contract's net balance change of "
+                       f"that token ({listed}). Include every move when tokens or holders coincide.")
         if not all("sign" in site for site in sites):
             continue
         terms = [{k: site[k] for k in ("key", "amount", "sign")} for site in sites]
@@ -273,6 +336,11 @@ def extract(source, name, closure):
     forwarded = storage_helpers.forwarded(source, name, closure)
     if forwarded:
         return forwarded[0], forwarded[1], []
+    # Token-calling helpers are spliced too when the result still parses, so
+    # their transfers become typed custody effects; otherwise they stay opaque.
+    expanded, chain = storage_helpers.extended(source, name, closure, tokens=True)
+    if expanded and expanded["status"] == "supported":
+        return expanded, [], chain
     expanded, chain = storage_helpers.extended(source, name, closure)
     if expanded and expanded["status"] == "supported":
         return expanded, [], chain
@@ -282,9 +350,11 @@ def extract(source, name, closure):
 
 def opaque_assumptions(row, inlined):
     kinds = {e.kind for e in effect_records.of(row) if isinstance(e, effect_records.Opaque)}
+    if any(isinstance(e, effect_records.TokenCall) for e in effect_records.of(row)):
+        kinds.add("token_call")
     if inlined:
         kinds.add("inlined")
-    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "value", "call", "external_call", "ttl", "event")
+    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "value", "call", "external_call", "token_call", "ttl", "event")
                               if k in kinds))
 
 
@@ -372,6 +442,12 @@ def analyze(scan, resolutions, closures, selected=None):
                 item["assumptions"][-1] = ("Inlined helper effects follow the cited sources. "
                                            "SDK, host and token balance correspondence remain open.")
             item["assumptions"] += extra
+            if predicate["operation"] == "record_tracks_custody":
+                item["assumptions"] += CUSTODY_ASSUMPTIONS + [CUSTODY_SELF_CALL]
+                authorized = [n for n in predicate["distinct_from_pool"]
+                              if n not in {m["token"] for m in predicate["moves"]}]
+                if authorized:
+                    item["assumptions"].append(CUSTODY_SELF_AUTH.format(names=", ".join(authorized)))
             if chain:
                 item["citation"] += " → " + " → ".join(h["citation"] for h in chain)
                 item["assumptions"][-1] = ("Forwarded arguments follow the cited direct calls. "

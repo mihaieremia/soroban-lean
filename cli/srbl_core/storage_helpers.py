@@ -309,6 +309,9 @@ class Helpers:
             and isinstance(h.get("sha256"), str) and isinstance(h.get("citation"), str)
             and isinstance(h.get("called_by"), list) for h in helpers), "malformed helper closure")
         self.by_name, self.children, self.sources, self.storage_formals = {}, {}, {}, {}
+        external = closure.get("external", [])
+        require(isinstance(external, list) and all(isinstance(e, str) for e in external), "malformed helper closure")
+        self.external = set(external)
         for helper in helpers:
             text = helper["source"]
             require(sha256(text.encode()).hexdigest() == helper["sha256"], "changed storage helper")
@@ -336,6 +339,18 @@ class Helpers:
 
     def touches_storage(self, path):
         return any("storage" in self.sources[p] or self.storage_formals[p] for p in self.subtree(path))
+
+    def token_method(self, method):
+        """The closure resolves `method` on a token-interface type (SAC or OpenZeppelin fungible)."""
+        return any(e == "soroban_sdk::token::" + method or
+                   e.startswith("stellar_tokens::fungible::") and e.endswith("::" + method)
+                   for e in self.external)
+
+    def calls_tokens(self, path):
+        """The helper's reachable bodies construct a token client."""
+        return any(t == "new" and self.sources[p][i - 2:i] in (
+            ["Client", "::"], ["TokenClient", "::"], ["StellarAssetClient", "::"], ["FungibleTokenClient", "::"])
+                   for p in self.subtree(path) for i, t in enumerate(self.sources[p]))
 
     def tag(self, path):
         """reads / external / pure tags for a call kept opaque; storage writes raise Unsupported."""
@@ -386,7 +401,7 @@ def _call(tokens):
     return tokens[i], args, end
 
 
-def expand(source, name, closure, depth=8):
+def expand(source, name, closure, depth=8, tokens=False):
     """Splice storage-touching local helpers into one flat body with unique let names.
 
     Returns the rewritten source and the ordered list of inlined helper
@@ -396,6 +411,7 @@ def expand(source, name, closure, depth=8):
     from .infer import method_parser
 
     helpers = Helpers(closure)
+    inline_tokens = tokens
     cursor = method_parser(source, name)
     tokens = cursor.tokens
     open_index = tokens.index("{")
@@ -416,7 +432,8 @@ def expand(source, name, closure, depth=8):
                 bind, value = statement[:eq + 1], statement[eq + 1:]
             call = _call(value)
             helper = call and helpers.lookup(call[0])
-            if not (helper and call[2] == len(value) - 1 and helpers.touches_storage(helper["path"])):
+            if not (helper and call[2] == len(value) - 1 and (
+                    helpers.touches_storage(helper["path"]) or inline_tokens and helpers.calls_tokens(helper["path"]))):
                 out.append(statement + ([] if is_tail else [";"]))
                 name_ = _declared(statement)
                 if name_:
@@ -476,7 +493,7 @@ def _tail_start(tokens):
     return last
 
 
-def extended(source, name, closure):
+def extended(source, name, closure, tokens=False):
     """Expand storage helpers and inventory the flat body with the extended statement set.
 
     Returns (analysis, inlined chain), (None, reason) when the method body
@@ -486,7 +503,7 @@ def extended(source, name, closure):
         return None, None
     try:
         helpers = Helpers(closure)
-        text, chain = expand(source, name, closure)
+        text, chain = expand(source, name, closure, tokens=tokens)
     except (_Unsupported, ValueError) as error:
         return None, f"helper expansion failed: {str(error) or type(error).__name__}"
     return storage_effects.extract(text, [name], address_keys=True, helpers=helpers), chain
