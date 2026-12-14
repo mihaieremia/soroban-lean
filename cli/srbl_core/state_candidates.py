@@ -7,6 +7,7 @@ have the same runtime key. A persisted map is its own accounting domain.
 from collections import Counter, defaultdict
 from hashlib import sha256
 from pathlib import Path
+import json
 import re
 
 from . import effect_records, keyed_drafts, storage_effects, storage_helpers
@@ -451,7 +452,7 @@ def _path_rows(target, site, abi, pin, closure, leg, inlined, detail):
             continue
         row = analysis["endpoints"][name]
         expected = [(arg["name"], _abi_type(arg["type"])) for arg in abi["inputs"]]
-        args = [(k, v if storage_effects._struct(v) else v.lower()) for k, v in row["inputs"].items()]
+        args = [(k, _row_type(v)) for k, v in row["inputs"].items()]
         vectors = [(n, t) for n, t in expected if n not in dict(args)]
         if not (len(vectors) == 1 and args == [(n, t) for n, t in expected if n in dict(args)]
                 + [("entry", leg["entry_type"])]):
@@ -535,10 +536,25 @@ def opaque_assumptions(row, inlined):
                               if k in kinds))
 
 
+def _row_type(ty):
+    """An extracted input type in _abi_type's form: scalar name, struct name, or container JSON."""
+    if storage_effects._struct(ty):
+        return ty
+    if "<" in ty and not ty.startswith("Map<"):
+        shape = storage_effects.abi_shape(ty)
+        return json.dumps(shape, sort_keys=True) if shape is not None else ty
+    return ty.lower()
+
+
 def _abi_type(ty):
-    """A scalar ABI type, or the name of a contracttype (`{"udt": {"name": ...}}`)."""
+    """A scalar ABI type, or the name of a contracttype (`{"udt": {"name": ...}}`).
+
+    Containers (vec, option, bytes_n, map) compare as canonical JSON, the same
+    form _row_type gives an extracted container type."""
     if isinstance(ty, dict) and isinstance(ty.get("udt"), dict):
         return ty["udt"].get("name")
+    if isinstance(ty, dict) and set(ty) <= {"vec", "option", "bytes_n", "map"} and len(ty) == 1:
+        return json.dumps(ty, sort_keys=True)
     return ty
 
 
@@ -603,7 +619,7 @@ def analyze(scan, resolutions, closures, selected=None):
             detail.update(status="unsupported_effects", diagnostics=analysis["diagnostics"])
             continue
         row = analysis["endpoints"][name]
-        args = [(k, v if storage_effects._struct(v) else v.lower()) for k, v in row["inputs"].items()]
+        args = [(k, _row_type(v)) for k, v in row["inputs"].items()]
         detail["status"] = "unsupported_or_mismatched_signature"
         expected = [(arg["name"], _abi_type(arg["type"])) for arg in abi["inputs"]]
         if "leg" in detail:

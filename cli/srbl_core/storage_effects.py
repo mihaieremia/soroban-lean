@@ -32,6 +32,35 @@ def _type(p, *, scalar=False, structs=False):
     return name
 
 
+def _value_type(p):
+    """An ABI value type for the extended subset: scalar, struct, Map, or an opaque container.
+
+    BytesN<N>, Vec<T> and Option<T> carry values through unchanged; nothing in
+    the extended subset does arithmetic on them (expressions need an integer
+    for every operator), so admitting the spelling never admits a computation.
+    """
+    if p.accept("soroban_sdk"):
+        p.expect("::")
+    name = p.peek()
+    if name == "BytesN":
+        p.take()
+        p.expect("<")
+        size = p.take()
+        _check(re.fullmatch(r"[1-9][0-9]{0,3}", size))
+        p.expect(">")
+        return f"BytesN<{size}>"
+    if name in ("Vec", "Option"):
+        p.take()
+        p.expect("<")
+        inner = _value_type(p)
+        p.expect(">")
+        return f"{name}<{inner}>"
+    if name == "Result":
+        # Named so the gap is actionable: Err returns roll the call back, which needs Ok-path bodies.
+        raise ValueError("Result<T, E> outputs are outside the extended subset")
+    return _type(p, structs=True)
+
+
 def _struct(name):
     return bool(re.fullmatch(r"[A-Z]\w*", name)) and name not in _SCALARS and name not in (
         "Map", "Vec", "Option", "Result", "Env", "Self")
@@ -52,10 +81,40 @@ def result_types(output):
     return None
 
 
+def abi_shape(ty):
+    """The contract-spec ABI shape of an extracted value type, or None.
+
+    Scalars are lower-case names, contracttypes `{"udt": {"name": …}}`, and
+    BytesN, Vec, Option and Map nest the same way the scan reports them.
+    """
+    if not isinstance(ty, str):
+        return None
+    if ty in _SCALARS:
+        return ty.lower()
+    m = re.fullmatch(r"BytesN<([1-9][0-9]*)>", ty)
+    if m:
+        return {"bytes_n": {"n": int(m[1])}}
+    for name, slot in (("Vec", "vec"), ("Option", "option")):
+        if ty.startswith(name + "<") and ty.endswith(">"):
+            inner = abi_shape(ty[len(name) + 1:-1])
+            if inner is None:
+                return None
+            return {slot: {"element_type" if slot == "vec" else "value_type": inner}}
+    if ty.startswith("Map<") and ty.endswith(">"):
+        key, _, value = ty[4:-1].partition(",")
+        k, v = abi_shape(key), abi_shape(value)
+        return None if k is None or v is None else {"map": {"key_type": k, "value_type": v}}
+    if _struct(ty):
+        return {"udt": {"name": ty}}
+    return None
+
+
 def matches_output(row, outputs):
     types = result_types(row.get("output"))
     if types is None:
-        return False
+        # A pass-through value (struct, Option, Vec, BytesN): the exact ABI shape.
+        shape = abi_shape(row.get("output"))
+        return shape is not None and outputs == [shape]
     expected = types if len(types) <= 1 else [{"tuple": {"value_types": types}}]
     return outputs == expected
 
@@ -95,9 +154,7 @@ class _Method:
         p.expect("(")
         self.env = p.name()
         p.expect(":")
-        if p.accept("soroban_sdk"):
-            p.expect("::")
-        p.expect("Env")
+        self.env_type()
         while p.accept(",") and p.peek() != ")":
             name = p.name()
             _check(name != self.env and name not in self.inputs)
@@ -113,13 +170,24 @@ class _Method:
                 p.expect(")")
                 self.output = "(" + ",".join(parts) + ")"
                 _check(result_types(self.output))
-            elif p.accept("Option"):
-                p.expect("<")
-                self.output = f"Option<{_type(p)}>"
-                p.expect(">")
             else:
-                self.output = _type(p)
+                self.output = self.output_type()
         p.expect("{")
+
+    def env_type(self):
+        p = self.p
+        if p.accept("soroban_sdk"):
+            p.expect("::")
+        p.expect("Env")
+
+    def output_type(self):
+        p = self.p
+        if p.accept("Option"):
+            p.expect("<")
+            output = f"Option<{_type(p)}>"
+            p.expect(">")
+            return output
+        return _type(p)
 
     def storage(self):
         p = self.p
@@ -444,11 +512,19 @@ class _Extended(_Method):
         self.typed_sites = set()
 
     def type_(self):
-        return _type(self.p, structs=True)
+        return _value_type(self.p)
 
     def input_type(self):
         # A contracttype argument (struct or enum key) by name; `&T` is not an ABI type.
-        return _type(self.p, structs=True)
+        return _value_type(self.p)
+
+    def env_type(self):
+        # `e: &Env` borrows the same environment; storage calls read the same.
+        self.p.accept("&")
+        super().env_type()
+
+    def output_type(self):
+        return _value_type(self.p)
 
     def key(self):
         p = self.p
@@ -457,29 +533,39 @@ class _Extended(_Method):
             field, key, argument = self.keys[p.take()]
             self.key_argument = argument
             return field, key
-        tokens = p.tokens[p.i:p.i + 5]
-        # `&Enum::Variant(k)` over one argument or local, or a member path of one (`entry.action.k`),
-        # optionally cloned.
-        if (len(tokens) == 5 and tokens[0] == "&" and tokens[2] == "::" and tokens[4] == "("
-                and re.fullmatch(r"[A-Z]\w*", tokens[1]) and re.fullmatch(r"[A-Z]\w*", tokens[3])
-                and (p.tokens[p.i + 5:p.i + 6] and (p.tokens[p.i + 5] in self.inputs
-                                                    or p.tokens[p.i + 5] in self.types))):
+        if p.tokens[p.i:p.i + 1] == ["&"]:
             start = p.i
-            p.expect("&")
-            first, _, variant = p.take(), p.take(), p.take()
-            p.expect("(")
-            path = [p.take()]
-            while p.peek() == "." and p.tokens[p.i + 1] != "clone":
-                p.take()
-                path.append(p.name())
-            if p.accept("."):
-                p.expect("clone", "(", ")")
-            if not p.accept(")"):
-                p.i = start
-                return _key(p)
-            self.key_argument = ".".join(path)
-            return variant[0].lower() + variant[1:], f"{first}::{variant}(_)"
+            p.take()
+            keyed = self.tuple_key()
+            if keyed is not None:
+                field, key, self.key_argument = keyed
+                return field, key
+            p.i = start
         return _key(p)
+
+    def tuple_key(self):
+        """`Enum::Variant(k)` over one argument or local, or a member path of one
+        (`entry.action.k`), optionally cloned: (field, key, argument), or None
+        with the cursor unmoved."""
+        p = self.p
+        tokens = p.tokens[p.i:p.i + 5]
+        if not (len(tokens) == 5 and tokens[1] == "::" and tokens[3] == "("
+                and re.fullmatch(r"[A-Z]\w*", tokens[0]) and re.fullmatch(r"[A-Z]\w*", tokens[2])
+                and (tokens[4] in self.inputs or tokens[4] in self.types)):
+            return None
+        start = p.i
+        first, _, variant = p.take(), p.take(), p.take()
+        p.expect("(")
+        path = [p.take()]
+        while p.peek() == "." and p.tokens[p.i + 1] != "clone":
+            p.take()
+            path.append(p.name())
+        if p.accept("."):
+            p.expect("clone", "(", ")")
+        if not p.accept(")"):
+            p.i = start
+            return None
+        return variant[0].lower() + variant[1:], f"{first}::{variant}(_)", ".".join(path)
 
     def key_type(self):
         p = self.p
@@ -724,6 +810,14 @@ class _Extended(_Method):
             self.keys[name] = _key_name(p) + (None,)
             _check(p.i == end)
             return
+        if not mutable and rest[:1] == ["="]:
+            # A keyed alias, e.g. `let key = DataKey::Referral(id);`: the same family as the inline key.
+            p.i = start + 2
+            keyed = self.tuple_key()
+            if keyed is not None and p.i == end:
+                self.keys[name] = keyed
+                return
+            p.i = start
         snapshot = (dict(self.types), dict(self.members), dict(self.fields), len(self.effects), dict(self.stores))
         try:
             super().binding()
