@@ -137,3 +137,22 @@ class LlbcAccountingTests(unittest.TestCase):
             'assert_eq!((1i128 * 3i128 + 2i128 - 1) / 2i128, 2);',
         )
         self.assertEqual(res["status"], "confirmed", res.get("output"))
+
+    def test_run_lean_batch_and_fallback(self):
+        good1 = acct._rounding_spec("i128", "FixedPoint", "mul", "floor", "floor")
+        good2 = acct._field_delta_spec("add")
+        bad = (
+            ("SorobanLeanAeneas.ResultLemmas", "SorobanLeanAeneas.Audit"),
+            ("SorobanLeanAeneas.ResultLemmas",),
+            ("Aeneas Aeneas.Std Result",),
+            "srbl_bad",
+            "theorem srbl_bad : False := by exact True.intro",
+        )
+        res = acct.run_lean_batch(
+            {"g1": good1, "g1_dup": good1, "g2": good2, "bad": bad},
+            AENEAS_BRIDGE,
+        )
+        self.assertTrue(res["g1"][0])
+        self.assertTrue(res["g1_dup"][0])
+        self.assertTrue(res["g2"][0])
+        self.assertFalse(res["bad"][0])

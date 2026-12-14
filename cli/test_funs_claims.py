@@ -229,6 +229,21 @@ def C.withdraw_opt
             run(["lake", "env", "lean", "--root", d, proof_p], LIBRARY, d / "Proof.log", timeout=120)
             self.assertEqual(statement_hashes(d / "Proof.log", names), expected)
 
+    def test_verify_claims_batch(self):
+        bridge = LIBRARY / "aeneas-bridge"
+        if not (bridge / ".lake/build/lib/lean/SorobanLeanAeneas/ResultLemmas.olean").is_file():
+            self.skipTest("aeneas-bridge not built")
+        from srbl_core import funs_claims
+        claims = {
+            "c1": ("∀ (a b r : Std.I128), (a + b) = ok r → r.val = a.val + b.val",
+                   "  intro a b r h; exact SorobanLeanAeneas.ResultLemmas.i128_add_eq_ok h"),
+            "c2": ("∀ (a b r : Std.I128), (a - b) = ok r → r.val = a.val - b.val",
+                   "  intro a b r h; exact SorobanLeanAeneas.ResultLemmas.i128_sub_eq_ok h"),
+        }
+        res = funs_claims.verify_claims_batch(claims, bridge)
+        self.assertTrue(res["c1"][0])
+        self.assertTrue(res["c2"][0])
+
     @unittest.skipUnless(DRAFT_BRIDGE_OLEAN.is_file(), "DraftBridge.olean not built")
     def test_srbl_bridge_outcome_claims_reproduction(self):
         """Reproduce rs-lending SrblBridge.lean outcome claims via per-helper specs + bind_eq_ok + omega."""
@@ -408,6 +423,21 @@ theorem gate_and_debit_spec (c : Cache) (net : Std.I128) (c1 : Cache)
             proof_p.write_text(body + "\n" + theorem_commands(names, True) + "\n#assert_module_standard_axioms\n")
             run(["lake", "env", "lean", "--root", d, proof_p], LIBRARY, d / "Proof.log", timeout=120)
             self.assertEqual(statement_hashes(d / "Proof.log", names), expected)
+
+    def test_verify_claims_batch(self):
+        bridge = LIBRARY / "aeneas-bridge"
+        if not (bridge / ".lake/build/lib/lean/SorobanLeanAeneas/ResultLemmas.olean").is_file():
+            self.skipTest("aeneas-bridge not built")
+        from srbl_core import funs_claims
+        claims = {
+            "c1": ("∀ (a b r : Std.I128), (a + b) = ok r → r.val = a.val + b.val",
+                   "  intro a b r h; exact SorobanLeanAeneas.ResultLemmas.i128_add_eq_ok h"),
+            "c2": ("∀ (a b r : Std.I128), (a - b) = ok r → r.val = a.val - b.val",
+                   "  intro a b r h; exact SorobanLeanAeneas.ResultLemmas.i128_sub_eq_ok h"),
+        }
+        res = funs_claims.verify_claims_batch(claims, bridge)
+        self.assertTrue(res["c1"][0])
+        self.assertTrue(res["c2"][0])
 
 
 if __name__ == "__main__":
