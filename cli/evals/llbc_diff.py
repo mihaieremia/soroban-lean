@@ -20,8 +20,8 @@ reports nothing, so every endpoint with a text result is flagged.
     python3 cli/evals/llbc_diff.py --suite private --out ~/.srbl-private-evals/results/llbc-diff-1
 
 Corpora: public = every public eval case; private = case files in
-$SRBL_PRIVATE_EVALS/llbc-diff/corpora (Blend, rs-lending, Comet), whose
-outputs must stay outside the repository.
+$SRBL_PRIVATE_EVALS/llbc-diff/corpora, whose outputs must stay outside the
+repository.
 """
 import argparse
 from collections import Counter
