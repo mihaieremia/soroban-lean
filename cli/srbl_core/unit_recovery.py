@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import tempfile
 
+from . import diverging_calls
 from .evidence import fingerprint
 from .execution import CheckError, binaries, digest, require, run
 
@@ -84,6 +85,9 @@ def normalize(data):
 def generate(path, expected_sha256):
     """Regenerate all four modules in isolation from a pinned, unmodified Charon file."""
     path = Path(path)
+    # This recovery predates the scan-wide rewrite and normalizes Charon's own output.
+    require(diverging_calls.recorded(path) is None,
+            "unit recovery needs Charon's unmodified LLBC; this one went through the diverging-call rewrite")
     raw = path.read_bytes()
     require(sha256(raw).hexdigest() == expected_sha256, "changed unit recovery input")
     data, edits = normalize(json.loads(raw))

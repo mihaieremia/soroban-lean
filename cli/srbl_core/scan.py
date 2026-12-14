@@ -114,6 +114,12 @@ def scan_ethnum_compatibility(root, out, timeout):
     return ("--config", config), evidence
 
 
+def _llbc_pins(out):
+    """Pin contract.llbc and, after a rewrite, Charon's original and the rewrite record."""
+    llbc = out / "contract.llbc"
+    return {p.name: h for p, h in {llbc: digest(llbc), **diverging_calls.pins(llbc)}.items()}
+
+
 def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_from=None, includes=(), opaque=()):
     out.mkdir(parents=True, exist_ok=True)
     settings = settings or {"module": "EndpointScan", "lean_modules": False}
@@ -148,7 +154,8 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
             if rewrite:
                 attempt["llbc_rewrite"] = rewrite
             # A failed Lean translation still has a useful dispatcher inventory.
-            attempt["artifacts"] = {"contract.llbc": digest(out / "contract.llbc")}
+            # Pin the Charon original and the rewrite record with it.
+            attempt["artifacts"] = _llbc_pins(out)
         if result["status"] == "failed":
             attempt["status"] = "failed"
             if stage == "aeneas" and mode == "native" and not start_from:
@@ -164,10 +171,9 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
         return attempt, []
     inventory_path = out / "rust-inventory.json"
     write_json(inventory_path, functions)
-    original = [out / "contract.charon.llbc"] if "llbc_rewrite" in attempt else []
-    attempt["artifacts"] = {str(f.relative_to(out)): digest(f) for f in
-                            [out / "contract.llbc", *original, inventory_path,
-                             *sorted((out / settings["module"]).glob("*.lean"))]}
+    attempt["artifacts"] = dict(_llbc_pins(out), **{
+        str(f.relative_to(out)): digest(f)
+        for f in [inventory_path, *sorted((out / settings["module"]).glob("*.lean"))]})
     attempt.update(status="generated", inventory=str(inventory_path),
                    lean=str(out / settings["module"] / "Funs.lean"))
     return attempt, functions
@@ -219,7 +225,7 @@ def annotate_rewrite(evidence, attempt):
         # covers the whole artifact. List the statically reachable rewrites.
         evidence["assumptions"] = [diverging_calls.ASSUMPTION]
         evidence["diverging_calls"] = sorted({c["function"] for c in rewrite["calls"] if c["id"] in reachable})
-        evidence["llbc_rewrite"] = {k: rewrite[k] for k in ("name", "charon_llbc_sha256", "rewritten_llbc_sha256")}
+        evidence["llbc_rewrite"] = diverging_calls.summarize(rewrite)
     return evidence
 
 
@@ -288,8 +294,7 @@ def _retry_codec(report, row, original, root, out, timeout, cargo_args, selector
         rewrite = attempt.get("llbc_rewrite")
         if rewrite:
             evidence["assumptions"].append(diverging_calls.ASSUMPTION)
-            evidence["llbc_rewrite"] = {k: rewrite[k] for k in
-                                        ("name", "charon_llbc_sha256", "rewritten_llbc_sha256")}
+            evidence["llbc_rewrite"] = diverging_calls.summarize(rewrite)
         if compatibility:
             evidence["compatibility"] = {k: v for k, v in compatibility.items() if k != "path"}
             evidence["assumptions"].append("Extraction used the recorded dependency compatibility override.")

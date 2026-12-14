@@ -119,6 +119,10 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
     else:
         root, origin = isolate(workspace, package, ep, lean)
         row["translation_review"] = origin["translation_review"]
+        if origin.get("llbc_rewrite"):
+            # The proof subject is a rewritten LLBC: the verdict states it.
+            row["llbc_rewrite"] = origin["llbc_rewrite"]
+            row["assumptions"] = list(origin["assumptions"])
         candidate = propose(source, ep["abi"], root, supplied)
     row.update(root=root, file=origin["file"], span=origin["span"])
     if not candidate:
@@ -220,6 +224,7 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
         require(digest(lean / PROOF_FILE) == row["proof_repair"]["attempts"][-1]["candidate_sha256"],
                 "repaired proof changed during replay")
     checked = dict(status="checked_under_adapter" if collection else "proved_under_assumptions",
+                   assumptions=row.get("assumptions", []) + row.get("adapter", {}).get("assumptions", []),
                    statement_sha256=expected[name],
                    proof_sha256=digest(lean / PROOF_FILE), replay="passed",
                    model=frozen_model)

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 
+from . import diverging_calls
 from .execution import digest, require, write_json
 from .extraction import call_graph, link_sources
 from .manifest import IDENT
@@ -21,6 +22,7 @@ def _matches(functions, name, origin):
 def _original(name, origin):
     require(origin.get("artifact") and "llbc_id" in origin, "missing native scan evidence")
     funs = Path(origin["artifact"])
+    diverging_calls.recorded(funs.parent.parent / "contract.llbc")
     functions = link_sources(funs.parent.parent / "contract.llbc", funs, full_span=True)
     matches = [f for f in _matches(functions, name, origin) if f["id"] == origin["llbc_id"]]
     require(len(matches) == 1 and len(matches[0]["lean_candidates"]) == 1
@@ -97,4 +99,8 @@ def isolate(workspace, package, ep, lean):
         require(re.findall(r"^axiom (.*)$", types.read_text(), re.M) == [ENV + " : Type"],
                 "unsupported external types")
         (module / "TypesExternal.lean").write_text(f"import Aeneas\nabbrev {ENV} := Unit\n")
-    return root, dict(origin, translation_review=review(lean, origin, root, selectors))
+    # The isolated LLBC went through the same diverging-call rewrite; state it.
+    result = dict(origin, translation_review=review(lean, origin, root, selectors))
+    result.pop("llbc_rewrite", None)
+    result["assumptions"] = [a for a in result.get("assumptions", []) if a != diverging_calls.ASSUMPTION]
+    return root, diverging_calls.merge(result, lean / "contract.llbc")

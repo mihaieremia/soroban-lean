@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
+from . import diverging_calls
 from .evidence import fingerprint
 from .execution import digest, require
 from .extraction import link_sources
@@ -312,6 +313,7 @@ def _bind(scan, target, endpoint):
     require(fingerprint(defs) == _PINS[name], "unrecognized Comet method, helper or TTL constant")
     bindings = dict(funs_sha256=pins["EndpointScan/Funs.lean"], llbc_sha256=pins["contract.llbc"],
                     definitions_sha256=fingerprint(defs))
+    diverging_calls.bind(bindings, llbc)
     return defs, bindings
 
 
@@ -323,4 +325,5 @@ def candidates(scan, target, record, endpoint):
     definitions, bindings = _bind(scan, target, endpoint)
     item = _template(name, definitions)
     bindings["prelude_sha256"] = sha256(item["prelude"].encode()).hexdigest()
-    return [dict(item, scope="source", assumptions=list(_ASSUMPTIONS), bindings=bindings)]
+    rewritten = [diverging_calls.ASSUMPTION] if "charon_llbc_sha256" in bindings else []
+    return [dict(item, scope="source", assumptions=rewritten + list(_ASSUMPTIONS), bindings=bindings)]

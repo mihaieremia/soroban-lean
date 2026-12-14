@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 from . import blend_codec, blend_proofs
+from . import diverging_calls
 from .evidence import fingerprint
 from .execution import digest, require
 from .pipeline import read
@@ -243,9 +244,10 @@ def candidates(scan, target, record, endpoint):
     bindings = dict(zip(blend_proofs._HASHES, map(blend_proofs._hash, modules)))
     require(blend_proofs._pin(endpoint, bindings) == _PINS[target], "different Blend boundary binding")
     bindings["llbc_sha256"] = sha256(checked("contract.llbc")).hexdigest()
+    diverging_calls.bind(bindings, directory / "contract.llbc")
     item = _projection(package, name, modules)
     bindings["prelude_sha256"] = blend_proofs._hash(item["prelude"])
-    assumptions = [
+    assumptions = diverging_calls.evidence(directory / "contract.llbc").get("assumptions", []) + [
         "Conditional wrapper only. The original boundary translation used the ethnum compatibility adjustment.",
         "The theorem quantifies over SDK and local operations with nominal external types and explicit "
         "call-result premises. It does not implement these operations or establish their ledger effects.",

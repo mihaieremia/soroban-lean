@@ -7,6 +7,7 @@ again without writing to the original attempt. Never claim native credit.
 from pathlib import Path
 
 from . import reviewed_claims, unit_recovery
+from . import diverging_calls
 from .blend_proofs import _FILES, _hash, _interface
 from .evidence import fingerprint
 from .execution import digest, require
@@ -206,6 +207,7 @@ def _recover(scan, target, endpoint):
     require(all(digest(root / rel) == original_pins[rel] for rel in ("contract.llbc", "EndpointScan/Funs.lean")),
             "changed original boundary artifacts")
     modules, pins = unit_recovery.generate(path, pin)
+    diverging_calls.recorded(root / "contract.llbc")
     bindings = dict(funs_sha256=original_pins["EndpointScan/Funs.lean"], llbc_sha256=original_pins["contract.llbc"],
                     codec_llbc_sha256=pin, recovered_llbc_sha256=pins["normalized_llbc_sha256"],
                     recovered_funs_sha256=pins["funs_sha256"], normalization_sha256=pins["normalization_sha256"],

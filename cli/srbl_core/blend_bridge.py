@@ -8,6 +8,7 @@ import re
 from textwrap import indent
 
 from . import blend_codec, blend_proofs, reviewed_claims
+from . import diverging_calls
 from .execution import digest, require
 from .pipeline import read
 from .translation_review import _declarations
@@ -51,6 +52,7 @@ def _prepare(scan, target, endpoint):
     llbc = artifact.parent.parent / "contract.llbc"
     require(digest(llbc) == pins["contract.llbc"], "changed conditional Charon input")
     bindings.update(llbc_sha256=pins["contract.llbc"], declaration_sha256=source["declaration_sha256"])
+    diverging_calls.bind(bindings, llbc)
     workspace = Path(scan["workspace"]).resolve()
     for location in [endpoint["source"], *endpoint["closure"]["helpers"]]:
         file = workspace / location["file"]
@@ -65,7 +67,7 @@ def _prepare(scan, target, endpoint):
     definition = text[pos:text.index("\n\n", pos)]
     require(blend_proofs._hash(definition) == source["declaration_sha256"], "changed boundary body")
     modules[-1] = f"noncomputable section\nnamespace {namespace}\n{definition}\nend {namespace}\n"
-    return dict(prelude=blend_codec.interface(*modules), bindings=bindings, assumptions=[
+    return dict(prelude=blend_codec.interface(*modules), bindings=bindings, assumptions=diverging_calls.evidence(llbc).get("assumptions", []) + [
         "The generated wrapper uses the extraction-only ethnum compatibility adjustment. "
         "Local helpers and SDK operations are abstract. Earlier operations succeed as specified.",
         "The opaque helper must implement the stated rejection condition. Its implementation and "

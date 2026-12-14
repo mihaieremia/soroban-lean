@@ -12,6 +12,7 @@ import shutil
 import subprocess
 
 from .evidence import fingerprint
+from . import diverging_calls
 from .execution import CheckError, digest, require, run, write_json
 from .extraction import call_graph, link_sources
 from .project import contract_targets
@@ -211,10 +212,12 @@ def recover_translation(workspace, out, *, package, root, timeout=300, router=No
         require(scoped["status"] == "generated", "scoped extraction failed")
         linked = link_sources(dest / "contract.llbc", Path(scoped["lean"]), full_span=True)
         require(original == _closure(linked, root, True), "scoped extraction changed the call graph")
+        diverging_calls.recorded(copy.parent / "full/contract.llbc")
         evidence = dict(status="generated", scope=root, correspondence="open",
                         closure_sha256=fingerprint(original),
                         original_llbc_sha256=digest(copy.parent / "full/contract.llbc"),
                         full=full, scoped=scoped)
+        diverging_calls.merge(evidence, dest / "contract.llbc")
         write_json(copy.parent / "translation.json", evidence)
         return evidence
 

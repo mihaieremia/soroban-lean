@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 import subprocess
 
-from . import extraction, helper_closure, obligations, source_resolution
+from . import diverging_calls, extraction, helper_closure, obligations, source_resolution
 from .evidence import fingerprint
 from .execution import CheckError, digest, require
 from .infer import _spans, _tokens, _Unsupported
@@ -111,6 +111,7 @@ def _evidence(scan, target, endpoint):
     require(llbc.name == "contract.llbc" and llbc.resolve(strict=True) == llbc and
             llbc.parent.parent == wasm.parent and digest(llbc) == pin and digest(wasm) == project["wasm"]["sha256"],
             "unbound compiler artifacts")
+    diverging_calls.recorded(llbc)
     abi, functions = _inventory(wasm, project["wasm"]["sha256"], llbc, pin)
     require(abi == [e["abi"] for e in project["endpoints"]], "Wasm inventory differs")
     ep = _one((e for e in project["endpoints"] if e["name"] == name), "different endpoint inventory")

@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
+from . import diverging_calls
 from .execution import CheckError, require, write_json
 from .extraction import source_inventory
 
@@ -48,6 +49,7 @@ def _declarations(path):
 
 def _snapshot(funs, origin, root, *, scan):
     entries = _declarations(funs)
+    diverging_calls.recorded(funs.parent.parent / "contract.llbc")
     functions = source_inventory(funs.parent.parent / "contract.llbc", scan_metadata=True)
     by_id = {fn["id"]: fn for fn in functions}
     require(len(by_id) == len(functions), "duplicate LLBC function")
@@ -101,6 +103,7 @@ def review(lean, origin, root, selectors):
         scoped = _snapshot(lean / "EndpointScan/Funs.lean", origin, root, scan=False)
         require(original == scoped, "workspace and isolated translations disagree")
         report.update(status="matched", declarations=scoped)
+        diverging_calls.merge(report, lean / "contract.llbc")
     except (CheckError, KeyError, OSError, TypeError, ValueError) as error:
         report["diagnostic"] = str(error)
         write_json(path, report)

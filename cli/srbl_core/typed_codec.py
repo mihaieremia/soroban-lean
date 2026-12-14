@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 
+from . import diverging_calls
 from .boundary_translation import _baseline
 from .evidence import fingerprint
 from .execution import CheckError, digest, require
@@ -245,7 +246,8 @@ def _bind(scan, target, endpoint):
                     codec_native_sha256=native_pin, codec_source_sha256=fingerprint(sources),
                     codec_sha256=fingerprint(converted), codec_prelude_sha256=sha256(PRELUDE.encode()).hexdigest(),
                     codec_external_sha256=pins["EndpointScan/FunsExternal_Template.lean"])
-    return dict(prelude=PRELUDE, conversions=converted, bindings=bindings, assumptions=[
+    diverging_calls.bind(bindings, llbc)
+    return dict(prelude=PRELUDE, conversions=converted, bindings=bindings, assumptions=diverging_calls.evidence(llbc).get("assumptions", []) + [
         "Assumes typed SDK conversion round trips on representable values. The generated TryFromVal "
         "dictionaries and signatures are bound, but their opaque bodies have no implementation proof.",
         "The codec law concerns one type at a time. It does not imply cross-type separation, host "

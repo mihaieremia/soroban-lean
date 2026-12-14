@@ -13,6 +13,7 @@ import subprocess
 from .build_repair import _closure, recover
 from .boundary_translation import recover_boundaries
 from .evidence import fingerprint
+from . import diverging_calls
 from .execution import CheckError, digest, require, write_json
 from .extraction import call_graph, link_sources, source_inventory
 from .native_extract import native_origin
@@ -55,6 +56,7 @@ def _inventory(project):
     require(stages and stages[0]["stage"] == "charon" and stages[0]["status"] == "passed"
             and stages[-1]["stage"] == "aeneas", "no original Charon dispatcher inventory")
     path = Path(stages[0]["log"]).parent / "contract.llbc"
+    diverging_calls.recorded(path)
     return path, source_inventory(path, scan_metadata=True)
 
 
@@ -90,6 +92,7 @@ def _retry_package(workspace, package, project, rows, out, router):
     require(digest(initial_path) == initial_digest, "original LLBC changed during recovery")
     attempt = outcome["result"]
     artifact = Path(attempt["lean"])
+    diverging_calls.recorded(artifact.parent.parent / "contract.llbc")
     functions = link_sources(artifact.parent.parent / "contract.llbc", artifact, full_span=True)
     project["attempts"].append(attempt)
     for row in rows:

@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 
+from . import diverging_calls
 from .execution import digest, require, run, write_json
 from .extraction import call_graph, link_sources
 from .manifest import IDENT
@@ -51,8 +52,9 @@ def extract_collection(workspace, package, ep, origin, folder, library):
     write_json(lean / "rust-inventory.json", functions)
     sources = [stage, bridge / "SorobanCollectionExternals.lean", bridge / "SorobanCollectionModel.lean",
                *(bridge / "rust").glob("soroban-sdk-aeneas-*/src/*.rs")]
-    return root, dict(native=origin["lean"][0], kind="collection",
+    adapter = dict(native=origin["lean"][0], kind="collection",
         inputs={str(p.relative_to(bridge)): digest(p) for p in sources},
         assumptions=["The shim and collection models preserve the selected SDK calls.",
                      "Handles and element decodings are valid. Lengths fit and resources suffice.",
                      "Map entries have unique keys in host order."])
+    return root, diverging_calls.merge(adapter, audit / "contract.llbc")
