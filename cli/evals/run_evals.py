@@ -139,7 +139,8 @@ def discover(suite, wanted):
         folder = private_root() / "cases"
         need(not inside_repo(folder), "private cases must live outside the repository")
     need(folder.is_dir(), f"no case directory at {folder}")
-    cases = [load_case(p, suite) for p in sorted(folder.glob("*.json"))]
+    files = sorted([*folder.glob("*.json"), *folder.glob("*/case.json")])
+    cases = [load_case(p, suite) for p in files]
     ids = [c["id"] for c in cases]
     need(len(ids) == len(set(ids)), "duplicate case id")
     if wanted:
@@ -368,6 +369,9 @@ def matches(row, select):
     for key, value in select.items():
         if key == "id_prefix":
             if not row["id"].startswith(value):
+                return False
+        elif key == "entrypoint":
+            if value not in row["entrypoints"]:
                 return False
         elif row.get(key) != value:
             return False

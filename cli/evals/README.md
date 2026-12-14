@@ -83,7 +83,7 @@ of the same case. `provider-transcript.json` holds every response.
 - `toolchain.env` may not override harness variables. `toolchain.require`
   maps a tool to a required version prefix, compared with the receipt.
 - An obligation selector matches exactly one verdict row by `id`,
-  `id_prefix`, `group` (`requirement` or `advisory`), `operation` or
+  `id_prefix`, `entrypoint` (one of the row's endpoints), `group` (`requirement` or `advisory`), `operation` or
   `disposition`. Rows come from `repository.json` joined with the inference
   records in the JSON result. `exhaustive` rejects unmatched rows in the
   offline arm.
@@ -126,7 +126,8 @@ pinned for map reconciliation.
 
 ## Private cases
 
-Private cases live in `$SRBL_PRIVATE_EVALS/cases/*.json`, by default
+Private cases live in `$SRBL_PRIVATE_EVALS/cases/*.json` or
+`cases/NAME/case.json`, by default
 `~/.srbl-private-evals/cases`. Run them with `--suite private`. The runner
 refuses a private case directory or an `--out` inside this repository or its
 main checkout, and keeps private `path` sources within the private root. Use a

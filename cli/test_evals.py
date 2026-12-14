@@ -75,6 +75,10 @@ class Scoring(unittest.TestCase):
         self.assertEqual(run_evals.evaluate(expect, self.outcome(ROW, OPEN))[0], [])
         failures = run_evals.evaluate(expect, self.outcome(ROW, OPEN, dict(OPEN, id="abi:q")))[0]
         self.assertEqual(len(failures), 2)  # ambiguous selector, then both rows are unexpected
+        by_endpoint = dict(obligations=[dict(select=dict(entrypoint="p::m", operation="storage_reconciliation"),
+                                             status="refuted_under_model")])
+        self.assertEqual(run_evals.evaluate(by_endpoint, self.outcome(ROW, OPEN))[0], [])
+        self.assertTrue(run_evals.evaluate(by_endpoint, self.outcome(dict(ROW, entrypoints=["p::n"]), OPEN))[0])
         self.assertEqual(run_evals.evaluate(expect, self.outcome(ROW, OPEN, dict(OPEN, id="abi:q")),
                                             exhaustive_default=False)[0][0][:2], '{"')
         broken = dict(ROW, counterexample=dict(ROW["counterexample"], arguments=dict(a=1, b=2, n=3)))
@@ -128,7 +132,10 @@ class Privacy(unittest.TestCase):
             case = json.loads((HERE / "evals/cases/map-alias-fresh-read.json").read_text())
             case["id"] = "private-one"
             Path(tmp, "cases/one.json").write_text(json.dumps(case))
-            self.assertEqual([c["id"] for c in run_evals.discover("private", set())], ["private-one"])
+            Path(tmp, "cases/two").mkdir()
+            Path(tmp, "cases/two/case.json").write_text(json.dumps(dict(case, id="private-two")))
+            self.assertEqual([c["id"] for c in run_evals.discover("private", set())], ["private-one", "private-two"])
+            Path(tmp, "cases/two/case.json").unlink()
             loaded, = run_evals.discover("private", set())
             with self.assertRaisesRegex(run_evals.EvalError, "outside its suite"):
                 run_evals.materialize(loaded, Path(tmp, "ws"))  # repository fixtures are not private sources
