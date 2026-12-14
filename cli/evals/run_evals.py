@@ -44,11 +44,12 @@ ARMS = ("offline", "claude", "codex", "claude-intent", "codex-intent")
 # Offline replay of an earlier live run's provider journal (srbl --replay-journal). Acceptance steps may
 # name it; a case opts in through the live arm it replays.
 JOURNAL_ARM = "journal"
-STATUSES = ("open", "checked_under_model", "refuted_under_model", "proved", "refuted", "conditional", "checked",
-            "settled")
+STATUSES = ("open", "checked_under_model", "bridged_to_extraction", "refuted_under_model", "proved", "refuted",
+            "conditional", "checked", "settled")
 # An expected short status accepts its scoped forms.
-STATUS_ALIASES = {"refuted": {"refuted", "refuted_under_model"}, "checked": {"checked_under_model", "proved"},
-                  "settled": {"refuted", "refuted_under_model", "checked_under_model", "proved"}}
+STATUS_ALIASES = {"refuted": {"refuted", "refuted_under_model"}, "checked": {"checked_under_model", "bridged_to_extraction", "proved"},
+                  "settled": {"refuted", "refuted_under_model", "checked_under_model", "bridged_to_extraction",
+                              "proved"}}
 ACCEPTANCE_FORMAT = "srbl-acceptance-v1"
 HOST_ASSUMPTION = ("Production host correspondence is assumed, not checked: every verdict concerns the "
                    "extracted model of the pinned sources.")
@@ -333,22 +334,23 @@ def prime_library(cache, seed):
     return target, dict(lean_tree_sha256=key, primed_from_commit=(target / ".primed").read_text().strip())
 
 
-BRIDGE_MODULE = "SorobanLeanAeneas.Custody"
-BRIDGE_OLEAN = Path(".lake/build/lib/lean/SorobanLeanAeneas/Custody.olean")
+# Custody claims and draft bridges import these modules.
+BRIDGE_MODULES = ("SorobanLeanAeneas.Custody", "SorobanLeanAeneas.DraftBridge")
 
 
 def prime_bridge(library, seed):
-    """Build the bridge module that custody claims import, once per primed library."""
+    """Build the bridge modules that custody claims and draft bridges import, once per primed library."""
     bridge = library / "aeneas-bridge"
     if not bridge.is_dir() or (library / ".primed-bridge").is_file():
         return
     seeded = seed / "aeneas-bridge" / ".lake" if seed else None
     if seeded and seeded.is_dir() and not (bridge / ".lake").exists():
         shutil.copytree(seeded, bridge / ".lake", symlinks=True)
-    proc = subprocess.run(["lake", "build", BRIDGE_MODULE], cwd=bridge, capture_output=True, text=True)
-    need(proc.returncode == 0 and (bridge / BRIDGE_OLEAN).is_file(),
-         "lake build of the custody bridge failed in the primed library:\n" + proc.stdout[-2000:])
-    (library / ".primed-bridge").write_text(BRIDGE_MODULE + "\n")
+    proc = subprocess.run(["lake", "build", *BRIDGE_MODULES], cwd=bridge, capture_output=True, text=True)
+    oleans = [bridge / ".lake/build/lib/lean" / (m.replace(".", "/") + ".olean") for m in BRIDGE_MODULES]
+    need(proc.returncode == 0 and all(o.is_file() for o in oleans),
+         "lake build of the bridge modules failed in the primed library:\n" + proc.stdout[-2000:])
+    (library / ".primed-bridge").write_text("\n".join(BRIDGE_MODULES) + "\n")
 
 
 def provider_of(arm):

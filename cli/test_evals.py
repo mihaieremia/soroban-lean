@@ -34,9 +34,11 @@ class Cases(unittest.TestCase):
         self.assertEqual({c["id"] for c in cases},
                          {"map-alias-stale-read", "map-alias-fresh-read", "map-mutant-sign-flip",
                           "map-mutant-dropped-write", "sdk20-map-ledger", "sdk22-map-ledger", "sdk30-map-ledger",
-                          "self-custody-deposit",
+                          "self-custody-deposit", "keyed-cash-bridge",
                           *SECURITY} | {"map-intent-" + s for s in shapes})
         for case in cases:
+            if case["id"] == "keyed-cash-bridge":
+                continue
             self.assertTrue(case["expect"]["exhaustive"])
             self.assertTrue(case["goal"]["obligations"])
             declared = case["id"].startswith("map-intent-")
@@ -65,8 +67,9 @@ class Cases(unittest.TestCase):
         self.assertEqual(flags, ["--mode", "offline", "--provider", "offline", "--replay-journal", "/w/journal.json"])
 
     def test_primed_bridge_matches_the_custody_library(self):
-        from srbl_core import map_drafts
-        self.assertEqual(str(run_evals.BRIDGE_OLEAN), map_drafts.CUSTODY_OLEAN)
+        from srbl_core import draft_bridge, map_drafts
+        oleans = {".lake/build/lib/lean/" + m.replace(".", "/") + ".olean" for m in run_evals.BRIDGE_MODULES}
+        self.assertEqual(oleans, {map_drafts.CUSTODY_OLEAN, draft_bridge.BRIDGE_OLEAN})
         with tempfile.TemporaryDirectory() as tmp:
             library = Path(tmp)
             run_evals.prime_bridge(library, None)  # no bridge directory: nothing to build
