@@ -7,6 +7,7 @@ have the same runtime key. A persisted map is its own accounting domain.
 from collections import Counter, defaultdict
 from hashlib import sha256
 from pathlib import Path
+import json
 import re
 
 from . import effect_records, keyed_drafts, storage_effects, storage_helpers
@@ -386,6 +387,31 @@ def _goals(row, fields, self_auth=False):
                f"{balances['field']} entries ({ty}). Initial equality remains a separate goal.")
 
 
+NO_STORAGE_EFFECTS = "extraction completed with no storage effects"
+
+
+def _effect_free(analysis, name):
+    """The whole method parsed, it names no storage field, and every effect is inert.
+
+    Inert means a local binding, an authorization check, or an opaque value
+    without any call or macro (a constant). Anything else, including TTL
+    extensions and calls that could reach storage, is not effect-free.
+    """
+    if analysis is None or analysis["diagnostics"] != ["no typed storage fields found"] or analysis["fields"]:
+        return False
+    method = analysis["endpoints"].get(name, {})
+    if method.get("status") == "blocked" or "effects" not in method:
+        return False
+    for e in method["effects"]:
+        if e["op"] in ("let", "require_auth"):
+            continue
+        if (e["op"] == "opaque" and e.get("kind") == "value" and not e.get("helpers")
+                and not re.search(r"[(!]", e.get("text", ""))):
+            continue
+        return False
+    return True
+
+
 def extract(source, name, closure, guarded=False):
     """The base inventory, a forwarded chain, then a helper-expanded inventory.
 
@@ -395,6 +421,8 @@ def extract(source, name, closure, guarded=False):
     analysis = storage_effects.extract(source, [name], address_keys=True)
     if analysis["status"] == "supported":
         return analysis, [], []
+    if _effect_free(analysis, name):
+        return dict(analysis, status="supported", diagnostics=[], effect_free=True), [], []
     forwarded = storage_helpers.forwarded(source, name, closure)
     if forwarded:
         return forwarded[0], forwarded[1], []
@@ -406,6 +434,9 @@ def extract(source, name, closure, guarded=False):
     expanded, chain = storage_helpers.extended(source, name, closure, guarded=guarded)
     if expanded and expanded["status"] == "supported":
         return expanded, [], chain
+    if _effect_free(expanded, name):
+        # Only a complete parse with no storage at all; a parse that stopped stays unsupported.
+        return dict(expanded, status="supported", diagnostics=[], effect_free=True), [], chain
     reasons = expanded["diagnostics"] if expanded else [chain] if chain else []
     return dict(analysis, diagnostics=analysis["diagnostics"] + ["helper-expanded: " + r for r in reasons]), [], []
 
@@ -451,7 +482,7 @@ def _path_rows(target, site, abi, pin, closure, leg, inlined, detail):
             continue
         row = analysis["endpoints"][name]
         expected = [(arg["name"], _abi_type(arg["type"])) for arg in abi["inputs"]]
-        args = [(k, v if storage_effects._struct(v) else v.lower()) for k, v in row["inputs"].items()]
+        args = [(k, _row_type(v)) for k, v in row["inputs"].items()]
         vectors = [(n, t) for n, t in expected if n not in dict(args)]
         if not (len(vectors) == 1 and args == [(n, t) for n, t in expected if n in dict(args)]
                 + [("entry", leg["entry_type"])]):
@@ -535,10 +566,25 @@ def opaque_assumptions(row, inlined):
                               if k in kinds))
 
 
+def _row_type(ty):
+    """An extracted input type in _abi_type's form: scalar name, struct name, or container JSON."""
+    if storage_effects._struct(ty):
+        return ty
+    if "<" in ty and not ty.startswith("Map<"):
+        shape = storage_effects.abi_shape(ty)
+        return json.dumps(shape, sort_keys=True) if shape is not None else ty
+    return ty.lower()
+
+
 def _abi_type(ty):
-    """A scalar ABI type, or the name of a contracttype (`{"udt": {"name": ...}}`)."""
+    """A scalar ABI type, or the name of a contracttype (`{"udt": {"name": ...}}`).
+
+    Containers (vec, option, bytes_n, map) compare as canonical JSON, the same
+    form _row_type gives an extracted container type."""
     if isinstance(ty, dict) and isinstance(ty.get("udt"), dict):
         return ty["udt"].get("name")
+    if isinstance(ty, dict) and set(ty) <= {"vec", "option", "bytes_n", "map"} and len(ty) == 1:
+        return json.dumps(ty, sort_keys=True)
     return ty
 
 
@@ -603,7 +649,7 @@ def analyze(scan, resolutions, closures, selected=None):
             detail.update(status="unsupported_effects", diagnostics=analysis["diagnostics"])
             continue
         row = analysis["endpoints"][name]
-        args = [(k, v if storage_effects._struct(v) else v.lower()) for k, v in row["inputs"].items()]
+        args = [(k, _row_type(v)) for k, v in row["inputs"].items()]
         detail["status"] = "unsupported_or_mismatched_signature"
         expected = [(arg["name"], _abi_type(arg["type"])) for arg in abi["inputs"]]
         if "leg" in detail:
@@ -619,6 +665,10 @@ def analyze(scan, resolutions, closures, selected=None):
                     effects_sha256=fingerprint(analysis), closure_status=closure.get("status", "open"),
                     closure_sha256=closure.get("sha256"))
         detail["status"] = "no_supported_update"
+        if analysis.get("effect_free"):
+            # Nothing to draft, check or settle: the endpoint touches no storage.
+            detail["diagnostics"] = [NO_STORAGE_EFFECTS]
+            continue
         if chain:
             deps["helper_calls"] = chain
         guards = site.get("guards", [])
