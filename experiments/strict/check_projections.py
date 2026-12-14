@@ -99,7 +99,7 @@ def replay(root, fixture, out):
             require(all(w["status"] == "checked_under_model" for w in policy["writers"]),
                     "undischarged constructed writer")
             require(all("RecordProof.Ledger.History.policy_" + n in proof["statements"]
-                        for n in ("input_0", "input_1", "all_edits", "local_history", "initialized_history", "initialized_installed", "history")),
+                        for n in ("input_0", "input_1", "all_edits", "local_history", "initialized_history", "initialized_installed", "same_contract", "history")),
                     "missing constructed policy proof")
         if name == "position" and fixture == "KeyedStorage.rs":
             require([w["endpoint"].split("::")[-1] for w in subject["writers"]] == ["erase", "replace", "save"],

@@ -44,6 +44,10 @@ class ConstructedStorage(unittest.TestCase):
         self.assertIn("RecordProof.Ledger.History.policy_local_history", plan["theorems"])
         evidence = tr.keyed_policy.replayed(metadata, subject, plan["theorems"])
         self.assertIn("initial", evidence["premises"])
+        self.assertNotIn("same_contract_calls", evidence["premises"])
+        self.assertNotIn("(same : ∀", plan["source"].split("theorem policy_history ")[1])
+        with self.assertRaisesRegex(CheckError, "missing same-contract proof"):
+            tr.keyed_policy.replayed(metadata, subject, set(plan["theorems"]) - {evidence["same_contract_theorem"]})
         self.assertEqual(len(evidence["initialization"]["theorems"]), 2)
         for claim in evidence["initialization"]["theorems"]:
             with self.assertRaisesRegex(CheckError, "missing initialization proof"):
@@ -54,7 +58,11 @@ class ConstructedStorage(unittest.TestCase):
         spec = copy.deepcopy(self.spec)
         spec["expression"]["and"][1]["le"][1] -= 1
         subject, metadata, plan = self.bind(spec)
-        self.assertNotIn("initialization", tr.keyed_policy.replayed(metadata, subject, plan["theorems"]))
+        evidence = tr.keyed_policy.replayed(metadata, subject, plan["theorems"])
+        self.assertNotIn("initialization", evidence)
+        self.assertIn("same_contract_calls", evidence["premises"])
+        self.assertNotIn("same_contract_theorem", evidence)
+        self.assertIn("(same : ∀", plan["source"].split("theorem policy_history ")[1])
         self.assertNotIn("RecordProof.Ledger.History.policy_input_0", plan["theorems"])
         self.assertIn("RecordProof.Ledger.History.policy_input_1", plan["theorems"])
         self.assertNotIn("RecordProof.Ledger.History.policy_local_history", plan["theorems"])

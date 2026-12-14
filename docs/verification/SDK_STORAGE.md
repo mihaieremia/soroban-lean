@@ -712,10 +712,18 @@ For an arbitrary starting state, including a missing position,
 key, followed by any finite list of modeled writes.
 `policy_initialized_installed` requires that the installed step return a
 successful write receipt for that key. The remaining script may branch on
-results. It requires preservation across snapshot changes and same-contract
-invocations. Neither theorem guarantees that the first write will succeed.
+results. It requires preservation across snapshot changes. Neither theorem
+guarantees that the first write will succeed.
 The report retains the initial-state obligation for histories without
 this first write and credits initialization only after both claims replay.
 
-The 48 replayed claims cover the extracted transition model. Rust
+When all selected writers satisfy the predicate, `policy_same_contract`
+discharges the same-contract premise for calls through the installed
+writer registry. A failed preflight preserves the slot. For a prepared
+call, the proof uses the resolved edit on success and the restored read on
+failure, including recovered errors. Unrecognized or unpinned calls are
+rejected by this model. This does not cover arbitrary VM execution or
+establish that a particular reentrant call is permitted.
+
+The 49 replayed claims cover the extracted transition model. Rust
 translation correctness and production host correspondence remain separate.

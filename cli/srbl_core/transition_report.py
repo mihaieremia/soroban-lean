@@ -147,8 +147,8 @@ def plan(subject):
                 laws += policy
                 if "History.policy_all_edits" in claims:
                     assumption += (" The record slot denotes the same-named getter. Absence and decoding failure "
-                                   "do not satisfy the policy. Local writer predicates are checked. Initial, "
-                                   "boundary and same-contract preservation premises remain open.")
+                                   "do not satisfy the policy. Local writers and their installed same-contract calls are checked. "
+                                   "Initial and snapshot preservation premises remain open.")
                 else:
                     assumption += (" The record slot denotes the same-named getter. Absence and decoding failure "
                                "do not satisfy the policy. Initial, successful edit, boundary and same-contract "

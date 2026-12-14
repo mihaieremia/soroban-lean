@@ -130,11 +130,54 @@ theorem policy_initialized_history (ctx : Context){params} (a : Call) (s t : Sta
   rw [same, ite_eq_left rfl]
   exact policy_all_edits ctx{args} a
 """
-    conditions = f"""    (boundary : ∀ pre post, .boundary pre post ∈ rs →
-      policy ((target pre.ctx{args}).read pre.state) → policy ((target post.ctx{args}).read post.state))
-{write_param}    (same : ∀ ctx i recover pre r post, .call (.external i recover) (.external r) ∈ rs →
+    same_evidence = "same"
+    same_param = f"""    (same : ∀ ctx i recover pre r post, .call (.external i recover) (.external r) ∈ rs →
       ctx.contractId = i.contract → runInstalled ctx{args} i recover pre = (some r, post) →
       policy (({query}).read pre) → policy (({query}).read post))"""
+    if automatic:
+        claims.append("policy_same_contract")
+        automatic += f"""
+open KeyedHistory.Interleave SorobanLean.SDK.PinnedDispatch
+
+theorem policy_same_contract (ctx : Context){params} (i : Dispatch.Target) (recover : Bool)
+    (pre : State) (r : Response) (post : State) (same : ctx.contractId = i.contract)
+    (ran : runInstalled ctx{args} i recover pre = (some r, post))
+    (initial : policy (({query}).read pre)) : policy (({query}).read post) := by
+  cases h : Dispatch.prepare (writerRegistry{args}) ctx pre i with
+  | error e =>
+    have frame := SorobanLean.SDK.PinnedDispatch.History.preflight_frame
+      (writerRegistry{args}) ctx i recover pre ⟨e, h⟩
+    unfold runInstalled at ran
+    split at ran
+    · split at ran
+      · cases ran
+      · cases ran
+        have eq : ({query}).read (invokeTx (writerRegistry{args}) ctx i recover pre).2 =
+            ({query}).read pre := SorobanLean.SDK.StorageCodecs.ledgerGet_congr_slot _ _ _ _ _ _ _ (congrFun frame _)
+        change policy (({query}).read (invokeTx (writerRegistry{args}) ctx i recover pre).2)
+        rw [eq]
+        exact initial
+    · cases ran
+  | ok b =>
+    obtain ⟨symbol, publicName, allowed⟩ :=
+      SorobanLean.SDK.PinnedDispatch.History.preflight_ready _ _ _ _ _ h
+    obtain ⟨_, _, a, encoded⟩ := installed_identity ctx{args} i recover pre r post ran
+    have matched := (dispatch_exact _ _ _).mpr encoded
+    have pinned : installed ctx pre i.contract artifactHash = true := by
+      unfold runInstalled at ran
+      split at ran
+      · assumption
+      · cases ran
+    rw [installed_bound ctx{args} i recover pre a pinned matched symbol publicName allowed,
+        dispatch_bound ctx{args} i.contract i recover pre a matched] at ran
+    cases ran
+    exact same_edit_preserves ({query}) i recover (edit ctx{args} a) same policy
+      (policy_all_edits ctx{args} a) pre initial
+"""
+        same_param = ""
+        same_evidence = f"(fun ctx i recover pre r post _ => policy_same_contract ctx{args} i recover pre r post)"
+    conditions = f"""    (boundary : ∀ pre post, .boundary pre post ∈ rs →
+      policy ((target pre.ctx{args}).read pre.state) → policy ((target post.ctx{args}).read post.state)){chr(10) + write_param + same_param if same_param else ""}"""
     installed = ""
     if automatic:
         claims.append("policy_initialized_installed")
@@ -147,7 +190,7 @@ theorem policy_initialized_installed {params} (a : Call) (pre s t : Snapshot)
     (ran : SorobanLean.SDK.PinnedDispatch.History.execute (installedStep{args}) xs s = (rs, t))
 {conditions} :
     policy ((target t.ctx{args}).read t.state) := by
-  refine policy_history{args} xs s t rs ran ?_ boundary same
+  refine policy_history{args} xs s t rs ran ?_ boundary
   simp only [installedStep, runStep] at first
   split at first
   · cases h : runTx (action pre.ctx a) pre.state with
@@ -201,7 +244,7 @@ theorem policy_history {params}
   rw [ran] at checked
   change Checked (installedSpec{args}) s rs t at checked
   unfold installedSpec at checked
-  exact checked.preserve policy initial boundary {evidence} same
+  exact checked.preserve policy initial boundary {evidence} {same_evidence}
 {installed}
 end History
 """
@@ -222,7 +265,11 @@ def replayed(metadata, subject, statements):
         claims = ["RecordProof.Ledger.History.policy_initialized_" + suffix
                   for suffix in ("history", "installed")]
         require(all(name in statements for name in claims), "missing initialization proof")
+        same = "RecordProof.Ledger.History.policy_same_contract"
+        require(same in statements, "missing same-contract proof")
+        metadata = dict(metadata, same_contract_theorem=same,
+                        premises=[p for p in metadata["premises"] if p != "same_contract_calls"])
         metadata = dict(metadata, initialization=dict(
             status="checked_under_model", theorems=claims,
-            requires=["successful_matching_write", "snapshot_changes", "same_contract_calls"]))
+            requires=["successful_matching_write", "snapshot_changes"]))
     return dict(metadata, writers=writers)

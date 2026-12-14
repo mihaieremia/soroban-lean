@@ -157,6 +157,67 @@ private theorem void_commit {a : Action Unit} {s t : State} {v : RuntimeVal}
       cases ok
       rfl
 
+/-- A successful child preserves the read predicate. Rollback and recovery
+preserve it independently of the child. -/
+theorem external_preserves (x : External) (P : Read V → Prop)
+    (preserve : ∀ s v t, (x.body (c.ctx.forContract x.target.contract)).run s = (.ok v, t) →
+      P (c.read s) → P (c.read t)) (s : State) (initial : P (c.read s)) :
+    P (c.read (runTx (x.action c.ctx) s).2) := by
+  have raw : ∀ v t, call .prohibited x.target.contract x.target.function x.target.args
+      (x.body (c.ctx.forContract x.target.contract)) s = (.ok v, t) →
+      P (c.read t) := by
+    intro v t h
+    simp only [call, ExceptT.run] at h
+    split at h
+    · cases h
+    · generalize child : x.body (c.ctx.forContract x.target.contract) (pushAuthFrame ⟨x.target.contract, x.target.function, x.target.args⟩ s) = p at h
+      obtain ⟨r, u⟩ := p
+      cases r with
+      | error => cases h
+      | ok val =>
+        cases h
+        exact preserve (pushAuthFrame x.target s) v u child initial
+  have failed : ∀ e t, call .prohibited x.target.contract x.target.function x.target.args
+      (x.body (c.ctx.forContract x.target.contract)) s = (.error e, t) →
+      P (c.read t) := by
+    intro e t h
+    simp only [call, ExceptT.run] at h
+    split at h
+    · cases h; exact initial
+    · generalize child : x.body (c.ctx.forContract x.target.contract) (pushAuthFrame ⟨x.target.contract, x.target.function, x.target.args⟩ s) = p at h
+      obtain ⟨r, u⟩ := p
+      cases r <;> cases h
+      exact initial
+  cases h : call .prohibited x.target.contract x.target.function x.target.args
+      (x.body (c.ctx.forContract x.target.contract)) s with
+  | mk r t =>
+    cases r with
+    | ok v =>
+      cases mode : x.recover <;>
+        simp only [runTx, External.action, mode, Bool.false_eq_true, ite_false, ite_true,
+          ExceptT.run, invoke, tryInvoke, tryCall, h] <;> exact raw _ _ h
+    | error e =>
+      cases mode : x.recover <;> cases code : e.recoveryCode <;>
+        simp only [runTx, External.action, mode, Bool.false_eq_true, ite_false, ite_true,
+          ExceptT.run, invoke, tryInvoke, tryCall, h, code] <;> first | exact initial | exact failed _ _ h
+
+theorem same_edit_preserves (target : Auth.Invocation RuntimeVal) (recover : Bool)
+    (x : Edit K V) (same : c.ctx.contractId = target.contract)
+    (P : Read V → Prop) (write : P (.ok x.value)) (s : State) (initial : P (c.read s)) :
+    P (c.read (runTx ((foreignEdit target recover c x).action c.ctx) s).2) := by
+  apply external_preserves c _ P _ s initial
+  intro pre v post ok before
+  have ctx : c.ctx.forContract target.contract = c.ctx := by rw [← same]; rfl
+  change (applyEdit {c with ctx := c.ctx.forContract target.contract} x >>= fun _ =>
+    pure (RuntimeVal.void) : Action RuntimeVal).run pre = (.ok v, post) at ok
+  rw [ctx] at ok
+  have ran : (applyEdit c x).run pre = (.ok (), post) := void_commit ok
+  have tx : runTx (applyEdit c x) pre = (.ok (), post) := by rw [runTx, ran]
+  rw [step c x tx]
+  unfold predict
+  simp only
+  split <;> assumption
+
 theorem foreign_frame {L W : Type} (target : Auth.Invocation RuntimeVal) (recover : Bool)
     (base : Cell L W) (x : Edit L W)
     (different : c.ctx.storage.currentContract ≠ target.contract) :
