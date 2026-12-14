@@ -320,7 +320,53 @@ def extract(row, scan, folder, library):
     return lean_root, module, [a["name"] for a in ep["abi"]["inputs"]]
 
 
-def check(i, row, scan, out, library):
+def _batch_check(items, bridge, batch_dir, lean_ctx):
+    """Check multiple Bridge{i} claims from the same module in one Lean batch."""
+    from . import evidence
+    from .map_drafts import signature_hashes, statement_hashes, theorem_commands
+
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    preamble = (
+        "import SorobanLean.ProofAudit\nimport SorobanLeanAeneas.DraftBridge\n\n"
+        "open Aeneas Aeneas.Std Result ControlFlow Error\n"
+        "set_option linter.unusedSimpArgs false\n\n"
+        + items[0]["module_text"] + "\n\n"
+    )
+    names = [it["theorem"] for it in items]
+    sig_parts = [preamble]
+    proof_parts = [preamble]
+    for it in items:
+        ns_body = it["ns_header"]
+        sig_parts.append(ns_body + f"def claim : Prop :=\n  {it['statement']}\n\nend Bridge{it['i']}\n\n")
+        proof_parts.append(ns_body + f"theorem claim : {it['statement']} := by\n{it['proof']}\n\nend Bridge{it['i']}\n\n")
+    sig_src = "".join(sig_parts)
+    sig_file = batch_dir / "BatchSignatures.lean"
+    sig_file.write_text(sig_src)
+    expected = signature_hashes(sig_file, names, bridge, batch_dir)
+
+    proof_src = "".join(proof_parts) + theorem_commands(names, True) + "\n#assert_module_standard_axioms\n"
+    cmd, env = lean_ctx
+    for label in ("BatchProof", "BatchReplay"):
+        path = batch_dir / f"{label}.lean"
+        log = batch_dir / f"{label}.log"
+        path.write_text(proof_src)
+        proc = subprocess.run([*cmd, "--root", str(batch_dir), str(path)], cwd=bridge, env=env,
+                              capture_output=True, text=True, timeout=240)
+        log.write_text((proc.stdout or "") + "\n" + (proc.stderr or ""))
+        require(proc.returncode == 0, f"batch {label} failed")
+        require(statement_hashes(log, names) == expected and path.read_text() == proof_src
+                and sig_file.read_text() == sig_src, "map draft batch changed")
+
+    out = {}
+    for it in items:
+        it["lean_dir"].mkdir(parents=True, exist_ok=True)
+        (it["lean_dir"] / "Signatures.lean").write_text(it["signature"])
+        (it["lean_dir"] / "Proof.lean").write_text(it["body"])
+        out[it["i"]] = (expected[it["theorem"]], evidence.digest(it["lean_dir"] / "Proof.lean"))
+    return out
+
+
+def _prepare(i, row, scan, out, library):
     folder = out / "draft-bridge" / f"draft-{i}"
     root, module, inputs = extract(row, scan, folder, library)
     funs = (module / "Funs.lean").read_text()
@@ -334,37 +380,85 @@ def check(i, row, scan, out, library):
     bridge = library / "aeneas-bridge"
     (bridge / BRIDGE_OLEAN).is_file() or _fail("the draft bridge library is not built: run `lake build "
                                                "SorobanLeanAeneas.DraftBridge` in aeneas-bridge")
-    from . import diverging_calls
-    from .map_drafts import _check
     theorem = f"Bridge{i}.claim"
     signature = header + f"def claim : Prop :=\n  {statement}\n\nend Bridge{i}\n"
     body = header + f"theorem claim : {statement} := by\n{proof}\n\nend Bridge{i}\n"
-    statement_sha256, proof_sha256 = _check(folder / "lean", bridge, theorem, body, signature)
-    binding = dict(root=root, entry=table["entry"], key=table["key"], member=table["member"],
+    ns_marker = f"namespace Bridge{i}\n"
+    ns_header = header[header.index(ns_marker):]
+    return dict(
+        i=i, row=row, folder=folder, lean_dir=folder / "lean", root=root, module=module,
+        funs_sha256=digest(module / "Funs.lean"), module_text=text, ns_header=ns_header,
+        table=table, statement=statement, proof=proof, theorem=theorem,
+        signature=signature, body=body, bridge=bridge,
+    )
+
+
+def _finalize(prep, statement_sha256, proof_sha256):
+    from . import diverging_calls
+    table = prep["table"]
+    binding = dict(root=prep["root"], entry=table["entry"], key=table["key"], member=table["member"],
                    storage=table["storage"], read=f"{table['pers']}.get", write=f"{table['pers']}.set",
                    deltas=[dict(sign=s, constant=True) if p is None else dict(sign=s, argument=p)
                            for s, p in table["deltas"]],
                    parametrized=table["reaching"])
-    diverging_calls.bind(binding, folder / "shim" / "contract.llbc")
-    return dict(status=STATUS, theorem=theorem, statement_sha256=statement_sha256, proof_sha256=proof_sha256,
-                binding=binding, funs_sha256=digest(module / "Funs.lean"),
-                proof=str((folder / "lean" / "Proof.lean").relative_to(out)))
+    diverging_calls.bind(binding, prep["folder"] / "shim" / "contract.llbc")
+    return dict(status=STATUS, theorem=prep["theorem"], statement_sha256=statement_sha256,
+                proof_sha256=proof_sha256, binding=binding, funs_sha256=prep["funs_sha256"],
+                proof=str((prep["lean_dir"] / "Proof.lean").relative_to(prep["folder"].parents[1])))
+
+
+def check(i, row, scan, out, library):
+    prep = _prepare(i, row, scan, out, library)
+    from .map_drafts import _check
+    statement_sha256, proof_sha256 = _check(prep["lean_dir"], prep["bridge"], prep["theorem"], prep["body"], prep["signature"])
+    return _finalize(prep, statement_sha256, proof_sha256)
 
 
 def discharge(rows, scan, out, library):
     """Bridge each checked keyed-member draft to the extraction, or record why not."""
+    from . import lean_env
     from .evidence import fingerprint
     drafts = [r for r in rows if r.get("status") == "checked_under_model"
               and (r.get("predicate") or {}).get("operation") == "keyed_member_reconciliation"]
+    prepared = []
+    errors = {}
     for i, row in enumerate(drafts):
         try:
-            result = check(i, row, scan, out, library)
+            prepared.append(_prepare(i, row, scan, out, library))
         except (CheckError, OSError, subprocess.TimeoutExpired, ValueError) as error:
-            reason = str(error) or type(error).__name__
+            errors[i] = str(error) or type(error).__name__
+
+    results = {}
+    by_mod = {}
+    for prep in prepared:
+        by_mod.setdefault((str(prep["bridge"]), prep["funs_sha256"]), []).append(prep)
+    for gidx, ((bridge_str, _), group) in enumerate(by_mod.items()):
+        if len(group) > 1:
+            bridge = Path(bridge_str)
+            lean_ctx = lean_env.resolve(bridge)
+            try:
+                hashes = _batch_check(group, bridge, out / "draft-bridge" / f"batch-{gidx}", lean_ctx)
+                for prep in group:
+                    results[prep["i"]] = _finalize(prep, *hashes[prep["i"]])
+                continue
+            except (CheckError, OSError, subprocess.TimeoutExpired, ValueError):
+                pass
+        for prep in group:
+            try:
+                from .map_drafts import _check
+                sh, ph = _check(prep["lean_dir"], prep["bridge"], prep["theorem"], prep["body"], prep["signature"])
+                results[prep["i"]] = _finalize(prep, sh, ph)
+            except (CheckError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+                errors[prep["i"]] = str(error) or type(error).__name__
+
+    for i, row in enumerate(drafts):
+        if i in errors:
+            reason = errors[i]
             row["bridge"] = dict(status="not_bridged", reason=reason)
             row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + [f"draft bridge: {reason}"]))
             row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})
             continue
+        result = results[i]
         report = dict(format="srbl-draft-bridge-v1", draft=row["id"], **result,
                       assumptions=ASSUMPTIONS)
         report["sha256"] = fingerprint(report)

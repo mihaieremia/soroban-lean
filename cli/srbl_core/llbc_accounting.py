@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 
+from . import lean_env
 from .evidence import fingerprint
 from .execution import require
 from .llbc_paths import _walk
@@ -345,8 +346,12 @@ def extract_token_transfers_from_path(path):
     return transfers
 
 
-def _lean_rounding_source(scalar_ty, trait_kind, op_kind, actual_dir, required_dir):
-    """Build Lean source checking or refuting a rounding site over FixedPointMathSpecs."""
+_DECL_AXIOM_RE = re.compile(r"'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]")
+_DECL_NO_AXIOM_RE = re.compile(r"'([^']+)'\s+does not depend on any axioms")
+
+
+def _rounding_spec(scalar_ty, trait_kind, op_kind, actual_dir, required_dir):
+    """Return structured (imports, audit_mods, opens, thm_name, body) or None."""
     if actual_dir == required_dir:
         spec = _EXTRACTED_SPECS.get((scalar_ty, trait_kind, op_kind, actual_dir))
         if spec is None:
@@ -357,33 +362,27 @@ def _lean_rounding_source(scalar_ty, trait_kind, op_kind, actual_dir, required_d
         den_expr = "d.val" if op_kind == "mul" else "y.val"
         if trait_kind == "FixedPoint":
             call_expr = f"{lean_fn} x y d = ok (some q)"
-            pos_hyp = f"(hpos : 0 < {den_expr})"
-            proof_body = f"exact {lean_thm} hpos h"
             env_bind = ""
         else:
             call_expr = f"{lean_fn} x env y d = ok q"
-            pos_hyp = f"(hpos : 0 < {den_expr})"
-            proof_body = f"exact {lean_thm} hpos h"
             env_bind = "(env : soroban_sdk_aeneas_shim.Env) "
-        return (
-            "import SorobanLeanAeneas.FixedPointMathSpecs\n"
-            "import SorobanLeanAeneas.Audit\n\n"
-            "open Aeneas Aeneas.Std Result\n"
-            "open SorobanLeanAeneas.Rounding\n"
-            "open SorobanLeanAeneas.FixedPointMathSpecs\n"
-            "open soroban_fixed_point_math\n\n"
-            "namespace srbl_check\n"
-            f"theorem srbl_rounding_obligation {env_bind}(x y d q : Std.I128)\n"
-            f"    {pos_hyp}\n"
+        thm = "srbl_rounding_obligation"
+        body = (
+            f"theorem {thm} {env_bind}(x y d q : Std.I128)\n"
+            f"    (hpos : 0 < {den_expr})\n"
             f"    (h : {call_expr}) :\n"
             f"    {pred} ({num_expr}) {den_expr} q.val := by\n"
-            f"  {proof_body}\n"
-            "end srbl_check\n\n"
-            "#assert_standard_axioms SorobanLeanAeneas.FixedPointMathSpecs\n"
-            "#print axioms srbl_check.srbl_rounding_obligation\n"
+            f"  exact {lean_thm} hpos h"
+        )
+        return (
+            ("SorobanLeanAeneas.FixedPointMathSpecs", "SorobanLeanAeneas.Audit"),
+            ("SorobanLeanAeneas.FixedPointMathSpecs",),
+            ("Aeneas Aeneas.Std Result", "SorobanLeanAeneas.Rounding",
+             "SorobanLeanAeneas.FixedPointMathSpecs", "soroban_fixed_point_math"),
+            thm,
+            body,
         )
 
-    # Mismatch: actual_dir != required_dir -> Lean refutation over extracted function!
     if actual_dir in ("floor", "ceil") and required_dir in ("floor", "ceil"):
         spec = _EXTRACTED_SPECS.get((scalar_ty, trait_kind, op_kind, actual_dir))
         if spec is None:
@@ -395,7 +394,6 @@ def _lean_rounding_source(scalar_ty, trait_kind, op_kind, actual_dir, required_d
             else "isFloorSigned_not_isCeilSigned_of_not_dvd"
         )
         req_pred = "IsFloorSigned" if required_dir == "floor" else "IsCeilSigned"
-        # Concrete non-divisible witness: x=1, y=3, d=2 (or for div: x=1, y=2, d=3 -> 1*3/2)
         if op_kind == "mul":
             x_lit, y_lit, d_lit = "1#i128", "3#i128", "2#i128"
             num_expr, den_expr = "(1#i128).val * (3#i128).val", "(2#i128).val"
@@ -408,71 +406,159 @@ def _lean_rounding_source(scalar_ty, trait_kind, op_kind, actual_dir, required_d
         else:
             call_expr = f"{lean_fn} {x_lit} env {y_lit} {d_lit} = ok q"
             env_bind = "(env : soroban_sdk_aeneas_shim.Env) "
-        return (
-            "import SorobanLeanAeneas.FixedPointMathSpecs\n"
-            "import SorobanLeanAeneas.Audit\n\n"
-            "open Aeneas Aeneas.Std Result\n"
-            "open SorobanLeanAeneas.Rounding\n"
-            "open SorobanLeanAeneas.FixedPointMathSpecs\n"
-            "open soroban_fixed_point_math\n\n"
-            "namespace srbl_check\n"
-            f"theorem srbl_rounding_refutation {env_bind}(q : Std.I128)\n"
+        thm = "srbl_rounding_refutation"
+        body = (
+            f"theorem {thm} {env_bind}(q : Std.I128)\n"
             f"    (h : {call_expr}) :\n"
             f"    ¬ {req_pred} ({num_expr}) {den_expr} q.val := by\n"
             f"  have hact := {lean_thm} (by decide) h\n"
-            f"  exact {ref_thm} (by decide) (by decide) hact\n"
-            "end srbl_check\n\n"
-            "#assert_standard_axioms SorobanLeanAeneas.FixedPointMathSpecs\n"
-            "#print axioms srbl_check.srbl_rounding_refutation\n"
+            f"  exact {ref_thm} (by decide) (by decide) hact"
+        )
+        return (
+            ("SorobanLeanAeneas.FixedPointMathSpecs", "SorobanLeanAeneas.Audit"),
+            ("SorobanLeanAeneas.FixedPointMathSpecs",),
+            ("Aeneas Aeneas.Std Result", "SorobanLeanAeneas.Rounding",
+             "SorobanLeanAeneas.FixedPointMathSpecs", "soroban_fixed_point_math"),
+            thm,
+            body,
         )
     return None
 
 
-def _lean_field_delta_source(change):
-    """Build Lean source checking exact integer delta via ResultLemmas."""
+def _field_delta_spec(change):
+    """Return structured (imports, audit_mods, opens, thm_name, body) for field_delta."""
     lemma = "i128_add_eq_ok" if change == "add" else "i128_sub_eq_ok"
     op_sym = "+" if change == "add" else "-"
-    return (
-        "import SorobanLeanAeneas.ResultLemmas\n"
-        "import SorobanLeanAeneas.Audit\n\n"
-        "open Aeneas Aeneas.Std Result\n"
-        "open SorobanLeanAeneas.ResultLemmas\n\n"
-        "namespace srbl_check\n"
-        f"theorem srbl_field_delta_obligation (pre delta post : Std.I128)\n"
+    thm = "srbl_field_delta_obligation"
+    body = (
+        f"theorem {thm} (pre delta post : Std.I128)\n"
         f"    (h : (pre {op_sym} delta) = ok post) :\n"
         f"    post.val = pre.val {op_sym} delta.val := by\n"
-        f"  exact {lemma} h\n"
-        "end srbl_check\n\n"
-        "#assert_standard_axioms SorobanLeanAeneas.ResultLemmas\n"
-        "#print axioms srbl_check.srbl_field_delta_obligation\n"
+        f"  exact {lemma} h"
+    )
+    return (
+        ("SorobanLeanAeneas.ResultLemmas", "SorobanLeanAeneas.Audit"),
+        ("SorobanLeanAeneas.ResultLemmas",),
+        ("Aeneas Aeneas.Std Result", "SorobanLeanAeneas.ResultLemmas"),
+        thm,
+        body,
     )
 
 
-def run_lean_check(source, aeneas_bridge_dir):
-    """Run `lake env lean` on `source` and audit axioms. Returns (ok, axioms, output)."""
-    bridge = Path(aeneas_bridge_dir).resolve()
-    require(bridge.is_dir(), f"missing aeneas-bridge directory: {bridge}")
+def _render_single(spec):
+    imports, audit_mods, opens, thm, body = spec
+    lines = [f"import {m}" for m in imports] + [""]
+    lines += [f"open {o}" for o in opens] + [""]
+    lines += ["namespace srbl_check", body, "end srbl_check", ""]
+    lines += [f"#assert_standard_axioms {m}" for m in audit_mods]
+    lines.append(f"#print axioms srbl_check.{thm}")
+    return "\n".join(lines) + "\n"
+
+
+def _lean_rounding_source(scalar_ty, trait_kind, op_kind, actual_dir, required_dir):
+    """Build Lean source checking or refuting a rounding site over FixedPointMathSpecs."""
+    spec = _rounding_spec(scalar_ty, trait_kind, op_kind, actual_dir, required_dir)
+    return _render_single(spec) if spec is not None else None
+
+
+def _lean_field_delta_source(change):
+    """Build Lean source checking exact integer delta via ResultLemmas."""
+    return _render_single(_field_delta_spec(change))
+
+
+def _invoke_lean(source, bridge, lean_ctx=None):
+    cmd, env = lean_ctx if lean_ctx is not None else (["lake", "env", "lean"], None)
     with tempfile.NamedTemporaryFile("w", suffix=".lean", dir=bridge, delete=False) as tmp:
         tmp.write(source)
         tmp_path = Path(tmp.name)
     try:
         proc = subprocess.run(
-            ["lake", "env", "lean", str(tmp_path)],
+            [*cmd, str(tmp_path)],
             cwd=bridge,
+            env=env,
             capture_output=True,
             text=True,
             timeout=120,
         )
-        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        axioms = []
-        for match in _AXIOM_RE.finditer(combined):
-            items = [item.strip() for item in match.group(1).split(",") if item.strip()]
-            axioms.extend(items)
-        no_axioms = "does not depend on any axioms" in combined
-        ok = proc.returncode == 0 and (bool(axioms) or no_axioms) and set(axioms) <= STANDARD_AXIOMS
-        return ok, sorted(set(axioms)), combined.strip()
+        return proc.returncode, (proc.stdout or "") + "\n" + (proc.stderr or "")
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+def run_lean_check(source, aeneas_bridge_dir, lean_ctx=None):
+    """Run Lean on `source` and audit axioms. Returns (ok, axioms, output)."""
+    bridge = Path(aeneas_bridge_dir).resolve()
+    require(bridge.is_dir(), f"missing aeneas-bridge directory: {bridge}")
+    rc, combined = _invoke_lean(source, bridge, lean_ctx=lean_ctx)
+    axioms = []
+    for match in _AXIOM_RE.finditer(combined):
+        items = [item.strip() for item in match.group(1).split(",") if item.strip()]
+        axioms.extend(items)
+    no_axioms = "does not depend on any axioms" in combined
+    ok = rc == 0 and (bool(axioms) or no_axioms) and set(axioms) <= STANDARD_AXIOMS
+    return ok, sorted(set(axioms)), combined.strip()
+
+
+def run_lean_batch(specs_by_key, aeneas_bridge_dir, lean_ctx=None):
+    """Check `{key: spec}` in one Lean invocation with per-item fallback on error.
+
+    Deduplicates identical specs so shared obligations across endpoints run once.
+    Returns `{key: (ok, axioms, output)}`.
+    """
+    if not specs_by_key:
+        return {}
+    bridge = Path(aeneas_bridge_dir).resolve()
+    require(bridge.is_dir(), f"missing aeneas-bridge directory: {bridge}")
+    if lean_ctx is None:
+        lean_ctx = lean_env.resolve(bridge)
+
+    unique_specs = []
+    spec_to_idx = {}
+    key_to_idx = {}
+    for key, spec in specs_by_key.items():
+        if spec not in spec_to_idx:
+            spec_to_idx[spec] = len(unique_specs)
+            unique_specs.append(spec)
+        key_to_idx[key] = spec_to_idx[spec]
+
+    if len(unique_specs) == 1:
+        ok, axioms, out = run_lean_check(_render_single(unique_specs[0]), bridge, lean_ctx=lean_ctx)
+        return {k: (ok, axioms, out) for k in specs_by_key}
+
+    all_imports = list(dict.fromkeys(m for spec in unique_specs for m in spec[0]))
+    all_audits = list(dict.fromkeys(m for spec in unique_specs for m in spec[1]))
+    lines = [f"import {m}" for m in all_imports] + [""]
+    lines += [f"#assert_standard_axioms {m}" for m in all_audits] + [""]
+    expected_decls = []
+    for idx, (_, _, opens, thm, body) in enumerate(unique_specs):
+        ns = f"srbl_check_{idx}"
+        decl = f"{ns}.{thm}"
+        expected_decls.append(decl)
+        lines.append(f"namespace {ns}")
+        lines.extend(f"open {o}" for o in opens)
+        lines.append(body)
+        lines.append(f"end {ns}")
+        lines.append(f"#print axioms {decl}")
+        lines.append("")
+    batch_source = "\n".join(lines)
+    rc, combined = _invoke_lean(batch_source, bridge, lean_ctx=lean_ctx)
+
+    decl_axioms = {}
+    for match in _DECL_AXIOM_RE.finditer(combined):
+        decl_axioms[match.group(1)] = [x.strip() for x in match.group(2).split(",") if x.strip()]
+    for match in _DECL_NO_AXIOM_RE.finditer(combined):
+        decl_axioms.setdefault(match.group(1), [])
+
+    if rc == 0 and all(d in decl_axioms and set(decl_axioms[d]) <= STANDARD_AXIOMS for d in expected_decls):
+        results = {}
+        for key, idx in key_to_idx.items():
+            axs = sorted(set(decl_axioms[expected_decls[idx]]))
+            results[key] = (True, axs, "")
+        return results
+
+    # Fallback: isolate each unique spec using the already-resolved lean_ctx.
+    per_idx = [run_lean_check(_render_single(s), bridge, lean_ctx=lean_ctx) for s in unique_specs]
+    return {key: per_idx[idx] for key, idx in key_to_idx.items()}
 
 
 def confirm_refutation_native(workspace, package, endpoint_name, observation, test_body_rust):
@@ -526,8 +612,9 @@ def confirm_refutation_native(workspace, package, endpoint_name, observation, te
 
 def infer(ir_endpoints, aeneas_bridge_dir=None, check_lean=True, selected=None):
     """Generate and optionally Lean-check rounding, field_delta, and token_transfer rows."""
-    rows = []
     allowed = set(selected) if selected is not None else None
+    ep_items = []
+    batch_specs = {}
     for ep_name, ep in sorted((ir_endpoints or {}).items()):
         if allowed is not None and ep_name not in allowed:
             continue
@@ -569,37 +656,50 @@ def infer(ir_endpoints, aeneas_bridge_dir=None, check_lean=True, selected=None):
             delta_sites.extend(extract_field_deltas_from_path(path))
             transfer_sites.extend(extract_token_transfers_from_path(path))
 
+        if check_lean and aeneas_bridge_dir is not None:
+            for idx, site in enumerate(rounding_sites):
+                req = site["required_direction"]
+                if req is None:
+                    continue
+                spec = _rounding_spec(
+                    site["scalar_ty"], site["trait_kind"], site["op_kind"], site["direction"], req
+                )
+                if spec is not None:
+                    batch_specs[("rounding", ep_name, idx)] = spec
+            for ch in sorted({s["change"] for s in delta_sites}):
+                batch_specs[("delta", ep_name, ch)] = _field_delta_spec(ch)
+
+        ep_items.append((ep_name, rounding_sites, delta_sites, transfer_sites))
+
+    batch_results = {}
+    if check_lean and aeneas_bridge_dir is not None and batch_specs:
+        batch_results = run_lean_batch(batch_specs, aeneas_bridge_dir)
+
+    rows = []
+    for ep_name, rounding_sites, delta_sites, transfer_sites in ep_items:
         if rounding_sites:
-            row = _build_rounding_row(ep_name, rounding_sites, aeneas_bridge_dir, check_lean)
-            rows.append(row)
+            rows.append(_build_rounding_row(ep_name, rounding_sites, batch_results))
         if delta_sites:
-            row = _build_delta_row(ep_name, delta_sites, aeneas_bridge_dir, check_lean)
-            rows.append(row)
+            rows.append(_build_delta_row(ep_name, delta_sites, batch_results))
         if transfer_sites:
-            row = _build_transfer_row(ep_name, transfer_sites)
-            rows.append(row)
+            rows.append(_build_transfer_row(ep_name, transfer_sites))
     return rows
 
 
-def _build_rounding_row(ep_name, sites, aeneas_bridge_dir, check_lean):
+def _build_rounding_row(ep_name, sites, batch_results):
     status = "open"
     proof = "open"
     lean_checks = []
-    if check_lean and aeneas_bridge_dir is not None:
+    if batch_results:
         all_proved = True
         any_refuted = False
-        for site in sites:
+        for idx, site in enumerate(sites):
             req = site["required_direction"]
-            if req is None:
+            res = batch_results.get(("rounding", ep_name, idx))
+            if req is None or res is None:
                 all_proved = False
                 continue
-            src = _lean_rounding_source(
-                site["scalar_ty"], site["trait_kind"], site["op_kind"], site["direction"], req
-            )
-            if src is None:
-                all_proved = False
-                continue
-            ok, axioms, out = run_lean_check(src, aeneas_bridge_dir)
+            ok, axioms, _ = res
             lean_checks.append(dict(
                 method=site["method"],
                 actual=site["direction"],
@@ -639,17 +739,20 @@ def _build_rounding_row(ep_name, sites, aeneas_bridge_dir, check_lean):
     return row
 
 
-def _build_delta_row(ep_name, sites, aeneas_bridge_dir, check_lean):
+def _build_delta_row(ep_name, sites, batch_results):
     clean_sites = [{k: v for k, v in s.items() if k != "amount_term"} for s in sites]
     status = "open"
     proof = "open"
     lean_checks = []
-    if check_lean and aeneas_bridge_dir is not None:
+    if batch_results:
         changes = sorted({s["change"] for s in clean_sites})
         ok_all = True
         for ch in changes:
-            src = _lean_field_delta_source(ch)
-            ok, axioms, _ = run_lean_check(src, aeneas_bridge_dir)
+            res = batch_results.get(("delta", ep_name, ch))
+            if res is None:
+                ok_all = False
+                continue
+            ok, axioms, _ = res
             lean_checks.append(dict(change=ch, ok=ok, axioms=axioms))
             if not ok:
                 ok_all = False

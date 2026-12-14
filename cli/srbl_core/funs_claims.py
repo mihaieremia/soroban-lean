@@ -430,3 +430,29 @@ def build_outcome_claim(
         tactics.append("  try omega")
     proof = "\n".join(tactics)
     return statement, proof
+
+
+def verify_claims_batch(
+    claims: dict[str, tuple[str, str]],
+    aeneas_bridge_dir: Path | str,
+    *,
+    imports: tuple[str, ...] = ("SorobanLeanAeneas.ResultLemmas", "SorobanLeanAeneas.Audit"),
+    opens: tuple[str, ...] = ("Aeneas Aeneas.Std Result",),
+) -> dict[str, tuple[bool, list[str], str]]:
+    """Verify `{claim_id: (statement, proof)}` in a single batched Lean invocation.
+
+    Falls back to per-claim Lean checking via `llbc_accounting.run_lean_batch` if
+    any claim in the batch fails.
+    """
+    from . import llbc_accounting
+    specs = {
+        cid: (
+            imports,
+            tuple(m for m in imports if m != "SorobanLeanAeneas.Audit"),
+            opens,
+            "srbl_funs_claim",
+            f"theorem srbl_funs_claim : {stmt} := by\n{proof}",
+        )
+        for cid, (stmt, proof) in claims.items()
+    }
+    return llbc_accounting.run_lean_batch(specs, aeneas_bridge_dir)
