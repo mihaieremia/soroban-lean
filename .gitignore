@@ -7,3 +7,4 @@ Cargo.lock
 .srbl/
 /cli/build/
 /cli/*.egg-info/
+/cli/evals/results/

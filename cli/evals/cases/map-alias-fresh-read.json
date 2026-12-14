@@ -1,0 +1,165 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "map-alias-fresh-read",
+  "description": "Fixed twin: the second balance is read after the first write, so aliasing keys reconcile.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/map-ledger",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "map-ledger"
+          ]
+        ]
+      }
+    ],
+    "patches": []
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:map-ledger::rebalance"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing",
+          "diagnostic": "no matching source pattern"
+        },
+        "note": "No independent rule names this endpoint, so offline coverage stays incomplete."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_frame"
+        },
+        "status": "checked_under_model"
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_reconciliation"
+        },
+        "status": "checked_under_model",
+        "predicate": [
+          {
+            "equals": [
+              "observations.0.key",
+              "credit_to"
+            ]
+          },
+          {
+            "equals": [
+              "observations.0.sign",
+              1
+            ]
+          },
+          {
+            "equals": [
+              "observations.1.key",
+              "debit_from"
+            ]
+          },
+          {
+            "equals": [
+              "observations.1.sign",
+              -1
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_reconciliation"
+        },
+        "status": "checked_under_model"
+      }
+    ]
+  },
+  "arm_expect": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:map-ledger::rebalance"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": "advisory_hypothesis",
+            "diagnostic": "Advisory hypothesis only"
+          },
+          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate."
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:map-ledger::rebalance"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": "advisory_hypothesis",
+            "diagnostic": "Advisory hypothesis only"
+          },
+          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate."
+        }
+      ]
+    }
+  }
+}

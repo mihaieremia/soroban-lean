@@ -1,6 +1,7 @@
 """Serialized proposal queue. Cached drafts carry no proof or approval credit.
 
 Claude requires an isolated synthetic workspace or a pinned production authorization.
+Codex requires an isolated synthetic workspace and reports tokens, not a cost estimate.
 It must authorize the exact outbound stage and packet, including any diagnostics.
 A recorded fixture is a list of JSON response objects in attempt order. Use
 {"_error": "timeout"}, {"_error": "refused"} or {"_error": "malformed"}
@@ -92,6 +93,33 @@ def _claude(prompt, deadline, usage, allowance):
         return _decode(envelope["result"])
 
 
+def _codex(prompt, deadline, usage):
+    # Read-only sandbox in an empty directory, without user configuration,
+    # project rules, session persistence or inherited credentials.
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "CODEX_HOME") if k in os.environ}
+    with tempfile.TemporaryDirectory(prefix="srbl-provider-") as scratch:
+        final = Path(scratch) / "final.txt"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired("codex", 0)
+        proc = subprocess.run(["codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check",
+                               "--ignore-user-config", "--ignore-rules", "--json", "--output-last-message",
+                               str(final), "-"], cwd=scratch, env=env, input=prompt,
+                              capture_output=True, timeout=remaining, text=True)
+        require(proc.returncode == 0, "Codex command failed")
+        for line in proc.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
+                usage["tokens"] = {k: v for k, v in event["usage"].items() if type(v) is int}
+        require(final.is_file(), "Codex did not return a completion")
+        answer = final.read_text()
+        require(len(answer) <= LIMIT, "oversize provider output")
+        return _decode(answer)
+
+
 def _estimate(rows):
     amounts = [row["estimated_usd"] for row in rows]
     return None if None in amounts else sum(amounts)
@@ -110,7 +138,8 @@ class Router:
     def __init__(self, directory, *, provider="offline", responses=None, attempts=2,
                  budget=60, timeout=30, max_requests=32, max_usd=None, synthetic_root=None, permit=None,
                  authorization=None):
-        require(provider in ("offline", "recorded", "claude"), "unknown provider")
+        require(provider in ("offline", "recorded", "claude", "codex"), "unknown provider")
+        require(provider != "codex" or max_usd is None, "Codex reports no cost estimate, bound it by requests and seconds")
         require(type(attempts) is int and attempts > 0 and type(max_requests) is int and max_requests > 0,
                 "expected positive integer provider limits")
         require(_seconds(budget) and budget > 0 and _seconds(timeout) and timeout > 0,
@@ -130,9 +159,9 @@ class Router:
                     and isinstance(authorization, Authorization), "invalid repository authorization scope")
             self.identity.update(root=str(authorization.root), prompt=fingerprint(PROMPT),
                                  authorization_sha256=authorization.sha256)
-        elif provider == "claude":
+        elif provider in ("claude", "codex"):
             require(synthetic_root is not None and Path(synthetic_root).is_dir() and callable(permit),
-                    "Claude requires an isolated synthetic workspace and packet authorization")
+                    f"{provider.capitalize()} requires an isolated synthetic workspace and packet authorization")
             self.identity.update(root=str(Path(synthetic_root).resolve()), prompt=fingerprint(PROMPT))
         if provider == "recorded":
             if isinstance(responses, (str, Path)):
@@ -187,6 +216,8 @@ class Router:
             answer = deepcopy(self.responses[index])
             if answer == {"_error": "timeout"}:
                 raise subprocess.TimeoutExpired("recorded", 0)
+        elif self.provider == "codex":
+            answer = _codex(PROMPT + _encode(request), deadline, row)
         else:
             answer = _claude(PROMPT + _encode(request), deadline, row, allowance)
         if answer == {"_error": "refused"}:
@@ -251,7 +282,7 @@ class Router:
                 spent = _estimate(events)
                 require(spent is not None and spent < allowance, "provider estimate budget exhausted")
                 allowance -= spent
-            if self.provider == "claude":
+            if self.provider in ("claude", "codex"):
                 if self.authorization is not None:
                     self.authorization.check(stage, dispatch["packet"])
                 require(Path(self.identity["root"]).is_dir() and
@@ -268,7 +299,7 @@ class Router:
             start = time.monotonic()
             deadline = start + limit
             try:
-                row["estimated_usd"] = 0
+                row["estimated_usd"] = None if self.provider == "codex" else 0
                 answer = self._response(dispatch, index, deadline, row, allowance)
                 row["response_sha256"] = fingerprint(answer)
                 if validate:
