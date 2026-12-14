@@ -1,0 +1,51 @@
+"""Use the offline KeyedStorage.rs capture from experiments/strict/check_projections.py."""
+import copy
+import os
+from pathlib import Path
+import unittest
+
+from srbl_core import transition_report as tr, type_compiler
+from srbl_core.storage_transition import UnsupportedTransition
+
+
+@unittest.skipUnless(os.getenv("SRBL_KEYED_RUN"), "requires KeyedStorage.rs capture")
+class KeyedStorage(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = Path(os.environ["SRBL_KEYED_RUN"]).resolve()
+        cls.doc = tr.read(root / "capture/contract.llbc")
+        cls.schema = type_compiler.extract(root / "wasm/strict_registry.wasm", crate=root)
+        src = root / "src/lib.rs"
+        cls.sources = {line.split("pub fn ")[1].split("(")[0]: dict(
+            file="src/lib.rs", source_sha256=tr.digest(src), line=n, end_line=n + 2, status="resolved")
+            for n, line in enumerate(src.read_text().splitlines(), 1) if "pub fn " in line}
+
+    def test_record_write(self):
+        model = tr.project(self.doc, self.sources["save"], "save")
+        self.assertEqual(model["inputs"], ["Address", "Position"])
+        self.assertEqual(model["slots"], [0])
+        self.assertEqual(model["value_slot"], 1)
+        self.assertIn(".v_Position a0", model["source"])
+        self.assertIn(".set a1", model["source"])
+        schema = copy.deepcopy(self.schema)
+        fn = next(f for f in schema["functions"] if f["name"] == "save")
+        fn["inputs"].reverse()
+        with self.assertRaisesRegex(UnsupportedTransition, "different storage operation ABI"):
+            tr.plan(dict(schema=schema, transition=model))
+
+    def test_field_order(self):
+        model = tr.project(self.doc, self.sources["exists"], "exists")
+        self.assertEqual(model["slots"], [1, 0])
+        self.assertIn(".v_Pair a1 a0", model["source"])
+        doc = copy.deepcopy(self.doc)
+        fn = doc["translated"]["fun_decls"][model["declaration"]]
+        ops = fn["body"]["Structured"]["body"]["statements"]
+        fields = next(op["kind"]["Assign"][1]["Aggregate"][1] for op in ops
+                      if "Assign" in op["kind"] and "Aggregate" in op["kind"]["Assign"][1])
+        fields.reverse()
+        with self.assertRaisesRegex(UnsupportedTransition, "different key field"):
+            tr.project(doc, self.sources["exists"], "exists")
+
+
+if __name__ == "__main__":
+    unittest.main()

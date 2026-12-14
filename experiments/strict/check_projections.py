@@ -35,6 +35,8 @@ def replay(root, fixture, out):
     models, gaps = transition_report._projections(transition_report.read(llbc), sorted(index), index, dispatch)
     if fixture == "BranchRegistry.rs":
         expected = {"read", "replace"}
+    elif fixture == "KeyedStorage.rs":
+        expected = {"position", "exists", "clear", "save"}
     elif fixture == "WriteTtl.rs":
         expected = {"save_and_renew", "save_temp"}
     elif fixture == "TtlOperations.rs":
@@ -66,6 +68,11 @@ def replay(root, fixture, out):
                         *(f"ttl_reject_{i}" for i in range(model["inputs"]))]
             require(set(proof["statements"]) == {"RecordProof.Ledger." + n for n in required},
                     "different TTL claim inventory")
+        if fixture == "KeyedStorage.rs":
+            slots = {"position": [0], "save": [0], "exists": [1, 0], "clear": [0, 1]}
+            require(trace["slots"] == slots[name], "different key field order")
+            require(all("RecordProof.Ledger." + n in proof["statements"] for n in ("key_admitted", "key_rejected")),
+                    "missing keyed ABI obligations")
         if name == "read":
             require("RecordProof.Ledger.WriterHistory.history_sound" in proof["statements"], "missing history")
         if name == "replace":
@@ -83,13 +90,15 @@ if __name__ == "__main__":
     parser.add_argument("--operations", type=Path)
     parser.add_argument("--ttl", type=Path)
     parser.add_argument("--write-ttl", type=Path)
-    parser.add_argument("--only", choices=["branch", "operations", "ttl", "write-ttl"])
+    parser.add_argument("--keyed", type=Path)
+    parser.add_argument("--only", choices=["branch", "operations", "ttl", "write-ttl", "keyed"])
     args = parser.parse_args()
     with codec_replay.session():
         for path, label, fixture in ((args.branch, "branch", "BranchRegistry.rs"),
                                      (args.operations, "operations", "StorageOperations.rs"),
                                      (args.ttl, "ttl", "TtlOperations.rs"),
-                                     (args.write_ttl, "write-ttl", "WriteTtl.rs")):
+                                     (args.write_ttl, "write-ttl", "WriteTtl.rs"),
+                                     (args.keyed, "keyed", "KeyedStorage.rs")):
             if args.only and args.only != label:
                 continue
             root = path.resolve() if path else build(args.out.resolve() / label, fixture)

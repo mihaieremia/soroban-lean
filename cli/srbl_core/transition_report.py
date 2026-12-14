@@ -45,14 +45,14 @@ def project(doc, source, method, *, dispatch=None):
     ttl = ttl_transition.project(doc, fn)
     if ttl is not None:
         return ttl
+    operation = storage_operations.project(doc, fn)
+    if operation is not None:
+        return operation
     if len(fn["signature"]["inputs"]) > 2:
         return map_builder_transition.Builder(doc).extract(fn)
     if len(fn["signature"]["inputs"]) == 2:
         model = map_read_transition.Read(doc).extract(fn)
         return dict(model, source=map_read_transition.render(model))
-    operation = storage_operations.project(doc, fn)
-    if operation is not None:
-        return operation
     return extract_initializer(doc, scope.method(fn))
 
 

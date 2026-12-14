@@ -470,3 +470,24 @@ write or the failing extension after a successful prefix. The guest theorem
 reports the rolled-back state from that prefix. This projection does not
 cover dynamic keys, instance writes, arbitrary intervening calls, metering
 or production host correspondence.
+
+### Argument-built enum keys and stored records
+
+Run `python3 -B experiments/strict/check_projections.py .srbl/keyed --only keyed`
+from a fresh output directory. Set `SRBL_KEYED_RUN=.srbl/keyed/keyed` when
+running `python3 -B cli/test_keyed_storage.py` against that capture.
+
+The direct storage projector tracks positional enum fields from typed
+endpoint arguments through Charon moves and copies. It checks the Rust
+field types and order and the matching Wasm ABI. In the fixture,
+`exists(id, owner)` addresses `Pair(owner, id)`. The persistent setter
+accepts a complete `Position` record and the getter returns an optional
+record. The presence check uses temporary storage and removal uses instance
+storage. Each endpoint has a separate projection.
+
+Lean checks guest admission, restoration of both storage projections on
+failure, and return encoding on successful export. The setter also checks
+the resulting state, immediate readback and preservation of other slots.
+The supported shape is a direct call with one local enum constructor built
+from inputs. Computed keys, record updates in closures, instance flush,
+resource costs and production execution correspondence remain open.

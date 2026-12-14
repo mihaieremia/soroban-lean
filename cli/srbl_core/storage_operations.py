@@ -1,10 +1,10 @@
-"""Direct zero-argument SDK storage calls with checked return flow and concrete key codecs."""
+"""Direct SDK storage calls with checked return flow and concrete key codecs."""
 from .codec_generator import _SCALARS
 from .storage_transition import Initializer, UnsupportedTransition, identifier, require
 
 _DURABILITY = ("persistent", "temporary", "instance")
 _CALLS = {f"soroban_sdk::storage::{d.title()}::{op}": (d, op)
-          for d in _DURABILITY for op in ("has", "get", "remove")}
+          for d in _DURABILITY for op in ("has", "get", "remove", "set")}
 
 
 class Operation(Initializer):
@@ -27,6 +27,30 @@ class Operation(Initializer):
                 "unsupported storage record")
         return identifier(name.split("::", 1)[1])
 
+    def rhs(self, expr, local):
+        if "Use" in expr:
+            operand = expr["Use"][0]
+            if "Move" in operand or "Copy" in operand:
+                place = operand["Move"] if "Move" in operand else operand["Copy"][0]
+                value = local[place["kind"]["Local"]]
+                require(value[0] == "input" and self.inputs[value[1]] == place["ty"], "invalid key input")
+                return value
+        if "Aggregate" in expr and expr["Aggregate"][1]:
+            agg, fields = expr["Aggregate"]
+            ty, tag, field = agg["Adt"]
+            require(field is None and type(tag) is int and tag >= 0 and not hasattr(self, "slots"),
+                    "expected one enum key")
+            variant = self.decl("type", ty["id"])["kind"]["Enum"][tag]
+            require(variant["id"] == tag and len(variant["fields"]) == len(fields), "different key arity")
+            self.slots = []
+            for decl, operand in zip(variant["fields"], fields):
+                require(decl["is_positional"] and operand["Move"]["ty"] == decl["ty"], "different key field")
+                _, index = self.rhs({"Use": [operand, "Yes"]}, local)
+                self.slots.append(index)
+            self.constructed = self.ty({"Untagged": {"Adt": ty}}), identifier(variant["name"])
+            return self.constructed
+        return super().rhs(expr, local)
+
     def call(self, item, local, stmt):
         target = item["call"]["func"]["Regular"]
         fid = target["kind"]["Fun"]
@@ -34,14 +58,16 @@ class Operation(Initializer):
         if fn["item_meta"]["is_local"]:
             return super().call(item, local, stmt)
         name = self.method(fn)
-        if name not in _CALLS:
+        if name not in _CALLS or (not self.inputs and _CALLS[name][1] == "set"):
             return super().call(item, local, stmt)
         require(not self.operation and len(self.frames) == 1, "expected one direct storage operation")
+        if self.inputs and not hasattr(self, "slots"):
+            raise UnsupportedTransition("not an argument-built key")
         self.durability, self.operation = _CALLS[name]
         unwind = item["on_unwind"]["statements"]
         require(unwind[-1]["kind"] == "UnwindResume" and all("StorageDead" in s["kind"] for s in unwind[:-1]),
                 "effectful storage unwind")
-        receiver, self.key = [local[a["Move"]["kind"]["Local"]] for a in item["call"]["args"]]
+        receiver, self.key, *extra = [local[a["Move"]["kind"]["Local"]] for a in item["call"]["args"]]
         types = target["generics"]["types"]
         require(receiver == ("store", self.durability) and self.ty(types[0]) == self.key[0],
                 "different storage receiver or key")
@@ -49,6 +75,14 @@ class Operation(Initializer):
         site = dict(callee=name, declaration=fid, statement=stmt["id"], span=stmt["span"]["Untagged"]["data"])
         self.calls.append(site)
         self.value = "()"
+        if self.operation == "set":
+            require(len(extra) == 1 and extra[0][0] == "input" and len(types) == 4 and
+                    types[1] == self.inputs[extra[0][1]] and types[2:] == [{"Untagged": "Never"}] * 2,
+                    "different stored value or conversion")
+            self.value_slot = extra[0][1]
+            self.value = self.value_type(types[1])
+            return ("set", None)
+        require(not extra, "extra storage arguments")
         if self.operation == "get":
             require(len(types) == 5 and types[2] == types[4] == {"Untagged": "Never"} and self.ty(types[3]) in
                     ("soroban_env_common::error::Error", "soroban_env_common::val::ConversionError"),
@@ -60,16 +94,24 @@ class Operation(Initializer):
 
 
 def project(doc, fn):
-    if len(fn["signature"]["inputs"]) != 1:
-        return None
     scope = Operation(doc)
     try:
-        returned = scope.run(fn)
+        env, *scope.inputs = fn["signature"]["inputs"]
+        if scope.inputs:
+            if scope.ty(env) != "soroban_sdk::env::Env":
+                return None
+            scope.frames = [fn["def_id"]]
+            args = [("env", None), *(("input", i) for i in range(len(scope.inputs)))]
+            returned = scope.run(fn, arguments=args)
+        else:
+            returned = scope.run(fn)
     except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
-        if not scope.operation:
-            return None  # The existing initializer projector checks other zero-input methods.
+        if not scope.operation and not hasattr(scope, "slots"):
+            return None  # Other projectors handle map operations and initializers.
         raise UnsupportedTransition(f"unresolved storage operation: {exc}") from exc
     if not scope.operation:
+        return None
+    if scope.inputs and not hasattr(scope, "slots"):
         return None
     op = scope.operation
     require(not scope.writes and len(scope.calls) == 3 and returned[0] == op,
@@ -82,15 +124,35 @@ def project(doc, fn):
         require(out == {"Scalar": "Bool"}, "expected boolean storage result")
     else:
         require(out["Adt"]["builtin"] == "Tuple" and not out["Adt"]["generics"]["types"],
-                "expected unit removal result")
+                "expected unit storage result")
     writes = []
+    if op == "set":
+        writes.append(dict(scope.calls[-1], operation=op, durability=scope.durability, key=scope.key,
+                           value=("input", scope.value_slot)))
     if op == "remove":
         writes.append(dict(scope.calls[-1], operation=op, durability=scope.durability, key=scope.key,
                            value=("remove", None)))
     model = dict(format="srbl-storage-operation-v1", endpoint=scope.method(fn), declaration=fn["def_id"],
                  calls=scope.calls, writes=writes, operation=op, durability=scope.durability, key=scope.key,
                  value_type=scope.value, status="projection")
+    if scope.inputs:
+        require(scope.key is scope.constructed, "unused argument-built key")
+        used = set(scope.slots)
+        if op == "set":
+            model["value_slot"] = scope.value_slot
+            used.add(scope.value_slot)
+        require(used == set(range(len(scope.inputs))), "unused key inputs")
+        model.update(inputs=[scope.value_type(t) for t in scope.inputs], slots=scope.slots)
     return dict(model, source=render(model))
+
+
+def parameters(model):
+    params, args = [], []
+    for i, t in enumerate(model.get("inputs", [])):
+        codec = "ValCodec." + _SCALARS[t] if t in _SCALARS else "T_" + identifier(t) + ".codec"
+        params.append(f" (a{i} : Domain {codec})")
+        args.append(f" a{i}")
+    return "".join(params), "".join(args)
 
 
 def render(model):
@@ -99,7 +161,10 @@ def render(model):
     value = model["value_type"]
     vc = "ValCodec." + _SCALARS[value] if value in _SCALARS else "T_" + identifier(value) + ".codec"
     op, durability = model["operation"], model["durability"]
-    require(op in ("has", "get", "remove") and durability in _DURABILITY, "invalid storage action")
+    require(op in ("has", "get", "remove", "set") and durability in _DURABILITY, "invalid storage action")
+    params, args = parameters(model)
+    value_arg = f" a{model['value_slot']}" if op == "set" else ""
+    fields = "".join(f" a{i}" for i in model.get("slots", []))
     return f"""import CodecProof
 import SorobanLean.SDK.TypedStorageLaws
 import SorobanLean.SDK.WriteSequence
@@ -107,10 +172,10 @@ namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK.TypedStorage
 open SorobanLean.SDK.StorageCodecs SrblTypes
 
-def target (ctx : Context) : Cell {ty} (Domain {vc}) :=
-  ⟨ctx, .{durability}, {ty}.codec.toKeyCodec, {vc}, .v_{identifier(variant)}⟩
+def target (ctx : Context){params} : Cell {ty} (Domain {vc}) :=
+  ⟨ctx, .{durability}, {ty}.codec.toKeyCodec, {vc}, .v_{identifier(variant)}{fields}⟩
 
-def operation (ctx : Context) := (target ctx).{op}
+def operation (ctx : Context){params} := (target ctx{args}).{op}{value_arg}
 end RecordProof.Ledger
 """
 
@@ -118,17 +183,39 @@ end RecordProof.Ledger
 def plan(model, schema, codecs):
     name = model["endpoint"].split("::")[-1]
     op, ty = model["operation"], model["value_type"]
-    expected = {"get": [{"kind": "Option", "args": [ty]}], "has": ["bool"], "remove": []}[op]
+    expected = {"get": [{"kind": "Option", "args": [ty]}], "has": ["bool"], "remove": [], "set": []}[op]
     fns = [fn for fn in schema["functions"] if fn["name"] == name]
     output = codecs["abi_codecs"].get(name + "::output:0")
-    require(output and len(fns) == 1 and fns[0]["inputs"] == [] and fns[0]["outputs"] == expected,
+    require(output and len(fns) == 1 and [a["type"] for a in fns[0]["inputs"]] == model.get("inputs", []) and fns[0]["outputs"] == expected,
             "different storage operation ABI")
     laws = """
 namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK.TypedStorage
 open SorobanLean.SDK.StorageCodecs SrblTypes
 """
-    if op == "remove":
+    if op == "set":
+        names = ["set_committed", "set_frame", "set_rollback"]
+        value = f"a{model['value_slot']}"
+        laws += f"""
+theorem set_committed (ctx : Context) (s t : State)
+    (ok : runTx (operation ctx) s = (.ok (), t)) :
+    (target ctx).read t = .ok (some {value}) ∧
+    t = (target ctx).written s {value} :=
+  ⟨(target ctx).set_readback (commit_run ok),
+    ((target ctx).set_exact.mp (commit_run ok)).2.2.symm⟩
+
+theorem set_frame (ctx : Context) (s t : State) (other : Cell K V)
+    (different : other.slot ≠ (target ctx).slot)
+    (ok : runTx (operation ctx) s = (.ok (), t)) :
+    other.read t = other.read s :=
+  (target ctx).set_frame other different (commit_run ok)
+
+theorem set_rollback (ctx : Context) (s t : State) (e : HostError)
+    (bad : runTx (operation ctx) s = (.error e, t)) :
+    t.store = s.store ∧ t.contractTtl = s.contractTtl :=
+  failed_storage bad
+"""
+    elif op == "remove":
         names = ["remove_committed", "remove_frame", "remove_rollback"]
         laws += """
 theorem remove_committed (ctx : Context) (s t : State)
@@ -200,6 +287,37 @@ theorem {op}_return (ctx : Context) (s t : State) (v : Domain {output})
     exportResult ctx s f = .ok (w, g) ∧ {output}.fromGuest g w = .ok v ∧ GuestAbi.Extends f g := by
   refine ⟨?_, {output}.guest_roundtrip v out⟩
   simp only [exportResult, ok, out]
+"""
+    if model.get("inputs"):
+        params, args = parameters(model)
+        laws = laws.replace("(ctx : Context)", "(ctx : Context)" + params)
+        for symbol in ("operation", "target", "exportResult"):
+            laws = laws.replace(symbol + " ctx", symbol + " ctx" + args)
+        words = " ".join(f"w{i}" for i in range(len(model["inputs"])))
+        cases, admitted = [], []
+        for i in range(len(model["inputs"])):
+            codec = codecs["abi_codecs"][f"{name}::input:{i}"]
+            decode = f"{codec}.fromGuest f w{i}"
+            pad = "  " * (1 + i)
+            cases.extend([pad + "match " + decode + " with", pad + "| .error e => (Except.error e, s)",
+                          pad + f"| .ok a{i} =>"])
+            admitted.append(f"(h{i} : {decode} = .ok a{i})")
+        names.extend(["key_admitted", "key_rejected"])
+        laws += f"""
+def invokeKey (ctx : Context) (s : State) (f : GuestAbi.Frame) ({words} : Value.Word) :=
+{chr(10).join(cases)}
+{pad}  runTx (operation ctx{args}) s
+
+theorem key_admitted (ctx : Context){params} (s : State) (f : GuestAbi.Frame) ({words} : Value.Word)
+    {' '.join(admitted)} :
+    invokeKey ctx s f {words} = runTx (operation ctx{args}) s := by
+  simp only [invokeKey, {', '.join('h'+str(i) for i in range(len(admitted)))}]
+
+theorem key_rejected (ctx : Context) (s t : State) (f : GuestAbi.Frame) ({words} : Value.Word)
+    (e : HostError) (bad : invokeKey ctx s f {words} = (.error e, t)) :
+    t.store = s.store ∧ t.contractTtl = s.contractTtl := by
+  unfold invokeKey at bad
+  repeat' first | split at bad | exact failed_storage bad | cases bad <;> exact ⟨rfl, rfl⟩
 """
     return render(model), names, laws, ("Restored ledger, enforced footprint, modeled operation and guest export. "
                                        "Instance effects precede dirty-map flush. Production traps and metering remain open.")
