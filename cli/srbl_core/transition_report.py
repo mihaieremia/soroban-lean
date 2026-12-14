@@ -125,14 +125,23 @@ def plan(subject):
     if model["format"] == "srbl-map-read-v1":
         generated = map_read_transition.render(model)
         names = map_read_transition.NAMES
-        laws = map_read_transition.laws(model)
+        method = model["endpoint"].split("::")[-1]
+        functions = [fn for fn in schema.get("functions", []) if fn["name"] == method]
+        record = model["record"].split("::")[-1]
+        require(len(functions) == 1 and
+                [p["type"] for p in functions[0]["inputs"]] == ["Address"] and
+                functions[0]["outputs"] == [{"kind": "Option", "args": [record]}],
+                "read ABI does not match extracted address and optional record")
+        slots = [result["abi_codecs"].get(f"{method}::{side}:0") for side in ("input", "output")]
+        require(all(slots), "missing read ABI codec")
+        laws = map_read_transition.laws(model, *slots)
         if subject.get("writers"):
             extra, chained = transition_chain.generate(model, subject["writers"])
             generated = "import SorobanLean.SDK.WriteSequence\n" + generated
             names = names + extra
             laws += chained
         assumption = ("Outer map admission and ordered raw entries. "
-                      "Only the requested record is decoded. Conversion panic is a modeled failure.")
+                      "Only the requested record is decoded. Conversion panic is a modeled failure. Guest export uses the supplied frame.")
     else:
         generated = render(writes, model["endpoint"].split("::")[0])
         names = ["rollback"]

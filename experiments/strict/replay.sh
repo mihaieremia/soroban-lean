@@ -36,6 +36,7 @@ jq -e '
     .status == "checked_under_model" and .writes == 0 and
     .chains == ["strict_registry::Registry::initialize"] and
     (.statements | keys) == ["RecordProof.Ledger.Chain0.after_commit", "RecordProof.Ledger.Chain0.after_failure",
+                            "RecordProof.Ledger.abi_after_set", "RecordProof.Ledger.abi_invalid", "RecordProof.Ledger.abi_return",
                             "RecordProof.Ledger.read_absent", "RecordProof.Ledger.read_after_set",
                             "RecordProof.Ledger.read_failure", "RecordProof.Ledger.read_invalid",
                             "RecordProof.Ledger.read_missing_key", "RecordProof.Ledger.read_present",

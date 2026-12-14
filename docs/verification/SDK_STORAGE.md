@@ -236,5 +236,15 @@ the strict transition generator and replays its model proofs in isolated
 Lean builds. Inspection verifies the ordered trace and requires readback
 of the second persistent Accounts write, the temporary Accounts value and
 the final persistent TotalSupply value. The earlier writes have been
-overwritten. It checks all eleven transition theorem names, the generated
+overwritten. It checks all fourteen transition theorem names, the generated
 proof sources, and the saved dependency evidence. It does not run macro capture or the entire repository verification command.
+
+For the supported address-to-optional-record read, the generator checks the
+ABI signature and uses both generated slot codecs. `abi_return` relates the
+returned guest word to the decoded owner and exact ledger lookup. Decoding
+remains stable under frame extension. `abi_after_set` proves readback after
+a successful typed write, given a decoded argument and room to export a
+present record. An absent value needs no object slot. `abi_invalid` maps
+malformed selected records to a modeled conversion panic. The supplied
+frame abstracts intermediate host allocations. Production dispatch, traps,
+budget charges and linked Wasm correspondence remain open.

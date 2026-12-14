@@ -146,6 +146,7 @@ def render(model):
     k, r = ("T_" + identifier(t[len(crate):]) for t in (kt, model["record"]))
     return f"""import CodecProof
 import SorobanLean.SDK.LazyMapRead
+import SorobanLean.SDK.GuestRead
 
 namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState
@@ -172,7 +173,7 @@ end RecordProof.Ledger
 """
 
 
-def laws(model):
+def laws(model, arg_codec, ret_codec):
     record = "T_" + identifier(model["record"].split("::")[-1])
     return f"""
 namespace RecordProof.Ledger
@@ -231,7 +232,43 @@ theorem read_after_set (ctx : Context) (s t : State) (owner : StellarAsset.Addre
     (xs : OrderedMap ValCodec.address {record}) (h : ((accounts ctx).set xs).run s = (.ok (), t)) :
     readLedger ctx t owner = .ok (.ok (xs.val.lookup owner)) :=
   read_present ctx t owner xs ((accounts ctx).set_readback h)
+
+open SorobanLean.SDK.GuestRead
+
+def invokeRead (ctx : Context) (s : State) :=
+  invoke {arg_codec} {ret_codec} (readLedger ctx s)
+
+theorem abi_return (ctx : Context) (s : State) (f g : GuestAbi.Frame) (arg w : Value.Word) :
+    invokeRead ctx s f arg = .returned w g ↔
+      ∃ owner v, {arg_codec}.fromGuest f arg = .ok owner ∧
+        readLedger ctx s owner = .ok (.ok v) ∧
+        GuestAbi.encode f ({ret_codec}.encode v) = .ok (w, g) ∧
+        {ret_codec}.fromGuest g w = .ok v ∧ GuestAbi.Extends f g ∧
+        ∀ h, GuestAbi.Extends g h → {ret_codec}.fromGuest h w = .ok v :=
+  returned_iff _ _ _ _ _ _ _
+
+theorem abi_after_set (ctx : Context) (s t : State) (owner : StellarAsset.Address)
+    (xs : OrderedMap ValCodec.address {record}) (h : ((accounts ctx).set xs).run s = (.ok (), t))
+    (f : GuestAbi.Frame) (arg : Value.Word) (decoded : {arg_codec}.fromGuest f arg = .ok owner)
+    (capacity : xs.val.lookup owner = none ∨ (f.objects.length < 2^31 ∧ f.relative.length < 2^31)) :
+    ∃ w g, invokeRead ctx t f arg = .returned w g ∧
+      {ret_codec}.fromGuest g w = .ok (xs.val.lookup owner) := by
+  obtain ⟨w, g, enc, ext, later⟩ := ({record}.codec.optionMap_export
+    (fun _ => ⟨_, rfl⟩) (by intro x bad; cases bad) f (xs.val.lookup owner)).mpr capacity
+  have back := ({ret_codec}.guest_roundtrip (xs.val.lookup owner) enc).1
+  exact ⟨w, g, (abi_return ctx t f g arg w).mpr
+    ⟨owner, _, decoded, read_after_set ctx s t owner xs h, enc, back, ext, later⟩, back⟩
+
+theorem abi_invalid (ctx : Context) (s : State) (owner : StellarAsset.Address)
+    (f : GuestAbi.Frame) (arg : Value.Word) (decoded : {arg_codec}.fromGuest f arg = .ok owner)
+    (xs : CollectionAbi.Entries) (h : (outerAccounts ctx).read s = .ok (some xs))
+    (ordered : CollectionAbi.Ordered xs) (raw : RuntimeVal) (e : HostError)
+    (member : (ValCodec.address.encode owner, raw) ∈ xs)
+    (invalid : {record}.codec.decode raw = .error e) :
+    invokeRead ctx s f arg = .mapFailure .conversionPanic := by
+  simp only [invokeRead, invoke, decoded, read_invalid ctx s owner xs h ordered raw e member invalid]
 """
 
 
-NAMES = ["read_failure", "read_absent", "read_present", "read_after_set", "read_missing_key", "read_selected", "read_invalid"]
+NAMES = ["read_failure", "read_absent", "read_present", "read_after_set", "read_missing_key", "read_selected", "read_invalid",
+         "abi_return", "abi_after_set", "abi_invalid"]
