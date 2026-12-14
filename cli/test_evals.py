@@ -75,6 +75,10 @@ class Scoring(unittest.TestCase):
         self.assertEqual(run_evals.evaluate(expect, self.outcome(ROW, OPEN))[0], [])
         failures = run_evals.evaluate(expect, self.outcome(ROW, OPEN, dict(OPEN, id="abi:q")))[0]
         self.assertEqual(len(failures), 2)  # ambiguous selector, then both rows are unexpected
+        either = dict(obligations=[dict(select=dict(id_prefix="abi:"), status="open",
+                                        reason=dict(disposition=["advisory_hypothesis", "predicate_missing"]))])
+        self.assertEqual(run_evals.evaluate(either, self.outcome(ROW, OPEN))[0], [])
+        self.assertTrue(run_evals.evaluate(either, self.outcome(ROW, dict(OPEN, disposition="proof_open")))[0])
         by_endpoint = dict(obligations=[dict(select=dict(entrypoint="p::m", operation="storage_reconciliation"),
                                              status="refuted_under_model")])
         self.assertEqual(run_evals.evaluate(by_endpoint, self.outcome(ROW, OPEN))[0], [])

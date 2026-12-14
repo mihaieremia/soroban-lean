@@ -416,7 +416,10 @@ def evaluate(expect, outcome, *, exhaustive_default=True):
         if row["status"] != want["status"]:
             failures.append(f"{label}: status {row['status']}, expected {want['status']}")
         reason = want.get("reason", {})
-        if "disposition" in reason and row.get("disposition") != reason["disposition"]:
+        allowed = reason.get("disposition")
+        if isinstance(allowed, str):
+            allowed = [allowed]
+        if allowed is not None and row.get("disposition") not in allowed:
             failures.append(f"{label}: disposition {row.get('disposition')}, expected {reason['disposition']}")
         if "diagnostic" in reason and not any(reason["diagnostic"] in d for d in row["diagnostics"]):
             failures.append(f"{label}: no diagnostic containing {reason['diagnostic']!r}")

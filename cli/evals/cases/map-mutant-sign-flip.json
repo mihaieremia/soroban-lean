@@ -145,10 +145,13 @@
           },
           "status": "open",
           "reason": {
-            "disposition": "advisory_hypothesis",
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis"
+            ],
             "diagnostic": "Advisory hypothesis only"
           },
-          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate."
+          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
         }
       ]
     },
@@ -161,10 +164,13 @@
           },
           "status": "open",
           "reason": {
-            "disposition": "advisory_hypothesis",
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis"
+            ],
             "diagnostic": "Advisory hypothesis only"
           },
-          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate."
+          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario."
         }
       ]
     }

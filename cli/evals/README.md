@@ -93,7 +93,9 @@ of the same case. `provider-transcript.json` holds every response.
 - `arm_expect.ARM` adjusts `expect` for one arm. Top-level keys replace the
   base. Each obligation replaces the base obligation with the same selector
   or is added. For example, provider arms turn the endpoint's
-  `predicate_missing` into an `advisory_hypothesis`.
+  `predicate_missing` into an `advisory_hypothesis`, or a
+  `flagged_hypothesis` when a provider reports a counter-scenario.
+  `reason.disposition` may list the allowed values.
 - `expect` is the regression gate and fails the run. `goal` states what
   catching the issue means. An unmet goal is reported, and is a skipped
   JUnit test, but does not fail the run. A gap is measured rather than hidden.
