@@ -203,6 +203,58 @@ class LlbcEffectsTest(unittest.TestCase):
             self.assertEqual(names["soroban_sdk::storage::{soroban_sdk::storage::Persistent}::get"],
                              "soroban_sdk.storage.Persistent.get")
 
+    def test_sdk26_ttl_limits_publish_event_max_ttl_and_token_allowance(self):
+        types = [
+            {"def_id": 300, "item_meta": {"name": [_ident("contract"), _ident("DataKey")]},
+             "kind": {"Enum": [{"name": "Vault", "fields": []}]}},
+            {"def_id": 301, "item_meta": {"name": [_ident("soroban_sdk"), _ident("storage"), _ident("Storage")]},
+             "kind": {"Struct": []}},
+            {"def_id": 302, "item_meta": {"name": [_ident("soroban_sdk"), _ident("storage"), _ident("Persistent")]},
+             "kind": {"Struct": []}},
+            {"def_id": 303, "item_meta": {"name": [_ident("soroban_sdk"), _ident("env"), _ident("Env")]},
+             "kind": {"Struct": []}},
+            {"def_id": 304, "item_meta": {"name": [_ident("soroban_sdk"), _ident("token"), _ident("TokenClient")]},
+             "kind": {"Struct": []}},
+            {"def_id": 305, "item_meta": {"name": [_ident("soroban_sdk"), _ident("events"), _ident("Events")]},
+             "kind": {"Struct": []}},
+        ]
+
+        def impl_fn(fid, ty_id, mod_parts, method):
+            return _fun(fid, [], is_local=False, name_override=[
+                *[_ident(p) for p in mod_parts], {"Impl": {"Ty": {"skip_binder": {"Adt": {"id": ty_id}}}}}, _ident(method)])
+
+        funs = [
+            impl_fn(10, 303, ["soroban_sdk", "env"], "storage"),
+            impl_fn(11, 301, ["soroban_sdk", "storage"], "persistent"),
+            impl_fn(12, 301, ["soroban_sdk", "storage"], "max_ttl"),
+            impl_fn(13, 302, ["soroban_sdk", "storage"], "extend_ttl_with_limits"),
+            impl_fn(14, 303, ["soroban_sdk", "env"], "events"),
+            impl_fn(15, 305, ["soroban_sdk", "events"], "publish_event"),
+            impl_fn(16, 303, ["soroban_sdk", "env"], "ledger"),
+            impl_fn(17, 304, ["soroban_sdk", "token"], "new"),
+            impl_fn(18, 304, ["soroban_sdk", "token"], "allowance"),
+            _fun(1, ["contract", "check_sdk26"], arg_count=3, statements=[
+                _call_stmt(4, 10, [_copy(1)]),                                          # env.storage()
+                _call_stmt(5, 12, [_copy(4)]),                                          # .max_ttl()
+                _call_stmt(6, 11, [_copy(4)]),                                          # .persistent()
+                _assign(7, {"Aggregate": [{"Adt": [{"id": 300}, 0, []]}, []]}),         # DataKey::Vault
+                _call_stmt(8, 13, [_copy(6), _copy(7), _copy(5), _const_int(10), _const_int(20)]),
+                _call_stmt(9, 14, [_copy(1)]),                                          # env.events()
+                _call_stmt(10, 15, [_copy(9), _copy(7)]),                               # .publish_event(&ev)
+                _call_stmt(11, 16, [_copy(1)]),                                         # env.ledger()
+                _call_stmt(12, 17, [_copy(1), _copy(2)]),                               # TokenClient::new
+                _call_stmt(0, 18, [_copy(12), _copy(2), _copy(3)]),                     # .allowance(from, spender)
+                _ret(),
+            ]),
+        ]
+        res = llbc_effects.extract_llbc(self._base_llbc(funs, types), {"check_sdk26": 1})
+        ep = res["check_sdk26"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+        effects = ep["paths"][0]["effects"]
+        self.assertEqual([e["effect"] for e in effects], ["ttl", "event", "token"])
+        self.assertEqual(effects[2]["method"], "allowance")
+
 
 if __name__ == "__main__":
     unittest.main()

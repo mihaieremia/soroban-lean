@@ -36,14 +36,20 @@ _DURABILITY = {_STORAGE + "{soroban_sdk::storage::Persistent}": "persistent",
                _STORAGE + "{soroban_sdk::storage::Temporary}": "temporary",
                _STORAGE + "{soroban_sdk::storage::Instance}": "instance"}
 _HANDLES = {_STORAGE + "{soroban_sdk::storage::Storage}::" + d: d for d in ("persistent", "temporary", "instance")}
+_STORAGE_MAX_TTL = _STORAGE + "{soroban_sdk::storage::Storage}::max_ttl"
 _ENV = "soroban_sdk::env::{soroban_sdk::env::Env}::"
 _ENV_STORAGE = _ENV + "storage"
 _ENV_EVENTS = "soroban_sdk::env::{soroban_sdk::env::Env}::events"
+_ENV_HANDLES = {_ENV + h: h for h in ("ledger", "crypto", "logs", "deployer", "prng")}
 _TOKEN_CLIENTS = ("soroban_sdk::token::{soroban_sdk::token::TokenClient}",
+                  "soroban_sdk::token::{soroban_sdk::token::Client}",
                   "soroban_sdk::token::{soroban_sdk::token::StellarAssetClient}")
-_TOKEN_METHODS = ("transfer", "transfer_from", "approve", "balance", "burn", "burn_from", "mint")
+_TOKEN_METHODS = ("transfer", "transfer_from", "approve", "balance", "allowance", "spendable_balance",
+                  "burn", "burn_from", "mint", "decimals", "name", "symbol",
+                  "admin", "set_admin", "authorized", "set_authorized", "clawback", "trust")
 _ADDRESS = "soroban_sdk::address::{soroban_sdk::address::Address}::"
 _EVENTS = "soroban_sdk::events::{soroban_sdk::events::Events}::publish"
+_EVENTS_PUBLISH_EVENT = "soroban_sdk::events::{soroban_sdk::events::Events}::publish_event"
 _MAP = "soroban_sdk::map::{soroban_sdk::map::Map}::"
 _FN_TRAITS = ("core::ops::function::FnOnce::call_once",
               "core::ops::function::FnMut::call_mut",
@@ -575,25 +581,31 @@ class Extractor:
             return "value", {"handle": "storage"}
         if path in _HANDLES:
             return "value", {"handle": _HANDLES[path]}
+        if path == _STORAGE_MAX_TTL:
+            return "value", {"call": path, "args": args}
         if path == _ENV_EVENTS:
             return "value", {"handle": "events"}
+        if path in _ENV_HANDLES:
+            return "value", {"handle": _ENV_HANDLES[path]}
         if path == _ENV + "current_contract_address":
             return "value", {"current_contract": True}
         if path.startswith(_MAP):
             op = path[len(_MAP):]
             if op == "new":
                 return "value", {"map_new": True}
-            if op in ("get", "get_unchecked") and len(args) >= 2:
+            if op in ("get", "get_unchecked", "try_get", "try_get_unchecked") and len(args) >= 2:
                 return "value", {"map_get": args[0], "key": args[1]}
             if op == "contains_key" and len(args) >= 2:
                 return "value", {"map_has": args[0], "key": args[1]}
+            if op in ("len", "is_empty", "keys", "values"):
+                return "value", {"call": path, "args": args}
             if op == "set" and len(args) >= 3:
                 updated = {"map_set": args[0], "key": args[1], "value": args[2]}
                 if isinstance(raw_args[0], dict) and raw_args[0].get("ref"):
                     cell, at = raw_args[0]["ref"]
                     state.memory[cell] = _set(state.memory.get(cell), list(at), updated)
                 return "value", {"ctor": "tuple", "variant": None, "fields": {}}
-            if op == "remove" and len(args) >= 2:
+            if op in ("remove", "remove_unchecked") and len(args) >= 2:
                 updated = {"map_remove": args[0], "key": args[1]}
                 if isinstance(raw_args[0], dict) and raw_args[0].get("ref"):
                     cell, at = raw_args[0]["ref"]
@@ -613,7 +625,7 @@ class Extractor:
                         effect["value"] = args[2]
                     state.effects.append(effect)
                     return "value", {"ctor": "tuple", "variant": None, "fields": {}}
-                if op in ("extend_ttl", "bump"):
+                if op in ("extend_ttl", "extend_ttl_with_limits", "bump"):
                     state.effects.append({"effect": "ttl", "durability": durability,
                                           "key": args[1] if durability != "instance" else None,
                                           "args": args[2:] if durability != "instance" else args[1:]})
@@ -659,6 +671,10 @@ class Extractor:
         if path == _EVENTS:
             state.effects.append({"effect": "event", "topics": args[1] if len(args) > 1 else None,
                                   "data": args[2] if len(args) > 2 else None})
+            return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+        if path == _EVENTS_PUBLISH_EVENT:
+            ev = args[1] if len(args) > 1 else None
+            state.effects.append({"effect": "event", "topics": ev, "data": ev})
             return "value", {"ctor": "tuple", "variant": None, "fields": {}}
         if any(path.startswith(p) for p in _PANICS):
             return "panic", None

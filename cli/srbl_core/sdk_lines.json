@@ -25,6 +25,17 @@
         "reason": "rust-toolchain pins such as 1.81 lack wasm32v1-none, which Stellar CLI 30 requires; 1.86.0 is verified"
       }
     },
+    "26": {
+      "sdk": ["26.1.1"],
+      "host": ["26.1.4"],
+      "protocol": 26,
+      "semantics": "substituted",
+      "toolchain": {
+        "rustc": "1.98.1",
+        "target": "wasm32v1-none",
+        "reason": "verified with SDK 26.1.1 consumer workspaces (rust-toolchain 1.98.1)"
+      }
+    },
     "28": {
       "sdk": ["28.0.0"],
       "host": ["28.0.2"],
