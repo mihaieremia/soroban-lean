@@ -285,6 +285,17 @@ def _finish(out, args, inputs, plan, reviews, source, router, models=(), reposit
 
 
 def _router(args, out, previous=None):
+    journal = getattr(args, "replay_journal", None)
+    if journal and not previous:
+        # Replay a recorded provider journal offline: requests match by digest, so
+        # the run is deterministic whatever order parallel workers ask in.
+        require(args.mode == "offline" and args.provider == "offline",
+                "--replay-journal replays offline: use --mode offline --provider offline")
+        require(Path(journal).is_file(), "missing provider journal")
+        import shutil
+        (out / "queue").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(journal, out / "queue/router.json")
+        return Router(out / "queue")
     if previous:
         import shutil
         journal = previous / "queue/router.json"
@@ -311,7 +322,7 @@ def _router(args, out, previous=None):
 
     def permit(stage, packet):
         # Never route raw build logs, filesystem paths or arbitrary repair prompts.
-        if stage not in ("propose", "review", "proof", "build_repair", "discover", "intent"):
+        if stage not in ("propose", "review", "proof", "build_repair", "discover", "intent", "replay_setup"):
             return False
         body = json.dumps(packet)
         return not any(str(path) in body for path in (Path.home(), args.soroban_lean.resolve(), root) if path is not None)
@@ -401,7 +412,8 @@ def _execute(args, out, replay_from=None):
     repo = None
     if getattr(args, "repository", False):
         from .repository import collect
-        repo = collect(scan, plan, models, args.soroban_lean, out, index=index)
+        repo = collect(scan, plan, models, args.soroban_lean, out, index=index,
+                       router=router if args.mode != "offline" or router.summary()["requests"] else None)
         if getattr(args, "repo_packages", None):
             repo["packages"] = sorted(set(args.repo_packages))
             repo["excluded_packages"] = sorted(k for k, v in scan["members"].items() if v["status"] == "excluded")

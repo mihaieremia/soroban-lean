@@ -72,7 +72,7 @@ def _endpoint_index(scan, index):
     return table
 
 
-def collect(scan, plan, models, library, out, *, index=None):
+def collect(scan, plan, models, library, out, *, index=None, router=None):
     """Protocol observations can earn model evidence, never user intent or source credit."""
     from . import protocol
     root = Path(scan["workspace"])
@@ -119,7 +119,7 @@ def collect(scan, plan, models, library, out, *, index=None):
         observations.extend(protocol_flows.infer(scan, resolved, closures, sorted(selected)))
         drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
         from . import map_drafts
-        map_drafts.discharge(drafts, resolved, out, library, closures, scan)
+        map_drafts.discharge(drafts, resolved, out, library, closures, scan, router=router)
         from . import keyed_drafts
         keyed_drafts.discharge(drafts, out, library)
         observations.extend(drafts)

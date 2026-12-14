@@ -22,7 +22,7 @@ from .execution import CheckError, require
 
 FORMAT = "srbl-skills-v1"
 ROOT = Path(__file__).with_name("skills")
-STAGES = ("intent", "discover", "review", "propose", "proof", "build_repair")
+STAGES = ("intent", "discover", "review", "propose", "proof", "build_repair", "replay_setup")
 MODES = ("auto", "off", "all")
 _KEYS = ("name", "version", "description", "stages", "classes", "triggers", "links")
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,47}")
@@ -128,13 +128,15 @@ def select(stage, packet, mode="auto", *, force=(), skills=None, limit=LIMIT):
     for name, skill in skills.items():
         if name == "core" or stage not in skill["stages"]:
             continue
-        hits = min(SATURATION, sum(1 for t in skill["triggers"] if t in text or t in compact))
+        # A class skill without triggers is loaded for every request of its stages.
+        hits = (min(SATURATION, sum(1 for t in skill["triggers"] if t in text or t in compact))
+                if skill["triggers"] else SATURATION)
         if mode == "all" or name in force or hits:
             # Ties go to the more specific skill: the one with fewer triggers.
             ranked.append((name not in force, -hits, len(skill["triggers"]), name))
     ranked.sort()
     chosen = [skills[row[-1]] for row in ranked[:limit if mode == "auto" else None]]
-    return [skills["core"], *chosen]
+    return ([skills["core"]] if stage in skills["core"]["stages"] else []) + chosen
 
 
 def manifest(selected, skills=None):
