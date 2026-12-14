@@ -74,6 +74,7 @@ class Orchestration(Knowledge):
         self.scan = scan
         self.attempts = args.attempts
         self.proof_router = router if args.auto_repair and args.mode != "offline" else None
+        self.freeform = bool(getattr(args, "freeform_proofs", False))
         self.previous = previous
         self.cached = {}
         if previous:

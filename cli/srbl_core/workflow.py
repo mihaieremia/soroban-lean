@@ -8,6 +8,7 @@ from .pipeline import read
 
 COMMANDS = {
     "prove-reviewed": "Freeze and check supported source and model projections from repository evidence offline",
+    "prove-open": "Experimental: ask a provider for Lean proofs of frozen reviewed claims, credited only after clean replay",
     "transfer": "Verify a two-account transfer with a nested authorization hook",
     "replay": "Recheck a hybrid evidence directory offline",
     "design": "Draft cited source requirements from a local design document",
@@ -42,6 +43,10 @@ def configure(name, sub):
         sub.add_argument("--supplement", type=Path, help="Optional supplemental discovery directory with offline journal")
         sub.add_argument("--jobs", type=int, choices=range(1, 9), help=parallelism.HELP)
         sub.add_argument("--out", type=Path, required=True)
+        return
+    if name == "prove-open":
+        from .open_proofs import configure as configure_open
+        configure_open(sub)
         return
     if name == "transfer":
         from .transfer import configure as configure_transfer
@@ -82,6 +87,8 @@ def configure(name, sub):
         sub.add_argument("--synthetic-root", type=Path)
         sub.add_argument("--previous", type=Path, help="Reuse matching proof candidates after fresh checks")
         sub.add_argument("--auto-repair", action="store_true")
+        sub.add_argument("--freeform-proofs", action="store_true",
+                         help="Experimental: after tactic repair, let the provider return Lean proof bodies for frozen statements")
         sub.add_argument("--independent-judge", action="store_true")
         sub.add_argument("--provider-max-usd", type=float, help="Claude subscription usage estimate cap")
         sub.add_argument("--max-requests", type=int, default=32)
@@ -145,6 +152,9 @@ def execute(args):
     if args.command == "prove-reviewed":
         from .reviewed_workflow import execute as prove_reviewed
         return prove_reviewed(args)
+    if args.command == "prove-open":
+        from .open_proofs import execute as prove_open
+        return prove_open(args)
     if args.command == "transfer":
         from .transfer import verify
         return verify(args)
