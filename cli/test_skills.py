@@ -158,5 +158,13 @@ class Wiring(unittest.TestCase):
             Router(self.root / "bad", provider="recorded", responses=[DRAFT], model="m")
 
 
+
+class Packets(unittest.TestCase):
+    def test_macro_bang_stays_on_its_name(self):
+        from srbl_core.discovery_context import render
+        tokens = ["assert", "!", "(", "!", "s", ".", "has", "(", ")", ")", ";", "a", "!=", "b", ";", "v", "!", "[", "]"]
+        self.assertEqual(render(tokens), "assert! ( ! s . has ( ) ) ; a != b ; v! [ ]")
+
+
 if __name__ == "__main__":
     unittest.main()
