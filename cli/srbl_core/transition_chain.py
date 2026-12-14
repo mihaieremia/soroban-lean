@@ -76,7 +76,7 @@ def final_values(writes):
     return "\n".join(lines) + "\n"
 
 
-def generate(reader, writers, arg_codec, ret_codec):
+def generate(reader, writers, arg_codec, ret_codec, writer_slots):
     names, sections = [], []
     for i, writer in enumerate(writers):
         slot = matching_slot(writer, reader)
@@ -84,8 +84,9 @@ def generate(reader, writers, arg_codec, ret_codec):
             raise ValueError("unmatched readback producer")
         ns = f"Chain{i}"
         if writer.get("format") == "srbl-map-builder-v1":
-            names += [ns + "." + law for law in ("populated", "failed_save", "return_populated")]
-            sections.append(map_builder_transition.chain(writer, ns, arg_codec, ret_codec))
+            names += [ns + "." + law for law in ("populated", "failed_save", "return_populated", "after_guest_write")]
+            sections.append(map_builder_transition.chain(writer, ns, arg_codec, ret_codec,
+                                                         *writer_slots[writer["endpoint"]]))
             continue
         names += [ns + "." + law for law in ("after_commit", "after_failure", "return_commit", "return_failure")]
         body = render(writer["writes"], writer["endpoint"].split("::")[0])

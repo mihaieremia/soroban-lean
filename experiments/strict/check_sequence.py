@@ -142,13 +142,15 @@ def verify(out, report):
                 write["durability"] == "persistent" and write["value"] == [
                     ["map", "soroban_sdk::address::Address", "strict_registry::Position"], [[0, 1], [2, 3]]],
                 "different map assignment order")
-        expected = ["populated", "failed_save"]
+        expected = ["populated", "failed_save", "abi_commit", "abi_post", "abi_build_failure",
+                    "abi_save_failure", *[f"reject_input_{i}" for i in range(4)]]
         if update:
             require(trace["loaded"] == write["key"], "different map source")
             expected.extend(["missing_map", "load_failure", "untouched"])
         else:
             require("loaded" not in trace, "unexpected initial map")
         require(set(writer["statements"]) == {"RecordProof.Ledger." + n for n in expected}
+                and "RecordProof.Ledger.Chain0.after_guest_write" in reader["statements"]
                 and "RecordProof.Ledger.Chain0.return_populated" in reader["statements"],
                 "missing map readback")
         print("Two ordered map assignments and chained guest return checked under the model.")

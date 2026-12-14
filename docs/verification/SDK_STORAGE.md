@@ -306,3 +306,21 @@ the caller declarations and both invocations of the same leaf helper.
 The supported shape has one map. Opaque bodies, recursive calls, multiple
 mutable map arguments and escaping map references keep the projection open.
 The model still relies on the compiler's borrow checking.
+
+### Writer guest words and chained return
+
+The generated `invokeWrite` admits each input word using its ABI slot's
+codec in declaration order. `reject_input_i` requires successful admission
+only for earlier arguments and identifies the failing slot and error.
+`abi_commit` relates the exact Void result and final state to successful
+map preparation and transaction commit. `abi_post` derives the stored map
+and decoded unit result from that successful invocation. Separate laws
+cover preparation failure and rollback on a failed save.
+
+For compatible readers, `after_guest_write` connects the admitted writer
+words to the subsequent read result under the supplied read frame and
+export capacity. The writer uses a supplied frame throughout, with no
+intermediate allocation or budget model. The two guest frames can differ.
+These statements describe the decoded projection. Compiled wrapper execution
+and production SDK conversion correspondence remain open. Earlier writer
+receipts need regeneration because the checked claim inventory has changed.

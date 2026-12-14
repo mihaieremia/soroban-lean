@@ -224,12 +224,17 @@ theorem failed_save (ctx : Context) (s t : State) (m : CollectionAbi.Entries) (e
   read_after_failure (target ctx) failed
 """
 
-def chain(model, ns, arg_codec, ret_codec):
+def chain(model, ns, arg_codec, ret_codec, slots, output):
     args, inputs = binders(model)
     premise, start, previous, rep, extra = initial(model)
     operation = "prepare ctx s" if premise else "StoredMap.populate schema []"
     body = render(model).split("namespace RecordProof.Ledger\n")[1].split("end RecordProof.Ledger")[0]
     proof = laws(model).split("namespace RecordProof.Ledger\n")[1]
+    _, abi = abi_laws(model, slots, output)
+    words = " ".join(f"w{i}" for i in range(len(slots)))
+    decoding = "\n    ".join(f"(h{i} : {codec}.fromGuest frame w{i} = .ok a{i})"
+                             for i, codec in enumerate(slots))
+    hs = " ".join(f"h{i}" for i in range(len(slots)))
     view = f"((pairs {inputs}).foldl StoredMap.replaceAt {previous}) owner"
     return f"""
 namespace {ns}
@@ -248,6 +253,18 @@ theorem return_populated {args} (ctx : Context) (s t : State) (m : CollectionAbi
   apply abi_readback ctx t owner _ _ f arg decoded capacity
   simp only [readLedger, load]
   exact congrArg Except.ok (rep.2 owner)
+{abi}
+theorem after_guest_write {args} (ctx : Context) (s t : State)
+    (frame : GuestAbi.Frame) ({words} : Value.Word)
+    {decoding}
+{premise}    (committed : invokeWrite ctx s frame {words} = .returned Value.fromVoid frame t)
+    (owner : StellarAsset.Address) (f : GuestAbi.Frame) (arg : Value.Word)
+    (decoded : {arg_codec}.fromGuest f arg = .ok owner)
+    (capacity : {view} = none ∨ (f.objects.length < 2^31 ∧ f.relative.length < 2^31)) :
+    ∃ w g, invokeRead ctx t f arg = .returned w g ∧
+      {ret_codec}.fromGuest g w = .ok ({view}) := by
+  obtain ⟨m, built, saved⟩ := (abi_commit {inputs} ctx s frame {words} {hs} t).mp committed
+  exact return_populated {inputs} ctx s t m {extra}built saved owner f arg decoded capacity
 end {ns}
 """
 
@@ -283,3 +300,96 @@ theorem untouched {args} (ctx : Context) (s t : State) (m : CollectionAbi.Entrie
   rw [preserve _ _ outside] at found
   exact found
 """
+
+
+def abi_laws(model, slots, output):
+    """Use the schema's actual slot bindings, including codecs shared with other endpoints."""
+    args, inputs = binders(model)
+    premise, _, previous, _, _ = initial(model)
+    record = "T_" + identifier(model["record"].split("::")[-1])
+    operation = "prepare ctx s" if premise else "StoredMap.populate schema []"
+    error_type = "Failure" if premise else "Map.Error Empty"
+    words = " ".join(f"w{i}" for i in range(len(slots)))
+    params = f"(frame : GuestAbi.Frame) ({words} : Value.Word)"
+    call = f"invokeWrite ctx s frame {words}"
+    conditions, patterns, errors, names = [], [], [], []
+    for i, codec in enumerate(slots):
+        expression = f"{codec}.fromGuest frame w{i}"
+        indent = "  " * (i + 1)
+        patterns.extend([f"{indent}match {expression} with",
+                         f"{indent}| .error e => .inputFailure {i} e",
+                         f"{indent}| .ok a{i} =>"])
+        name = f"reject_input_{i}"
+        names.append(name)
+        prior = " ".join(f"(a{j} : {'StellarAsset.Address' if t == ADDRESS else record})"
+                         for j, t in enumerate(model["inputs"][:i]))
+        errors.append(f"""
+theorem {name} (ctx : Context) (s : State) {params} {prior}
+    {' '.join(conditions)} (e : HostError) (bad : {expression} = .error e) :
+    {call} = .inputFailure {i} e := by
+  simp only [invokeWrite, {''.join(f'h{j}, ' for j in range(i))}bad]
+""")
+        conditions.append(f"(h{i} : {expression} = .ok a{i})")
+    patterns.append(f"{indent}  executeWrite ctx s frame (pairs {inputs})")
+    hs = ", ".join(f"h{i}" for i in range(len(slots)))
+    signature = f"{args} (ctx : Context) (s : State) {params}\n    " + "\n    ".join(conditions)
+    laws = f"""
+inductive WriteOutcome where
+  | inputFailure (slot : Nat) (error : HostError)
+  | buildFailure (error : {error_type})
+  | saveFailure (error : HostError) (state : State)
+  | exportFailure (error : HostError)
+  | returned (word : Value.Word) (frame : GuestAbi.Frame) (state : State)
+
+def executeWrite (ctx : Context) (s : State) (frame : GuestAbi.Frame)
+    (updates : List (StellarAsset.Address × {record})) : WriteOutcome :=
+  match {operation} updates with
+  | .error e => .buildFailure e
+  | .ok m =>
+    match runTx ((target ctx).set m) s with
+    | (.error e, t) => .saveFailure e t
+    | (.ok (), t) =>
+      match GuestAbi.encode frame ({output}.encode ()) with
+      | .error e => .exportFailure e
+      | .ok (word, next) => .returned word next t
+
+def invokeWrite (ctx : Context) (s : State) {params} : WriteOutcome :=
+{chr(10).join(patterns)}
+{''.join(errors)}
+theorem abi_commit {signature}
+    (t : State) :
+    {call} = .returned Value.fromVoid frame t ↔
+      ∃ m, {operation} (pairs {inputs}) = .ok m ∧
+        runTx ((target ctx).set m) s = (.ok (), t) := by
+  have enc : GuestAbi.encode frame ({output}.encode ()) = .ok (Value.fromVoid, frame) := rfl
+  simp only [invokeWrite, {hs}, executeWrite, enc]
+  cases build : {operation} (pairs {inputs}) with
+  | error => simp
+  | ok m =>
+    cases saved : runTx ((target ctx).set m) s with
+    | mk r u => cases r <;> simp [saved]
+
+theorem abi_post {signature}
+    (t : State)
+{premise}    (returned : {call} = .returned Value.fromVoid frame t) :
+    {output}.fromGuest frame Value.fromVoid = .ok () ∧
+    ∃ m, (target ctx).read t = .ok (some m) ∧
+      StoredMap.Represents schema m ((pairs {inputs}).foldl StoredMap.replaceAt {previous}) := by
+  obtain ⟨m, built, saved⟩ := (abi_commit {inputs} ctx s frame {words} {hs.replace(',', '')} t).mp returned
+  have enc : GuestAbi.encode frame ({output}.encode ()) = .ok (Value.fromVoid, frame) := rfl
+  exact ⟨({output}.guest_roundtrip () enc).1, m,
+    populated {inputs} ctx s t m {'xs initial ' if premise else ''}built saved⟩
+
+theorem abi_build_failure {signature}
+    (e : {error_type}) (bad : {operation} (pairs {inputs}) = .error e) :
+    {call} = .buildFailure e := by
+  simp only [invokeWrite, {hs}, executeWrite, bad]
+
+theorem abi_save_failure {signature}
+    (m : CollectionAbi.Entries) (built : {operation} (pairs {inputs}) = .ok m)
+    (t : State) (e : HostError) (bad : runTx ((target ctx).set m) s = (.error e, t)) :
+    {call} = .saveFailure e t ∧ (target ctx).read t = (target ctx).read s := by
+  refine ⟨?_, failed_save ctx s t m e bad⟩
+  simp only [invokeWrite, {hs}, executeWrite, built, bad]
+"""
+    return names + ["abi_commit", "abi_post", "abi_build_failure", "abi_save_failure"], laws

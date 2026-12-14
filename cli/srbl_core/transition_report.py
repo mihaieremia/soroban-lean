@@ -125,11 +125,15 @@ def plan(subject):
     require(not result["diagnostics"], "incomplete codec schema")
     writes = model["writes"]
     if model["format"] == "srbl-map-builder-v1":
-        _check_builder(schema, result, model)
+        inputs, output = _check_builder(schema, result, model)
         generated = map_builder_transition.render(model)
         names = ["populated", "failed_save"]
         laws = map_builder_transition.laws(model)
-        assumption = "Decoded arguments and ordered Map.set calls. Readback assumes successful population and save."
+        extra, abi = map_builder_transition.abi_laws(model, inputs, output)
+        names += extra
+        laws += abi
+        assumption = ("Modeled guest argument admission in a supplied frame and ordered Map.set calls. "
+                      "Intermediate allocations and production trap lowering remain open.")
         if "loaded" in model:
             names += ["missing_map", "load_failure", "untouched"]
             laws += map_builder_transition.loaded_laws(model)
@@ -148,11 +152,12 @@ def plan(subject):
         require(all(slots), "missing read ABI codec")
         laws = map_read_transition.laws(model, *slots)
         if subject.get("writers"):
+            writer_slots = {}
             for writer in subject["writers"]:
                 if writer["format"] == "srbl-map-builder-v1":
-                    _check_builder(schema, result, writer)
+                    writer_slots[writer["endpoint"]] = _check_builder(schema, result, writer)
                     generated = "import SorobanLean.SDK.MapBuilder\n" + generated
-            extra, chained = transition_chain.generate(model, subject["writers"], *slots)
+            extra, chained = transition_chain.generate(model, subject["writers"], *slots, writer_slots)
             generated = "import SorobanLean.SDK.WriteSequence\n" + generated
             names = names + extra
             laws += chained
@@ -339,3 +344,6 @@ def _check_builder(schema, result, model):
             [arg["type"] for arg in functions[0]["inputs"]] == expected and
             all(f"{method}::input:{i}" in result["abi_codecs"] for i in range(len(expected))),
             "map writer ABI mismatch")
+    bindings = result["abi_codecs"]
+    require(f"{method}::output:0" in bindings, "missing unit return codec")
+    return [bindings[f"{method}::input:{i}"] for i in range(len(expected))], bindings[f"{method}::output:0"]

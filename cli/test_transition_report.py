@@ -53,6 +53,20 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(model["writes"][0]["value"][1], [[0, 1], [2, 3]])
         schema = tr.read(base / "schema.json")
         writer = next(fn for fn in schema["functions"] if fn["name"] == "replace")
+        generated = tr.plan(dict(schema=schema, transition=model))
+        names = {name.split(".")[-1] for name in generated["theorems"]}
+        self.assertTrue({"abi_commit", "abi_post", "abi_build_failure", "abi_save_failure"} <= names)
+        self.assertEqual({name for name in names if name.startswith("reject_input_")},
+                         {f"reject_input_{i}" for i in range(len(writer["inputs"]))})
+        source_text = generated["source"].split("def invokeWrite", 1)[1].split("theorem", 1)[0]
+        bindings = generated["abi_codecs"]
+        offsets = [source_text.index(f"{bindings[f'replace::input:{i}']}.fromGuest frame w{i}")
+                   for i in range(len(writer["inputs"]))]
+        self.assertEqual(offsets, sorted(offsets))
+        writer["outputs"] = ["Address"]
+        with self.assertRaisesRegex(CheckError, "map writer ABI mismatch"):
+            tr.plan(dict(schema=schema, transition=model))
+        writer["outputs"] = []
         writer["inputs"].reverse()
         with self.assertRaisesRegex(CheckError, "map writer ABI mismatch"):
             tr.plan(dict(schema=schema, transition=model))
