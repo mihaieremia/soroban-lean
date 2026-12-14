@@ -285,6 +285,11 @@ def _retry_codec(report, row, original, root, out, timeout, cargo_args, selector
         functions = link_sources(out / "contract.llbc", Path(attempt["lean"]), full_span=True)
         evidence = _codec_evidence(original, functions, row["name"])
         evidence["opaque_entrypoints"] = siblings
+        rewrite = attempt.get("llbc_rewrite")
+        if rewrite:
+            evidence["assumptions"].append(diverging_calls.ASSUMPTION)
+            evidence["llbc_rewrite"] = {k: rewrite[k] for k in
+                                        ("name", "charon_llbc_sha256", "rewritten_llbc_sha256")}
         if compatibility:
             evidence["compatibility"] = {k: v for k, v in compatibility.items() if k != "path"}
             evidence["assumptions"].append("Extraction used the recorded dependency compatibility override.")
