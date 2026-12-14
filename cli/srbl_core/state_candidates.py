@@ -83,7 +83,7 @@ def _updates(row, fields):
                 # same field, once. Never infer persistence from Map.set alone.
                 commits = [(j, e) for j, e in enumerate(effects)
                            if e.get("field") == field and e["op"] in ("set", "remove")]
-                if len(commits) == 1:
+                if len(commits) == 1 and "bind" in effect:
                     j, final = commits[0]
                     var = effect["bind"]
                     if j > i and final.get("value") == var:
@@ -92,7 +92,8 @@ def _updates(row, fields):
                 continue
             key = effect.get("address", info["key"])
             if op == "get":
-                if _zero(effect.get("default", "0"), ty):
+                # A read returned without a binding cannot originate a later delta.
+                if "bind" in effect and _zero(effect.get("default", "0"), ty):
                     origins[effect["bind"]] = dict(field=field, key=key, type=ty, read=i)
             else:
                 kind = "address" if "address" in effect else "slot"

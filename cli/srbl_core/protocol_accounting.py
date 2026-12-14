@@ -54,13 +54,13 @@ def _origin(raw, origins, inputs):
         raw = raw[1:-1]
     binary = (re.fullmatch(r"(\w+)\.checked_(add|sub)\((\w+)\)\.unwrap\(\)", raw)
               or re.fullmatch(r"(\w+)([+-])(\w+)", raw))
+    name = binary[1] if binary else raw
+    require(name in origins, "value is not a tracked storage read")
     if binary:
-        field, arg, _ = origins[binary[1]]
+        field, arg, _ = origins[name]
         require(arg is None and binary[3] in inputs, "unsupported delta")
-        term = field, binary[3], 1 if binary[2] in ("+", "add") else -1
-    else:
-        term = origins[raw]
-    return term
+        return field, binary[3], 1 if binary[2] in ("+", "add") else -1
+    return origins[name]
 
 
 def _selectors(row, origins, changes):
@@ -81,7 +81,7 @@ def _selectors(row, origins, changes):
             continue
         try:
             field, arg, sign = _origin(value, origins, row["inputs"])
-        except (KeyError, CheckError):
+        except CheckError:
             return []
         if arg is None:
             selectors.append({"pre": field})
@@ -103,6 +103,7 @@ def _deltas(row):
             if "bind" not in item and item is row["effects"][-1] and row["output"] in UNSIGNED:
                 return changes, [{"post": item["field"]}]
             require(item["field"] not in changes, "read after write")
+            require("bind" in item, "unbound read is supported only as the final unsigned result")
             origins[item["bind"]] = (item["field"], None, 0)
             continue
         raw = item["value"]
@@ -172,7 +173,7 @@ def _slot_spec(effects):
 def _numeric_proposal(effects):
     try:
         return _slot_spec(effects)
-    except (CheckError, KeyError):
+    except CheckError:
         pass
     for engine in (slot_relations, slot_inequalities, protocol_spreads):
         try:

@@ -39,10 +39,11 @@ impl Book {
 """
 
 
-def inputs(text, name):
+def inputs(text, name, typed_output=False):
     row = storage_effects.extract(text, [name], address_keys=True)["endpoints"][name]
     args = [dict(name=k, type=v.lower()) for k, v in row["inputs"].items()]
-    ep = dict(name=name, abi=dict(name=name, inputs=args, outputs=[]))
+    outputs = storage_effects.result_types(row["output"]) if typed_output else []
+    ep = dict(name=name, abi=dict(name=name, inputs=args, outputs=outputs))
     package = dict(status="discovered", endpoints=[ep], project=dict(source="lib.rs"))
     with tempfile.TemporaryDirectory() as root:
         Path(root, "lib.rs").write_text(text)
@@ -159,6 +160,32 @@ class StateCandidates(unittest.TestCase):
         predicates = goals(split, "update")
         self.assertEqual({p["collection"]["storage"] for p in predicates}, {"instance", "temporary"})
         self.assertFalse(any(p["operation"] == "storage_conservation" for p in predicates))
+
+    def test_unbound_tail_reads_are_not_origins(self):
+        # A read returned directly has no local binding and can supply no delta.
+        tail = """
+#![no_std]
+use soroban_sdk::{contract, contractimpl, contracttype, Env};
+#[contracttype]
+pub enum Key { Units }
+#[contract]
+pub struct Book;
+#[contractimpl]
+impl Book {
+    pub fn total(e: Env) -> u64 {
+        e.storage().instance().get(&Key::Units).unwrap_or(0)
+    }
+}
+"""
+        scan, resolved, closures = inputs(tail, "total", typed_output=True)
+        rows, coverage = state_candidates.analyze(scan, resolved, closures)
+        self.assertEqual(rows, [])
+        self.assertEqual(coverage["p::total"]["status"], "no_supported_update")
+        # An unbound map read cannot be the local map committed back later.
+        fields = dict(tally=dict(key="Key::Tally", storage="instance", type="Map<Address,i128>"))
+        row = dict(inputs={}, effects=[dict(op="get", field="tally"),
+                                       dict(op="set", field="tally", value="m")])
+        self.assertEqual(state_candidates._updates(row, fields), {})
 
     def test_open_scoped_and_bound(self):
         args = scan, sites, closures = inputs(DIRECT, "move_units")
