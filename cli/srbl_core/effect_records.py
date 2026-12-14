@@ -7,7 +7,12 @@ dispatch on the record class, where every optional key is an explicit None:
 - get / has carry bind=None for a read returned as the tail expression.
 - get carries default only for unwrap_or, result_index only for tuple results.
 - address is set only for Address-keyed fields.
-- let, map_set and require_auth have no field.
+- let, map_set, field_set, require_auth and opaque have no field.
+- field_set assigns one member of a local struct value, e.g. a map entry.
+- opaque is a statement the model does not interpret: a guard, an event, a
+  TTL extension, a cross-contract call or a computed value. kind says which.
+  It carries bind for a computed value and helpers for the cited local
+  callees. Extraction emits it only after checking it writes no storage.
 
 parse() is the validation boundary. A dict of the wrong shape raises
 CheckError there instead of a KeyError deep inside a consumer.
@@ -67,15 +72,35 @@ class MapSet:
 
 
 @dataclass(frozen=True)
+class FieldSet:
+    variable: str
+    member: str
+    value: str
+    op = "field_set"
+
+
+@dataclass(frozen=True)
+class Opaque:
+    kind: str
+    text: str
+    bind: Optional[str] = None
+    helpers: Optional[str] = None
+    op = "opaque"
+
+
+OPAQUE_KINDS = ("guard", "event", "ttl", "external_call", "call", "value")
+
+
+@dataclass(frozen=True)
 class RequireAuth:
     address: str
     op = "require_auth"
 
 
-Effect = Union[Get, Has, Set, Remove, Let, MapSet, RequireAuth]
+Effect = Union[Get, Has, Set, Remove, Let, MapSet, FieldSet, Opaque, RequireAuth]
 Storage = (Get, Has, Set, Remove)
 Write = (Set, Remove)
-KINDS = {cls.op: cls for cls in (Get, Has, Set, Remove, Let, MapSet, RequireAuth)}
+KINDS = {cls.op: cls for cls in (Get, Has, Set, Remove, Let, MapSet, FieldSet, Opaque, RequireAuth)}
 
 
 def parse(raw) -> Effect:
@@ -102,6 +127,8 @@ def parse(raw) -> Effect:
     record = cls(**{k: v for k, v in raw.items() if k != "op"})
     if isinstance(record, Get) and record.result_index is not None and record.bind is None:
         raise CheckError("get effect with result_index must bind the result")
+    if isinstance(record, Opaque) and record.kind not in OPAQUE_KINDS:
+        raise CheckError(f"unknown opaque effect kind {record.kind!r}")
     return record
 
 
@@ -126,15 +153,15 @@ def validate(effects):
 
 
 def field_of(record: Effect) -> Optional[str]:
-    """The ledger field of a storage access, None for let/map_set/require_auth."""
+    """The ledger field of a storage access, None for every local or opaque effect."""
     return record.field if isinstance(record, Storage) else None
 
 
 def bind_of(record: Effect) -> Optional[str]:
-    """The local a read or let introduces, None for an unbound tail read."""
-    return record.bind if isinstance(record, (Get, Has, Let)) else None
+    """The local a read, let or opaque value introduces, None for an unbound tail read."""
+    return record.bind if isinstance(record, (Get, Has, Let, Opaque)) else None
 
 
 def value_of(record: Effect) -> Optional[str]:
-    """The source expression a set, let or map_set stores, else None."""
-    return record.value if isinstance(record, (Set, Let, MapSet)) else None
+    """The source expression a set, let, map_set or field_set stores, else None."""
+    return record.value if isinstance(record, (Set, Let, MapSet, FieldSet)) else None

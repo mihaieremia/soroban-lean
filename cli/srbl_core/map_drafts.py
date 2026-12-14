@@ -19,7 +19,8 @@ from .lean import signature_hashes, statement_hashes, theorem_commands
 _INTEGER = r"[iu](?:32|64|128)"
 _MAP_TYPE = re.compile(r"Map<Address,(" + _INTEGER + r")>")
 _MAP_READ = re.compile(r"(\w+)\.get\((\w+)(?:\.clone\(\))?\)\.unwrap_or\(([0-9][0-9_]*)(?:" + _INTEGER + r")?\)")
-_TOKEN = re.compile(r"\s*(?:(\d[\d_]*)(?:" + _INTEGER + r")?|(\w+)|(\.checked_(?:add|sub)\(|\.unwrap\(\)|\.clone\(\)|[-+()]))")
+_TOKEN = re.compile(r"\s*(?:(\d[\d_]*)(?:" + _INTEGER + r")?|(\w+(?:\.(?!checked_|unwrap|clone)\w+)?)|"
+                    r"(\.checked_(?:add|sub)\(|\.unwrap(?:_optimized)?\(\)|\.clone\(\)|[-+()]))")
 ASSUMPTIONS = [
     "The draft concerns the extracted straight-line effects of one successful call, not compiled execution.",
     "Address arguments have an injective integer encoding, so equal arguments denote one map key.",
@@ -31,8 +32,8 @@ class Unsupported(Exception):
     """The effects leave this exact map-program subset."""
 
 
-def _expr(text, scope):
-    """Parse sums, differences, literals, names and checked add/sub with unwrap."""
+def _expr(text, scope, records=(), member=None):
+    """Parse sums, differences, literals, names, `entry.member` and checked add/sub with unwrap."""
     tokens, pos = [], 0
     while pos < len(text):
         m = _TOKEN.match(text, pos)
@@ -50,6 +51,11 @@ def _expr(text, scope):
         i += 1
         if kind == "lit":
             node = ("lit", value)
+        elif kind == "name" and "." in value:
+            var, field = value.split(".")
+            if var not in records or field != member:
+                raise Unsupported(f"unknown member {value}")
+            node = ("member", var)
         elif kind == "name":
             if value not in scope:
                 raise Unsupported(f"unknown name {value}")
@@ -67,7 +73,7 @@ def _expr(text, scope):
             if op == ".clone()":
                 continue
             other = binary()
-            if tokens[i:i + 2] != [("op", ")"), ("op", ".unwrap()")]:
+            if tokens[i] != ("op", ")") or tokens[i + 1] not in (("op", ".unwrap()"), ("op", ".unwrap_optimized()")):
                 raise Unsupported("checked arithmetic must unwrap")
             i += 2
             node = ("add" if op == ".checked_add(" else "sub", node, other)
@@ -88,43 +94,97 @@ def _expr(text, scope):
     return node
 
 
-def program(row, fields, field):
-    """Translate effects into reads, lets and map updates of one committed map, or raise Unsupported."""
+def program(row, fields, field, member=None):
+    """Translate effects into reads, lets and map updates of one committed map, or raise Unsupported.
+
+    An integer map reads with a default. A struct map, e.g. Map<Address, Record>,
+    reads entries that abort when absent and tracks one integer member; every
+    other member is an opaque value that only moves with its entry. Computed
+    locals become free parameters. Guards, events, TTL extensions and
+    cross-contract calls are skipped and named in prog["skipped"].
+    """
     info = fields.get(field) or {}
-    if not _MAP_TYPE.fullmatch(info.get("type") or ""):
-        raise Unsupported("not an Address-keyed integer map")
+    ty = info.get("type") or ""
+    struct = re.fullmatch(r"Map<Address,([A-Z]\w*)>", ty)
+    if not _MAP_TYPE.fullmatch(ty) and not struct:
+        raise Unsupported("not an Address-keyed integer or struct map")
+    if struct:
+        if member is None:
+            raise Unsupported("struct map draft names no tracked member")
+        if not re.fullmatch(_INTEGER, row.get("record_members", {}).get(f"{struct[1]}.{member}", "")):
+            raise Unsupported(f"member {member} has no integer type")
     inputs = row["inputs"]
-    keys = [k for k, ty in inputs.items() if ty == "Address"]
-    ints = [k for k, ty in inputs.items() if re.fullmatch(_INTEGER, ty)]
+    keys = [k for k, t in inputs.items() if t == "Address"]
+    ints = [k for k, t in inputs.items() if re.fullmatch(_INTEGER, t)]
     if len(keys) + len(ints) != len(inputs):
         raise Unsupported("unsupported argument type")
-    scope = set(ints)
-    maps, version, steps, committed = {}, count(1), [], None
+    local_types = row.get("local_types", {})
+    scope, opaque, records = set(ints), [], {}
+    maps, version, steps, committed, skipped = {}, count(1), [], None, []
+
+    def free(bind):
+        """An uninterpreted integer local: a parameter of the model."""
+        if re.fullmatch(_INTEGER, local_types.get(bind, "")):
+            opaque.append(bind)
+            scope.add(bind)
+
     for effect in effect_records.of(row):
-        if committed is not None:
-            raise Unsupported("effect after commit")
         if isinstance(effect, effect_records.RequireAuth):
             continue
+        if isinstance(effect, effect_records.Opaque):
+            skipped.append(effect.kind)
+            if effect.bind is not None:
+                free(effect.bind)
+            continue
+        if (isinstance(effect, (effect_records.Get, effect_records.Has)) and effect.field != field
+                and effect.address is None):
+            # Another ledger entry is only a value here.
+            if effect.bind is not None and isinstance(effect, effect_records.Get):
+                free(effect.bind)
+            continue
+        if committed is not None:
+            raise Unsupported(f"{effect.op} effect after the map commit")
         if (isinstance(effect, effect_records.Get) and effect.field == field and effect.bind is not None
                 and effect.default is None and effect.address is None):
-            if maps:
+            if maps and not struct:
                 raise Unsupported("second map read")
+            # Before the single commit, every read of the field sees the entry state.
             maps[effect.bind] = "m0"
         elif isinstance(effect, effect_records.Let):
             read = _MAP_READ.fullmatch(effect.value)
-            if read and read[1] in maps:
+            entry = state_candidates.RECORD_READ.fullmatch(effect.value) if struct else None
+            if read and read[1] in maps and not struct:
                 if read[2] not in keys:
                     raise Unsupported("map key is not an Address argument")
                 steps.append(("read", effect.bind, maps[read[1]], read[2], int(read[3].replace("_", ""))))
+            elif entry and entry[1] in maps:
+                if entry[2] not in keys:
+                    raise Unsupported("map key is not an Address argument")
+                steps.append(("get", effect.bind, maps[entry[1]], entry[2]))
+                records[effect.bind] = True
+                continue
+            elif struct and _MAP_READ.fullmatch(effect.value):
+                raise Unsupported("struct entry read with a default")
             else:
-                steps.append(("let", effect.bind, _expr(effect.value, scope)))
+                steps.append(("let", effect.bind, _expr(effect.value, scope, records, member)))
             scope.add(effect.bind)
+        elif isinstance(effect, effect_records.FieldSet):
+            if effect.variable not in records:
+                raise Unsupported(f"member update of untracked local {effect.variable}")
+            if effect.member != member:
+                raise Unsupported(f"update of untracked member {effect.member}")
+            steps.append(("field", effect.variable, _expr(effect.value, scope, records, member)))
         elif isinstance(effect, effect_records.MapSet) and effect.variable in maps:
             key = effect.index.removesuffix(".clone()")
             if key not in keys:
                 raise Unsupported("map key is not an Address argument")
             new = f"m{next(version)}"
-            steps.append(("set", new, maps[effect.variable], key, _expr(effect.value, scope)))
+            if struct:
+                if effect.value not in records:
+                    raise Unsupported("map entry value is not a read entry")
+                steps.append(("set", new, maps[effect.variable], key, ("entry", effect.value)))
+            else:
+                steps.append(("set", new, maps[effect.variable], key, _expr(effect.value, scope)))
             maps[effect.variable] = new
         elif (isinstance(effect, effect_records.Set) and effect.field == field and effect.address is None
               and effect.value in maps):
@@ -133,7 +193,18 @@ def program(row, fields, field):
             raise Unsupported(f"unsupported effect {effect.op}")
     if committed is None:
         raise Unsupported("map is not committed")
-    return dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed)
+    used = {name for step in steps for name in _names(step)}
+    opaque = [name for name in dict.fromkeys(opaque) if name in used]
+    return dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed,
+                record=bool(struct), opaque=opaque, skipped=sorted(set(skipped)))
+
+
+def _names(node):
+    if isinstance(node, tuple):
+        if node[:1] in (("var",), ("member",)):
+            return {node[1]}
+        return set().union(*(_names(n) for n in node[1:]))
+    return set()
 
 
 def _value(node, env):
@@ -142,18 +213,30 @@ def _value(node, env):
         return node[1]
     if kind == "var":
         return env[node[1]]
+    if kind == "member":
+        return env[node[1]][0]
+    if kind == "entry":
+        return env[node[1]]
     a, b = _value(node[1], env), _value(node[2], env)
     return a + b if kind == "add" else a - b
 
 
 def run_program(prog, pre, args):
+    """The committed map, or None when a struct entry read aborts the call."""
     maps, env = {"m0": dict(pre)}, dict(args)
     for step in prog["steps"]:
         if step[0] == "read":
             _, bind, m, key, default = step
             env[bind] = maps[m].get(args[key], default)
+        elif step[0] == "get":
+            _, bind, m, key = step
+            if args[key] not in maps[m]:
+                return None
+            env[bind] = maps[m][args[key]]
         elif step[0] == "let":
             env[step[1]] = _value(step[2], env)
+        elif step[0] == "field":
+            env[step[1]] = (_value(step[2], env), env[step[1]][1])
         else:
             _, new, old, key, node = step
             maps[new] = {**maps[old], args[key]: _value(node, env)}
@@ -171,7 +254,13 @@ def _partitions(items):
         yield [[first]] + part
 
 
-def holds(predicate, pre, args, post, k):
+def _tracked(entry, record):
+    if entry is None:
+        return 0
+    return entry[0] if record else entry
+
+
+def holds(predicate, pre, args, post, k, record=False):
     relation = predicate["relation"]
     if predicate["operation"] == "storage_frame":
         if any(args[key] == k for key in relation["excluding"]):
@@ -179,26 +268,74 @@ def holds(predicate, pre, args, post, k):
         return post.get(k) == pre.get(k)
     delta = sum(site["sign"] * args[site["amount"]] for site in predicate["observations"]
                 if args[site["key"]] == k)
-    return post.get(k, 0) == pre.get(k, 0) + delta
+    return _tracked(post.get(k), record) == _tracked(pre.get(k), record) + delta
+
+
+def _gap(prog, predicate, pre, args, k):
+    """post − (pre + matching deltas) of the tracked value at k, or None if the call aborts."""
+    post = run_program(prog, pre, args)
+    if post is None:
+        return None
+    record = prog["record"]
+    delta = sum(site["sign"] * args[site["amount"]] for site in predicate["observations"]
+                if args[site["key"]] == k)
+    return _tracked(post.get(k), record) - _tracked(pre.get(k), record) - delta
 
 
 def counterexample(prog, predicate):
-    """Search every aliasing pattern with generic values; return the first violation."""
-    primes = [3, 5, 7, 11, 13, 17, 19, 23]
-    require(len(prog["ints"]) <= len(primes) and len(prog["keys"]) <= 6, "too many arguments to search")
-    for part in _partitions(prog["keys"]):
-        args = {name: primes[i] for i, name in enumerate(prog["ints"])}
-        for cls, members in enumerate(part, start=1):
+    """Search every aliasing pattern with generic values; return the first violation.
+
+    The model is affine in its computed locals, so a reconciliation gap is
+    d0 + Σ a·o. A violation with every a = 0 holds for all computed values;
+    otherwise it holds exactly off the hyperplane Σ a·o = −d0, which the
+    witness names in `unless`. Frames must fail for generic and zero values.
+    """
+    primes = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41]
+    free = prog["ints"] + prog["opaque"]
+    require(len(free) <= len(primes) // 2 and len(prog["keys"]) <= 6, "too many arguments to search")
+    record = prog["record"]
+    reconcile = predicate["operation"] == "storage_reconciliation"
+    # Only keys the program indexes can alias meaningfully; the rest stay apart.
+    indexed = [k for k in prog["keys"] if any(step[0] in ("read", "get", "set") and k in step for step in prog["steps"])]
+    others = [k for k in prog["keys"] if k not in indexed]
+    found = None
+    for part in _partitions(indexed):
+        base = {name: primes[i] for i, name in enumerate(prog["ints"])}
+        for cls, members in enumerate(part + [[k] for k in others], start=1):
             for name in members:
-                args[name] = cls
-        universe = range(1, len(part) + 2)
-        for pre in ({}, {k: 100 * k + 1 for k in universe}):
-            post = run_program(prog, pre, args)
+                base[name] = cls
+        universe = range(1, len(part) + len(others) + 2)
+        full = {k: (100 * k + 1, 1000 * k + 7) if record else 100 * k + 1 for k in universe}
+        generic = {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}
+        zero = {n: 0 for n in prog["opaque"]}
+        for pre in ([full] if record else [{}, full]):
             for k in universe:
-                if not holds(predicate, pre, args, post, k):
-                    return dict(arguments={n: args[n] for n in prog["inputs"]}, pre=pre, key=k,
-                                post=post.get(k), aliases=[sorted(p) for p in part if len(p) > 1])
-    return None
+                if reconcile:
+                    gap = _gap(prog, predicate, pre, dict(base, **generic), k)
+                    if not gap:
+                        continue
+                    d0 = _gap(prog, predicate, pre, dict(base, **zero), k)
+                    slopes = {n: _gap(prog, predicate, pre, {**base, **zero, n: 1}, k) - d0
+                              for n in prog["opaque"]}
+                    unless = {n: a for n, a in slopes.items() if a}
+                else:
+                    runs = [dict(base, **values) for values in (generic, zero)]
+                    posts = [run_program(prog, pre, args) for args in runs]
+                    if any(post is None or holds(predicate, pre, args, post, k, record)
+                           for post, args in zip(posts, runs)):
+                        continue
+                    unless, d0 = {}, 0
+                post = run_program(prog, pre, dict(base, **generic))
+                witness = dict(arguments={n: base[n] for n in prog["inputs"]}, pre=pre, key=k,
+                               post=post.get(k), aliases=[sorted(p) for p in part if len(p) > 1],
+                               opaque=sorted(prog["opaque"]))
+                if unless:
+                    witness["unless"] = dict(coefficients=unless, equals=-d0)
+                elif found is None or "unless" in found:
+                    return witness
+                if found is None:
+                    found = witness
+    return found
 
 
 def _lean_expr(node):
@@ -206,57 +343,117 @@ def _lean_expr(node):
         return f"({node[1]} : Int)"
     if node[0] == "var":
         return f"v_{node[1]}"
+    if node[0] == "member":
+        return f"v_{node[1]}.1"
+    if node[0] == "entry":
+        return f"v_{node[1]}"
     sym = "+" if node[0] == "add" else "-"
     return f"({_lean_expr(node[1])} {sym} {_lean_expr(node[2])})"
 
 
+def _entry(prog):
+    return "(Int × Int)" if prog["record"] else "Int"
+
+
+def _params(prog):
+    return prog["inputs"] + prog["opaque"]
+
+
 def lean_program(name, prog):
-    params = " ".join(f"(v_{n} : Int)" for n in prog["inputs"])
-    lines = [f"def {name} (m0 : Int → Option Int) {params} : Int → Option Int :="]
+    params = " ".join(f"(v_{n} : Int)" for n in _params(prog))
+    entry = _entry(prog)
+    result = f"Option (Int → Option {entry})" if prog["record"] else f"Int → Option {entry}"
+    lines = [f"def {name} (m0 : Int → Option {entry}) {params} : {result} :="]
     for step in prog["steps"]:
         if step[0] == "read":
             _, bind, m, key, default = step
             lines.append(f"  let v_{bind} := ({m} v_{key}).getD ({default} : Int)")
+        elif step[0] == "get":
+            _, bind, m, key = step
+            lines += [f"  match {m} v_{key} with", "  | none => none", f"  | some v_{bind} =>"]
         elif step[0] == "let":
             lines.append(f"  let v_{step[1]} := {_lean_expr(step[2])}")
+        elif step[0] == "field":
+            lines.append(f"  let v_{step[1]} := ({_lean_expr(step[2])}, v_{step[1]}.2)")
         else:
             _, new, old, key, node = step
             lines.append(f"  let {new} := upd {old} v_{key} {_lean_expr(node)}")
-    lines.append(f"  {prog['result']}")
+    lines.append(f"  {'some ' if prog['record'] else ''}{prog['result']}")
     return "\n".join(lines)
 
 
-def claim(fn, prog, predicate):
-    binders = " ".join(f"(v_{n} : Int)" for n in prog["inputs"])
-    call = f"({fn} pre {' '.join('v_' + n for n in prog['inputs'])})"
+def _body(prog, predicate, post):
     relation = predicate["relation"]
     if predicate["operation"] == "storage_frame":
         guards = "".join(f"k ≠ v_{key} → " for key in relation["excluding"])
-        body = f"{guards}{call} k = pre k"
-    else:
-        terms = [f"(if k = v_{s['key']} then {'-' if s['sign'] == -1 else ''}v_{s['amount']} else 0)"
-                 for s in predicate["observations"]]
-        body = f"({call} k).getD 0 = (pre k).getD 0 + ({' + '.join(terms)})"
-    return f"∀ (pre : Int → Option Int) {binders} (k : Int), {body}"
+        return f"{guards}{post} k = pre k"
+    terms = [f"(if k = v_{s['key']} then {'-' if s['sign'] == -1 else ''}v_{s['amount']} else 0)"
+             for s in predicate["observations"]]
+    if prog["record"]:
+        return (f"(({post} k).map Prod.fst).getD 0 = ((pre k).map Prod.fst).getD 0 + "
+                f"({' + '.join(terms)})")
+    return f"({post} k).getD 0 = (pre k).getD 0 + ({' + '.join(terms)})"
+
+
+def claim(fn, prog, predicate):
+    entry = _entry(prog)
+    binders = " ".join(f"(v_{n} : Int)" for n in _params(prog))
+    call = f"({fn} pre {' '.join('v_' + n for n in _params(prog))})"
+    if prog["record"]:
+        return (f"∀ (pre : Int → Option {entry}) {binders} (post : Int → Option {entry}) (k : Int), "
+                f"{call} = some post → {_body(prog, predicate, 'post')}")
+    return f"∀ (pre : Int → Option {entry}) {binders} (k : Int), {_body(prog, predicate, call)}"
+
+
+def refutation(fn, prog, predicate, witness=None):
+    """A witness that fails the draft for every value of the computed locals off its `unless` hyperplane."""
+    entry = _entry(prog)
+    if not prog["opaque"] and not prog["record"]:
+        return f"¬ ({claim(fn, prog, predicate)})"
+    outer = " ".join(f"(v_{n} : Int)" for n in prog["inputs"])
+    inner = " ".join(f"(v_{n} : Int)" for n in prog["opaque"])
+    call = f"({fn} pre {' '.join('v_' + n for n in _params(prog))})"
+    forall = f"∀ {inner}, " if inner else ""
+    if witness and witness.get("unless"):
+        terms = " + ".join(f"({a} : Int) * v_{n}" for n, a in sorted(witness["unless"]["coefficients"].items()))
+        forall += f"{terms} ≠ ({witness['unless']['equals']} : Int) → "
+    return (f"∃ (pre : Int → Option {entry}) {outer} (k : Int), {forall}∃ post, {call} = some post ∧ "
+            f"¬ ({_body(prog, predicate, 'post')})")
 
 
 def _witness_fn(pre):
     expr = "none"
     for k, v in sorted(pre.items(), reverse=True):
-        expr = f"if x = {k} then some ({v} : Int) else {expr}"
+        value = f"(({v[0]} : Int), ({v[1]} : Int))" if isinstance(v, tuple) else f"({v} : Int)"
+        expr = f"if x = {k} then some {value} else {expr}"
     return f"(fun x : Int => {expr})"
 
 
-def proof(fn, prog, witness):
-    if witness is None:
+def proof(fn, prog, witness, predicate=None):
+    args = " ".join(f"({witness['arguments'][n]} : Int)" for n in prog["inputs"]) if witness else ""
+    if witness is None and not prog["record"]:
         return f"""  intros
   simp only [{fn}, upd]
   repeat' split
   all_goals (try simp_all) <;> (try omega)"""
-    args = " ".join(f"({witness['arguments'][n]} : Int)" for n in prog["inputs"])
-    return f"""  intro h
+    if witness is None:
+        return f"""  intros pre {' '.join('v_' + n for n in _params(prog))} post k h
+  simp only [{fn}] at h
+  repeat' split at h
+  all_goals (first | contradiction | (injection h with h; subst h; intros; simp only [upd] at *; repeat' split))
+  all_goals (try simp_all)
+  all_goals (try (simp only [Prod.ext_iff] at *; omega))"""
+    if not prog["opaque"] and not prog["record"]:
+        return f"""  intro h
   have w := h {_witness_fn(witness['pre'])} {args} ({witness['key']} : Int)
   simp [{fn}, upd] at w"""
+    intro = f"\n  intro {' '.join('v_' + n for n in prog['opaque'])}" if prog["opaque"] else ""
+    if witness.get("unless"):
+        intro += " off"
+    return f"""  refine ⟨{_witness_fn(witness['pre'])}, {', '.join(str(witness['arguments'][n]) for n in prog['inputs'])}, {witness['key']}, ?_⟩{intro}
+  refine ⟨_, rfl, ?_⟩
+  simp [upd]
+  omega"""
 
 
 def _source(site):
@@ -264,7 +461,7 @@ def _source(site):
     return "pub " + method if site.get("trait_impl") and re.match(r"fn\b", method) else method
 
 
-def drafts_for(rows, resolutions):
+def drafts_for(rows, resolutions, closures=None):
     """Pair each open map draft with the exact effects it was inferred from."""
     for row in rows:
         predicate = row.get("predicate") or {}
@@ -275,7 +472,13 @@ def drafts_for(rows, resolutions):
         target, = row["entrypoints"]
         name = target.split("::")[-1]
         site = resolutions[target]
-        analysis = storage_effects.extract(_source(site), [name], address_keys=True)
+        if row["dependencies"].get("inlined_helpers"):
+            # Re-expand the same pinned closure; the effects fingerprint binds the result.
+            analysis, _, inlined = state_candidates.extract(_source(site), name, (closures or {}).get(target, {}))
+            if inlined != row["dependencies"]["inlined_helpers"]:
+                continue
+        else:
+            analysis = storage_effects.extract(_source(site), [name], address_keys=True)
         if fingerprint(analysis) != row["dependencies"]["effects_sha256"]:
             continue
         method = analysis["endpoints"][name]
@@ -304,21 +507,24 @@ def _check(directory, library, name, body, signature):
     return expected[name], digest(directory / "Proof.lean")
 
 
-def discharge(rows, resolutions, out, library):
+def discharge(rows, resolutions, out, library, closures=None):
     """Settle each supported map draft as checked or refuted under the extracted model."""
-    for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions)):
+    for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions, closures)):
         try:
-            prog = program(method, fields, field)
-            witness = counterexample(prog, row["predicate"])
+            prog = program(method, fields, field, row["predicate"]["collection"].get("member"))
             for site in row["predicate"].get("observations", []):
-                if site.get("amount") not in prog["ints"] or site.get("key") not in prog["keys"]:
-                    raise Unsupported("draft delta is not an argument")
+                if site.get("key") not in prog["keys"]:
+                    raise Unsupported("draft key is not an Address argument")
+                if "amount" in site and site["amount"] not in prog["ints"] + prog["opaque"]:
+                    raise Unsupported("draft delta is neither an argument nor a computed local")
+            witness = counterexample(prog, row["predicate"])
             statement = claim("step", prog, row["predicate"])
             if witness is not None:
-                statement = f"¬ ({statement})"
+                statement = refutation("step", prog, row["predicate"], witness)
             theorem = f"Draft{i}.claim"
+            entry = _entry(prog)
             header = ("import SorobanLean.ProofAudit\n\nnamespace Draft" + str(i) + "\n\n"
-                      "def upd (m : Int → Option Int) (k v : Int) : Int → Option Int :=\n"
+                      f"def upd (m : Int → Option {entry}) (k : Int) (v : {entry}) : Int → Option {entry} :=\n"
                       "  fun x => if x = k then some v else m x\n\n"
                       + lean_program("step", prog) + "\n\n")
             signature = header + f"def claim : Prop := {statement}\n\nend Draft{i}\n"
@@ -341,5 +547,17 @@ def discharge(rows, resolutions, out, library):
                    theorem_types={theorem: statement_sha256})
         if witness:
             row["counterexample"] = witness
-        row["assumptions"] = list(dict.fromkeys(row["assumptions"] + ASSUMPTIONS))
+        extra = list(ASSUMPTIONS)
+        if prog["record"]:
+            extra.append("Struct entries are (tracked member, rest) pairs. The rest is never computed, only "
+                         "moved with its entry. Reading an absent entry aborts the call.")
+        if prog["opaque"]:
+            extra.append("Computed locals " + ", ".join(prog["opaque"]) + " are free integers. A refutation "
+                         "holds for every value they take, except where its stated `unless` equation holds.")
+        if prog["skipped"]:
+            extra.append("Skipped effects (" + ", ".join(prog["skipped"]) + ") write no modeled storage.")
+        if witness and "guard" in prog["skipped"]:
+            extra.append("Guards are not modeled: the counterexample assumes a successful call can reach "
+                         "these arguments and values.")
+        row["assumptions"] = list(dict.fromkeys(row["assumptions"] + extra))
         row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})

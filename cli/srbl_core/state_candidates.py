@@ -19,6 +19,32 @@ _INTEGER = r"[iu](?:32|64|128)"
 _MAP_READ = re.compile(r"(\w+)\.get\((\w+)(?:\.clone\(\))?\)\.unwrap_or\((\w+)\)")
 _BINARY = re.compile(r"(\w+)([+-])(\w+)")
 _CHECKED = re.compile(r"(\w+)\.checked_(add|sub)\((\w+)\)\.unwrap\(\)")
+# A struct entry read that aborts on absence, and a one-member update of it.
+RECORD_READ = re.compile(r"(\w+)\.get\((\w+)(?:\.clone\(\))?\)\."
+                         r"(?:unwrap(?:_optimized)?\(\)|unwrap_or_else\(\|\|panic(?:_with_error)?!\(.*\)\)|expect\(.*\))")
+MEMBER_UPDATE = re.compile(r"(\w+)\.(\w+)(?:([+-])(\w+)|\.checked_(add|sub)\((\w+)\)\.unwrap(?:_optimized)?\(\))")
+ASSUMPTIONS = {
+    "guard": "Assertions are not modeled: each draft concerns a call that passes them.",
+    "value": "Computed locals are uninterpreted: a draft over them must hold for every value they could take.",
+    "external_call": "Cross-contract calls cannot write this contract's storage, because Soroban rejects "
+                     "contract re-entry. They are frame-irrelevant to every draft here.",
+    "call": "Calls to local helpers whose cited sources reach no storage write leave stored values unchanged.",
+    "ttl": "TTL extensions and events do not change stored values.",
+    "event": "TTL extensions and events do not change stored values.",
+    "inlined": "Inlined local helpers follow their cited, content-pinned sources. Library calls outside the "
+               "crate do not write this contract's storage.",
+}
+
+
+def record_update(value, variable, amounts):
+    """(member, sign, amount) of `variable.member ± amount`, else None."""
+    match = MEMBER_UPDATE.fullmatch(value)
+    if not match or match[1] != variable:
+        return None
+    op, amount = (match[3], match[4]) if match[3] else (match[5], match[6])
+    if amount not in amounts:
+        return None
+    return match[2], 1 if op in ("+", "add") else -1, amount
 
 
 def _zero(raw, ty):
@@ -35,6 +61,10 @@ def _updates(row, fields):
     effects = effect_records.of(row)
     origins, maps = {}, {}
     groups = defaultdict(list)
+    # Struct-valued maps: readable map locals, entry locals and their updates.
+    sources, entries, sources_struct, records, record_groups = {}, {}, {}, {}, []
+    members = row.get("record_members", {})
+    local_types = row.get("local_types", {})
 
     def origin(expr):
         if expr.startswith("(") and expr.endswith(")"):
@@ -56,6 +86,40 @@ def _updates(row, fields):
         groups[domain].append(site)
 
     for i, effect in enumerate(effects):
+        if isinstance(effect, Let) and RECORD_READ.fullmatch(effect.value):
+            match = RECORD_READ.fullmatch(effect.value)
+            if match[1] in sources and inputs.get(match[2]) == "Address":
+                entries[effect.bind] = dict(source=sources[match[1]], key=match[2], read=i, updates=[])
+            continue
+        if isinstance(effect, effect_records.FieldSet):
+            if effect.variable in entries:
+                entry = entries[effect.variable]
+                struct = sources_struct.get(entry["source"])
+                ty = members.get(f"{struct}.{effect.member}")
+                amounts = {n for n, t in inputs.items() if t == ty} | {
+                    e.bind for e in effects[:i] if isinstance(e, effect_records.Opaque) and e.kind == "value"
+                    and e.bind and local_types.get(e.bind) == ty}
+                entry["updates"].append(ty and re.fullmatch(_INTEGER, ty)
+                                        and record_update(effect.value, effect.variable, amounts))
+            continue
+        if isinstance(effect, MapSet) and effect.variable in records:
+            field, commit = records[effect.variable]
+            key = effect.index.removesuffix(".clone()")
+            if i >= commit:
+                continue
+            if inputs.get(key) != "Address":
+                return {}
+            info = fields[field]
+            entry = entries.get(effect.value)
+            update = entry and len(entry["updates"]) == 1 and entry["updates"][0]
+            struct = info["type"][len("Map<Address,"):-1]
+            member = update[0] if update else None
+            ty = members.get(f"{struct}.{member}") if member else struct
+            site = dict(key=key, write=i, commit=commit)
+            if update and entry["key"] == key and entry["source"] == field:
+                site.update(read=entry["read"], sign=update[1], amount=update[2])
+            record_groups.append((field, member, ty, site))
+            continue
         if isinstance(effect, Let):
             match = _MAP_READ.fullmatch(effect.value)
             if match and match[1] in maps:
@@ -78,6 +142,15 @@ def _updates(row, fields):
             info = fields[field]
             ty = info["type"]
             map_type = re.fullmatch(r"Map<Address,(" + _INTEGER + r")>", ty)
+            struct = re.fullmatch(r"Map<Address,([A-Z]\w*)>", ty)
+            if struct and isinstance(effect, Get) and effect.default is None and effect.bind is not None:
+                sources[effect.bind] = field
+                sources_struct[field] = struct[1]
+                commits = [(j, e) for j, e in enumerate(effects)
+                           if isinstance(e, effect_records.Write) and e.field == field]
+                if len(commits) == 1 and commits[0][0] > i and effect_records.value_of(commits[0][1]) == effect.bind:
+                    records[effect.bind] = field, commits[0][0]
+                continue
             if map_type and isinstance(effect, Get) and effect.default is None:
                 # A local update matters only if this exact map returns to the
                 # same field, once. Never infer persistence from Map.set alone.
@@ -98,21 +171,52 @@ def _updates(row, fields):
             else:
                 kind = "address" if effect.address is not None else "slot"
                 record(field, key, ty, kind, effect_records.value_of(effect) or "", i, i)
+    # One domain per struct map. A reconciliation needs one updated member.
+    by_field = defaultdict(list)
+    for field, member, ty, site in record_groups:
+        by_field[field].append((member, ty, site))
+    for field, rows in by_field.items():
+        info = fields[field]
+        named = {(m, t) for m, t, _ in rows if m}
+        if len(named) == 1 and all(m for m, _, _ in rows):
+            (member, ty), = named
+        else:
+            member, ty = None, info["type"][len("Map<Address,"):-1]
+            for _, _, site in rows:
+                for k in ("read", "sign", "amount"):
+                    site.pop(k, None)
+        groups["map", info["storage"], info["key"], ty, member] = [site for _, _, site in rows]
     return groups
+
+
+def _entry_type(fields, storage, key):
+    """The entry struct of the struct-valued map stored under this key."""
+    for info in fields.values():
+        if info["storage"] == storage and info["key"] == key:
+            return info["type"][len("Map<Address,"):-1]
+    return None
 
 
 def _goals(row, fields):
     pairs = defaultdict(list)
-    for (kind, storage, field, ty), sites in _updates(row, fields).items():
+    for domain, sites in _updates(row, fields).items():
+        kind, storage, field, ty = domain[:4]
+        member = domain[4] if len(domain) > 4 else None
         keys = list(dict.fromkeys(s["key"] for s in sites))
-        label = f"{storage} {field or kind} ({ty})"
+        label = f"{storage} {field or kind}{'.' + member if member else ''} ({ty})"
+        entries = f"{storage} {field or kind} ({_entry_type(fields, storage, field)})" if len(domain) > 4 else label
         scope = dict(kind=kind, storage=storage, field=field, value_type=ty,
                      key_type="storage_key" if kind == "slot" else "Address")
+        if len(domain) > 4:
+            # A struct-valued map: the frame keeps whole entries, balances read one member.
+            scope["entry_type"] = _entry_type(fields, storage, field)
+            if member:
+                scope["member"] = member
         base = dict(domain="success", collection=scope, observations=sites)
         # lookup observes absence, whereas balance interprets absence as zero.
         frame = dict(forall="key", excluding=keys, eq=[{"lookup": "post"}, {"lookup": "pre"}])
         yield (dict(base, operation="storage_frame", relation=frame),
-               f"Preserve every unrelated entry in {label}, including absence. "
+               f"Preserve every unrelated entry in {entries}, including absence. "
                f"Exclude the runtime keys of {', '.join(keys)}.")
         if not all("sign" in site for site in sites):
             continue
@@ -132,7 +236,7 @@ def _goals(row, fields):
                             eq=[{"sum_balances": "post"}, {"sum_balances": "pre"}])
             yield (dict(base, operation="storage_conservation", relation=relation),
                    f"Preserve the total of {label} balances, counting each runtime key once.")
-        elif kind in ("slot", "map"):
+        elif kind in ("slot", "map") and len(domain) == 4:
             pairs[storage, ty, changes_by_arg].append((scope, sites))
 
     # A unique pairing with the same nonzero linear change can preserve an
@@ -155,6 +259,33 @@ def _goals(row, fields):
                          observations=dict(total=slots, balances=entries), relation=relation)
         yield (predicate, f"Check that {storage} {total} changes by the same amount as the sum of "
                f"{balances['field']} entries ({ty}). Initial equality remains a separate goal.")
+
+
+def extract(source, name, closure):
+    """The base inventory, a forwarded chain, then a helper-expanded inventory.
+
+    Returns (analysis, forwarded chain, inlined chain). The earlier forms win,
+    so methods inside the base subset keep their exact analyses.
+    """
+    analysis = storage_effects.extract(source, [name], address_keys=True)
+    if analysis["status"] == "supported":
+        return analysis, [], []
+    forwarded = storage_helpers.forwarded(source, name, closure)
+    if forwarded:
+        return forwarded[0], forwarded[1], []
+    expanded, chain = storage_helpers.extended(source, name, closure)
+    if expanded and expanded["status"] == "supported":
+        return expanded, [], chain
+    reasons = expanded["diagnostics"] if expanded else [chain] if chain else []
+    return dict(analysis, diagnostics=analysis["diagnostics"] + ["helper-expanded: " + r for r in reasons]), [], []
+
+
+def opaque_assumptions(row, inlined):
+    kinds = {e.kind for e in effect_records.of(row) if isinstance(e, effect_records.Opaque)}
+    if inlined:
+        kinds.add("inlined")
+    return list(dict.fromkeys(ASSUMPTIONS[k] for k in ("inlined", "guard", "value", "call", "external_call", "ttl", "event")
+                              if k in kinds))
 
 
 def infer(scan, resolutions, closures, selected=None):
@@ -182,17 +313,15 @@ def analyze(scan, resolutions, closures, selected=None):
         if not isinstance(abi.get("outputs"), list) or not isinstance(abi.get("inputs"), list):
             continue
         source = "pub " + method if site.get("trait_impl") and re.match(r"fn\b", method) else method
-        analysis = storage_effects.extract(source, [name], address_keys=True)
         closure = closures.get(target, {})
         sites = storage_helpers.observations(closure)
         if sites:
             detail["helper_effects"] = sites
-        chain = []
-        if analysis["status"] != "supported":
-            forwarded = storage_helpers.forwarded(source, name, closure)
-            if forwarded:
-                analysis, chain = forwarded
-                detail["helper_calls"] = chain
+        analysis, chain, inlined = extract(source, name, closure)
+        if chain:
+            detail["helper_calls"] = chain
+        if inlined:
+            detail["inlined_helpers"] = inlined
         if analysis["status"] != "supported":
             detail.update(status="unsupported_effects", diagnostics=analysis["diagnostics"])
             continue
@@ -213,6 +342,9 @@ def analyze(scan, resolutions, closures, selected=None):
             # The literal method omits guard checks that run before it.
             deps["guards"] = [dict(attribute=g["attribute"], version=g["version"]) for g in guards]
             detail["assumptions"] = site["assumptions"]
+        if inlined:
+            deps["inlined_helpers"] = inlined
+        extra = opaque_assumptions(row, inlined)
         for predicate, description in _goals(row, analysis["fields"]):
             if row["output"] is not None:
                 predicate["result"] = dict(abi=abi["outputs"], expressions=row.get("result_expressions"))
@@ -231,6 +363,11 @@ def analyze(scan, resolutions, closures, selected=None):
             item["assumptions"][:0] = [f"#[{g['attribute']}] ({g['assumption']}): {g['precondition']}. "
                                        f"The macro check is outside the cited method; its {g['model']} "
                                        "correspondence is open." for g in guards]
+            if inlined:
+                item["citation"] += " → " + " → ".join(h["citation"] for h in inlined)
+                item["assumptions"][-1] = ("Inlined helper effects follow the cited sources. "
+                                           "SDK, host and token balance correspondence remain open.")
+            item["assumptions"] += extra
             if chain:
                 item["citation"] += " → " + " → ".join(h["citation"] for h in chain)
                 item["assumptions"][-1] = ("Forwarded arguments follow the cited direct calls. "
