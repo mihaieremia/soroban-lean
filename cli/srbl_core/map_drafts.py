@@ -223,7 +223,8 @@ def program(row, fields, field, member=None):
     opaque = [name for name in dict.fromkeys(opaque) if name in used]
     return dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed,
                 record=bool(struct), opaque=opaque, skipped=sorted(set(skipped)),
-                skipped_effects=skipped_effects, moves=moves, external=external)
+                skipped_effects=skipped_effects, moves=moves,
+                external=external or bool(row.get("untyped_client_calls", 0)))
 
 
 def _names(node):
@@ -768,7 +769,8 @@ def drafts_for(rows, resolutions, closures=None):
             continue
         method = analysis["endpoints"][name]
         bare = {k: v for k, v in predicate.items() if k != "result"}
-        if not any(p == bare for p, _ in state_candidates._goals(method, analysis["fields"])):
+        self_auth = row["dependencies"].get("self_auth_exclusion", False)
+        if not any(p == bare for p, _ in state_candidates._goals(method, analysis["fields"], self_auth)):
             continue
         field = next((f for f, v in analysis["fields"].items()
                       if v["key"] == predicate["collection"]["field"]
@@ -822,6 +824,12 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
                     _open(row, "counterexample reachability unchecked: skipped guard/call " + "; ".join(unchecked),
                           "unchecked_counterexample", witness)
                     continue
+                if custody and witness["arguments"][POOL] in {
+                        v for k, v in witness["arguments"].items() if k != POOL}:
+                    # Replay registers the contract at a fresh address; it cannot place an argument there.
+                    _open(row, "counterexample aliases the contract address, which native replay cannot place",
+                          "unchecked_counterexample", witness)
+                    continue
                 from . import witness_replay
                 package, name = target.split("::", 1)
                 endpoints = [ep["abi"] for ep in scan.get("packages", {}).get(package, {}).get("endpoints", [])
@@ -866,23 +874,9 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
             row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + [f"map draft: {error}"]))
             row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})
             continue
-        report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
-                      verdict="refuted" if witness else "checked", counterexample=witness,
-                      theorem=theorem, statement_sha256=statement_sha256, proof_sha256=proof_sha256)
-        if replay_evidence is not None:
-            report.update(reachability="replayed", witness_replay=replay_evidence)
-        report["sha256"] = fingerprint(report)
-        write_json(directory / "report.json", report)
-        status = "refuted_under_model" if witness else "checked_under_model"
-        row.update(status=status, proof=status, replay="passed", proposal_sha256=row["sha256"],
-                   model_report=str((directory / "report.json").relative_to(out)), receipt=report["sha256"],
-                   theorem_types={theorem: statement_sha256})
-        if witness:
-            row["counterexample"] = witness
+        proposal = row["sha256"]
         if replay_evidence is not None:
             from . import witness_replay
-            row.pop("unchecked_counterexample", None)
-            row["reachability"] = "replayed"
         extra = list(ASSUMPTIONS)
         if prog["record"]:
             extra.append("Struct entries are (tracked member, rest) pairs. The rest is never computed, only "
@@ -900,4 +894,21 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None):
         if replay_evidence is not None:
             extra.append(witness_replay.ASSUMPTION)
         row["assumptions"] = list(dict.fromkeys(row["assumptions"] + extra))
+        report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
+                      verdict="refuted" if witness else "checked", counterexample=witness,
+                      theorem=theorem, statement_sha256=statement_sha256, proof_sha256=proof_sha256,
+                      assumptions=row["assumptions"])
+        if replay_evidence is not None:
+            report.update(reachability="replayed", witness_replay=replay_evidence)
+        report["sha256"] = fingerprint(report)
+        write_json(directory / "report.json", report)
+        status = "refuted_under_model" if witness else "checked_under_model"
+        row.update(status=status, proof=status, replay="passed", proposal_sha256=proposal,
+                   model_report=str((directory / "report.json").relative_to(out)), receipt=report["sha256"],
+                   theorem_types={theorem: statement_sha256})
+        if witness:
+            row["counterexample"] = witness
+        if replay_evidence is not None:
+            row.pop("unchecked_counterexample", None)
+            row["reachability"] = "replayed"
         row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})

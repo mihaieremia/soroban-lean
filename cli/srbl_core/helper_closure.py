@@ -20,10 +20,11 @@ def receipt(row):
     return dict(row, helpers=[{k: v for k, v in h.items() if k != "source"} for h in row["helpers"]])
 
 
-def _result(root=None, helpers=(), generated=(), unresolved=(), external=()):
+def _result(root=None, helpers=(), generated=(), unresolved=(), external=(), root_call_sites=()):
     status = "open" if root is None else "partial" if unresolved else "complete"
     row = dict(status=status, root=root, helpers=list(helpers), generated=list(generated),
-               unresolved=sorted(set(unresolved)), external=sorted(set(external)))
+               unresolved=sorted(set(unresolved)), external=sorted(set(external)),
+               root_call_sites=list(root_call_sites))
     row["sha256"] = fingerprint(receipt(row))
     return row
 
@@ -147,6 +148,8 @@ def _endpoint(workspace, ep, functions, pinned, cache):
         try:
             row = _source(workspace, fn, cache)
             row["called_by"] = sorted(callers[ident])
+            # Per-site callees, so a source call is typed by its exact LLBC target.
+            row["call_sites"] = fn.get("call_sites", [])
             if not _definition(row["source"], fn["name"]):
                 generated.append({k: v for k, v in row.items() if k != "source"})
                 unresolved.add(f"{row['path']}: generated or unsupported declaration at {row['citation']}")
@@ -157,7 +160,8 @@ def _endpoint(workspace, ep, functions, pinned, cache):
     def key(row):
         return row["file"], row["line"], row["span"]["beg"]["col"], row["path"]
 
-    return _result(expected[0], sorted(helpers, key=key), sorted(generated, key=key), unresolved, external)
+    return _result(expected[0], sorted(helpers, key=key), sorted(generated, key=key), unresolved, external,
+                   functions[root["id"]].get("call_sites", []))
 
 
 def inventory(scan, package):

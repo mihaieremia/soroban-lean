@@ -8,7 +8,7 @@ import re
 
 from . import storage_effects
 from .execution import require
-from .infer import _check, _tokens, _Unsupported
+from .infer import _check, _spans, _tokens, _Unsupported
 from .protocol import _args
 
 
@@ -298,6 +298,44 @@ def _unshadow(formals, statements, tail):
     return out, _rename(tail, mapping)
 
 
+# Token interfaces whose `transfer`/`transfer_from`/`balance`/`approve` move or
+# read custody exactly. Matched against the impl self type of each LLBC call.
+_TOKEN_TYPES = ("soroban_sdk::token::TokenClient", "soroban_sdk::token::StellarAssetClient")
+_TOKEN_PREFIXES = ("stellar_tokens::fungible::",)
+_CLIENT_SITE = re.compile(r"(?:.*::)?\{([\w:]+)\}::(\w+)")
+TOKEN_CLIENT = "__srbl_token_client"
+TOKEN_METHOD = "__srbl_token__"
+
+
+def _token_type(name):
+    return name in _TOKEN_TYPES or name.startswith(_TOKEN_PREFIXES)
+
+
+def client_site(callee):
+    """(client type, method) of a call on a `*Client` inherent impl or a raw invoke, else None."""
+    match = _CLIENT_SITE.fullmatch(callee)
+    if match and match[1].split("::")[-1].endswith("Client"):
+        return match[1], match[2]
+    if callee.endswith(("::invoke_contract", "::try_invoke_contract")):
+        return "invoke_contract", callee.rsplit("::", 1)[1]
+    return None
+
+
+def _lines(text, first):
+    """Source line of each normalized token of text, whose first character is on line `first`."""
+    return [first + text.count("\n", 0, start) for _, start, _ in _spans(text)]
+
+
+def _close(tokens, open_index):
+    depth = 0
+    for i in range(open_index, len(tokens)):
+        depth += tokens[i] in ("(", "[", "{")
+        depth -= tokens[i] in (")", "]", "}")
+        if not depth:
+            return i
+    return None
+
+
 class Helpers:
     """Content-pinned local helpers of one complete closure, indexed by final path segment."""
 
@@ -309,6 +347,15 @@ class Helpers:
             and isinstance(h.get("sha256"), str) and isinstance(h.get("citation"), str)
             and isinstance(h.get("called_by"), list) for h in helpers), "malformed helper closure")
         self.by_name, self.children, self.sources, self.storage_formals = {}, {}, {}, {}
+        root = (closure.get("root") or {}).get("path")
+        _check(isinstance(root, str))
+        self.sites = {root: closure.get("root_call_sites", [])}
+        for helper in helpers:
+            self.sites[helper["path"]] = helper.get("call_sites", [])
+        # Every call on a client in the closure; custody needs each one typed.
+        self.client_sites = {(path, s["line"], s["end_line"], s["callee"]) for path, sites in self.sites.items()
+                             for s in sites if client_site(s["callee"]) and client_site(s["callee"])[1] != "new"}
+        self.marked = {}
         external = closure.get("external", [])
         require(isinstance(external, list) and all(isinstance(e, str) for e in external), "malformed helper closure")
         self.external = set(external)
@@ -340,17 +387,57 @@ class Helpers:
     def touches_storage(self, path):
         return any("storage" in self.sources[p] or self.storage_formals[p] for p in self.subtree(path))
 
-    def token_method(self, method):
-        """The closure resolves `method` on a token-interface type (SAC or OpenZeppelin fungible)."""
-        return any(e == "soroban_sdk::token::" + method or
-                   e.startswith("stellar_tokens::fungible::") and e.endswith("::" + method)
-                   for e in self.external)
+    def _site(self, path, line, end_line, method):
+        """The unique token-interface LLBC call of `method` spanning these lines in `path`."""
+        found = [s for s in self.sites.get(path, []) if (s["line"], s["end_line"]) == (line, end_line)
+                 and _CLIENT_SITE.fullmatch(s["callee"]) and _CLIENT_SITE.fullmatch(s["callee"])[2] == method]
+        if len(found) != 1:
+            return None
+        kind = _CLIENT_SITE.fullmatch(found[0]["callee"])[1]
+        return found[0] if _token_type(kind) else None
+
+    def mark(self, path, tokens, lines):
+        """Rename token-client constructors and methods whose LLBC callee is a token interface.
+
+        The parser accepts only marked calls, so a `vault::Client` with a
+        `transfer` method never becomes a custody move. Same token count.
+        """
+        out = list(tokens)
+        for i, token in enumerate(tokens):
+            if token == "new" and tokens[i - 1:i] == ["::"] and tokens[i + 1:i + 2] == ["("] and i >= 2:
+                start = i - 2
+                while start >= 2 and tokens[start - 1] == "::" and re.fullmatch(r"\w+", tokens[start - 2]):
+                    start -= 2
+                close = _close(tokens, i + 1)
+                if close is not None and self._site(path, lines[start], lines[close], "new"):
+                    out[i - 2] = TOKEN_CLIENT
+            elif (i and tokens[i - 1] == "." and tokens[i + 1:i + 2] == ["("]
+                  and token in ("transfer", "transfer_from", "balance", "approve")):
+                close = _close(tokens, i + 1)
+                start = i - 2
+                if start >= 0 and tokens[start] == ")":
+                    depth = 0
+                    while start >= 0:
+                        depth += tokens[start] == ")"
+                        depth -= tokens[start] == "("
+                        if not depth:
+                            break
+                        start -= 1
+                    start -= 1
+                    while start >= 2 and tokens[start - 1] == "::":
+                        start -= 2
+                site = close is not None and start >= 0 and self._site(path, lines[start], lines[close], token)
+                if site:
+                    ident = len(self.marked)
+                    self.marked[ident] = (path, site["line"], site["end_line"], site["callee"])
+                    out[i] = f"{TOKEN_METHOD}{token}__{ident}"
+        return out
 
     def calls_tokens(self, path):
-        """The helper's reachable bodies construct a token client."""
-        return any(t == "new" and self.sources[p][i - 2:i] in (
-            ["Client", "::"], ["TokenClient", "::"], ["StellarAssetClient", "::"], ["FungibleTokenClient", "::"])
-                   for p in self.subtree(path) for i, t in enumerate(self.sources[p]))
+        """The helper's reachable bodies call a token interface (per LLBC call site)."""
+        return any(self._site(p, s["line"], s["end_line"], _CLIENT_SITE.fullmatch(s["callee"])[2])
+                   for p in self.subtree(path) for s in self.sites.get(p, [])
+                   if _CLIENT_SITE.fullmatch(s["callee"]))
 
     def tag(self, path):
         """reads / external / pure tags for a call kept opaque; storage writes raise Unsupported."""
@@ -375,7 +462,8 @@ class Helpers:
                                            f"{token} in {member}")
                     tags.add("reads")
                 elif token in ("invoke_contract", "try_invoke_contract") or (
-                        token == "new" and tokens[i - 2:i] in (["Client", "::"], ["TokenClient", "::"])):
+                        token == "new" and tokens[i - 1:i] == ["::"] and i >= 2
+                        and (tokens[i - 2].endswith("Client") or tokens[i - 2] == TOKEN_CLIENT)):
                     tags.add("external")
         self.tags[path] = tags
         return tags
@@ -414,6 +502,9 @@ def expand(source, name, closure, depth=8, tokens=False):
     inline_tokens = tokens
     cursor = method_parser(source, name)
     tokens = cursor.tokens
+    every = list(_tokens(source))
+    lines = _lines(source, closure["root"].get("line") or 0)[len(every) - len(tokens):]
+    tokens = helpers.mark(closure["root"]["path"], tokens, lines)
     open_index = tokens.index("{")
     close = _block(tokens, open_index)
     head = ["pub", "fn", name] + tokens[:open_index]
@@ -444,7 +535,9 @@ def expand(source, name, closure, depth=8, tokens=False):
                 raise _Unsupported(f"storage helpers nest deeper than {depth} at {path}")
             require(sha256(helper["source"].encode()).hexdigest() == helper["sha256"], "changed storage helper")
             try:
-                h_formals, _, h_body = _signature(list(_tokens(helper["source"])))
+                h_tokens = list(_tokens(helper["source"]))
+                h_tokens = helpers.mark(path, h_tokens, _lines(helper["source"], helper.get("line") or 0))
+                h_formals, h_head, h_body = _signature(h_tokens)
                 actuals = [_actual(a) for a in call[1]]
             except _Unsupported:
                 raise _Unsupported(f"{path}: signature or argument outside identifier forwarding") from None
@@ -477,7 +570,7 @@ def expand(source, name, closure, depth=8, tokens=False):
     statements, tail = _statements(flat)
     statements, tail = _unshadow(formals, statements, tail)
     body = [t for s in statements for t in s + [";"]] + tail
-    return " ".join(head + ["{"] + body + ["}"]), chain
+    return " ".join(head + ["{"] + body + ["}"]), chain, helpers
 
 
 def _tail_start(tokens):
@@ -502,8 +595,7 @@ def extended(source, name, closure, tokens=False):
     if closure.get("status") != "complete":
         return None, None
     try:
-        helpers = Helpers(closure)
-        text, chain = expand(source, name, closure, tokens=tokens)
+        text, chain, helpers = expand(source, name, closure, tokens=tokens)
     except (_Unsupported, ValueError) as error:
         return None, f"helper expansion failed: {str(error) or type(error).__name__}"
     return storage_effects.extract(text, [name], address_keys=True, helpers=helpers), chain

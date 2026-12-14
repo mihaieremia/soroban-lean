@@ -357,9 +357,10 @@ class _Method:
 _GUARDS = {"assert_with_error", "assert", "assert_eq", "assert_ne", "debug_assert"}
 _MAP_READS = {"get", "contains_key", "len", "keys", "values", "clone", "is_empty"}
 _ENV_PURE = {"events", "ledger", "current_contract_address"}
-# Token clients by constructor name. The method must also resolve, in the
-# Charon closure, to a token-interface path (Helpers.token_method).
-_TOKEN_CLIENTS = {"Client", "TokenClient", "StellarAssetClient", "FungibleTokenClient"}
+# Token clients and methods are accepted only as renamed by Helpers.mark, which
+# checks each call site's exact LLBC callee (impl self type included).
+_TOKEN_CLIENTS = {"__srbl_token_client"}
+_TOKEN_METHOD = re.compile(r"__srbl_token__(\w+?)__(\d+)")
 
 
 def _join(tokens):
@@ -390,6 +391,7 @@ class _Extended(_Method):
         self.keys = {}
         self.members = {}
         self.clients = {}
+        self.typed_sites = set()
 
     def type_(self):
         return _type(self.p, structs=True)
@@ -584,24 +586,25 @@ class _Extended(_Method):
             return None
         if token in (None, effect_records.POOL) or tokens[rest:rest + 1] != ["."]:
             return None
-        method = tokens[rest + 1:rest + 2]
-        if not method or tokens[rest + 2:rest + 3] != ["("] or not self.helpers.token_method(method[0]):
+        marked = _TOKEN_METHOD.fullmatch(tokens[rest + 1]) if tokens[rest + 1:rest + 2] else None
+        if not marked or tokens[rest + 2:rest + 3] != ["("]:
             return None
+        method = marked[1]
         args, close = self._split(tokens, rest + 2)
-        if close != len(tokens) - 1 or effect_records.TOKEN_METHODS.get(method[0]) != len(args):
+        if close != len(tokens) - 1 or effect_records.TOKEN_METHODS.get(method) != len(args):
             return None
         operands = [self._operand(a) for a in args]
         if None in operands:
             return None
-        return token, method[0], operands
+        self.typed_sites.add(int(marked[2]))
+        return token, method, operands
 
     def _client(self, tokens):
         """The token of `Client::new(&e, &t)` spanning tokens, else None."""
         i = 0
         while tokens[i + 1:i + 2] == ["::"] and tokens[i + 2:i + 3] != ["new"]:
             i += 2
-        if not (tokens[i:i + 1] and tokens[i] in _TOKEN_CLIENTS and tokens[i + 1:i + 4] == ["::", "new", "("]
-                and self.helpers.token_method("new")):
+        if not (tokens[i:i + 1] and tokens[i] in _TOKEN_CLIENTS and tokens[i + 1:i + 4] == ["::", "new", "("]):
             return None
         args, close = self._split(tokens, i + 3)
         if close != len(tokens) - 1 or len(args) != 2 or args[0] not in ([self.env], ["&", self.env]):
@@ -668,6 +671,11 @@ class _Extended(_Method):
 
     def parse(self):
         row = super().parse()
+        sites = self.helpers.client_sites
+        if sites:
+            typed = {self.helpers.marked[i] for i in self.typed_sites}
+            # Client calls left untyped (other clients, other methods, opaque helpers) block custody.
+            row["untyped_client_calls"] = len(sites - typed)
         if self.members:
             row["record_members"] = {f"{s}.{m}": t for (s, m), t in sorted(self.members.items())}
         return row
@@ -708,7 +716,7 @@ class _Extended(_Method):
                     tags |= self.helpers.tag(helper["path"])
                     paths.append(helper["path"])
                 elif qualified and re.fullmatch(r"[A-Z]\w*", before[0]):
-                    if token == "new" and before[0] in ("Client", "TokenClient"):
+                    if token == "new" and (before[0].endswith("Client") or before[0] in _TOKEN_CLIENTS):
                         tags.add("external")
                 else:
                     reject(f"`{token}` is neither a unique closure helper nor an associated function")
