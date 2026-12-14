@@ -374,6 +374,22 @@ pub fn quote(""").replace("assert_with_error!(&e, amount_in > 0, Error::Limit);"
         with self.assertRaisesRegex(map_drafts.Unsupported, "untracked member weight"):
             map_drafts.program(method, fields, field, "balance")
 
+    def test_struct_literal_locals_do_not_block_drafts(self):
+        # An event-like struct literal becomes per-member field_set effects on a local the map never receives.
+        text = BUGGY.replace("pub fn quote(", """#[contracttype]
+#[derive(Clone)]
+pub struct Note {
+    pub amount: i128,
+    pub user: Address,
+}
+
+pub fn quote(""").replace("    pull(&e, &token_in, &user, amount_in);\n",
+                          "    let note = Note { amount: amount_out, user: user.clone() };\n"
+                          "    pull(&e, &token_in, &user, amount_in);\n")
+        witness, prog, row = search(text)
+        self.assertEqual(witness["aliases"], [["token_in", "token_out"]])
+        self.assertIsNone(search(text, "storage_frame")[0])
+
     def test_local_call_statement(self):
         text = FIXED.replace("pub fn quote(", """pub fn check(amount: i128) {
     if amount < 0 {
