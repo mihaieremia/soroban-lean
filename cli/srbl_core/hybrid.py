@@ -113,7 +113,9 @@ def _scan(args, out, router):
     def attempt(root, dest):
         return scan_workspace(Namespace(workspace=root, package=getattr(args, "repo_packages", []), adapter=[],
                                         soroban_lean=args.soroban_lean, timeout=scan_timeout(args), out=dest,
-                                        strict_preflight=getattr(args, "strict", False)))
+                                        strict_preflight=getattr(args, "strict", False),
+                                        lazy_aeneas=(getattr(args, "lazy_aeneas", False)
+                                                     or getattr(args, "effects", "text") == "llbc")))
     workspace = args.workspace
     try:
         scan = attempt(args.workspace, out / "scan")

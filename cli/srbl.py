@@ -199,6 +199,8 @@ def main():
             sub.add_argument("--adapter", type=Path, action="append", default=[],
                              help="Also extract a reviewed srbl manifest (path relative to workspace); repeat for several")
             sub.add_argument("--timeout", type=int, default=300, help="Maximum seconds for each build or extraction stage")
+            sub.add_argument("--lazy-aeneas", action="store_true",
+                             help="Skip per-endpoint Aeneas retries during scan")
         if name in ("extract", "statements"):
             sub.add_argument("--out", type=Path, required=True)
         if name in ("prove", "statements"):
