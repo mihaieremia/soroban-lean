@@ -10,10 +10,20 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "cli"))
 
-from srbl_core import codec_replay, transition_report, type_compiler
+from srbl_core import codec_replay, source_resolution, transition_report, type_compiler
 from srbl_core.evidence import fingerprint
 from srbl_core.execution import digest, require, run, write_json
 from srbl_core.extraction import inventory
+
+
+def discover(workspace, wasm, package):
+    functions = inventory(wasm)
+    require(sorted(f["name"] for f in functions) == ["initialize", "read"], "different fixture ABI")
+    project = dict(project=dict(contract="Cargo.toml", source="src/lib.rs", features=[], feature_flags=[]),
+                   endpoints=[dict(name=f["name"], abi=f) for f in functions])
+    resolved = source_resolution.resolve(dict(workspace=str(workspace), packages={package: project}))
+    require(all(v["status"] == "resolved" for v in resolved.values()), "unresolved source endpoint")
+    return project, {key: dict(source=source_resolution.receipt(row)) for key, row in resolved.items()}
 
 
 def main(out):
@@ -32,15 +42,9 @@ def main(out):
     run(["stellar", "contract", "build", "--locked", "--package", package, "--optimize=false",
          "--out-dir", base], workspace, out / "build.log", env=os.environ.copy(), timeout=600)
     wasm = base / "strict_registry.wasm"
-    functions = sorted(f["name"] for f in inventory(wasm))
-    require(functions == ["initialize", "read"], "different fixture ABI")
-    index = {}
-    for method, (beg, end) in zip(functions, [(24, 32), (34, 37)], strict=True):
-        index[package + "::" + method] = dict(source=dict(status="resolved", file="src/lib.rs",
-            source_sha256=inputs["sources"]["src/lib.rs"], line=beg, end_line=end))
-    report = dict(format="srbl-sequence-check-v1", inputs=inputs, wasm=digest(wasm),
+    project, index = discover(workspace, wasm, package)
+    report = dict(format="srbl-sequence-check-v2", inputs=inputs, wasm=digest(wasm),
                   repository=dict(inventory=sorted(index), endpoint_index=index))
-    project = dict(project=dict(contract="Cargo.toml", features=[], feature_flags=[]))
     schema = type_compiler.extract(wasm, crate=workspace)
     write_json(base / "schema.json", schema)
     with codec_replay.session():
@@ -56,7 +60,7 @@ def main(out):
 
 def verify(out, report):
     package = "strict-registry"
-    require(report["format"] == "srbl-sequence-check-v1", "unknown sequence receipt")
+    require(report["format"] in ("srbl-sequence-check-v1", "srbl-sequence-check-v2"), "unknown sequence receipt")
     rows = report["strict"]["endpoints"]
     require(sorted(rows) == report["repository"]["inventory"] ==
             ["strict-registry::initialize", "strict-registry::read"], "different endpoint inventory")
@@ -68,6 +72,22 @@ def verify(out, report):
         file = (out / rel).resolve()
         require(file.is_relative_to(out) and digest(file) == pin, "changed artifact " + rel)
     base = out / "correspondence/0"
+    _, index = discover(out / "contract", base / "strict_registry.wasm", package)
+    recorded = report["repository"]["endpoint_index"]
+    if report["format"] == "srbl-sequence-check-v1":
+        fields = ("file", "source_sha256", "line", "end_line", "status")
+        require(index.keys() == recorded.keys() and all(
+            {k: entry["source"][k] for k in fields} == recorded[key]["source"]
+            for key, entry in index.items()), "changed historical source span")
+    else:
+        require(index == recorded, "changed endpoint discovery")
+    for key, row in rows.items():
+        if report["format"] == "srbl-sequence-check-v1":
+            continue
+        flow = row["transition"]["dispatch"]
+        require(flow["method"] == key.split("::")[-1] and flow["status"] == "structural"
+                and flow["compiled_execution"] == flow["conversion_semantics"] == "open",
+                "different dispatcher disposition")
     schema = json.loads((base / "schema.json").read_bytes())
     require(schema["wasm_sha256"] == digest(base / "strict_registry.wasm") == report["wasm"],
             "different Wasm subject")

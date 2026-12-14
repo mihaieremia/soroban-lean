@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import codec_generator, codec_replay, map_read_transition, transition_chain
+from . import codec_generator, codec_replay, map_read_transition, transition_chain, transition_dispatch
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
 from .lean import theorem_commands
@@ -14,7 +14,7 @@ from .storage_transition import Initializer, UnsupportedTransition, extract_init
 from .theorem_registry import dependency_commands
 
 
-def project(doc, source, method):
+def project(doc, source, method, *, dispatch=None):
     if source.get("status") != "resolved" or source.get("trait_impl"):
         raise UnsupportedTransition("requires a resolved inherent method")
     scope = Initializer(doc)
@@ -38,6 +38,9 @@ def project(doc, source, method):
     if len(candidates) != 1:
         raise UnsupportedTransition("missing or ambiguous Wasm-target source span")
     fn = candidates[0]
+    flow = transition_dispatch.validate(scope, fn, method)
+    if dispatch is not None:
+        dispatch.update(flow)
     if len(fn["signature"]["inputs"]) == 2:
         model = map_read_transition.Read(doc).extract(fn)
         return dict(model, source=map_read_transition.render(model))
@@ -161,11 +164,12 @@ def _subject(schema, model, projections):
     return subject
 
 
-def _projections(doc, keys, index):
+def _projections(doc, keys, index, dispatches=None):
     models, gaps = {}, {}
     for key in keys:
         try:
-            models[key] = project(doc, index[key]["source"], key.split("::")[-1])
+            flow = {} if dispatches is None else dispatches.setdefault(key, {})
+            models[key] = project(doc, index[key]["source"], key.split("::")[-1], dispatch=flow)
         except ERRORS + (IndexError, AttributeError, RecursionError) as exc:
             gaps[key] = str(exc) or "unsupported projection"
     return models, gaps
@@ -181,7 +185,7 @@ def attach(report, out, library, workspace, name, project_info, package):
     dest = base / "transitions"
     index = report["repository"]["endpoint_index"]
     keys = sorted(k for k in report["repository"]["inventory"] if k.startswith(name + "::"))
-    rows = {k: dict(status="open", correspondence="open") for k in keys}
+    rows = {k: dict(status="open", correspondence="open", format="srbl-transition-evidence-v2") for k in keys}
     if not keys:
         return rows
     try:
@@ -194,9 +198,12 @@ def attach(report, out, library, workspace, name, project_info, package):
         for row in rows.values():
             row["diagnostic"] = _reason(exc, out)
         return rows
-    projections, gaps = _projections(doc, keys, index)
+    dispatches = {}
+    projections, gaps = _projections(doc, keys, index, dispatches)
     for i, key in enumerate(keys):
         row = rows[key]
+        if dispatches.get(key):
+            row["dispatch"] = dispatches[key]
         if key in gaps:
             row["diagnostic"] = gaps[key]
             continue
@@ -245,13 +252,19 @@ def inspect(folder, report, package, base, check):
                 row["status"] in ("open", "projected", "checked_under_model"), "invalid transition level")
         if row["status"] == "open":
             require(row.get("diagnostic") and not row.get("statements"), "unexplained transition gap")
-            continue
+            if not row.get("dispatch"):
+                continue
         if doc is None:
             doc = read(pinned(root / "contract.llbc"))
             require([t["key"] for t in doc["translated"]["target_information"]] == ["wasm32v1-none"],
                     "wrong transition target")
             pinned(root / "build.json")
-            projections, _ = _projections(doc, sorted(rows), report["repository"]["endpoint_index"])
+            dispatches = {}
+            projections, _ = _projections(doc, sorted(rows), report["repository"]["endpoint_index"], dispatches)
+        if "dispatch" in row or row.get("format") == "srbl-transition-evidence-v2":
+            require(row.get("dispatch") and row["dispatch"] == dispatches[key], "different dispatcher evidence")
+        if row["status"] == "open":
+            continue
         require(row["directory"] == str(i), "different transition ordinal")
         dest = root / str(i)
         require(key in projections, "unresolved projected endpoint")

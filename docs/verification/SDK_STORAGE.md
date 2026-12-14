@@ -162,6 +162,11 @@ private copy of the pinned Rust sources and lockfile, validates the library
 manifest change with Python 3.11 or later, and runs Charon for
 `wasm32v1-none` as an rlib. This avoids treating native cleanup code as
 Wasm behavior. Source bytes and line ranges must match the endpoint index.
+The [dispatcher check](../../cli/srbl_core/transition_dispatch.py) follows
+the unique Rust export through its raw wrapper, checks the argument order
+and the selected method declaration, and traces the returned value into
+the SDK result conversion. The receipt records the compiler IDs and value
+flow. It does not prove conversion semantics or equivalence to linked Wasm.
 Projects requiring additional generated files or unsupported manifest
 layouts may remain open.
 
@@ -224,12 +229,12 @@ python3 -B experiments/strict/check_sequence.py .srbl/sequence-check
 python3 -B experiments/strict/check_sequence.py .srbl/sequence-check --inspect
 ```
 
-This focused check uses the fixture's reviewed method spans, builds Wasm,
-checks the two exported functions and derives the codec schema. It calls
+This focused check builds Wasm, discovers both exported functions, resolves
+their signatures and locations through the Rust module graph, and derives
+the codec schema. Inspection reads the Wasm ABI again using Stellar CLI. It calls
 the strict transition generator and replays its model proofs in isolated
 Lean builds. Inspection verifies the ordered trace and requires readback
 of the second persistent Accounts write, the temporary Accounts value and
 the final persistent TotalSupply value. The earlier writes have been
 overwritten. It checks all eleven transition theorem names, the generated
-proof sources, and the saved dependency evidence. It does not run source
-discovery, macro capture, or the entire repository verification command.
+proof sources, and the saved dependency evidence. It does not run macro capture or the entire repository verification command.

@@ -43,6 +43,31 @@ class TransitionTests(unittest.TestCase):
                 tr.project({}, source, "init")
 
     @unittest.skipUnless(os.getenv("SRBL_TRANSITION_RUN"), "requires strict registry capture")
+    def test_export_flow(self):
+        folder = Path(os.environ["SRBL_TRANSITION_RUN"])
+        report = tr.read(folder / "hybrid.json")
+        source = report["repository"]["endpoint_index"]["strict-registry::read"]["source"]
+        doc = tr.read(folder / "correspondence/0/transitions/contract.llbc")
+        flow = {}
+        model = tr.project(doc, source, "read", dispatch=flow)
+        self.assertEqual(flow["implementation"], model["declaration"])
+        self.assertEqual(flow["inner"][-2]["arguments"], ["result0", "result2"])
+        self.assertEqual(flow["inner"][-1]["arguments"], ["result3", "env"])
+        functions = doc["translated"]["fun_decls"]
+        raw = functions[flow["outer"][-1]["declaration"]]
+        calls = [s["kind"]["Call"] for s in raw["body"]["Structured"]["body"]["statements"]
+                 if "Call" in s["kind"]]
+        invoke = calls[-2]["call"]["func"]["Regular"]["kind"]
+        invoke["Fun"] = flow["export"]
+        with self.assertRaisesRegex(tr.UnsupportedTransition, "different dispatched implementation"):
+            tr.project(doc, source, "read")
+        invoke["Fun"] = flow["implementation"]
+        args = calls[-1]["call"]["args"]
+        args[0] = args[1]
+        with self.assertRaisesRegex(tr.UnsupportedTransition, "different ABI return conversion"):
+            tr.project(doc, source, "read")
+
+    @unittest.skipUnless(os.getenv("SRBL_TRANSITION_RUN"), "requires strict registry capture")
     def test_map_flow(self):
         folder = Path(os.environ["SRBL_TRANSITION_RUN"])
         report = tr.read(folder / "hybrid.json")
