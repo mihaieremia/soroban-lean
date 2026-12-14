@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from srbl_core import hybrid_models, protocol_accounting, slot_invariants, storage_effects, storage_invariants
-from srbl_core.execution import write_json
+from srbl_core.execution import CheckError, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 MAP = (ROOT / "tests/workflow/accounting.rs").read_text()
@@ -80,6 +80,20 @@ def infer(text, selected=None, scan=None):
 
 
 class Accounting(unittest.TestCase):
+    def test_unbound_reads_reject_explicitly(self):
+        # Only a final unsigned tail read is a result selector. Any other unbound
+        # read, and any untracked operand, is an explicit rejection, not a KeyError.
+        for output in ("i128", "u64"):
+            row = dict(inputs={}, output=output, effects=[
+                dict(op="get", field="a"), dict(op="set", field="b", value="x")])
+            with self.assertRaises(CheckError):
+                protocol_accounting._deltas(row)
+        row = dict(inputs={}, output="i128", effects=[dict(op="get", field="a")])
+        with self.assertRaises(CheckError):
+            protocol_accounting._deltas(row)
+        with self.assertRaises(CheckError):
+            protocol_accounting._origin("x + n", {}, {"n": "u64"})
+
     def test_independent_laws(self):
         row, = infer(MIRRORED)
         a, b, mirror, total = ({"storage": k} for k in ("left", "right", "mirror", "total"))
