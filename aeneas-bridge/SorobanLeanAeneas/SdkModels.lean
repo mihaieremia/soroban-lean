@@ -721,6 +721,29 @@ theorem get_set_ne {K V : Type _} (m : List (K × V)) (k k2 : K) (v : V) (hne : 
     (do let m' ← set m k v; get m' k2) = get m k2 := by
   simp [set, get, find_setAux_ne m k k2 v hne]
 
+/-- `Map::get_unchecked`: the value at `k`, trapping when `k` is absent. -/
+noncomputable def get_unchecked {K V : Type _} (m : List (K × V)) (k : K) : Result V := do
+  let o ← get m k
+  match o with
+  | some v => ok v
+  | none => fail .panic
+
+theorem get_unchecked_eq_ok_iff {K V : Type _} (m : List (K × V)) (k : K) (v : V) :
+    get_unchecked m k = ok v ↔ get m k = ok (some v) := by
+  classical
+  unfold get_unchecked get
+  cases (m.find? (fun e => decide (e.1 = k))).map Prod.snd <;> simp [Result.fail_eq_vis]
+
+theorem get_unchecked_fail_of_get_none {K V : Type _} (m : List (K × V)) (k : K)
+    (h : get m k = ok none) : get_unchecked m k = fail .panic := by
+  simp [get_unchecked, h]
+
+theorem get_unchecked_set_same {K V : Type _} (m : List (K × V)) (k : K) (v : V) :
+    (do let m' ← set m k v; get_unchecked m' k) = ok v := by
+  have h := get_set_same m k v
+  simp only [set, bind_ok] at h ⊢
+  exact (get_unchecked_eq_ok_iff _ _ _).mpr h
+
 end Map
 
 /-! ## 6. Common `core` Helpers Left External by Aeneas (`CoreExtras`) -/

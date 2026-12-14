@@ -1,0 +1,9 @@
+[package]
+name = "shim-fixtures"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Charon/Aeneas extraction fixtures for soroban-sdk-aeneas-shim additions"
+
+[dependencies]
+soroban-sdk = { package = "soroban-sdk-aeneas-shim", path = "../soroban-sdk-aeneas-shim" }
