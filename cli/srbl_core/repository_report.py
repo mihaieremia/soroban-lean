@@ -194,6 +194,8 @@ def _markdown(data):
             detail = projection.get("status", "open")
             if "writes" in projection:
                 operation = f"{projection['writes']} writes" if projection["writes"] else "map read"
+                if "operation" in projection:
+                    operation = f"{projection['durability']} {projection['operation']}"
                 detail += f" ({operation}, {len(projection.get('statements', {}))} model claims)"
             if projection.get("chains"):
                 detail += " · after " + ", ".join(projection["chains"])

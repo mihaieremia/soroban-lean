@@ -1,10 +1,21 @@
-"""Straight-line fresh or loaded map population from typed endpoint arguments."""
+"""Straight-line and Bool-guarded fresh or loaded map population from typed endpoint arguments."""
+from . import transition_flow
 from .storage_transition import Initializer, identifier, require
 
 ADDRESS = "soroban_sdk::address::Address"
 
 
 class Builder(Initializer):
+    def ty(self, t):
+        if t == transition_flow.BOOL:
+            return "bool"
+        return super().ty(t)
+
+    def run(self, fn, const=False, arguments=None):
+        if not const and self.flags:
+            return transition_flow.run(self, fn, arguments)
+        return super().run(fn, const, arguments)
+
     def check_argument(self, ty, value):
         raw = ty["Untagged"]
         if isinstance(raw, dict) and "Ref" in raw and raw["Ref"][2] == "Mut":
@@ -40,6 +51,11 @@ class Builder(Initializer):
                 if src[1] is self.entries:
                     require(not indirect, "invalid map dereference")
                     return ("shared_map", src)
+        if "Use" in expr and "Copy" in expr["Use"][0]:
+            place = expr["Use"][0]["Copy"][0]
+            value = local[place["kind"]["Local"]]
+            require(place["ty"] == transition_flow.BOOL and value[0] == "bool", "unsupported copy")
+            return value
         if "Use" in expr and "Move" in expr["Use"][0]:
             src = expr["Use"][0]["Move"]["kind"]["Local"]
             value = local.pop(src)
@@ -110,10 +126,36 @@ class Builder(Initializer):
         return ("unit", None)
 
     def extract(self, fn):
+        guards = [i for i, t in enumerate(fn["signature"]["inputs"][1:]) if t == transition_flow.BOOL]
+        if not guards:
+            return self._path(fn, {})
+        paths, calls = [], []
+        first = None
+        for valuation in transition_flow.alternatives(guards):
+            scope = type(self)({"translated": self.data})
+            scope.remaining = self.remaining
+            result = scope._path(fn, dict(zip(guards, valuation)))
+            self.remaining = scope.remaining
+            write = result["writes"][0]
+            if first is None:
+                first = result
+            require(first.get("loaded") == result.get("loaded") and
+                    first["writes"][0]["key"] == write["key"] and
+                    first["writes"][0]["value"][0] == write["value"][0], "different branch destinations")
+            paths.append(dict(flags=list(valuation), decisions=scope.decisions, pairs=write["value"][1]))
+            calls.extend(dict(c, flags=list(valuation)) for c in result["calls"])
+        first["calls"] = calls
+        first["writes"] = [dict(key=write["key"], durability=write["durability"],
+                                value=(write["value"][0], dict(guards=guards, paths=paths)))]
+        first["source"] = render(first)
+        return first
+
+    def _path(self, fn, flags):
+        self.flags, self.decisions = flags, []
         endpoint = self.method(fn)
         env, *self.types = [self.ty(t) for t in fn["signature"]["inputs"]]
         require(env == "soroban_sdk::env::Env" and ADDRESS in self.types, "expected Env and Address")
-        records = set(self.types) - {ADDRESS}
+        records = set(self.types) - {ADDRESS, "bool"}
         require(len(records) == 1, "expected one record type")
         self.record, = records
         require(isinstance(self.record, str) and self.record.startswith(endpoint.split("::")[0] + "::"),
@@ -123,7 +165,7 @@ class Builder(Initializer):
         self.loaded = None
         args = [("env", None), *[(t, i) for i, t in enumerate(self.types)]]
         require(self.run(fn, arguments=args) == ("unit", None), "non-unit builder")
-        require(self.entries and len(self.writes) == 1 and self.writes[0]["value"][1] is self.entries
+        require((self.entries or (flags and self.entries is not None)) and len(self.writes) == 1 and self.writes[0]["value"][1] is self.entries
                 and self.writes[0]["durability"] == "persistent", "expected one populated persistent map")
         model = dict(format="srbl-map-builder-v1", endpoint=endpoint, declaration=fn["def_id"],
                      calls=self.calls, writes=self.writes, record=self.record, inputs=self.types, status="projection")
@@ -133,6 +175,10 @@ class Builder(Initializer):
         return dict(model, source=render(model))
 
 
+def lean_type(t, record):
+    return {ADDRESS: "StellarAsset.Address", "bool": "Bool"}.get(t, record)
+
+
 def render(model):
     w, = model["writes"]
     k, variant = w["key"]
@@ -140,9 +186,10 @@ def render(model):
     require(k.startswith(prefix), "foreign key")
     key = "T_" + identifier(k[len(prefix):])
     record = "T_" + identifier(model["record"][len(prefix):])
-    args = " ".join(f"(a{i} : {'StellarAsset.Address' if t == ADDRESS else record})"
+    args = " ".join(f"(a{i} : {lean_type(t, record)})"
                     for i, t in enumerate(model["inputs"]))
-    pairs = ", ".join(f"(a{i}, a{j})" for i, j in w["value"][1])
+    pairs = transition_flow.pair_term(w["value"][1])
+    mixed = "import SorobanLean.SDK.MixedArguments\n" if "bool" in model["inputs"] else ""
     prepare = "" if "loaded" not in model else f"""
 inductive Failure where
   | storage (error : HostError)
@@ -157,7 +204,7 @@ def prepare (ctx : Context) (s : State) (updates : List (StellarAsset.Address ×
   | .ok (some xs) => (StoredMap.populate schema xs updates).mapError Failure.mutation
 """
     return f"""import CodecProof
-import SorobanLean.SDK.MapBuilder
+{mixed}import SorobanLean.SDK.MapBuilder
 import SorobanLean.SDK.CollectionProjection
 import SorobanLean.SDK.WriteSequence
 namespace RecordProof.Ledger
@@ -167,14 +214,14 @@ open SorobanLean.SDK.TypedStorage SorobanLean.SDK.StorageCodecs SrblTypes
 def target (ctx : Context) : TypedStorage.Cell {key} CollectionAbi.Entries :=
   ⟨ctx, .persistent, {key}.codec.toKeyCodec, StoredMap.outer, .v_{identifier(variant)}⟩
 def schema := OrderedMap.schema ValCodec.address {record}.codec
-def pairs {args} : List (StellarAsset.Address × {record}) := [{pairs}]
+def pairs {args} : List (StellarAsset.Address × {record}) := {pairs}
 {prepare}end RecordProof.Ledger
 """
 
 
 def binders(model):
     record = "T_" + identifier(model["record"].split("::")[-1])
-    args = " ".join(f"(a{i} : {'StellarAsset.Address' if t == ADDRESS else record})"
+    args = " ".join(f"(a{i} : {lean_type(t, record)})"
                     for i, t in enumerate(model["inputs"]))
     inputs = " ".join(f"a{i}" for i in range(len(model["inputs"])))
     return args, inputs
@@ -343,7 +390,7 @@ def abi_laws(model, slots, output):
                          f"{indent}| .ok a{i} =>"])
         name = f"reject_input_{i}"
         names.append(name)
-        prior = " ".join(f"(a{j} : {'StellarAsset.Address' if t == ADDRESS else record})"
+        prior = " ".join(f"(a{j} : {lean_type(t, record)})"
                          for j, t in enumerate(model["inputs"][:i]))
         errors.append(f"""
 theorem {name} (ctx : Context) (s : State) {params} {prior}
@@ -435,17 +482,35 @@ def export_law(model, slots):
     rcases member with {' | '.join(['rfl'] * n)}
 {chr(10).join(boxed)}
 """
+    objects = values
+    export = "export_arguments start _ boxed"
+    overflow = "export_arguments_full start _ boxed"
+    if "bool" in model["inputs"]:
+        n -= model["inputs"].count("bool")
+        objects = ", ".join(f"{codec}.encode a{i}" for i, codec in enumerate(slots)
+                            if model["inputs"][i] != "bool")
+        layout = []
+        for i, t in enumerate(model["inputs"]):
+            if t == "bool":
+                layout.append(f".flag a{i}")
+            elif t == ADDRESS:
+                layout.append(f".boxed (address_boxed a{i})")
+            else:
+                layout.append(".boxed (map_boxed _)")
+        term = " (".join(layout + [".nil"]) + ")" * len(layout)
+        boxed_proof = f"  have boxed : ArgumentLayout [{values}] [{objects}] := {term}\n"
+        export, overflow = "export_mixed start boxed", "export_mixed_full start boxed"
     return f"""
 theorem abi_export {args} (start : GuestAbi.Frame)
     (objects : start.objects.length + {n} ≤ 2^31)
     (relative : start.relative.length + {n} ≤ 2^31) :
     ∃ {' '.join(words)} g,
       GuestAbi.encodeVec start [{values}] = .ok ([{', '.join(words)}], g) ∧
-      g.objects = start.objects ++ [{values}] ∧
+      g.objects = start.objects ++ [{objects}] ∧
       g.relative.length = start.relative.length + {n} ∧
       ∀ frame, GuestAbi.Extends g frame → ∀ ctx s,
         invokeWrite ctx s frame {' '.join(words)} = executeWrite ctx s frame (pairs {inputs}) := by
-{boxed_proof}  obtain ⟨ws, g, exported, len, go, gr⟩ := export_arguments start _ boxed objects relative
+{boxed_proof}  obtain ⟨ws, g, exported, len, go, gr⟩ := {export} objects relative
 {chr(10).join(cases)}
   simp at len
   subst ws
@@ -453,12 +518,12 @@ theorem abi_export {args} (start : GuestAbi.Frame)
   intro frame ext ctx s
   have rest0 := admitWords_export exported ext
 {chr(10).join(decode)}
-  simp only [invokeWrite, {', '.join(f'h{i}' for i in range(n))}]
+  simp only [invokeWrite, {', '.join(f'h{i}' for i in range(len(slots)))}]
 
 theorem abi_export_full {args} (start : GuestAbi.Frame)
     (full : 2^31 < start.objects.length + {n} ∨ 2^31 < start.relative.length + {n}) :
     GuestAbi.encodeVec start [{values}] = .error .unsupportedValue := by
-{boxed_proof}  exact export_arguments_full start _ boxed (by simp) full
+{boxed_proof}  exact {overflow} (by simp) full
 """
 
 

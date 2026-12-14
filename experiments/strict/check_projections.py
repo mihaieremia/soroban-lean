@@ -1,0 +1,67 @@
+"""Replay compiler captures for branch and storage fixtures in two isolated Lean trees."""
+import argparse
+import os
+import shutil
+from check_sequence import (HERE, ROOT, Path, codec_replay, digest, inventory, require,
+                            source_resolution, transition_report, type_compiler, write_json, run)
+
+
+def build(root, fixture):
+    (root / "src").mkdir(parents=True, exist_ok=False)
+    for src, dst in (("contract.lock", "Cargo.lock"), ("Contract.toml", "Cargo.toml"), (fixture, "src/lib.rs")):
+        shutil.copyfile(HERE / src, root / dst)
+    inputs = dict(sources={f: digest(root / f) for f in ("Cargo.toml", "src/lib.rs")},
+                  lock=digest(root / "Cargo.lock"))
+    run(["stellar", "contract", "build", "--locked", "--package", "strict-registry",
+         "--optimize=false", "--out-dir", root / "wasm"], root, root / "build.log",
+        env=dict(os.environ, CARGO_NET_OFFLINE="true", GIT_ALLOW_PROTOCOL="file"), timeout=600)
+    project = dict(contract="Cargo.toml", features=[], feature_flags=[])
+    transition_report.capture(root, inputs, "strict-registry", project, root / "capture", ROOT)
+    return root
+
+
+def replay(root, fixture, out):
+    src = root / "src/lib.rs"
+    require(digest(src) == digest(HERE / fixture), "different Rust fixture")
+    wasm = root / "wasm/strict_registry.wasm"
+    package = "strict-registry"
+    schema = type_compiler.extract(wasm, crate=root)
+    project = dict(project=dict(contract="Cargo.toml", source="src/lib.rs", features=[], feature_flags=[]),
+                   endpoints=[dict(name=f["name"], abi=f) for f in inventory(wasm)])
+    sources = source_resolution.resolve(dict(workspace=str(root), packages={package: project}))
+    index = {k: dict(source=source_resolution.receipt(v)) for k, v in sources.items()}
+    llbc = root / "capture/contract.llbc"
+    dispatch = {}
+    models, gaps = transition_report._projections(transition_report.read(llbc), sorted(index), index, dispatch)
+    expected = ({"read", "replace"} if fixture == "BranchRegistry.rs" else
+                {f"{op}_{d}" for op in ("has", "get", "remove") for d in ("persistent", "temporary", "instance")})
+    require(not gaps and set(models) == {package + "::" + name for name in expected}, str(gaps))
+    for endpoint, model in models.items():
+        name = endpoint.split("::")[-1]
+        dest = out / name
+        trace = {k: v for k, v in model.items() if k != "source"}
+        subject = transition_report._subject(schema, trace, models)
+        proof = codec_replay._replay(subject, ROOT, dest, generator=transition_report.plan,
+                                     scope="decoded_storage_projection")
+        require(proof["status"] == "replayed", "unreplayed transition")
+        if name == "read":
+            require("RecordProof.Ledger.WriterHistory.history_sound" in proof["statements"], "missing history")
+        if name == "replace":
+            paths = model["writes"][0]["value"][1]["paths"]
+            require(len(paths) == 2 and paths[0]["pairs"] != paths[1]["pairs"], "lost branch")
+        write_json(dest / "report.json", dict(proof=proof, trace=trace, dispatch=dispatch[endpoint],
+                                              wasm=digest(wasm), llbc=digest(llbc), source=digest(src)))
+        print(name, len(proof["statements"]), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--branch", type=Path)
+    parser.add_argument("--operations", type=Path)
+    args = parser.parse_args()
+    with codec_replay.session():
+        for path, label, fixture in ((args.branch, "branch", "BranchRegistry.rs"),
+                                     (args.operations, "operations", "StorageOperations.rs")):
+            root = path.resolve() if path else build(args.out.resolve() / label, fixture)
+            replay(root, fixture, args.out.resolve())

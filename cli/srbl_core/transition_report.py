@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import codec_generator, codec_replay, ledger_accounting, map_builder_transition, map_read_transition, transition_chain, transition_dispatch
+from . import codec_generator, codec_replay, ledger_accounting, map_builder_transition, map_history
+from . import map_read_transition, storage_operations, transition_chain, transition_dispatch
 from .evidence import fingerprint
 from .execution import binaries, digest, require, run, write_json
 from .lean import theorem_commands
@@ -46,6 +47,9 @@ def project(doc, source, method, *, dispatch=None):
     if len(fn["signature"]["inputs"]) == 2:
         model = map_read_transition.Read(doc).extract(fn)
         return dict(model, source=map_read_transition.render(model))
+    operation = storage_operations.project(doc, fn)
+    if operation is not None:
+        return operation
     return extract_initializer(doc, scope.method(fn))
 
 
@@ -124,7 +128,9 @@ def plan(subject):
     result = codec_generator.plan(schema)
     require(not result["diagnostics"], "incomplete codec schema")
     writes = model["writes"]
-    if model["format"] == "srbl-map-builder-v1":
+    if model["format"] == "srbl-storage-operation-v1":
+        generated, names, laws, assumption = storage_operations.plan(model, schema, result)
+    elif model["format"] == "srbl-map-builder-v1":
         inputs, output = _check_builder(schema, result, model)
         generated = "import SorobanLean.SDK.GuestArguments\n" + map_builder_transition.render(model)
         names = ["populated", "failed_save"]
@@ -179,6 +185,11 @@ def plan(subject):
             generated = "import SorobanLean.SDK.WriteSequence\n" + generated
             names = names + extra
             laws += chained
+            history_names, history_laws = map_history.generate(model, subject["writers"], *slots)
+            if history_names:
+                generated = "import SorobanLean.SDK.EndpointHistory\n" + generated
+                names += history_names
+                laws += history_laws
         assumption = ("Outer map admission and ordered raw entries. "
                       "Only the requested record is decoded. Conversion panic is a modeled failure. Guest export uses the supplied frame. "
                       "Edit laws assume a typed initial map and successful modeled batch, independent of Rust writers.")
@@ -194,7 +205,7 @@ def plan(subject):
         laws += transition_chain.final_values(writes)
         assumption = "Ordered decoded writes projected from Wasm-target rlib LLBC."
     if any("loaded" in w for w in subject.get("writers", [])):
-        assumption += " Typed writer chains assume a canonical map. Raw chains assume ordering and a successful writer return."
+        assumption += " Typed writer chains assume a canonical map. Raw chains assume ordering and a successful writer return. Histories use decoded writer inputs, a fixed context and an initially present ordered map."
     result["theorems"] = ["RecordProof.Ledger." + name for name in names]
     header, body = generated.split("namespace RecordProof.Ledger", 1)
     result["source"] = "\n".join([header.replace("import CodecProof\n", ""),
@@ -271,6 +282,8 @@ def attach(report, out, library, workspace, name, project_info, package):
             write_json(folder / "trace.json", model)
             row.update(status="projected", directory=str(i), writes=len(model["writes"]),
                        trace=digest(folder / "trace.json"), generated=digest(folder / "GeneratedLedger.lean"))
+            if model["format"] == "srbl-storage-operation-v1":
+                row.update(operation=model["operation"], durability=model["durability"])
             subject = _subject(schema, model, projections)
             if subject.get("writers"):
                 row["chains"] = [w["endpoint"] for w in subject["writers"]]
@@ -329,6 +342,8 @@ def inspect(folder, report, package, base, check):
         require(model.pop("source") == generated.read_text() and row["generated"] == digest(generated)
                 and row["trace"] == digest(trace) and fingerprint(model) == fingerprint(read(trace))
                 and row["writes"] == len(model["writes"]), "different transition projection")
+        require(row.get("operation") == model.get("operation") and
+                row.get("durability") == model.get("durability"), "different storage operation")
         if row["status"] == "projected":
             require(row.get("diagnostic") and not row.get("statements"), "unexplained proof gap")
             continue

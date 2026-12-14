@@ -173,6 +173,8 @@ def verify(out, report):
                 "cell1_initial", "cell1_frame", "reconcile_TotalSupply_balance",
                 "reconcile_TotalSupply_rewards", "reconcile_TotalSupply_updated_at"))
         if update:
+            require({"RecordProof.Ledger.WriterHistory.step_sound", "RecordProof.Ledger.WriterHistory.history_sound"}
+                    <= reader["statements"].keys(), "missing adaptive history proofs")
             require(trace["loaded"] == write["key"], "different map source")
             expected.extend(["missing_map", "load_failure", "untouched", "raw_post"])
             require({chain + "raw_post", chain + "after_raw_write"}

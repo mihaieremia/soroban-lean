@@ -390,3 +390,46 @@ open for arbitrary assignments. A comparison with TotalSupply does not
 identify a field as the protocol balance or establish an external token
 balance. The model covers a single map save, with no simultaneous integer
 write in the update method.
+
+### Scope of the five parallel extensions
+
+1. **Rust control flow.** The writer projector enumerates up to six Boolean
+   ABI flags across nested helpers, checks both switch arms and generates
+   conditional assignment lists. The selected storage key and durability
+   must agree across paths. [LoopExecution](../../SorobanLean/SDK/LoopExecution.lean)
+   covers finite loops, early exits and rollback given a step model. General
+   compiler lifting of loops, closures, computed guards and trait dispatch
+   remains open.
+2. **Recursive codecs.** Plain local generic aliases expand before comparing
+   type declarations. Conditional derive evidence now depends on child
+   conversions. [NestedCodecs](../../SorobanLean/SDK/NestedCodecs.lean)
+   composes list, map, optional row and record buffer laws from leaf
+   correspondence. Bounded, const, lifetime and cyclic aliases remain open.
+3. **Storage.** Direct Env-only get, has and remove operations on unit
+   enum keys have projections for all three classes. Instance changes are
+   tentative before flush. [TypedTtlSequence](../../SorobanLean/SDK/TypedTtlSequence.lean)
+   covers repeated TTL extensions and rollback in the restored data model.
+   Extracting arbitrary TTL sequences and instance flush remains open.
+4. **Histories.** A compatible loaded writer and reader produce
+   `WriterHistory.history_sound`. A finite script may choose its next request
+   from the previous outcome. Reads include guest results, preparation can
+   reject updates and a failed save restores the map. The history starts
+   from a present ordered map in a fixed context. The separate
+   [EndpointHistory](../../SorobanLean/SDK/EndpointHistory.lean) library
+   handles typed child-call continuations and recovery given dispatch and
+   step proofs. Generated scripts do not automatically resolve external
+   callees or arbitrary endpoint bodies.
+5. **Invariants.** With a scan, the invariant compiler emits per-endpoint
+   success, failure-site and coverage obligations. Input and storage
+   sites bind to ABI and operation fingerprints. Unresolved and residual
+   cases remain mandatory. The conditional induction proof needs faithful
+   path bindings and exhaustive coverage. Inspection checks the visible
+   obligations against the saved invariant, source and both Lean logs.
+
+Run `python3 experiments/strict/check_projections.py /tmp/srbl-projections`
+to build and replay the Boolean and nine direct storage endpoints. The
+optional `--branch` and `--operations` directories reuse saved Rust and
+Wasm captures. Run `python3 experiments/strict/check_sequence.py --accounting /tmp/srbl-ledger`
+for initialization, ledger comparison and adaptive histories. Use new
+output directories for each run. None of these checks establishes
+production host equivalence or Rust-to-Wasm refinement.
