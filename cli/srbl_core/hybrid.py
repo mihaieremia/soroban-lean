@@ -112,6 +112,9 @@ def scan_timeout(args):
 def _scan(args, out, router):
     def attempt(root, dest):
         return scan_workspace(Namespace(workspace=root, package=getattr(args, "repo_packages", []), adapter=[],
+                                        endpoint=getattr(args, "endpoint", []),
+                                        changed=getattr(args, "changed", False),
+                                        no_cache=getattr(args, "no_cache", False),
                                         soroban_lean=args.soroban_lean, timeout=scan_timeout(args), out=dest,
                                         strict_preflight=getattr(args, "strict", False)))
     workspace = args.workspace

@@ -15,6 +15,12 @@ def configure(sub):
     sub.add_argument("--soroban-lean", type=Path, help="Primed checkout (default SRBL_HOME or cwd)")
     sub.add_argument("--package", dest="repo_packages", action="append", default=[],
                      help="Select a Cargo contract package (repeatable, defaults to all)")
+    sub.add_argument("--endpoint", action="append", default=[],
+                     help="Select a contract endpoint (repeatable, defaults to all)")
+    sub.add_argument("--changed", action="store_true",
+                     help="Select only packages with uncommitted git changes")
+    sub.add_argument("--no-cache", action="store_true",
+                     help="Bypass the content-addressed scan artifact cache")
     sub.add_argument("--authorization", type=Path,
                      help="Explicit production source authorization manifest for Claude subscription routing")
     sub.add_argument("--design", type=Path, help="Design requirements with endpoint citations")
