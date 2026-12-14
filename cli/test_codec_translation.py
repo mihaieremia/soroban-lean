@@ -35,7 +35,9 @@ class CodecTranslation(unittest.TestCase):
                 patch.object(scan, "link_sources", return_value=self.functions):
             scan._retry_codec(report, row, self.original, self.folder, self.folder / "result", 120,
                               ["--locked"], "sample::read", ["sample::other"], compat)
-        self.assertEqual(extract.call_args.kwargs["opaque"], ["sample::other", scan.CODEC_SELECTOR])
+        self.assertEqual(extract.call_args.kwargs["opaque"],
+                         ["sample::other", scan.CODEC_SELECTOR, *scan.EVENT_SELECTORS])
+        self.assertEqual(report["attempts"][0]["opaque_events"], list(scan.EVENT_SELECTORS))
         self.assertEqual((row["status"], row["evidence"]), ("adapter_required", []))
         evidence = row["codec_translation"]
         self.assertEqual((evidence["status"], evidence["proof"]), ("conditional", "open"))
@@ -44,6 +46,8 @@ class CodecTranslation(unittest.TestCase):
         self.assertEqual(len(evidence["conversions"]), 1)
         self.assertNotIn("path", evidence["compatibility"])
         self.assertNotIn("llbc_rewrite", evidence)
+        self.assertNotIn("opaque_events", evidence)
+        self.assertNotIn(scan.EVENT_ASSUMPTION, evidence["assumptions"])
         # Codec evidence from a rewritten LLBC states the diverging-call assumption.
         row = dict(name="read", evidence=[], status="adapter_required")
         rewritten = dict(attempt, llbc_rewrite=dict(name="terminate_diverging_calls", charon_llbc_sha256="a" * 64,
@@ -69,6 +73,20 @@ class CodecTranslation(unittest.TestCase):
                 scan._codec_evidence(self.original, fs, "read")
         with self.assertRaises(CheckError):
             scan._codec_evidence([dict(self.original[0], calls=[]), self.original[1]], self.functions, "read")
+
+    def test_opaque_event_encodings_are_stated(self):
+        row = dict(name="read", evidence=[], status="adapter_required")
+        attempt = dict(status="generated", mode="codec", lean="EndpointScan/Funs.lean")
+        functions = [*self.functions, function(10, "sample::events::topics", body=False),
+                     function(11, "sample::events::data", body=False)]
+        with patch.object(scan, "scan_extract", return_value=(attempt, [])), \
+                patch.object(scan, "link_sources", return_value=functions):
+            scan._retry_codec(dict(attempts=[]), row, self.original, self.folder, self.folder / "events", 120,
+                              ["--locked"], "sample::read", [], None)
+        evidence = row["codec_translation"]
+        self.assertEqual(evidence["opaque_events"], ["sample::events::data", "sample::events::topics"])
+        self.assertIn(scan.EVENT_ASSUMPTION, evidence["assumptions"])
+        self.assertEqual(row["status"], "adapter_required")
 
     def test_diagnostic_gating(self):
         path = self.folder / "aeneas.log"
