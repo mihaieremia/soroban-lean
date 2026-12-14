@@ -543,6 +543,26 @@ theorem get_set_same (b : T) (i : Std.U32) (v : Std.U8) (h : i.val < b.length) :
     (do let b' ← set b i v; get b' i) = ok (some v) := by
   simp [set, get, h]
 
+/-- `Bytes::copy_into_slice`: the slice's contents become the bytes; traps unless the lengths
+agree. Aeneas returns the updated `&mut [u8]` argument. -/
+def copy_into_slice (b : T) (s : Slice Std.U8) : Result (Slice Std.U8) :=
+  if h : b.length = s.val.length then ok (Slice.from b (h ▸ s.property)) else fail .panic
+
+theorem copy_into_slice_ok_iff (b : T) (s s' : Slice Std.U8) :
+    copy_into_slice b s = ok s' ↔ b.length = s.val.length ∧ s'.val = b := by
+  unfold copy_into_slice
+  by_cases h : b.length = s.val.length
+  · rw [dif_pos h]
+    simp only [ok.injEq, h, true_and]
+    constructor
+    · rintro rfl; exact Slice.from_val _ _
+    · intro hv; rw [Slice.eq_iff, Slice.from_val, hv]
+  · simp [h, Result.fail_eq_vis]
+
+theorem copy_into_slice_len_mismatch (b : T) (s : Slice Std.U8) (h : b.length ≠ s.val.length) :
+    copy_into_slice b s = fail .panic := by
+  simp [copy_into_slice, h]
+
 end Bytes
 
 namespace BytesN
@@ -720,6 +740,12 @@ theorem get_set_same {K V : Type _} (m : List (K × V)) (k : K) (v : V) :
 theorem get_set_ne {K V : Type _} (m : List (K × V)) (k k2 : K) (v : V) (hne : k2 ≠ k) :
     (do let m' ← set m k v; get m' k2) = get m k2 := by
   simp [set, get, find_setAux_ne m k k2 v hne]
+
+/-- `Map::env`: the map's environment. Models use a stateless `Unit` environment. -/
+def env {K V : Type _} (_ : List (K × V)) : Result Unit :=
+  ok ()
+
+theorem env_ok {K V : Type _} (m : List (K × V)) : env m = ok () := rfl
 
 /-- `Map::get_unchecked`: the value at `k`, trapping when `k` is absent. -/
 noncomputable def get_unchecked {K V : Type _} (m : List (K × V)) (k : K) : Result V := do

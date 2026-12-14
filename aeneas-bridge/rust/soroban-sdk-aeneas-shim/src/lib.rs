@@ -1640,3 +1640,18 @@ impl<K, V> Map<K, V> {
         unimplemented!("host function")
     }
 }
+
+impl<K, V> Map<K, V> {
+    /// The environment the map belongs to (`soroban_sdk::Map::env`).
+    pub fn env(&self) -> &Env {
+        unimplemented!("host function")
+    }
+}
+
+impl Bytes {
+    /// Copies every byte into `slice`; traps unless `slice.len() == self.len()`
+    /// (`soroban_sdk::Bytes::copy_into_slice`).
+    pub fn copy_into_slice(&self, _slice: &mut [u8]) {
+        unimplemented!("host function")
+    }
+}

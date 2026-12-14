@@ -44,6 +44,10 @@ EXPECTED: dict[str, list[str]] = {
     "try_trust.trust_ok": ["soroban_sdk_aeneas_shim.StellarAssetClient.try_trust"],
     # Map::get_unchecked
     "map_get_unchecked.balance_of": ["soroban_sdk_aeneas_shim.Map.get_unchecked"],
+    # Map::env
+    "map_env.values_vec": ["soroban_sdk_aeneas_shim.Map.env"],
+    # Bytes::copy_into_slice
+    "bytes_copy_into_slice.to_array32": ["soroban_sdk_aeneas_shim.Bytes.copy_into_slice"],
     # PartialEq for Executable
     "executable_eq.is_stellar_asset": [
         "soroban_sdk_aeneas_shim.Executable.Insts.CoreCmpPartialEqExecutable",
