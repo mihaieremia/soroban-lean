@@ -12,7 +12,8 @@ from .session import _lock
 FORMAT = "srbl-hybrid-session-v1"
 PATHS = ("workspace", "soroban_lean", "spec", "design", "responses", "synthetic_root", "previous", "knowledge", "authorization")
 OPTIONS = ("mode", "provider", "attempts", "budget", "timeout", "jobs", "max_requests",
-           "auto_repair", "independent_judge", "require_coverage", "provider_max_usd", "scan_timeout")
+           "auto_repair", "independent_judge", "require_coverage", "provider_max_usd", "scan_timeout",
+           "freeform_proofs")
 
 
 def _save(base, state):

@@ -217,7 +217,8 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
             row["proof_repair"] = repair_proof(lean, folder, prop, path, expected, root,
                                                 orchestration.proof_router, check,
                                                 attempts=orchestration.attempts, local=True,
-                                                strategies=strategies)
+                                                strategies=strategies,
+                                                freeform=getattr(orchestration, "freeform", False))
     replay(lean, library, folder / "replay", name, expected)
     check_subject()
     if "proof_repair" in row:
@@ -228,8 +229,9 @@ def verify_method(workspace, package, ep, source, supplied, folder, library, row
                    statement_sha256=expected[name],
                    proof_sha256=digest(lean / PROOF_FILE), replay="passed",
                    model=frozen_model)
-    if "proof_repair" in row:
+    if "proof_repair" in row and row["proof_repair"].get("winning_origin") != "freeform":
         # Keep the original result open if dependency or replay validation fails.
+        # Free-form bodies are never published as reusable tactic strategies.
         orchestration.publish_knowledge(row | checked, lean, expected[name], supplied, path,
                                         row["proof_repair"]["winning_proposal"])
     row.update(checked)

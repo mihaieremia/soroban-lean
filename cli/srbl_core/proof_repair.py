@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 
+from . import freeform_proof
 from .agents import GUARDED_DIVISION, REDUCE_RESULT, U32_OVERFLOW, ZERO_DIVISOR, division_tactic
 from .repair_guidance import diagnosis, edits
 from .evidence import fingerprint
@@ -228,8 +229,12 @@ def _feedback(log):
 
 
 def repair(lean, folder, prop, path, expected, root, router, check, attempts=3, *,
-           local=False, strategies=()):
-    """Attempt a frozen proof. The caller must run source_replay.replay on return."""
+           local=False, strategies=(), freeform=False):
+    """Attempt a frozen proof. The caller must run source_replay.replay on return.
+
+    With `freeform`, provider phases that return a Lean proof body follow the
+    tactic-key phases. The body passes freeform_proof.screen, then the same
+    check, statement comparison and caller replay as every other proposal."""
     require(type(attempts) is int and 1 <= attempts <= 12, "invalid proof repair attempt count")
     name = prop["theorem"]
     require(IDENT.fullmatch(name) and set(expected) == {name}
@@ -269,17 +274,25 @@ def repair(lean, folder, prop, path, expected, root, router, check, attempts=3, 
         phases += [("local", None)] * attempts
     if router is not None:
         phases += [("provider", None)] * attempts
+        if freeform:
+            phases += [("freeform", None)] * attempts
     prior_phase = None
     for phase, strategy in phases:
         # Never route a stored cross-contract proposal or its diagnostic externally.
-        if prior_phase == "knowledge" and phase != prior_phase:
+        if (prior_phase == "knowledge" or phase == "freeform") and phase != prior_phase:
             previous, feedback = None, initial
         prior_phase = phase
         issue = diagnosis(feedback)
         number = len(record["attempts"]) + 1
-        packet = dict(instruction=_INSTRUCTION, root=root, signature=signature, frozen=frozen,
-                      extracted=source.read_text()[-12000:], tactics=sorted(_TACTICS),
-                      diagnostics=feedback, guidance=issue, previous=previous, attempt=number)
+        if phase == "freeform":
+            packet = freeform_proof.packet(name, claim.strip(), freeform_proof.excerpt(
+                source.read_text(), claim, 24000) or source.read_text()[-12000:],
+                previous=previous, feedback=feedback, attempt=number)
+            packet["signature"] = signature
+        else:
+            packet = dict(instruction=_INSTRUCTION, root=root, signature=signature, frozen=frozen,
+                          extracted=source.read_text()[-12000:], tactics=sorted(_TACTICS),
+                          diagnostics=feedback, guidance=issue, previous=previous, attempt=number)
         row = dict(number=number, packet_sha256=fingerprint(packet), status="rejected",
                    origin=phase, issue=issue["kind"])
         require(snapshot() == frozen, "proof inputs changed during repair")
@@ -293,11 +306,15 @@ def repair(lean, folder, prop, path, expected, root, router, check, attempts=3, 
             if phase == "knowledge":
                 row["strategy_id"] = strategy["id"]
                 response = strategy["proposal"]
-            elif phase == "provider":
+            elif phase in ("provider", "freeform"):
                 response = router.request("proof", packet)
             require(snapshot() == frozen, "proof inputs changed during repair")
             try:
-                body = render(response, root)
+                if phase == "freeform":
+                    freeform_proof.check_statement(response, claim.strip())
+                    body = freeform_proof.render(response)
+                else:
+                    body = render(response, root)
             except CheckError as error:
                 feedback = row["diagnostic"] = str(error)
                 previous = None
@@ -330,6 +347,7 @@ def repair(lean, folder, prop, path, expected, root, router, check, attempts=3, 
             record["winning_proposal"] = response
             if phase == "knowledge":
                 record["strategy_id"] = strategy["id"]
+            record["winning_origin"] = phase
             row["status"] = record["status"] = "candidate_checked"
             return record
         except CheckError as error:

@@ -1,6 +1,7 @@
 """Freeze generated Lean propositions, elaborate proofs, and replay in a clean module.
 
-This internal interface accepts trusted local generators, never provider text.
+Statements come from trusted local generators. Provider proof text enters only
+after freeform_proof.screen, and Lean plus the axiom audits decide it.
 A passed receipt certifies the supplied statements under their explicit premises.
 Caller-side source and review bindings determine the scope of any ensuing claim.
 """
@@ -134,6 +135,29 @@ def validate(receipt, *, expected_inputs_sha256=None):
         require(_receipt(out, inputs, receipt["dependencies"]) == receipt, "changed replay evidence")
     except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
         raise CheckError("invalid replay evidence") from error
+
+
+def freeze(library, out, *, prelude, statements):
+    """Elaborate the statements alone in a fresh Lean process; return their type hashes."""
+    placeholder = {name: "by\n  exact (by assumption)" for name in statements}
+    signatures, _ = _render(dict(prelude=prelude, statements=statements, proofs=placeholder))
+    library, out = Path(library).resolve(), Path(out).resolve()
+    cwd = _project(library, prelude)
+    env = dict(os.environ, GIT_ALLOW_PROTOCOL="file", CARGO_NET_OFFLINE="true",
+               MATHLIB_NO_CACHE_ON_UPDATE="1")
+    for key in ("LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT", "ELAN_TOOLCHAIN"):
+        env.pop(key, None)
+    _pins(library, cwd)
+    require(not out.exists(), "use a fresh statement directory")
+    out.mkdir(parents=True)
+    command, env = lean_env.resolve(cwd, env)
+    source, log = out / PROOF_FILE, out / "lean.log"
+    source.write_text(signatures)
+    try:
+        run([*command, "--root", out, source], cwd, log, env=env, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CheckError(f"unable to elaborate the frozen statement. See {log}") from error
+    return _audit(log, sorted(statements))
 
 
 def check(library, out, *, prelude, statements, proofs):

@@ -36,5 +36,5 @@ links: [docs/verification/AGENT_HANDOFF.md, cli/srbl_core/map_drafts.py]
 - review: use flagged + scenarios only if the stage instruction offers flagged; otherwise open with the counterexample in issues. Unverifiable → open; "matched" only by check 12.
 - intent: emit only relations you would hold the code to; omit the endpoint rather than guess.
 - propose: translate exactly; ambiguity → null predicate, never a narrower one.
-- proof: always return steps (best effort), never prose, never empty; never change the statement. A goal that will not close is a result.
+- proof: return the instruction's field (`steps` or `proof`), never prose or empty; never change the statement. An open goal is a result.
 - Never add fields or prose outside the stage's JSON.
