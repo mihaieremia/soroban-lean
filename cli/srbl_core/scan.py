@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 
-from . import contract_imports, diverging_calls, fn_item_eta, macro_keys, sdk_versions
+from . import contract_imports, diverging_calls, fn_item_eta, llbc_lower, macro_keys, sdk_versions
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
 from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
@@ -156,6 +156,58 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
             # A failed Lean translation still has a useful dispatcher inventory.
             # Pin the Charon original and the rewrite record with it.
             attempt["artifacts"] = _llbc_pins(out)
+        if stage == "aeneas" and result["status"] == "failed" and (out / "contract.llbc").is_file():
+            # Only apply generic LLBC lowering when unmodified Aeneas translation failed,
+            # guaranteeing zero regressions on endpoints that already translate natively.
+            try:
+                src_llbc = out / diverging_calls.ORIGINAL
+                candidate = out / "contract.lower.tmp.llbc"
+                shutil.copy2(src_llbc if src_llbc.is_file() else out / "contract.llbc", candidate)
+                lower_rec = llbc_lower.lower(candidate)
+                if lower_rec:
+                    backup = out / "contract.pre_lower.tmp.llbc"
+                    shutil.copy2(out / "contract.llbc", backup)
+                    orig_bak = out / "contract.pre_lower.orig.tmp.llbc"
+                    rec_bak = out / "contract.pre_lower.rec.tmp.json"
+                    log_bak = out / "aeneas.pre_lower.tmp.log"
+                    if src_llbc.is_file():
+                        shutil.copy2(src_llbc, orig_bak)
+                    if (out / diverging_calls.RECORD).is_file():
+                        shutil.copy2(out / diverging_calls.RECORD, rec_bak)
+                    if (out / "aeneas.log").is_file():
+                        shutil.copy2(out / "aeneas.log", log_bak)
+                    shutil.move(str(candidate), str(out / "contract.llbc"))
+                    shutil.move(str(candidate.with_name(llbc_lower.RECORD)), str(out / llbc_lower.RECORD))
+                    out.joinpath(diverging_calls.ORIGINAL).unlink(missing_ok=True)
+                    out.joinpath(diverging_calls.RECORD).unlink(missing_ok=True)
+                    rewrite = diverging_calls.terminate(out / "contract.llbc")
+                    retry = scan_stage(stage, argv, cwd, out, timeout)
+                    if retry["status"] == "passed":
+                        attempt["llbc_lower"] = lower_rec
+                        if rewrite:
+                            attempt["llbc_rewrite"] = rewrite
+                        else:
+                            attempt.pop("llbc_rewrite", None)
+                        attempt["artifacts"] = _llbc_pins(out)
+                        attempt["stages"][-1] = retry
+                        result = retry
+                    else:
+                        shutil.move(str(backup), str(out / "contract.llbc"))
+                        out.joinpath(llbc_lower.RECORD).unlink(missing_ok=True)
+                        if orig_bak.is_file():
+                            shutil.move(str(orig_bak), str(src_llbc))
+                        if rec_bak.is_file():
+                            shutil.move(str(rec_bak), str(out / diverging_calls.RECORD))
+                        if log_bak.is_file():
+                            shutil.move(str(log_bak), str(out / "aeneas.log"))
+                    backup.unlink(missing_ok=True)
+                    orig_bak.unlink(missing_ok=True)
+                    rec_bak.unlink(missing_ok=True)
+                    log_bak.unlink(missing_ok=True)
+                else:
+                    candidate.unlink(missing_ok=True)
+            except (OSError, ValueError, CheckError):
+                pass
         if result["status"] == "failed":
             attempt["status"] = "failed"
             if stage == "aeneas" and mode == "native" and not start_from:
