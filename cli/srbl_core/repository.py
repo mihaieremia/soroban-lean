@@ -118,6 +118,8 @@ def collect(scan, plan, models, library, out, *, index=None):
                 observations.append(row)
         observations.extend(protocol_flows.infer(scan, resolved, closures, sorted(selected)))
         drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
+        from . import map_drafts
+        map_drafts.discharge(drafts, resolved, out, library)
         observations.extend(drafts)
     for ordinal, row in enumerate(observations):
         require(row["source"] == "inferred" and row["intent"] == "inferred" and

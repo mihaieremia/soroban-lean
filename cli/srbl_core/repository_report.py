@@ -80,7 +80,11 @@ def accounting(report):
                 outcome = "proved"
             else:
                 outcome = "open"
-            obligations.append(dict(id=row["id"], group=group, endpoints=row["entrypoints"], outcome=outcome))
+            item = dict(id=row["id"], group=group, endpoints=row["entrypoints"], outcome=outcome)
+            if outcome == "refuted" and row.get("counterexample"):
+                item.update(counterexample=row["counterexample"], predicate=row.get("predicate"),
+                            evidence=row.get("model_report"))
+            obligations.append(item)
     counts = Counter(item["outcome"] for item in obligations)
     verdict = "incomplete"
     if counts["refuted"]:
@@ -270,6 +274,20 @@ def _markdown(data):
             cells = (item["id"], ", ".join(item["endpoints"]), item["group"], item["outcome"])
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
         lines.append("")
+    refuted = [item for item in section["obligations"] if item.get("counterexample")]
+    if refuted:
+        lines.extend(["### Refuted accounting drafts", "",
+                      "Lean checked the negation of each draft at the witness below, under the extracted "
+                      "effect model. Equal arguments denote the same storage key. Either the code violates "
+                      "the reconciliation or the draft does not describe intended behavior; review both.", ""])
+        for item in refuted:
+            w = item["counterexample"]
+            args = ", ".join(f"{k}={v}" for k, v in w["arguments"].items())
+            alias = "; ".join(" = ".join(group) for group in w.get("aliases", [])) or "none"
+            lines.append(f"- **{_cell(item['id'])}** {_cell(', '.join(item['endpoints']))}: "
+                         f"arguments {_cell(args)}, aliased {_cell(alias)}, initial map {_cell(w['pre'] or 'empty')}, "
+                         f"key {w['key']} ends at {w['post']}. Evidence `{_cell(item.get('evidence') or '—')}`.")
+        lines.append("")
     histories = [(row["id"], field, entry) for row in data["requirements"] + data["advisory"]
                  for field, entry in sorted(row.get("history_accounting", {}).items())]
     if histories:
@@ -397,7 +415,10 @@ def _junit(data):
         for target, reason in sorted(section["missing"].items()):
             testcase("accounting", target, "skipped", reason, [])
         for item in section["obligations"]:
-            if item["outcome"] != "proved":
+            if item["outcome"] == "refuted":
+                testcase("accounting", item["group"] + "." + item["id"], "failure",
+                         "refuted", item["endpoints"] + [str(item.get("counterexample", ""))])
+            elif item["outcome"] != "proved":
                 testcase("accounting", item["group"] + "." + item["id"], "skipped",
                          item["outcome"], item["endpoints"])
     # A global translation, input or tool error can escape the individual rows.
