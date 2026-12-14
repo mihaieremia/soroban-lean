@@ -68,7 +68,10 @@ def _review(record, target, endpoint, locations):
             context["incomplete"] is (n < len(locations) or endpoint["closure"]["status"] != "complete") and
             review["context_sha256"] == fingerprint(context), "changed source context")
     refs = claim["references"]
-    require(set(claim) == {"hypothesis", "references"} and record["description"] == claim["hypothesis"] and
+    # Discovery may return an empty counter-scenario list. Any observed scenario
+    # flags the review, so it can never reach a matched projection.
+    require(set(claim) - {"scenarios"} == {"hypothesis", "references"} and
+            claim.get("scenarios", []) == [] and record["description"] == claim["hypothesis"] and
             string(claim["hypothesis"]) and len(claim["hypothesis"]) <= 512 and
             claim["hypothesis"].isprintable() and isinstance(refs, list) and 0 in refs and
             all(type(i) is int and 0 <= i < n for i in refs) and len(set(refs)) == len(refs),
@@ -387,22 +390,25 @@ _CASES = {
 
 # Exact reviewed draft including its citation indices. Changes in wording,
 # polarity or scope require a new mapping, even if the same ABI is present.
+# pool-factory::__constructor, pool::get_auction, contracts::allowance and
+# contracts::balance pin fresh discovery drafts from one provider that passed a
+# second, independent source review by the other provider on the same packet.
 _REVIEWED = {
     "backstop::pool_data": "cab4a564e315d3f9d58c534f856da48e3fdd67236ab87b405838e002062c6139",
     "backstop::user_balance": "2cb86cb9706a8c35602e88977a9a1a3d0a20855a58cf3791b96c01af74f976f0",
     "backstop::withdraw": "91b362092a18acd3b0bcc5c3048d5f0efb22e0a04245785050a2f76f0025d0ef",
-    "pool-factory::__constructor": "500f0d3ca7c0535d1d7406e0f16144c76edc6cff5fdc2d484ff569b17b25d626",
+    "pool-factory::__constructor": "3acef8bcd55e10dd543054a3b7076912f4d900c22e4835506dd8d8621ca5cd1f",
     "pool::__constructor": "784e0d41901e35b47c86033f1962685242d258b3c9d8197073c5fc7a9679c119",
     "pool::cancel_set_reserve": "5b36cb47449a3fc83378ee227151866246f16b779f1f06391a9972f48b30f529",
-    "pool::get_auction": "04c29d69976c7a0d18a8c64484fe61338fa8f50744c45d6ee4bafb152f30d9cc",
+    "pool::get_auction": "5839abf6218519fc4ffdd04e0b3cf6b5374231289f91620d8277233e817e003d",
     "pool::get_config": "dd03ca320b5c500b1d91c51050daf467bc6f54bec40dc8c7987e7a75b284bdf7",
     "pool::get_positions": "ac6777344e64f97fe7f7d503d97fa9b157a6fed5004ceb279bb1038b9a6747cd",
     "pool::get_user_emissions": "d763ffdd24d7fbe4820ffb05a836464b82079bf564a9751808ed57940325405e",
     "pool::new_auction": "31cbebd63b8705517b3a87cf3fbb4decb37192109141ac321f736e70d5ef05b6",
     "pool::queue_set_reserve": "6219a1a0771d0446871d0f5b5e4d94b9329e2318f67ae38784868a860574eb3d",
     "pool::update_pool": "0bab2500c988c9d90cd9af17ea4e161d53b1821f298328788b93331c643f0446",
-    "contracts::allowance": "ffdffcd3d2ed52ff229a335ededa499ae31e5171335276f08cdf5d3b0f8c9057",
-    "contracts::balance": "85db0a8def1f8f5bdbd7337c9d37bf0595f41f7797a0038d660d822c02695081",
+    "contracts::allowance": "f5175324af1064b54403cff920f3129cb689bf5c816721be73791001273011e6",
+    "contracts::balance": "96c3a41f307b942c6f139aafa06406e55f1ff4573e3d1a9beb1c315b5aedff46",
     "contracts::get_normalized_weight": "5f25943cccdfea108959b2f25df43ab523301043aec1493c9349031206ff4f25",
     "contracts::get_spot_price_sans_fee": "b609f9cd0e53c88d1c4ad55d980085eb69ac3e129deb88f6fb7fc25d3809e0f7",
     "contracts::swap_exact_amount_out": "4b1293991db0a1ac75c9d8994a9df38467e7b0130ca57a4e02ff3e334e559883",

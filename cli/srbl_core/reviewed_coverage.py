@@ -70,7 +70,9 @@ def _records(run, plan_path, scan, index, targets):
     return records, plan["sha256"]
 
 
-def _native(target, ep, endpoint, scan, bindings):
+def _native(target, ep, endpoint, scan, bindings, *, premises=False):
+    """Bind one native extraction. Only a conditional law, whose helper results
+    are explicit premises, may rest on a partial helper graph."""
     package = target.split("::")[0]
     project = scan["packages"][package]
     native = [e for e in ep["evidence"] if e["mode"] == "native"]
@@ -88,7 +90,7 @@ def _native(target, ep, endpoint, scan, bindings):
                 and graph["status"] == "partial" and not graph["generated"]
                 and graph["unresolved"] == [package + "::storage::get_persistent_default: 1 unresolved calls"]
                 and evidence["unresolved_calls"] == 1 and "resolved_call_sha256" in bindings)
-    require(resolved or (graph["status"] == "complete" and not evidence["unresolved_calls"]),
+    require(premises or resolved or (graph["status"] == "complete" and not evidence["unresolved_calls"]),
             "unresolved helper call without a concrete binding")
     artifact = Path(evidence["artifact"]).resolve(strict=True)
     attempts = [a for a in project["attempts"] if a.get("lean") == str(artifact) and a["status"] == "generated"]
@@ -140,6 +142,14 @@ def _conditional(target, ep, endpoint, scan, bindings, run, artifacts):
     graph_root = endpoint["closure"]["root"]
     require(ep["generated_roots"] == [graph_root] and "funs_sha256" in bindings and "llbc_sha256" in bindings,
             "conditional proof needs a pinned endpoint, LLBC and Lean artifact")
+    if endpoint.get("translation") == "translated":
+        # A native call law: the unmodified extraction, no derivative artifact.
+        require(not {"normalized_llbc_sha256", "recovered_llbc_sha256", "normalization_sha256",
+                     "codec_llbc_sha256", "modules_sha256"}.intersection(bindings) and
+                "boundary_translation" not in endpoint and "codec_translation" not in endpoint,
+                "derivative extraction bound to a native conditional law")
+        _native(target, ep, endpoint, scan, bindings, premises=True)
+        return
     attempts = [(a, folder) for a in project["attempts"] if a.get("endpoint") == name]
     report = {}
     path = boundary / "report.json"
