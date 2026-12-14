@@ -147,6 +147,7 @@ def collect(scan, plan, models, library, out, *, index=None, router=None, effect
                 aeneas_bridge_dir=bridge if bridge.is_dir() else None,
                 check_lean=bridge.is_dir(),
                 selected=sorted(selected),
+                scan=scan,
             )
             observations = [r for r in observations if r.get("kind") != "accounting"]
             observations.extend(acct_rows)

@@ -24,7 +24,7 @@ STANDARD_AXIOMS = frozenset({"propext", "Quot.sound", "Classical.choice"})
 
 _FIXED_METHOD_RE = re.compile(
     r"soroban_fixed_point_math::([iu](?:64|128))::"
-    r".*?(FixedPoint|SorobanFixedPoint)(?:<[^>]*>)?\}?::fixed_(mul|div)_(floor|ceil)$"
+    r"(?:.*?(FixedPoint|SorobanFixedPoint)(?:<[^>]*>)?\}?|\{impl\})::fixed_(mul|div)_(floor|ceil)$"
 )
 _I256_FIXED_RE = re.compile(
     r"soroban_fixed_point_math::(i256|u256)::mul_div_(floor|ceil)$"
@@ -75,6 +75,11 @@ _DEBT_FIELDS = frozenset({
 _CONTRACT_PAYOUT_ENDPOINTS = ("redeem", "withdraw", "claim", "liquidate", "seize", "repay")
 _CALLER_OWE_ENDPOINTS = ("mint", "borrow", "fee", "accrue", "interest")
 _DEPOSIT_ENDPOINTS = ("deposit", "supply")
+
+_TOKEN_METHOD_RE = re.compile(
+    r"(?:sep_41_token|soroban_sdk::token)::.*?(?:TokenClient|Client)\}?::"
+    r"(transfer|transfer_from|mint|burn|burn_from)$"
+)
 
 _AXIOM_RE = re.compile(r"axioms(?:\s+used)?:\s*\[([^\]]*)\]")
 
@@ -129,9 +134,11 @@ def _parse_fixed_call(term):
         if m:
             scalar_ty, trait_kind, op_kind, direction = m.group(1), m.group(2), m.group(3), m.group(4)
             # FixedPoint: [self, y, denom]; SorobanFixedPoint: [self, env, y, denom]
-            if trait_kind == "SorobanFixedPoint" and len(args) == 4:
+            if len(args) == 4 and trait_kind in (None, "SorobanFixedPoint"):
+                trait_kind = "SorobanFixedPoint"
                 x, y, denom = args[0], args[2], args[3]
-            elif trait_kind == "FixedPoint" and len(args) == 3:
+            elif len(args) == 3 and trait_kind in (None, "FixedPoint"):
+                trait_kind = "FixedPoint"
                 x, y, denom = args[0], args[1], args[2]
             else:
                 return None
@@ -610,51 +617,264 @@ def confirm_refutation_native(workspace, package, endpoint_name, observation, te
         )
 
 
-def infer(ir_endpoints, aeneas_bridge_dir=None, check_lean=True, selected=None):
+def _walk_llbc_block(block):
+    """Yield (tag, payload) for statements in a Charon LLBC block."""
+    if not isinstance(block, dict):
+        return
+    for st in block.get("statements") or []:
+        kind = st.get("kind") if isinstance(st, dict) else None
+        if not isinstance(kind, dict) or not kind:
+            continue
+        tag = next(iter(kind))
+        payload = kind[tag]
+        yield tag, payload
+        if tag == "Switch" and isinstance(payload, dict):
+            for br in payload.get("branches") or []:
+                if isinstance(br, dict) and "statements" in br:
+                    yield from _walk_llbc_block(br)
+                elif isinstance(br, (list, tuple)) and len(br) == 2 and isinstance(br[1], dict):
+                    yield from _walk_llbc_block(br[1])
+                elif isinstance(br, dict) and isinstance(br.get("branch"), dict):
+                    yield from _walk_llbc_block(br["branch"])
+            if isinstance(payload.get("otherwise"), dict):
+                yield from _walk_llbc_block(payload["otherwise"])
+        elif tag == "Loop" and isinstance(payload, dict):
+            yield from _walk_llbc_block(payload)
+
+
+def _llbc_reachable_fids(prog, root_id):
+    """Collect reachable local function def_ids from root_id."""
+    seen, order, stack = set(), [], [root_id]
+    while stack:
+        fid = stack.pop()
+        if fid in seen:
+            continue
+        seen.add(fid)
+        order.append(fid)
+        body = prog.body(fid)
+        if not isinstance(body, dict):
+            continue
+        for tag, payload in _walk_llbc_block(body.get("body")):
+            if tag == "Call" and isinstance(payload, dict):
+                inner = payload.get("call", payload)
+                fn = prog.callee(inner.get("func")) if isinstance(inner, dict) else None
+                if isinstance(fn, int) and fn not in seen:
+                    stack.append(fn)
+    return order
+
+
+def _llbc_operand_text(body, op):
+    """Render a Charon LLBC operand into a short deterministic string."""
+    if not isinstance(op, dict):
+        return str(op)
+    for key in ("Move", "Copy"):
+        if key in op and isinstance(op[key], dict):
+            kind = op[key].get("kind")
+            if isinstance(kind, dict) and isinstance(kind.get("Local"), int):
+                idx = kind["Local"]
+                locals_list = body.get("locals") if isinstance(body, dict) else None
+                if isinstance(locals_list, list) and idx < len(locals_list):
+                    name = locals_list[idx].get("name")
+                    if name:
+                        return str(name)
+                return f"local_{idx}"
+    if "Constant" in op:
+        return "const"
+    return "expr"
+
+
+def _load_llbc_programs(scan):
+    """Load per-package llbc_effects._Program instances lazily."""
+    if not isinstance(scan, dict):
+        return {}
+    from . import helper_graph, llbc_effects
+    from .execution import CheckError
+
+    progs = {}
+    for pkg, proj in (scan.get("packages") or {}).items():
+        if not isinstance(proj, dict):
+            continue
+        try:
+            inv, _ = helper_graph._load(proj, ("native", "native-compatible"))
+        except CheckError:
+            continue
+        if inv is not None and isinstance(inv.data, dict):
+            progs[pkg] = llbc_effects._Program(inv.data)
+    return progs
+
+
+def _extract_from_llbc(ep_name, ep, prog):
+    """Fallback extraction from reachable LLBC bodies when IR paths are absent."""
+    root = ep.get("root") or {}
+    root_id = root.get("def_id")
+    if not isinstance(root_id, int):
+        return [], [], []
+    pkg = ep_name.split("::", 1)[0]
+    fids = _llbc_reachable_fids(prog, root_id)
+    rounding_sites, delta_sites, transfer_sites = [], [], []
+    seen_rounding = set()
+    has_storage_write = False
+    raw_deltas = []
+
+    for fid in fids:
+        body = prog.body(fid)
+        if not isinstance(body, dict):
+            continue
+        fn_path = prog.paths.get(fid, "")
+        in_pkg = fn_path.startswith(pkg + "::")
+        for tag, payload in _walk_llbc_block(body.get("body")):
+            if tag == "Assign" and in_pkg and isinstance(payload, (list, tuple)) and len(payload) == 2:
+                place, rvalue = payload
+                if isinstance(rvalue, dict) and isinstance(rvalue.get("BinaryOp"), (list, tuple)):
+                    bop = rvalue["BinaryOp"]
+                    if len(bop) >= 3:
+                        op_tag = next(iter(bop[0])) if isinstance(bop[0], dict) else str(bop[0])
+                        if op_tag in ("Add", "Sub", "CheckedAdd", "CheckedSub"):
+                            change = "add" if "Add" in op_tag else "sub"
+                            raw_deltas.append(dict(
+                                field=fn_path.split("::")[-1],
+                                change=change,
+                                amount=_llbc_operand_text(body, bop[2]),
+                                lhs=_llbc_operand_text(body, bop[1]),
+                                path_index=0,
+                            ))
+            if tag != "Call" or not isinstance(payload, dict):
+                continue
+            inner = payload.get("call", payload)
+            if not isinstance(inner, dict):
+                continue
+            callee_fid = prog.callee(inner.get("func"))
+            if not isinstance(callee_fid, int):
+                continue
+            callee_path = prog.paths.get(callee_fid, "")
+            if "::storage::set_" in callee_path:
+                has_storage_write = True
+            args = inner.get("args") or []
+
+            m_fixed = _FIXED_METHOD_RE.search(callee_path)
+            if m_fixed:
+                scalar_ty, trait_kind, op_kind, direction = (
+                    m_fixed.group(1), m_fixed.group(2), m_fixed.group(3), m_fixed.group(4)
+                )
+                if not trait_kind:
+                    trait_kind = "SorobanFixedPoint" if len(args) == 4 else "FixedPoint"
+                key = (callee_path, fid, len(rounding_sites) if False else None)
+                # Deduplicate by (callee_path, fn_path, arg_texts)
+                arg_texts = tuple(_llbc_operand_text(body, a) for a in args)
+                dedup_key = (callee_path, fn_path, arg_texts)
+                if dedup_key not in seen_rounding:
+                    seen_rounding.add(dedup_key)
+                    req_dir, rationale = infer_required_direction(ep_name, {"effects": []}, {})
+                    num_args = [arg_texts[0], arg_texts[2]] if trait_kind == "SorobanFixedPoint" and len(arg_texts) >= 4 else (
+                        [arg_texts[0], arg_texts[1]] if len(arg_texts) >= 3 else list(arg_texts[:2])
+                    )
+                    den = arg_texts[-1] if op_kind == "mul" and arg_texts else (
+                        arg_texts[2] if trait_kind == "SorobanFixedPoint" and len(arg_texts) >= 3 else (
+                            arg_texts[1] if len(arg_texts) >= 2 else "_"
+                        )
+                    )
+                    scale = arg_texts[-1] if arg_texts else "_"
+                    rounding_sites.append(dict(
+                        path_index=0,
+                        method=f"fixed_{op_kind}_{direction}",
+                        llbc_callee=callee_path,
+                        scalar_ty=scalar_ty,
+                        trait_kind=trait_kind,
+                        op_kind=op_kind,
+                        direction=direction,
+                        required_direction=req_dir,
+                        rationale=rationale,
+                        numerator=num_args,
+                        denominator=den,
+                        scale=scale,
+                    ))
+                continue
+
+            m_tok = _TOKEN_METHOD_RE.search(callee_path)
+            if m_tok:
+                method = m_tok.group(1)
+                t_args = args[1:] if args else []
+                if method == "transfer" and len(t_args) == 3:
+                    sender, recipient, amount = t_args
+                elif method == "transfer_from" and len(t_args) == 4:
+                    _, sender, recipient, amount = t_args
+                elif method == "mint" and len(t_args) == 2:
+                    sender, recipient, amount = {"Constant": "mint"}, t_args[0], t_args[1]
+                elif method in ("burn", "burn_from") and len(t_args) >= 2:
+                    sender, recipient, amount = t_args[0], {"Constant": "burn"}, t_args[-1]
+                else:
+                    continue
+                transfer_sites.append(dict(
+                    method=method,
+                    token=_llbc_operand_text(body, args[0]) if args else "token",
+                    sender=_llbc_operand_text(body, sender) if isinstance(sender, dict) else str(sender),
+                    recipient=_llbc_operand_text(body, recipient) if isinstance(recipient, dict) else str(recipient),
+                    amount=_llbc_operand_text(body, amount),
+                    path_index=0,
+                ))
+
+    if has_storage_write:
+        delta_sites = raw_deltas
+    return rounding_sites, delta_sites, transfer_sites
+
+
+def infer(ir_endpoints, aeneas_bridge_dir=None, check_lean=True, selected=None, scan=None):
     """Generate and optionally Lean-check rounding, field_delta, and token_transfer rows."""
     allowed = set(selected) if selected is not None else None
     ep_items = []
     batch_specs = {}
+    llbc_progs = None
     for ep_name, ep in sorted((ir_endpoints or {}).items()):
         if allowed is not None and ep_name not in allowed:
             continue
         paths = ep.get("paths")
-        if paths is None:
-            paths = [dict(index=0, conditions=[], effects=[], outcome="ok")]
+        ok_paths = [p for p in (paths or []) if p.get("outcome", "ok") == "ok"]
         rounding_sites = []
         delta_sites = []
         transfer_sites = []
-        seen_rounding = set()
-        for path in paths:
-            if path.get("outcome", "ok") != "ok":
-                continue
-            p_idx = path.get("index", 0)
-            for term in _walk(path):
-                parsed = _parse_fixed_call(term)
-                if parsed is None:
-                    continue
-                key = (p_idx, parsed["llbc_callee"], _term_text(term))
-                if key in seen_rounding:
-                    continue
-                seen_rounding.add(key)
-                req_dir, rationale = infer_required_direction(ep_name, path, term)
-                site = dict(
-                    path_index=p_idx,
-                    method=parsed["method"],
-                    llbc_callee=parsed["llbc_callee"],
-                    scalar_ty=parsed["scalar_ty"],
-                    trait_kind=parsed["trait_kind"],
-                    op_kind=parsed["op_kind"],
-                    direction=parsed["direction"],
-                    required_direction=req_dir,
-                    rationale=rationale,
-                    numerator=[_term_text(n) for n in parsed["numerator"]],
-                    denominator=_term_text(parsed["denominator"]),
-                    scale=_term_text(parsed["scale"]),
-                )
-                rounding_sites.append(site)
-            delta_sites.extend(extract_field_deltas_from_path(path))
-            transfer_sites.extend(extract_token_transfers_from_path(path))
+        if ok_paths:
+            seen_rounding = set()
+            for path in ok_paths:
+                p_idx = path.get("index", 0)
+                for term in _walk(path):
+                    parsed = _parse_fixed_call(term)
+                    if parsed is None:
+                        continue
+                    key = (p_idx, parsed["llbc_callee"], _term_text(term))
+                    if key in seen_rounding:
+                        continue
+                    seen_rounding.add(key)
+                    req_dir, rationale = infer_required_direction(ep_name, path, term)
+                    site = dict(
+                        path_index=p_idx,
+                        method=parsed["method"],
+                        llbc_callee=parsed["llbc_callee"],
+                        scalar_ty=parsed["scalar_ty"],
+                        trait_kind=parsed["trait_kind"],
+                        op_kind=parsed["op_kind"],
+                        direction=parsed["direction"],
+                        required_direction=req_dir,
+                        rationale=rationale,
+                        numerator=[_term_text(n) for n in parsed["numerator"]],
+                        denominator=_term_text(parsed["denominator"]),
+                        scale=_term_text(parsed["scale"]),
+                    )
+                    rounding_sites.append(site)
+                delta_sites.extend(extract_field_deltas_from_path(path))
+                transfer_sites.extend(extract_token_transfers_from_path(path))
+        if scan is not None and (not ok_paths or not rounding_sites or not delta_sites or not transfer_sites):
+            if llbc_progs is None:
+                llbc_progs = _load_llbc_programs(scan)
+            pkg = ep_name.split("::", 1)[0]
+            prog = llbc_progs.get(pkg)
+            if prog is not None:
+                fb_round, fb_delta, fb_xfer = _extract_from_llbc(ep_name, ep, prog)
+                if not rounding_sites:
+                    rounding_sites = fb_round
+                if not delta_sites:
+                    delta_sites = fb_delta
+                if not transfer_sites:
+                    transfer_sites = fb_xfer
 
         if check_lean and aeneas_bridge_dir is not None:
             for idx, site in enumerate(rounding_sites):
