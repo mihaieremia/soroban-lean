@@ -137,6 +137,11 @@ import SorobanLean.SDK.MapBuilder
 import SorobanLean.SDK.MapReadback
 import SorobanLean.SDK.MapAccounting
 import SorobanLean.SDK.TypedMapAccounting
+import SorobanLean.SDK.EndpointHistory
+import SorobanLean.SDK.LoopExecution
+import SorobanLean.SDK.MixedArguments
+import SorobanLean.SDK.NestedCodecs
+import SorobanLean.SDK.TypedTtlSequence
 import SorobanLean.SDK.CrossContract
 import SorobanLean.SDK.InstanceTtl
 import SorobanLean.SDK.MapOperations
