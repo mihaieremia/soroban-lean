@@ -7,9 +7,9 @@ The SDK operations are quantified parameters, not verified host code.
 from pathlib import Path
 from textwrap import indent
 
-from . import comet_codec, reviewed_claims, unit_recovery
+from . import comet_codec, reviewed_claims
 from . import diverging_calls
-from .execution import digest, require
+from .execution import CheckError, digest, require
 
 _PREFIX = """theorem fromBind {α β : Type} {x : Result α} {f : α → Result β} {v : β} :
     (Aeneas.Std.bind x f) = ok v ↔ ∃ a, x = ok a ∧ f a = ok v := by
@@ -186,31 +186,12 @@ _TEMPLATES = {
 
 
 def _initialization(scan, endpoint):
-    """Use the unshimmed method and execute_init, with a checked terminal panic normalization."""
-    project = scan["packages"]["factory"]
-    attempts = [a for a in project["attempts"] if a.get("mode") == "native" and a.get("endpoint") == "init"]
+    """Retired with unit_recovery: factory init now has a native translation."""
+    attempts = [a for a in scan["packages"]["factory"]["attempts"]
+                if a.get("mode") == "native" and a.get("endpoint") == "init"]
     require(len(attempts) == 1, "expected unique factory init extraction")
-    attempt, = attempts
-    argv = attempt["flags"]["charon"]
-    path = Path(argv[argv.index("--dest-file") + 1]).resolve(strict=True)
-    require(path.parent.parent == Path(project["wasm"]["path"]).parent and path.name == "contract.llbc"
-            and endpoint["translation"] == "adapter_required" and attempt["status"] == "failed"
-            and "--opaque" not in argv, "unrecognized factory init extraction")
-    pin = attempt["artifacts"]["contract.llbc"]
-    require(pin == digest(path), "changed factory init LLBC")
-    diverging_calls.recorded(path)
-    modules, bindings = unit_recovery.generate(path, pin)
-    require(bindings["modules_sha256"] == "baf44592fe9090ae6c235949b5f29273f06f07fdabbf98d15c166ec679e8eaf7"
-            and bindings["funs_sha256"] == "f81e17fb87ae0b10f6413234c320372451e65e022977d3ff3055b3e0f462557c"
-            and "def call_logic.factory.execute_init" in modules["Funs.lean"],
-            "unrecognized regenerated factory init")
-    return unit_recovery._interface(modules), bindings, [
-        "Aeneas regeneration adds a panic terminator after the SDK panic call returning Never. "
-        "This normalization is conditional. The original LLBC and transformation hashes are pinned.",
-        "Initialization assumes a successful lookup of the instance slot. The theorem characterizes "
-        "return status, not physical rollback or production host effects.",
-        "The external FnOnce type uses parenthesized callback arguments. The extraction uses the "
-        "recorded ethnum compatibility adjustment."]
+    raise CheckError("retired: conditional recovery of a failed Charon extraction is superseded by the scan-wide "
+                     "diverging-call rewrite; this endpoint now translates natively")
 
 
 def _conjoin(left, left_proof, right, right_proof):

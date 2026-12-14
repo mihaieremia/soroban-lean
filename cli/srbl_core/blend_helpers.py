@@ -6,11 +6,11 @@ again without writing to the original attempt. Never claim native credit.
 """
 from pathlib import Path
 
-from . import reviewed_claims, unit_recovery
+from . import reviewed_claims
 from . import diverging_calls
 from .blend_proofs import _FILES, _hash, _interface
 from .evidence import fingerprint
-from .execution import digest, require
+from .execution import CheckError, digest, require
 from .pipeline import read
 
 
@@ -177,42 +177,9 @@ def _prelude(target, modules):
 
 
 def _recover(scan, target, endpoint):
-    package, name = target.split("::")
-    project = scan["packages"][package]
-    folder = Path(project["wasm"]["path"]).resolve(strict=True).parent
-    ep, = (r for r in project["endpoints"] if r["name"] == name)
-    graph = endpoint["closure"]
-    require(ep["generated_roots"] == [graph["root"]] and fingerprint(ep["abi"]) == endpoint["abi_sha256"] and
-            fingerprint({k: v for k, v in graph.items() if k != "sha256"}) == graph["sha256"],
-            "changed helper graph or ABI")
-    attempt, = (row for row in project["attempts"] if row["mode"] == "codec" and row.get("endpoint") == name)
-    flags = attempt["flags"]["charon"]
-    path = Path(flags[flags.index("--dest-file") + 1]).resolve(strict=True)
-    pin = attempt["artifacts"]["contract.llbc"]
-    require(attempt["status"] == "failed" and path.parent.parent == folder and
-            path.name == "contract.llbc" and fingerprint([ep["abi"], endpoint["source"], graph["sha256"], pin])
-            == _PINS[target], "unrecognized original Blend extraction")
-    workspace = Path(scan["workspace"]).resolve(strict=True)
-    for row in (endpoint["source"], *graph["helpers"], *graph["generated"]):
-        source = workspace / row["file"]
-        require(source.resolve(strict=True) == source and source.is_relative_to(workspace) and
-                digest(source) == row["source_sha256"], "changed Blend source or helper")
-    boundary = folder.parents[1] / "translation-repair" / package / "boundary"
-    report = read(boundary / "report.json")
-    original = endpoint["boundary_translation"]
-    require(report["translations"][name] == original, "different original boundary report")
-    batch = original["batch"]
-    original_pins = report["attempts"][batch - 1]["artifacts"]
-    root = boundary / f"batch-{batch}"
-    require(all(digest(root / rel) == original_pins[rel] for rel in ("contract.llbc", "EndpointScan/Funs.lean")),
-            "changed original boundary artifacts")
-    modules, pins = unit_recovery.generate(path, pin)
-    diverging_calls.recorded(root / "contract.llbc")
-    bindings = dict(funs_sha256=original_pins["EndpointScan/Funs.lean"], llbc_sha256=original_pins["contract.llbc"],
-                    codec_llbc_sha256=pin, recovered_llbc_sha256=pins["normalized_llbc_sha256"],
-                    recovered_funs_sha256=pins["funs_sha256"], normalization_sha256=pins["normalization_sha256"],
-                    modules_sha256=pins["modules_sha256"])
-    return _prelude(target, modules), bindings
+    """Retired with unit_recovery: these endpoints now have native translations."""
+    raise CheckError("retired: conditional recovery of a failed Charon extraction is superseded by the scan-wide "
+                     "diverging-call rewrite; this endpoint now translates natively")
 
 
 def candidates(scan, target, record, endpoint):

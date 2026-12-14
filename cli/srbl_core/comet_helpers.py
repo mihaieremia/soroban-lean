@@ -11,7 +11,7 @@ import re
 from . import diverging_calls
 from .comet_proofs import _definitions
 from .evidence import fingerprint
-from .execution import digest, require
+from .execution import CheckError, digest, require
 
 _ROOT = "c_pool.comet.CometPoolContract.gulp"
 _EXEC = "c_pool.call_logic.pool.execute_gulp"
@@ -317,34 +317,9 @@ def _verify_links(llbc, modules, endpoint, wrapper):
 
 
 def _bind(scan, name, endpoint):
-    from . import unit_recovery
-    project = scan["packages"]["contracts"]
-    folder = Path(project["wasm"]["path"]).resolve().parent
-    boundary = folder.parents[1] / "translation-repair/contracts/boundary"
-    report = json.loads((boundary / "report.json").read_bytes())
-    original = report["translations"][name]
-    require(original == endpoint["boundary_translation"] and original["batch"] == 1 and
-            original["status"] == "conditional" and original["local_helpers"], "changed Comet boundary")
-    pins = report["attempts"][0]["artifacts"]
-    wrapper = (boundary / "batch-1/EndpointScan/Funs.lean").read_bytes()
-    require(sha256(wrapper).hexdigest() == pins["EndpointScan/Funs.lean"] and
-            digest(boundary / "batch-1/contract.llbc") == pins["contract.llbc"], "modified Comet wrapper")
-    retries = [a for a in project["attempts"] if a["mode"] == "codec" and a.get("endpoint") == name
-               and a["status"] == "failed" and a["stages"][-1]["stage"] == "aeneas"]
-    require(len(retries) == 1, "ambiguous Comet helper retry")
-    retry, = retries
-    llbc = Path(retry["stages"][-1]["log"]).resolve().parent / "contract.llbc"
-    require(llbc.parent.parent == folder and llbc.parent.name.startswith("codec-"), "different LLBC directory")
-    diverging_calls.recorded(boundary / "batch-1/contract.llbc")
-    modules, b = unit_recovery.generate(llbc, retry["artifacts"]["contract.llbc"])
-    require(fingerprint([endpoint["abi_sha256"], endpoint["source"], endpoint["closure"]["sha256"],
-                         fingerprint(modules)]) == _PINS[name], "unrecognized recovered Comet definitions")
-    _verify_links(llbc, modules, endpoint, wrapper.decode())
-    bindings = dict(funs_sha256=pins["EndpointScan/Funs.lean"], llbc_sha256=pins["contract.llbc"],
-                    codec_llbc_sha256=b["llbc_sha256"], recovered_llbc_sha256=b["normalized_llbc_sha256"],
-                    recovered_funs_sha256=b["funs_sha256"], normalization_sha256=b["normalization_sha256"],
-                    recovered_modules_sha256=b["modules_sha256"])
-    return modules, bindings
+    """Retired with unit_recovery: these endpoints now have native translations."""
+    raise CheckError("retired: conditional recovery of a failed Charon extraction is superseded by the scan-wide "
+                     "diverging-call rewrite; this endpoint now translates natively")
 
 
 def candidates(scan, target, record, endpoint):

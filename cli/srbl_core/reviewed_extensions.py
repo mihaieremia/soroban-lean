@@ -9,10 +9,6 @@ def _modules(target, endpoint):
     package, name = target.split("::")
     if endpoint["translation"] == "translated":
         return ()
-    if target in {"pool-factory::deploy", "backstop::__constructor"}:
-        return ("unit_recovery",)
-    if target == "pool::accept_admin":
-        return ("enum_recovery",)
     if target == "factory::init":
         return ("comet_bridge",)
     if package in ("pool", "pool-factory", "backstop"):

@@ -36,15 +36,18 @@ class Extensions(unittest.TestCase):
                     compare(*args)
 
     def test_conditional_binder_cannot_promote(self):
-        row = dict(translation="adapter_required")
+        row = dict(translation="adapter_required", codec_translation=dict(status="conditional"))
         for scope in ("source", "model", "conditional"):
             issues = []
             with patch.object(ext, "import_module") as loader:
                 loader.return_value.candidates.return_value = [dict(scope=scope)]
-                choices = list(ext.candidates({}, "pool::accept_admin", {}, row, diagnostics=issues))
+                choices = list(ext.candidates({}, "pool::get_config", {}, row, diagnostics=issues))
                 self.assertEqual(bool(choices), scope == "conditional")
                 self.assertEqual(bool(issues), scope != "conditional")
         self.assertEqual(ext._modules("pool::get_admin", dict(translation="translated")), ())
+        # The unit and enum recoveries are retired: their targets translate natively.
+        for target in ("pool-factory::deploy", "backstop::__constructor", "pool::accept_admin"):
+            self.assertEqual(ext._modules(target, dict(translation="adapter_required")), ())
 
     def test_conditional_review_requires_exact_model(self):
         record = dict(ai_review={"status": "matched"}, hypothesis={"references": [0]})
