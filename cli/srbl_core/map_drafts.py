@@ -37,6 +37,11 @@ CUSTODY_ASSUMPTIONS = [
 ]
 
 
+GUARDS_ENCODED = ("Encoded guards (integer and Address comparisons over arguments, computed locals and literals) "
+                  "are hypotheses of a checked claim and facts of a refutation's witness: every successful call "
+                  "passes them, and the witness provably does.")
+
+
 class Unsupported(Exception):
     """The effects leave this exact map-program subset."""
 
@@ -225,10 +230,10 @@ def program(row, fields, field, member=None):
         raise Unsupported("map is not committed")
     used = {name for step in steps for name in _names(step)} | {m["amount"] for m in moves}
     opaque = [name for name in dict.fromkeys(opaque) if name in used]
-    return dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed,
-                record=bool(struct), opaque=opaque, skipped=sorted(set(skipped)),
-                skipped_effects=skipped_effects, moves=moves,
-                external=external or bool(row.get("untyped_client_calls", 0)))
+    return encode_guards(dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed,
+                              record=bool(struct), opaque=opaque, skipped=sorted(set(skipped)),
+                              skipped_effects=skipped_effects, moves=moves,
+                              external=external or bool(row.get("untyped_client_calls", 0))))
 
 
 def _names(node):
@@ -380,6 +385,16 @@ def counterexample(prog, predicate):
         indexed.append(POOL)
     others = [k for k in prog["keys"] if k not in indexed]
     distinct = set(predicate.get("distinct_from_pool", []))
+    guards = prog.get("guards", [])
+    opaque_names = set(prog["opaque"])
+    outer = [a for a in guards if not _atom_names(a) & opaque_names]
+    inner = [a for a in guards if _atom_names(a) & opaque_names]
+    # Generic integer values, moved past literal lower bounds the guards state.
+    shift = {}
+    for (kind, name), op, (other, bound) in [(a[0], a[1], a[2]) for a in guards] + [
+            (a[2], _FLIP[a[1]], a[0]) for a in guards]:
+        if kind == "var" and other == "lit" and op in (">", ">="):
+            shift[name] = max(shift.get(name, 0), bound + 1)
     found = None
     for part in _partitions(indexed):
         if any(POOL in cls and distinct & set(cls) for cls in part):
@@ -389,14 +404,29 @@ def counterexample(prog, predicate):
         if custody and any(m["token"] in cls and (m["src"] in cls or m["dst"] in cls)
                            for cls in part for m in prog["moves"]):
             continue
-        base = {name: primes[i] for i, name in enumerate(prog["ints"])}
+        classes = {}
         for cls, members in enumerate(part + [[k] for k in others], start=1):
             for name in members:
-                base[name] = cls
+                classes[name] = cls
+        # Generic values: arguments and computed locals at a few relative scales, so relational
+        # guards (`computed <= argument`) can hold; the first assignment passing every guard wins.
+        choice = None
+        for arg_scale, opaque_scale, order in ((1, 1, 1), (1, 1, -1), (100, 1, 1), (100, 1, -1), (1, 100, 1),
+                                               (1, 100, -1), (10000, 1, 1), (1, 10000, 1)):
+            ranked = primes[:len(prog["ints"])][::order]
+            base = {name: ranked[i] * arg_scale + shift.get(name, 0) for i, name in enumerate(prog["ints"])}
+            base.update(classes)
+            generic = {n: primes[len(prog["ints"]) + i] * opaque_scale + shift.get(n, 0)
+                       for i, n in enumerate(prog["opaque"])}
+            if guards_hold(outer, base) and guards_hold(inner, dict(base, **generic)):
+                choice = base, generic
+                break
+        if choice is None:
+            continue
+        base, generic = choice
         universe = range(1, len(part) + len(others) + 2)
         # Keys range over the classes; tokens never named by an argument stay absent.
         full = {k: (100 * k + 1, 1000 * k + 7) if record else 100 * k + 1 for k in universe}
-        generic = {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}
         zero = {n: 0 for n in prog["opaque"]}
         for pre in ([full] if record else [{}, full]):
             for k in universe:
@@ -420,6 +450,9 @@ def counterexample(prog, predicate):
                                pre=pre, key=k,
                                post=post.get(k), aliases=[sorted(p) for p in part if len(p) > 1],
                                opaque=sorted(prog["opaque"]))
+                if inner:
+                    # Computed values that pass the guards off the excluded plane: the refutation is not vacuous.
+                    witness["opaque_values"] = generic
                 if unless:
                     witness["unless"] = dict(coefficients=unless, equals=-d0)
                 elif found is None or "unless" in found:
@@ -512,11 +545,16 @@ def custody_claim(fn, prog, predicate):
     entry = _entry(prog)
     binders = " ".join(f"(v_{n} : Int)" for n in _params(prog))
     call = f"({fn} pre {' '.join('v_' + n for n in _params(prog))})"
-    guards = "".join(f"{d} → " for d in _distinct(predicate))
+    guards = "".join(f"{d} → " for d in _distinct(predicate)) + _premises(prog)
     if prog["record"]:
         return (f"∀ (pre : Int → Option {entry}) {binders} (cpool : Int) (post : Int → Option {entry}) (t : Int), "
                 f"{guards}{call} = some post → {_custody_body(prog, 'post')}")
     return f"∀ (pre : Int → Option {entry}) {binders} (cpool : Int) (t : Int), {guards}{_custody_body(prog, call)}"
+
+
+def _premises(prog):
+    """Encodable guards as hypotheses: every successful call passes them."""
+    return "".join(f"{_lean_atom(a)} → " for a in prog.get("guards", []))
 
 
 def claim(fn, prog, predicate):
@@ -527,8 +565,8 @@ def claim(fn, prog, predicate):
     call = f"({fn} pre {' '.join('v_' + n for n in _params(prog))})"
     if prog["record"]:
         return (f"∀ (pre : Int → Option {entry}) {binders} (post : Int → Option {entry}) (k : Int), "
-                f"{call} = some post → {_body(prog, predicate, 'post')}")
-    return f"∀ (pre : Int → Option {entry}) {binders} (k : Int), {_body(prog, predicate, call)}"
+                f"{_premises(prog)}{call} = some post → {_body(prog, predicate, 'post')}")
+    return f"∀ (pre : Int → Option {entry}) {binders} (k : Int), {_premises(prog)}{_body(prog, predicate, call)}"
 
 
 def refutation(fn, prog, predicate, witness=None):
@@ -541,16 +579,27 @@ def refutation(fn, prog, predicate, witness=None):
     inner = " ".join(f"(v_{n} : Int)" for n in prog["opaque"])
     call = f"({fn} pre {' '.join('v_' + n for n in _params(prog))})"
     forall = f"∀ {inner}, " if inner else ""
+    names = set(prog["opaque"])
+    outer_facts = [_lean_atom(a) for a in prog.get("guards", []) if not _atom_names(a) & names]
+    inner_atoms = [_lean_atom(a) for a in prog.get("guards", []) if _atom_names(a) & names]
+    off = None
     if witness and witness.get("unless"):
         terms = " + ".join(f"({a} : Int) * v_{n}" for n, a in sorted(witness["unless"]["coefficients"].items()))
-        forall += f"{terms} ≠ ({witness['unless']['equals']} : Int) → "
+        off = f"{terms} ≠ ({witness['unless']['equals']} : Int)"
+    forall += "".join(f"{a} → " for a in inner_atoms)
+    if off:
+        forall += f"{off} → "
+    if inner_atoms:
+        # Not vacuous: some computed values pass the guards off the excluded plane.
+        outer_facts.append(f"(∃ {inner}, {' ∧ '.join(inner_atoms + ([off] if off else []))})")
+    facts = f"({' ∧ '.join(outer_facts)}) ∧ " if outer_facts else ""
     if custody:
-        facts = " ∧ ".join(_distinct(predicate))
+        facts = " ∧ ".join(_distinct(predicate) + outer_facts)
         facts = f"({facts}) ∧ " if facts else ""
         body = (f"∃ post, {call} = some post ∧ ¬ ({_custody_body(prog, 'post')})" if prog["record"]
                 else f"¬ ({_custody_body(prog, call)})")
         return f"∃ (pre : Int → Option {entry}) {outer} (cpool : Int) (t : Int), {facts}{forall}{body}"
-    return (f"∃ (pre : Int → Option {entry}) {outer} (k : Int), {forall}∃ post, {call} = some post ∧ "
+    return (f"∃ (pre : Int → Option {entry}) {outer} (k : Int), {facts}{forall}∃ post, {call} = some post ∧ "
             f"¬ ({_body(prog, predicate, 'post')})")
 
 
@@ -565,9 +614,35 @@ def _witness_fn(pre):
 _CUSTODY_SIMP = "custodyDelta, Move.delta, List.map, List.sum_cons, List.sum_nil"
 
 
+def _guard_hyps(prog):
+    return " ".join(f"hg{i}" for i, _ in enumerate(prog.get("guards", [])))
+
+
+def _facts_term(prog, witness, predicate=None):
+    """`, proof` of the refutation's fact conjunction over the witness, or "" if there are no facts."""
+    names = set(prog["opaque"])
+    decidable = len(_distinct(predicate) if predicate else []) + sum(
+        1 for a in prog.get("guards", []) if not _atom_names(a) & names)
+    inner = [a for a in prog.get("guards", []) if _atom_names(a) & names]
+    parts = ["by decide"] * decidable
+    if inner:
+        values = witness.get("opaque_values", {})
+        parts.append(f"⟨{', '.join(str(values[n]) for n in prog['opaque'])}, by decide⟩")
+    if not parts:
+        return ""
+    return ", " + (parts[0] if len(parts) == 1 else "⟨" + ", ".join(parts) + "⟩")
+
+
+def _intro_tail(prog, witness):
+    names = set(prog["opaque"])
+    inner = [i for i, a in enumerate(prog.get("guards", [])) if _atom_names(a) & names]
+    words = ["v_" + n for n in prog["opaque"]] + [f"hi{i}" for i in inner] + (["off"] if witness.get("unless") else [])
+    return f"\n  intro {' '.join(words)}" if words else ""
+
+
 def custody_proof(fn, prog, witness, predicate):
     names = " ".join("v_" + n for n in _params(prog))
-    hyps = " ".join(f"hd{i}" for i, _ in enumerate(_distinct(predicate)))
+    hyps = " ".join([f"hd{i}" for i, _ in enumerate(_distinct(predicate))] + [_guard_hyps(prog)]).strip()
     if witness is None and prog["record"]:
         # simp_all can loop on duplicate entry reads, so equalities are
         # substituted and conditionals split in bounded passes instead.
@@ -591,10 +666,8 @@ def custody_proof(fn, prog, witness, predicate):
   repeat' split
   all_goals (try simp_all) <;> (try omega)"""
     args = ", ".join(str(witness["arguments"][n]) for n in prog["inputs"])
-    facts = ", by decide" if _distinct(predicate) else ""
-    intro = f"\n  intro {' '.join('v_' + n for n in prog['opaque'])}" if prog["opaque"] else ""
-    if witness.get("unless"):
-        intro += " off"
+    facts = _facts_term(prog, witness, predicate)
+    intro = _intro_tail(prog, witness)
     # simp may close the goal outright; omega handles what remains.
     finish = ("  refine ⟨_, rfl, ?_⟩\n  simp [upd, custodyDelta, Move.delta]\n  all_goals omega" if prog["record"]
               else f"  simp [{fn}, upd, custodyDelta, Move.delta]\n  all_goals omega")
@@ -612,20 +685,19 @@ def proof(fn, prog, witness, predicate=None):
   repeat' split
   all_goals (try simp_all) <;> (try omega)"""
     if witness is None:
-        return f"""  intros pre {' '.join('v_' + n for n in _params(prog))} post k h
+        return f"""  intros pre {' '.join('v_' + n for n in _params(prog))} post k {_guard_hyps(prog)} h
   simp only [{fn}] at h
   repeat' split at h
   all_goals (first | contradiction | (injection h with h; subst h; intros; simp only [upd] at *; repeat' split))
   all_goals (try simp_all)
   all_goals (try (simp only [Prod.ext_iff] at *; omega))"""
     if not prog["opaque"] and not prog["record"]:
+        premises = " (by decide)" * len(prog.get("guards", []))
         return f"""  intro h
-  have w := h {_witness_fn(witness['pre'])} {args} ({witness['key']} : Int)
+  have w := h {_witness_fn(witness['pre'])} {args} ({witness['key']} : Int){premises}
   simp [{fn}, upd] at w"""
-    intro = f"\n  intro {' '.join('v_' + n for n in prog['opaque'])}" if prog["opaque"] else ""
-    if witness.get("unless"):
-        intro += " off"
-    return f"""  refine ⟨{_witness_fn(witness['pre'])}, {', '.join(str(witness['arguments'][n]) for n in prog['inputs'])}, {witness['key']}, ?_⟩{intro}
+    intro = _intro_tail(prog, witness)
+    return f"""  refine ⟨{_witness_fn(witness['pre'])}, {', '.join(str(witness['arguments'][n]) for n in prog['inputs'])}, {witness['key']}{_facts_term(prog, witness)}, ?_⟩{intro}
   refine ⟨_, rfl, ?_⟩
   simp [upd]
   omega"""
@@ -673,6 +745,113 @@ def _opaque_literals(prog, closure):
         if value is not None:
             values[name] = value
     return values
+
+
+_ATOM = re.compile(r"(\w+?|-?\d[\d_]*(?:[iu](?:32|64|128))?)(==|!=|<=|>=|<|>)(\w+?|-?\d[\d_]*(?:[iu](?:32|64|128))?)")
+_FLIP = {"==": "==", "!=": "!=", "<": ">", ">": "<", "<=": ">=", ">=": "<="}
+
+
+def _top_split(text, sep):
+    """Split at top-level occurrences of sep (outside parentheses)."""
+    parts, depth, current, i = [], 0, "", 0
+    while i < len(text):
+        if text[i] in "([{":
+            depth += 1
+        elif text[i] in ")]}":
+            depth -= 1
+        if not depth and text.startswith(sep, i):
+            parts.append(current)
+            current, i = "", i + len(sep)
+            continue
+        current += text[i]
+        i += 1
+    return parts + [current]
+
+
+def guard_atoms(text, prog):
+    """A guard's successful-path condition as atoms `(x, op, y)`, or None if it is not encodable.
+
+    Operands are integer arguments, Address arguments (== and != only), the
+    program's computed locals, or integer literals. Anything else (calls,
+    member paths, `||`, other negations, arithmetic) leaves the guard a label.
+    """
+    match = re.fullmatch(r"(assert_with_error|assert|debug_assert|assert_eq|assert_ne|debug_assert_eq|"
+                         r"debug_assert_ne)!\((.*)\)", text)
+    if not match:
+        return None
+    args = _top_split(match[2], ",")
+    if match[1] == "assert_with_error":
+        if len(args) != 3:
+            return None
+        conditions = _top_split(args[1], "&&")
+    elif match[1].endswith(("assert_eq", "assert_ne")):
+        if len(args) < 2:
+            return None
+        conditions = [args[0] + ("==" if match[1].endswith("eq") else "!=") + args[1]]
+    else:
+        conditions = _top_split(args[0], "&&")
+    keys, ints, opaque = set(prog["keys"]), set(prog["ints"]), set(prog["opaque"])
+    atoms = []
+    for condition in conditions:
+        condition = condition.strip()
+        while condition.startswith("(") and condition.endswith(")") and _top_split(condition[1:-1], "&&") == [condition[1:-1]]:
+            condition = condition[1:-1]
+        atom = _ATOM.fullmatch(condition)
+        if not atom:
+            return None
+        sides = []
+        for operand in (atom[1], atom[3]):
+            literal = _literal(operand)
+            if literal is not None:
+                sides.append(("lit", literal))
+            elif operand in keys:
+                sides.append(("addr", operand))
+            elif operand in ints or operand in opaque:
+                sides.append(("var", operand))
+            else:
+                return None
+        if any(k == "addr" for k, _ in sides) and (atom[2] not in ("==", "!=") or
+                                                   any(k != "addr" for k, _ in sides)):
+            return None
+        atoms.append((sides[0], atom[2], sides[1]))
+    return atoms
+
+
+def encode_guards(prog):
+    """Attach encodable guard atoms to prog; guards that are not encodable stay labels."""
+    atoms, indexes, labels = [], set(), []
+    for i, effect in enumerate(prog.get("skipped_effects", [])):
+        if effect["kind"] != "guard":
+            continue
+        found = guard_atoms(effect["text"], prog)
+        if found is None:
+            labels.append(effect["text"])
+        else:
+            atoms += found
+            indexes.add(i)
+    prog["guards"], prog["guard_indexes"], prog["guard_labels"] = atoms, indexes, labels
+    return prog
+
+
+def _operand_value(side, args):
+    kind, value = side
+    return value if kind == "lit" else args[value]
+
+
+def guards_hold(atoms, args):
+    ops = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b, "<": lambda a, b: a < b,
+           ">": lambda a, b: a > b, "<=": lambda a, b: a <= b, ">=": lambda a, b: a >= b}
+    return all(ops[op](_operand_value(a, args), _operand_value(b, args)) for a, op, b in atoms)
+
+
+def _atom_names(atom):
+    return {v for k, v in (atom[0], atom[2]) if k != "lit"}
+
+
+def _lean_atom(atom):
+    def side(s):
+        return f"({s[1]} : Int)" if s[0] == "lit" else f"v_{s[1]}"
+    return f"{side(atom[0])} {'=' if atom[1] == '==' else '≠' if atom[1] == '!=' else atom[1]} {side(atom[2])}"
 
 
 def _guard_condition(text):
@@ -798,14 +977,11 @@ def drafts_for(rows, resolutions, closures=None):
         target, = row["entrypoints"]
         name = target.split("::")[-1]
         site = resolutions[target]
-        if row["dependencies"].get("inlined_helpers"):
-            # Re-expand the same pinned closure; the effects fingerprint binds the result.
-            analysis, _, inlined = state_candidates.extract(_source(site), name, (closures or {}).get(target, {}),
-                                                            bool(site.get("guards")))
-            if inlined != row["dependencies"]["inlined_helpers"]:
-                continue
-        else:
-            analysis = storage_effects.extract(_source(site), [name], address_keys=True)
+        # Re-extract exactly as state_candidates did; the effects fingerprint binds the result.
+        analysis, _, inlined = state_candidates.extract(_source(site), name, (closures or {}).get(target, {}),
+                                                        bool(site.get("guards")))
+        if inlined != row["dependencies"].get("inlined_helpers", []):
+            continue
         if fingerprint(analysis) != row["dependencies"]["effects_sha256"]:
             continue
         method = analysis["endpoints"][name]
@@ -859,7 +1035,14 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
                     _open(row, "conditional counterexample only: " + reason,
                           "conditional_counterexample", witness)
                     continue
+            if prog["guard_indexes"] or prog["guard_labels"]:
+                row["guards"] = dict(encoded=[prog["skipped_effects"][i]["text"] for i in sorted(prog["guard_indexes"])],
+                                     labels=prog["guard_labels"])
+            # The witness passes every encoded guard (the search requires it), so those cannot block it.
+            ignored = set(ignored) | prog["guard_indexes"]
             unchecked = _unchecked_reachability(prog, ignored, closure) if witness is not None else []
+            if witness is not None and not unchecked and prog["guard_indexes"]:
+                row["reachability"] = "guards_encoded"
             if unchecked:
                 if scan is None:
                     _open(row, "counterexample reachability unchecked: skipped guard/call " + "; ".join(unchecked),
@@ -963,6 +1146,10 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
             extra.append(witness_replay.ASSUMPTION)
             if (replay_evidence.get("setup") or {}).get("status") == "drafted":
                 extra.append(witness_replay.SETUP_ASSUMPTION)
+        if prog["guard_indexes"]:
+            extra.append(GUARDS_ENCODED)
+        if prog["guard_labels"]:
+            extra.append("Guards outside the encodable subset stay labels: " + "; ".join(prog["guard_labels"]) + ".")
         row["assumptions"] = list(dict.fromkeys(row["assumptions"] + extra))
         report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
                       verdict="refuted" if witness else "checked", counterexample=witness,
@@ -970,6 +1157,8 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
                       assumptions=row["assumptions"])
         if replay_evidence is not None:
             report.update(reachability="replayed", witness_replay=replay_evidence)
+        elif row.get("reachability") == "guards_encoded":
+            report.update(reachability="guards_encoded")
         report["sha256"] = fingerprint(report)
         write_json(directory / "report.json", report)
         status = "refuted_under_model" if witness else "checked_under_model"
