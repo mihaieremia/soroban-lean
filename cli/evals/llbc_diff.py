@@ -155,6 +155,10 @@ def run_arm(case, arm, ctx):
     else:
         for row in result["endpoints"].values():
             row["effects"] = None
+    if not ctx.get("keep_work"):
+        for sub in ("root", "venv", "tmp"):
+            shutil.rmtree(work / sub, ignore_errors=True)
+        shutil.rmtree(run_dir / "scan", ignore_errors=True)
     return result
 
 
@@ -296,6 +300,7 @@ def main(argv=None):
     parser.add_argument("--allow-dirty", action="store_true")
     parser.add_argument("--cache", type=Path, default=Path("~/.cache/srbl-evals").expanduser())
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--keep-work", action="store_true")
     args = parser.parse_args(argv)
     out = args.out.expanduser().resolve()
     ev.need(not out.exists(), f"{out} exists; use a new directory")
@@ -309,7 +314,7 @@ def main(argv=None):
     seed = next((r for r in sorted(ev.repo_roots()) if (r / ".lake").is_dir()), None)
     library, library_info = ev.prime_library(args.cache.resolve(), seed)
     out.mkdir(parents=True)
-    ctx = dict(out=out, wheel=wheel, library=library)
+    ctx = dict(out=out, wheel=wheel, library=library, keep_work=args.keep_work)
 
     def one(case):
         try:
