@@ -75,6 +75,14 @@ class Scoring(unittest.TestCase):
         self.assertEqual(run_evals.evaluate(expect, self.outcome(ROW, OPEN))[0], [])
         failures = run_evals.evaluate(expect, self.outcome(ROW, OPEN, dict(OPEN, id="abi:q")))[0]
         self.assertEqual(len(failures), 2)  # ambiguous selector, then both rows are unexpected
+        either = dict(obligations=[dict(select=dict(id_prefix="abi:"), status="open",
+                                        reason=dict(disposition=["advisory_hypothesis", "predicate_missing"]))])
+        self.assertEqual(run_evals.evaluate(either, self.outcome(ROW, OPEN))[0], [])
+        self.assertTrue(run_evals.evaluate(either, self.outcome(ROW, dict(OPEN, disposition="proof_open")))[0])
+        by_endpoint = dict(obligations=[dict(select=dict(entrypoint="p::m", operation="storage_reconciliation"),
+                                             status="refuted_under_model")])
+        self.assertEqual(run_evals.evaluate(by_endpoint, self.outcome(ROW, OPEN))[0], [])
+        self.assertTrue(run_evals.evaluate(by_endpoint, self.outcome(dict(ROW, entrypoints=["p::n"]), OPEN))[0])
         self.assertEqual(run_evals.evaluate(expect, self.outcome(ROW, OPEN, dict(OPEN, id="abi:q")),
                                             exhaustive_default=False)[0][0][:2], '{"')
         broken = dict(ROW, counterexample=dict(ROW["counterexample"], arguments=dict(a=1, b=2, n=3)))
@@ -85,6 +93,29 @@ class Scoring(unittest.TestCase):
         failures = run_evals.evaluate(expect, dict(self.outcome(checked, OPEN), exit_code=0))[0]
         self.assertIn("exit code 0, expected 3", failures)
         self.assertTrue(any("witness missing" in f for f in failures))
+
+    def test_recorded_refutation_row_selectors_and_aliases(self):
+        # Shape recorded from a refuted helper-backed draft: entrypoints is a list, status is
+        # scoped and the disposition is the short form.
+        row = dict(id="state-storage_reconciliation-0", group="advisory", operation="storage_reconciliation",
+                   status="refuted_under_model", disposition="refuted", entrypoints=["p::move"], diagnostics=[],
+                   counterexample=dict(aliases=[["a", "b"]], arguments=dict(a=1, b=1, n=3), key=1,
+                                       opaque=["m"], post=[90, 1007], pre={"1": [101, 1007]}))
+        witness = [dict(eq=["arguments.a", "arguments.b"]), dict(equals=["aliases", [["a", "b"]]])]
+        for select in (dict(entrypoint="p::move", operation="storage_reconciliation"),
+                       dict(entrypoints=["p::move"], operation="storage_reconciliation"),
+                       dict(entrypoint="p::move", disposition="refuted"),
+                       dict(entrypoint="p::move", status="refuted")):
+            for status in ("refuted_under_model", "refuted"):
+                with self.subTest(select=select, status=status):
+                    goal = dict(obligations=[dict(select=select, status=status, witness=witness)])
+                    self.assertEqual(run_evals.evaluate(goal, self.outcome(row, OPEN))[0], [])
+        missed = dict(obligations=[dict(select=dict(entrypoint="p::other"), status="refuted")])
+        self.assertIn("matched 0 rows", run_evals.evaluate(missed, self.outcome(row))[0][0])
+        checked = dict(obligations=[dict(select=dict(entrypoint="p::move"), status="checked")])
+        self.assertIn("expected checked", run_evals.evaluate(checked, self.outcome(row))[0][0])
+        with self.assertRaises(run_evals.EvalError):
+            run_evals.check_expect("c", dict(obligations=[dict(select=dict(endpoint="p::move"), status="refuted")]))
 
     def test_arm_overrides_merge_by_selector(self):
         case = dict(expect=dict(exit_code=3, obligations=[dict(select=dict(id="a"), status="open"),
@@ -128,7 +159,10 @@ class Privacy(unittest.TestCase):
             case = json.loads((HERE / "evals/cases/map-alias-fresh-read.json").read_text())
             case["id"] = "private-one"
             Path(tmp, "cases/one.json").write_text(json.dumps(case))
-            self.assertEqual([c["id"] for c in run_evals.discover("private", set())], ["private-one"])
+            Path(tmp, "cases/two").mkdir()
+            Path(tmp, "cases/two/case.json").write_text(json.dumps(dict(case, id="private-two")))
+            self.assertEqual([c["id"] for c in run_evals.discover("private", set())], ["private-one", "private-two"])
+            Path(tmp, "cases/two/case.json").unlink()
             loaded, = run_evals.discover("private", set())
             with self.assertRaisesRegex(run_evals.EvalError, "outside its suite"):
                 run_evals.materialize(loaded, Path(tmp, "ws"))  # repository fixtures are not private sources

@@ -39,12 +39,15 @@ ROOT = HERE.parents[1]
 CASE_FORMAT = "srbl-eval-case-v1"
 RECEIPT_FORMAT = "srbl-eval-receipt-v1"
 SUMMARY_FORMAT = "srbl-eval-summary-v1"
-ARMS = ("offline", "claude", "codex")
-STATUSES = ("open", "checked_under_model", "refuted_under_model", "proved", "refuted", "conditional")
+ARMS = ("offline", "claude", "codex", "claude-intent", "codex-intent")
+STATUSES = ("open", "checked_under_model", "refuted_under_model", "proved", "refuted", "conditional", "checked")
+# An expected short status accepts its scoped forms.
+STATUS_ALIASES = {"refuted": {"refuted", "refuted_under_model"}, "checked": {"checked_under_model", "proved"}}
+SELECT_KEYS = {"id", "id_prefix", "group", "operation", "disposition", "status", "entrypoint", "entrypoints"}
 RESERVED_ENV = {"PATH", "HOME", "TMPDIR", "SRBL_HOME", "CARGO_NET_OFFLINE", "CARGO_TARGET_DIR",
                 "PYTHONPATH", "VIRTUAL_ENV", "AENEAS_HOME"}
 CASE_KEYS = {"format", "id", "description", "source", "toolchain", "command", "arms", "timeout_seconds",
-             "expect", "goal", "arm_expect"}
+             "expect", "goal", "arm_expect", "arm_goal"}
 
 
 class EvalError(Exception):
@@ -107,9 +110,10 @@ def load_case(path, suite):
     need(not RESERVED_ENV & set(env), f"{data['id']}: toolchain env may not set {sorted(RESERVED_ENV & set(env))}")
     check_expect(data["id"], data.get("expect"), required=True)
     check_expect(data["id"], data.get("goal"))
-    for arm, extra in data.get("arm_expect", {}).items():
-        need(arm in ARMS, f"{data['id']}: unknown arm in arm_expect")
-        check_expect(data["id"], extra)
+    for key in ("arm_expect", "arm_goal"):
+        for arm, extra in data.get(key, {}).items():
+            need(arm in ARMS, f"{data['id']}: unknown arm in {key}")
+            check_expect(data["id"], extra)
     source = data.get("source", {})
     need(source.get("kind") in ("path", "git"), f"{data['id']}: source kind must be path or git")
     if source["kind"] == "git":
@@ -128,7 +132,8 @@ def check_expect(case_id, expect, required=False):
          f"{case_id}: invalid expectation block")
     for row in expect.get("obligations", []):
         need(set(row) <= {"select", "status", "reason", "witness", "predicate", "note"} and
-             isinstance(row.get("select"), dict) and row.get("status") in STATUSES,
+             isinstance(row.get("select"), dict) and set(row["select"]) <= SELECT_KEYS
+             and row.get("status") in STATUSES,
              f"{case_id}: invalid obligation expectation {row}")
 
 
@@ -139,7 +144,8 @@ def discover(suite, wanted):
         folder = private_root() / "cases"
         need(not inside_repo(folder), "private cases must live outside the repository")
     need(folder.is_dir(), f"no case directory at {folder}")
-    cases = [load_case(p, suite) for p in sorted(folder.glob("*.json"))]
+    files = sorted([*folder.glob("*.json"), *folder.glob("*/case.json")])
+    cases = [load_case(p, suite) for p in files]
     ids = [c["id"] for c in cases]
     need(len(ids) == len(set(ids)), "duplicate case id")
     if wanted:
@@ -258,9 +264,13 @@ def prime_library(cache, seed):
     return target, dict(lean_tree_sha256=key, primed_from_commit=(target / ".primed").read_text().strip())
 
 
+def provider_of(arm):
+    return arm.split("-")[0]
+
+
 def tool_path(arm):
     names = ["cargo", "rustc", "rustup", "lake", "lean", "elan", "stellar", "git", "tar", "patch", "cc"]
-    names += {"claude": ["claude"], "codex": ["codex", "node"]}.get(arm, [])
+    names += {"claude": ["claude"], "codex": ["codex", "node"]}.get(provider_of(arm), [])
     dirs = []
     for name in names:
         found = shutil.which(name)
@@ -298,7 +308,7 @@ def versions(env, cwd, arm, bindir):
     except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
         found["doctor"] = "unavailable"
     if arm != "offline":
-        found[arm] = probe(arm, "--version")
+        found[provider_of(arm)] = probe(provider_of(arm), "--version")
     return found
 
 
@@ -369,15 +379,26 @@ def matches(row, select):
         if key == "id_prefix":
             if not row["id"].startswith(value):
                 return False
+        elif key == "entrypoint":
+            if value not in row["entrypoints"]:
+                return False
+        elif key == "entrypoints":
+            if sorted(value if isinstance(value, list) else [value]) != sorted(row["entrypoints"]):
+                return False
+        elif key == "status":
+            if row["status"] not in STATUS_ALIASES.get(value, {value}):
+                return False
         elif row.get(key) != value:
             return False
     return True
 
 
-def arm_expectation(case, arm):
+def arm_expectation(case, arm, base="expect", overrides="arm_expect"):
     """Arm overrides replace top-level keys, and replace or add obligations by selector."""
-    expect = copy.deepcopy(case["expect"])
-    for key, value in case.get("arm_expect", {}).get(arm, {}).items():
+    if case.get(base) is None:
+        return None
+    expect = copy.deepcopy(case[base])
+    for key, value in case.get(overrides, {}).get(arm, {}).items():
         if key != "obligations":
             expect[key] = value
             continue
@@ -409,10 +430,13 @@ def evaluate(expect, outcome, *, exhaustive_default=True):
             continue
         row, = hits
         used.add(row["id"])
-        if row["status"] != want["status"]:
+        if row["status"] not in STATUS_ALIASES.get(want["status"], {want["status"]}):
             failures.append(f"{label}: status {row['status']}, expected {want['status']}")
         reason = want.get("reason", {})
-        if "disposition" in reason and row.get("disposition") != reason["disposition"]:
+        allowed = reason.get("disposition")
+        if isinstance(allowed, str):
+            allowed = [allowed]
+        if allowed is not None and row.get("disposition") not in allowed:
             failures.append(f"{label}: disposition {row.get('disposition')}, expected {reason['disposition']}")
         if "diagnostic" in reason and not any(reason["diagnostic"] in d for d in row["diagnostics"]):
             failures.append(f"{label}: no diagnostic containing {reason['diagnostic']!r}")
@@ -446,11 +470,14 @@ class Normalizer:
 def arm_flags(arm, args, root):
     if arm == "offline":
         return ["--mode", "offline", "--provider", "offline"]
-    flags = ["--mode", "hybrid", "--provider", arm, "--synthetic-root", str(root),
+    provider = provider_of(arm)
+    flags = ["--mode", "hybrid", "--provider", provider, "--synthetic-root", str(root),
              "--max-requests", str(args.max_requests), "--budget", str(args.provider_budget),
              "--timeout", str(args.provider_timeout)]
-    if arm == "claude":
+    if provider == "claude":
         flags += ["--provider-max-usd", str(args.provider_max_usd)]
+    if arm.endswith("-intent"):
+        flags.append("--draft-intent")
     return flags
 
 
@@ -478,7 +505,7 @@ def run_case(case, arm, args, ctx):
                         "--quiet", ctx["wheel"]], check=True, capture_output=True)
         env = case_env(case, arm, work, ctx["library"], bindir)
         receipt["env"] = norm({k: env[k] for k in sorted(env) if k not in ("TMPDIR", "USER")})
-        receipt["tools"] = norm(versions(env, work, arm, bindir))
+        receipt["tools"] = norm(versions(env, ctx["library"], arm, bindir))
         for tool, prefix in case.get("toolchain", {}).get("require", {}).items():
             need(str(receipt["tools"].get(tool, "")).startswith(prefix),
                  f"{tool} is {receipt['tools'].get(tool)}, case requires {prefix}")
@@ -520,7 +547,7 @@ def run_case(case, arm, args, ctx):
     failures, _ = evaluate(expect, outcome, exhaustive_default=arm == "offline")
     if "error" in outcome:
         failures.insert(0, outcome["error"])
-    goal = case.get("goal")
+    goal = arm_expectation(case, arm, "goal", "arm_goal")
     goal_failures = evaluate(goal, outcome)[0] if goal else None
     receipt.update(exit_code=outcome["exit_code"], status=outcome["status"], rows=outcome["rows"],
                    expect=dict(passed=not failures, failures=failures),

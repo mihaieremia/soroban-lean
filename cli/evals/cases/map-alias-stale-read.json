@@ -41,7 +41,9 @@
   "arms": [
     "offline",
     "claude",
-    "codex"
+    "codex",
+    "claude-intent",
+    "codex-intent"
   ],
   "timeout_seconds": 1800,
   "expect": {
@@ -195,10 +197,13 @@
           },
           "status": "open",
           "reason": {
-            "disposition": "advisory_hypothesis",
-            "diagnostic": "Advisory hypothesis only"
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
           },
-          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate."
+          "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
         }
       ]
     },
@@ -211,10 +216,79 @@
           },
           "status": "open",
           "reason": {
-            "disposition": "advisory_hypothesis",
-            "diagnostic": "Advisory hypothesis only"
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
           },
-          "note": "The discover stage drafts a prose hypothesis. It is advisory and compiles to no predicate."
+          "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:map-ledger::rebalance"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:map-ledger::rebalance"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The discover stage drafts a prose hypothesis, which is advisory and compiles to no predicate. It is flagged when the provider observes a counter-scenario, and stays predicate_missing when the provider declines."
+        }
+      ]
+    }
+  },
+  "arm_goal": {
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id_prefix": "intent-map-ledger-rebalance-",
+            "operation": "storage_reconciliation"
+          },
+          "status": "refuted_under_model",
+          "note": "Provider intent from the interface alone must refute the defect once settlement is wired."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id_prefix": "intent-map-ledger-rebalance-",
+            "operation": "storage_reconciliation"
+          },
+          "status": "refuted_under_model",
+          "note": "Provider intent from the interface alone must refute the defect once settlement is wired."
         }
       ]
     }

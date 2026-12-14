@@ -16,6 +16,8 @@ def _disposition(row, judge):
     if not row["entrypoints"]:
         return "endpoint_unresolved"
     if row.get("hypothesis"):
+        if row.get("ai_review", {}).get("status") == "flagged":
+            return "flagged_hypothesis"
         return "advisory_hypothesis"
     if not row.get("predicate"):
         return "predicate_missing"

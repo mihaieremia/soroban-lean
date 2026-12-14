@@ -126,6 +126,51 @@ fn unrelated_private() {}
             self.assertNotIn("hypothesis", entry)
             self.assertEqual(router.summary()["requests"], 1)
 
+    def test_observed_counter_scenario_is_never_matched(self):
+        # Recorded shape of a live run: the hypothesis spells out an aliasing overwrite and the
+        # source review answers matched. The scenario must be attached and the claim flagged.
+        alias = dict(hypothesis="Return the lesser of x and y. If x == y, the second argument is ignored.",
+                     references=[0, 1])
+        listed = dict(HYPOTHESIS, scenarios=["x and y name one slot, so one update is lost"])
+        reviewed = dict(status="flagged", issues=[], scenarios=["equal x and y overwrite one result"])
+        cases = ((alias, MATCH, "x == y: If x == y, the second argument is ignored."),
+                 (listed, MATCH, "x and y name one slot, so one update is lost"),
+                 (HYPOTHESIS, reviewed, "equal x and y overwrite one result"),
+                 (listed, DISSENT, "x and y name one slot, so one update is lost"))
+        for answer, review, scenario in cases:
+            with self.subTest(answer=answer, review=review):
+                router = self.router(answer, review)
+                draft = self.discover(router)
+                entry, = draft["obligations"]
+                self.assertEqual(entry["ai_review"]["status"], "flagged")
+                self.assertIn(scenario, entry["ai_review"]["scenarios"])
+                self.assertIn("Counter-scenario: " + scenario, entry["diagnostics"])
+                self.assertIn("Source review: flagged", entry["diagnostics"])
+                self.assertEqual((entry["status"], entry["intent"]), ("open", "inferred"))
+                self.assertEqual(self.discover(Router(router.directory)), draft)
+                from srbl_core.repository_report import _disposition
+                self.assertEqual(_disposition(entry, False), "flagged_hypothesis")
+        self.assertEqual(self.discover(self.router(HYPOTHESIS, MATCH))["obligations"][0]["ai_review"], MATCH)
+        for bad in (dict(status="flagged", issues=[]), dict(status="flagged", issues=[], scenarios=[]),
+                    dict(MATCH, scenarios=["x"]), dict(status="flagged", issues=[], scenarios=["\n"])):
+            with self.subTest(review=bad):
+                entry, = self.discover(self.router(HYPOTHESIS, bad))["obligations"]
+                self.assertEqual(entry["ai_review"]["status"], "open")
+        entry, = self.discover(self.router(RULE, reviewed))["obligations"]
+        self.assertIsNone(entry["predicate"])
+        self.assertIn("Source review flagged.", entry["diagnostics"])
+
+    def test_argument_alias_sentences(self):
+        names = ["credit_to", "credit", "debit_from", "debit"]
+        text = ("If credit_to == debit_from, the second write overwrites the first, so credit has no effect. "
+                "Otherwise credit_to gains credit.")
+        self.assertEqual(discover_rules.argument_aliases(text, names),
+                         ["credit_to == debit_from: If credit_to == debit_from, the second write overwrites "
+                          "the first, so credit has no effect."])
+        self.assertEqual(discover_rules.argument_aliases("credit_to gains credit and debit_from loses debit.", names), [])
+        self.assertEqual(discover_rules.argument_aliases("If credit_to is the same as debit_from, it nets out.", names),
+                         ["credit_to == debit_from: If credit_to is the same as debit_from, it nets out."])
+
     def test_hypothesis_retry_preserves_advisory_scope(self):
         with TemporaryDirectory() as queue:
             invalid = dict(HYPOTHESIS, references=[0, "h1"])

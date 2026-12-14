@@ -36,6 +36,14 @@ setup error.
 | offline | `--mode offline --provider offline` | no requests |
 | claude | `--mode hybrid --provider claude --synthetic-root ROOT` | `--provider-max-usd`, `--max-requests`, `--provider-budget` seconds |
 | codex | `--mode hybrid --provider codex --synthetic-root ROOT` | `--max-requests`, `--provider-budget` seconds |
+| claude-intent, codex-intent | the provider flags plus `--draft-intent` | as above |
+
+The intent arms also ask the provider for intended storage relations from the
+interface alone: endpoint names, argument names and types, ABI docs and
+declared storage fields, never method bodies. These become locked
+requirement rows with `provider:NAME` intent. They stay open until a
+settlement backend checks them. `arm_goal` sets their goal, with the same
+merge rules as `arm_expect`.
 
 Codex reports token counts, not a cost estimate. Its receipts record tokens
 per request and leave the USD estimate empty. Provider arms tolerate extra
@@ -83,17 +91,23 @@ of the same case. `provider-transcript.json` holds every response.
 - `toolchain.env` may not override harness variables. `toolchain.require`
   maps a tool to a required version prefix, compared with the receipt.
 - An obligation selector matches exactly one verdict row by `id`,
-  `id_prefix`, `group` (`requirement` or `advisory`), `operation` or
+  `id_prefix`, `entrypoint` (one of the row's endpoints), `entrypoints`
+  (the exact list), `status`, `group` (`requirement` or `advisory`), `operation` or
   `disposition`. Rows come from `repository.json` joined with the inference
   records in the JSON result. `exhaustive` rejects unmatched rows in the
   offline arm.
+- An expected `refuted` status also accepts `refuted_under_model`, and
+  `checked` accepts `checked_under_model` or `proved`. Unknown selector keys
+  are rejected.
 - `witness` and `predicate` constraints address the counterexample and
   draft predicate with dotted paths: `eq` and `ne` compare two paths and
   `equals` compares a path with a literal.
 - `arm_expect.ARM` adjusts `expect` for one arm. Top-level keys replace the
   base. Each obligation replaces the base obligation with the same selector
   or is added. For example, provider arms turn the endpoint's
-  `predicate_missing` into an `advisory_hypothesis`.
+  `predicate_missing` into an `advisory_hypothesis`, or a
+  `flagged_hypothesis` when a provider reports a counter-scenario.
+  `reason.disposition` may list the allowed values.
 - `expect` is the regression gate and fails the run. `goal` states what
   catching the issue means. An unmet goal is reported, and is a skipped
   JUnit test, but does not fail the run. A gap is measured rather than hidden.
@@ -126,7 +140,8 @@ pinned for map reconciliation.
 
 ## Private cases
 
-Private cases live in `$SRBL_PRIVATE_EVALS/cases/*.json`, by default
+Private cases live in `$SRBL_PRIVATE_EVALS/cases/*.json` or
+`cases/NAME/case.json`, by default
 `~/.srbl-private-evals/cases`. Run them with `--suite private`. The runner
 refuses a private case directory or an `--out` inside this repository or its
 main checkout, and keeps private `path` sources within the private root. Use a
