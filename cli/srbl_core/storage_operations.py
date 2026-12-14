@@ -1,4 +1,5 @@
 """Direct SDK storage calls with checked return flow and concrete key codecs."""
+from . import record_values
 from .codec_generator import _SCALARS
 from .storage_transition import Initializer, UnsupportedTransition, identifier, require
 
@@ -28,6 +29,10 @@ class Operation(Initializer):
         return identifier(name.split("::", 1)[1])
 
     def rhs(self, expr, local):
+        if "UnaryOp" in expr:
+            if "Cast" in expr["UnaryOp"][0]:
+                self.scalar_cast = True
+            return record_values.cast(self, expr["UnaryOp"], local)
         if "Use" in expr:
             operand = expr["Use"][0]
             if "Move" in operand or "Copy" in operand:
@@ -38,6 +43,8 @@ class Operation(Initializer):
         if "Aggregate" in expr and expr["Aggregate"][1]:
             agg, fields = expr["Aggregate"]
             ty, tag, field = agg["Adt"]
+            if field is None and tag is None and ty["builtin"] is None:
+                return record_values.aggregate(self, ty, fields, local)
             require(field is None and type(tag) is int and tag >= 0 and not hasattr(self, "slots"),
                     "expected one enum key")
             variant = self.decl("type", ty["id"])["kind"]["Enum"][tag]
@@ -76,10 +83,15 @@ class Operation(Initializer):
         self.calls.append(site)
         self.value = "()"
         if self.operation == "set":
-            require(len(extra) == 1 and extra[0][0] == "input" and len(types) == 4 and
-                    types[1] == self.inputs[extra[0][1]] and types[2:] == [{"Untagged": "Never"}] * 2,
+            require(len(extra) == 1 and len(types) == 4 and types[2:] == [{"Untagged": "Never"}] * 2,
                     "different stored value or conversion")
-            self.value_slot = extra[0][1]
+            kind, payload = extra[0]
+            if kind == "record":
+                record, self.record_fields = payload
+                require(record == types[1], "different stored record")
+            else:
+                require(kind == "input" and types[1] == self.inputs[payload], "different stored input")
+                self.value_slot = payload
             self.value = self.value_type(types[1])
             return ("set", None)
         require(not extra, "extra storage arguments")
@@ -106,7 +118,7 @@ def project(doc, fn):
         else:
             returned = scope.run(fn)
     except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
-        if not scope.operation and not hasattr(scope, "slots"):
+        if not scope.operation and not hasattr(scope, "slots") and not getattr(scope, "scalar_cast", False):
             return None  # Other projectors handle map operations and initializers.
         raise UnsupportedTransition(f"unresolved storage operation: {exc}") from exc
     if not scope.operation:
@@ -128,7 +140,8 @@ def project(doc, fn):
     writes = []
     if op == "set":
         writes.append(dict(scope.calls[-1], operation=op, durability=scope.durability, key=scope.key,
-                           value=("input", scope.value_slot)))
+                           value=("record", scope.record_fields) if hasattr(scope, "record_fields")
+                           else ("input", scope.value_slot)))
     if op == "remove":
         writes.append(dict(scope.calls[-1], operation=op, durability=scope.durability, key=scope.key,
                            value=("remove", None)))
@@ -138,7 +151,10 @@ def project(doc, fn):
     if scope.inputs:
         require(scope.key is scope.constructed, "unused argument-built key")
         used = set(scope.slots)
-        if op == "set":
+        if hasattr(scope, "record_fields"):
+            model["record_fields"] = scope.record_fields
+            used.update(f["index"] for f in scope.record_fields if "index" in f)
+        elif op == "set":
             model["value_slot"] = scope.value_slot
             used.add(scope.value_slot)
         require(used == set(range(len(scope.inputs))), "unused key inputs")
@@ -163,7 +179,7 @@ def render(model):
     op, durability = model["operation"], model["durability"]
     require(op in ("has", "get", "remove", "set") and durability in _DURABILITY, "invalid storage action")
     params, args = parameters(model)
-    value_arg = f" a{model['value_slot']}" if op == "set" else ""
+    value_arg = " " + record_values.render(model) if op == "set" else ""
     fields = "".join(f" a{i}" for i in model.get("slots", []))
     return f"""import CodecProof
 import SorobanLean.SDK.TypedStorageLaws
@@ -188,6 +204,10 @@ def plan(model, schema, codecs):
     output = codecs["abi_codecs"].get(name + "::output:0")
     require(output and len(fns) == 1 and [a["type"] for a in fns[0]["inputs"]] == model.get("inputs", []) and fns[0]["outputs"] == expected,
             "different storage operation ABI")
+    if "record_fields" in model:
+        records = [t for t in schema["types"] if t["name"] == ty and t["kind"] == "struct"]
+        require(len(records) == 1 and sorted((f["name"], f["type"]) for f in model["record_fields"]) ==
+                sorted((f["name"], f["type"]) for f in records[0]["fields"]), "different ABI record fields")
     laws = """
 namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK.TypedStorage
@@ -195,7 +215,7 @@ open SorobanLean.SDK.StorageCodecs SrblTypes
 """
     if op == "set":
         names = ["set_committed", "set_frame", "set_rollback"]
-        value = f"a{model['value_slot']}"
+        value = record_values.render(model)
         laws += f"""
 theorem set_committed (ctx : Context) (s t : State)
     (ok : runTx (operation ctx) s = (.ok (), t)) :

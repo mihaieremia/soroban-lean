@@ -22,7 +22,7 @@ def generate(reader, writers, schema, codecs):
         constructors.append(f"  | call{i}{params}")
         pattern = f"  | .call{i}{args} => "
         actions.append(pattern + f"Writer{i}.operation ctx{args}")
-        value = f"some a{writer['value_slot']}" if writer["operation"] == "set" else "none"
+        value = "some " + ops.record_values.render(writer) if writer["operation"] == "set" else "none"
         edits.append(pattern + f"⟨(Writer{i}.target ctx{args}).key, {value}⟩")
     params, args = ops.parameters(reader)
     query = "target ctx" + args

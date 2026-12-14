@@ -685,3 +685,27 @@ writer and its remaining premise. Strict inspection regenerates the policy
 and writer list from the locked specification, schema and compiler capture.
 The Markdown and JUnit reports keep those premises open. These conditional
 proofs never promote the contract-level verdict.
+
+### Proving the writer premises
+
+`ConstructedStorage.rs` uses the same `KeyedStorage.json` predicate.
+Run `python3 -B experiments/strict/check_projections.py .srbl/record/new-run --only constructed`
+with a fresh output directory. The fixture has three endpoints. The getter
+requires a present position, a nonnegative balance and an update time at
+most 4294967295. The deposit method sets the balance to the supplied
+amount. It does not increment a previous balance.
+
+The extractor associates named integer fields with literals, direct
+arguments or supported lossless unsigned widening casts. A range check
+selects proof attempts for field comparisons against integer literals.
+Only replayed Lean claims discharge the corresponding writer obligations.
+Both reset and deposit satisfy the predicate for all inputs. Lowering the
+time bound to 4294967294 leaves deposit open because its time argument
+can reach 4294967295.
+
+`policy_local_history` proves preservation for any finite list of the
+modeled writes starting with a valid position. It does not prove that a
+position exists at deployment. Installed histories additionally require
+valid snapshots and preservation across same-contract invocations.
+The 46 replayed claims cover the extracted transition model. Rust
+translation correctness and production host correspondence remain separate.

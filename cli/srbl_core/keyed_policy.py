@@ -4,6 +4,7 @@ from .execution import CheckError, require
 from .invariant_compiler import _Projection, _identifier
 from .manifest import shape
 from .storage_operations import parameters
+from . import record_values
 
 SIGNED = {"i32", "i64", "i128"}
 UNSIGNED = {"u32", "u64", "u128"}
@@ -70,12 +71,13 @@ def generate(subject):
     query = "target ctx" + args
     claims = ["policy_committed", "policy_failed", "policy_history"]
     reductions = []
+    proved = []
     for i, writer in enumerate(subject["writers"]):
         binders, values = parameters(writer, "w")
         name = "policy_writer_" + str(i)
         claims.append(name)
         expected = ("False" if writer["operation"] == "remove" else
-                    f"RecordPolicy.invariant (RecordPolicy.project w{writer['value_slot']})")
+                    f"RecordPolicy.invariant (RecordPolicy.project {record_values.render(writer, 'w')})")
         reductions.append(f"""
 theorem {name} (ctx : Context){params}{binders} (s t : State)
     (same : ({query}).key = (Writer{i}.target ctx{values}).key)
@@ -86,6 +88,38 @@ theorem {name} (ctx : Context){params}{binders} (s t : State)
   rw [key, ite_eq_left rfl] at post
   exact post
 """)
+        if record_values.sufficient(writer, subject["record_policy"]["expression"]):
+            claim = f"policy_input_{i}"
+            claims.append(claim)
+            bounds = [f"  have bound{j} := w{j}.toNat_lt" for j, ty in enumerate(writer["inputs"])
+                      if ty in ("u32", "u64")]
+            reductions.append(f"""
+theorem {claim}{binders} : {expected} := by
+{chr(10).join(bounds)}
+  simp [RecordPolicy.invariant, RecordPolicy.project, BitVec.toInt]
+  all_goals repeat' first | omega | apply And.intro | split
+""")
+            proved.append(f"  | call{i}{values} => exact {claim}{values}")
+    write_param = f"""    (write : ∀ ctx a, .call (.write a) (.write (.ok ())) ∈ rs →
+      ({query}).key = (edit ctx{args} a).key → policy (.ok (edit ctx{args} a).value))
+"""
+    evidence = "write"
+    automatic = ""
+    if len(proved) == len(subject["writers"]):
+        write_param = ""
+        evidence = f"(fun ctx a _ _ => policy_all_edits ctx{args} a)"
+        claims += ["policy_all_edits", "policy_local_history"]
+        automatic = f"""
+theorem policy_all_edits (ctx : Context){params} (a : Call) :
+    policy (.ok (edit ctx{args} a).value) := by
+  cases a with
+{chr(10).join(proved)}
+
+theorem policy_local_history (ctx : Context){params} (xs : List Call) (s : State)
+    (initial : policy (({query}).read s)) :
+    policy ((operation ctx{args}).run (KeyedHistory.execute (action ctx) xs s).2).1 :=
+  preserves ctx{args} s xs policy initial (fun a _ _ _ _ _ => policy_all_edits ctx{args} a)
+"""
     return ["History." + n for n in claims], f"""
 namespace History
 open KeyedHistory SorobanLean.SDK.PinnedDispatch.History
@@ -110,7 +144,7 @@ theorem policy_committed (ctx : Context){params} (a : Call) (s t : State)
   simp only
   split <;> simp_all only [iff_self]
 
-{chr(10).join(reductions)}
+{chr(10).join(reductions)}{chr(10) + automatic if automatic else ""}
 
 theorem policy_failed (ctx : Context){params} (a : Call) (s t : State) (e : HostError)
     (bad : runTx (action ctx a) s = (.error e, t)) :
@@ -124,9 +158,7 @@ theorem policy_history {params}
     (initial : policy ((target s.ctx{args}).read s.state))
     (boundary : ∀ pre post, .boundary pre post ∈ rs →
       policy ((target pre.ctx{args}).read pre.state) → policy ((target post.ctx{args}).read post.state))
-    (write : ∀ ctx a, .call (.write a) (.write (.ok ())) ∈ rs →
-      ({query}).key = (edit ctx{args} a).key → policy (.ok (edit ctx{args} a).value))
-    (same : ∀ ctx i recover pre r post, .call (.external i recover) (.external r) ∈ rs →
+{write_param}    (same : ∀ ctx i recover pre r post, .call (.external i recover) (.external r) ∈ rs →
       ctx.contractId = i.contract → runInstalled ctx{args} i recover pre = (some r, post) →
       policy (({query}).read pre) → policy (({query}).read post)) :
     policy ((target t.ctx{args}).read t.state) := by
@@ -134,7 +166,21 @@ theorem policy_history {params}
   rw [ran] at checked
   change Checked (installedSpec{args}) s rs t at checked
   unfold installedSpec at checked
-  exact checked.preserve policy initial boundary write same
+  exact checked.preserve policy initial boundary {evidence} same
 
 end History
 """
+
+
+def replayed(metadata, subject, statements):
+    """Credit writer predicates only when the corresponding theorem has replayed."""
+    if not metadata or "record_policy" not in subject:
+        return metadata
+    writers = []
+    for i, (writer, row) in enumerate(zip(subject["writers"], metadata["writers"], strict=True)):
+        theorem = f"RecordProof.Ledger.History.policy_input_{i}"
+        if record_values.sufficient(writer, subject["record_policy"]["expression"]):
+            require(theorem in statements, "missing constructed input proof")
+            row = dict(row, status="checked_under_model", theorem=theorem)
+        writers.append(row)
+    return dict(metadata, writers=writers)

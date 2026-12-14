@@ -145,7 +145,12 @@ def plan(subject):
                 generated = "import SorobanLean.SDK.InstalledInvariant\n" + generated
                 names += claims
                 laws += policy
-                assumption += (" The record slot denotes the same-named getter. Absence and decoding failure "
+                if "History.policy_all_edits" in claims:
+                    assumption += (" The record slot denotes the same-named getter. Absence and decoding failure "
+                                   "do not satisfy the policy. Local writer predicates are checked. Initial, "
+                                   "boundary and same-contract preservation premises remain open.")
+                else:
+                    assumption += (" The record slot denotes the same-named getter. Absence and decoding failure "
                                "do not satisfy the policy. Initial, successful edit, boundary and same-contract "
                                "preservation premises remain open.")
             assumption += (" Histories use decoded arguments, a fixed context and the listed local writers. "
@@ -331,6 +336,8 @@ def attach(report, out, library, workspace, name, project_info, package):
             proof = codec_replay._replay(subject, library, folder / "proof",
                                          generator=plan, scope="decoded_storage_projection")
             require(proof["status"] == "replayed", "transition replay incomplete")
+            if policy:
+                row["record_policy"] = keyed_policy.replayed(policy, subject, proof["statements"])
             write_json(folder / "proof/report.json", proof)
             row.update(status="checked_under_model", statements=proof["statements"],
                        proof=proof["proof"], assumptions=proof["assumptions"])
@@ -399,7 +406,9 @@ def inspect(folder, report, package, base, check):
             require(not path.is_absolute() and ".." not in path.parts, "invalid writer Wasm path")
             pin = _writer_artifact(subject["schema"], report["strict"]["packages"][package], pinned(folder / path))
             require(artifact["sha256"] == pin, "different writer Wasm digest")
-        require(row.get("record_policy") == keyed_policy.bind(subject, report), "different record policy")
+        policy = keyed_policy.bind(subject, report)
+        require(row.get("record_policy") == keyed_policy.replayed(policy, subject, receipt["statements"]),
+                "different record policy")
         expected = plan(subject)
         require(receipt["schema_sha256"] == fingerprint(subject), "changed transition subject")
         require(receipt["scope"] == "decoded_storage_projection" and receipt["status"] == "replayed"

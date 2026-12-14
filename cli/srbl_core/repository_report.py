@@ -213,6 +213,9 @@ def _markdown(data):
                 continue
             lines.append("The storage name selects this getter. The record must be present and decode successfully.")
             for writer in policy["writers"]:
+                if writer.get("status") == "checked_under_model":
+                    lines.append(f"- {_cell(writer['endpoint'])} · Input predicate proved under the storage model.")
+                    continue
                 obligation = ("Exclude successful removals of this key." if writer["operation"] == "remove" else
                               "Show that the stored input satisfies the predicate.")
                 lines.append(f"- {_cell(writer['endpoint'])} · {obligation}")
@@ -372,7 +375,8 @@ def _junit(data):
             policy = entry.get("transition", {}).get("record_policy")
             if policy:
                 reasons = [policy["diagnostic"]] if "diagnostic" in policy else [
-                    *policy["premises"], *(w["endpoint"] + " · " + w["premise"] for w in policy["writers"])]
+                    *policy["premises"], *(w["endpoint"] + " · " + w["premise"] for w in policy["writers"]
+                                           if w.get("status") != "checked_under_model")]
                 testcase("record_invariant", name, "failure", "open", reasons)
             if entry["open"]:
                 testcase("correspondence", name, "failure", "incomplete", entry["open"])

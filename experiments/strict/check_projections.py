@@ -43,6 +43,8 @@ def replay(root, fixture, out):
     models, gaps = transition_report._projections(transition_report.read(llbc), sorted(index), index, dispatch)
     if fixture == "BranchRegistry.rs":
         expected = {"read", "replace"}
+    elif fixture == "ConstructedStorage.rs":
+        expected = {"deposit", "position", "reset"}
     elif fixture == "KeyedStorage.rs":
         expected = {"position", "exists", "clear", "save", "replace", "erase"}
     elif fixture == "WriteTtl.rs":
@@ -58,14 +60,14 @@ def replay(root, fixture, out):
         trace = {k: v for k, v in model.items() if k != "source"}
         subject = transition_report._subject(schema, trace, models)
         policy = None
-        if fixture == "KeyedStorage.rs" and name == "position":
+        if name == "position":
             spec = transition_report.read(HERE / "KeyedStorage.json")
             keys = sorted(index)
             row = dict(source="invariant", predicate=spec, sha256=transition_report.fingerprint(spec),
                        entrypoints=keys)
             policy = transition_report.keyed_policy.bind(
                 subject, dict(repository=dict(inventory=keys), obligations=[row]))
-            require(policy["status"] == "open" and len(policy["writers"]) == 3, "missing policy premises")
+            require(policy["status"] == "open" and len(policy["writers"]) == (2 if fixture == "ConstructedStorage.rs" else 3), "missing policy premises")
         proof = codec_replay._replay(subject, ROOT, dest, generator=transition_report.plan,
                                      scope="decoded_storage_projection")
         require(proof["status"] == "replayed", "unreplayed transition")
@@ -92,7 +94,14 @@ def replay(root, fixture, out):
                     "missing keyed ABI obligations")
         if name == "read":
             require("RecordProof.Ledger.WriterHistory.history_sound" in proof["statements"], "missing history")
-        if name == "position":
+        if name == "position" and fixture == "ConstructedStorage.rs":
+            policy = transition_report.keyed_policy.replayed(policy, subject, proof["statements"])
+            require(all(w["status"] == "checked_under_model" for w in policy["writers"]),
+                    "undischarged constructed writer")
+            require(all("RecordProof.Ledger.History.policy_" + n in proof["statements"]
+                        for n in ("input_0", "input_1", "all_edits", "local_history", "history")),
+                    "missing constructed policy proof")
+        if name == "position" and fixture == "KeyedStorage.rs":
             require([w["endpoint"].split("::")[-1] for w in subject["writers"]] == ["erase", "replace", "save"],
                     "incorrect position writers")
             require(all("RecordProof.Ledger.History." + n in proof["statements"]
@@ -120,15 +129,18 @@ if __name__ == "__main__":
     parser.add_argument("--ttl", type=Path)
     parser.add_argument("--write-ttl", type=Path)
     parser.add_argument("--keyed", type=Path)
-    parser.add_argument("--only", choices=["branch", "operations", "ttl", "write-ttl", "keyed"])
+    parser.add_argument("--constructed", type=Path)
+    parser.add_argument("--only", choices=["branch", "operations", "ttl", "write-ttl", "keyed", "constructed"])
     args = parser.parse_args()
     with codec_replay.session():
         for path, label, fixture in ((args.branch, "branch", "BranchRegistry.rs"),
                                      (args.operations, "operations", "StorageOperations.rs"),
                                      (args.ttl, "ttl", "TtlOperations.rs"),
                                      (args.write_ttl, "write-ttl", "WriteTtl.rs"),
-                                     (args.keyed, "keyed", "KeyedStorage.rs")):
+                                     (args.keyed, "keyed", "KeyedStorage.rs"),
+                                     (args.constructed, "constructed", "ConstructedStorage.rs")):
             if args.only and args.only != label:
                 continue
             root = path.resolve() if path else build(args.out.resolve() / label, fixture)
-            replay(root, fixture, args.out.resolve())
+            dest = args.out.resolve()
+            replay(root, fixture, dest / "constructed-proofs" if label == "constructed" else dest)
