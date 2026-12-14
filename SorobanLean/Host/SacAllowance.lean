@@ -312,4 +312,32 @@ theorem read_after_write {ctx : StorageContext} {time : Storage.LedgerTime}
     · simp only [hExp, ↓reduceIte] at hAvail; subst allowed; exact ⟨Or.inl rfl, by decide⟩
     · simp only [hExp, ↓reduceIte] at hAvail; subst allowed; exact ⟨Or.inr rfl, hFits⟩
 
+/-- Read after a live write: with a deadline not yet passed and a positive amount, the allowance
+read back is exactly the amount written. -/
+theorem read_after_write_live {ctx : StorageContext} {time : Storage.LedgerTime}
+    {store written : Store} {owner spender : RuntimeVal} {amt allowed : Int} {liveUntil : UInt32}
+    (hPos : 0 < amt) (hLive : ¬ liveUntil < time.sequence)
+    (hW : write ctx time store owner spender amt liveUntil = .ok written)
+    (hR : read ctx time written owner spender = .ok allowed) :
+    allowed = amt := by
+  have hValid : ¬(time.maxLiveUntil < liveUntil ∨ (0 < amt ∧ liveUntil < time.sequence)) := by
+    intro hInv; rw [write_bad_deadline _ _ _ _ _ _ _ hInv] at hW; contradiction
+  obtain ⟨existing, hR0⟩ : ∃ existing, readEntry ctx store owner spender = .ok existing := by
+    unfold write at hW; simp only [hValid, ↓reduceIte, Bind.bind, Except.bind] at hW
+    obtain ⟨existing, hR0, _⟩ := successfulBind hW; exact ⟨existing, hR0⟩
+  have hSkip : ¬(existing = none ∧ amt ≤ 0) := fun h => by omega
+  obtain ⟨hFits, hVal, _, _⟩ :=
+    write_effect ctx time store written owner spender amt liveUntil existing hR0 hSkip hW
+  obtain ⟨opt, hEntry, hAvail⟩ := map_eq_ok hR
+  have hOpt : opt = some ⟨amt, liveUntil⟩ := by
+    unfold readEntry readLedgerSlot at hEntry
+    obtain ⟨rawOpt, hRaw, hDec⟩ := successfulBind hEntry
+    obtain ⟨_, _, hPure⟩ := successfulBind hRaw
+    simp only [Pure.pure, Except.pure, Except.ok.injEq] at hPure
+    rw [hVal] at hPure; cases hPure
+    simp only [Option.mapM, Functor.map, Except.map, decode_encode ⟨amt, liveUntil⟩ hFits,
+      Except.ok.injEq] at hDec; exact hDec.symm
+  subst hOpt; unfold available at hAvail
+  simp only [hLive, ↓reduceIte] at hAvail; exact hAvail.symm
+
 end SorobanLean.Host.SacAllowance
