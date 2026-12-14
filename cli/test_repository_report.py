@@ -210,3 +210,63 @@ class RepositoryViews(unittest.TestCase):
         data, _, suite = self.render()
         self.assertEqual(data["counts"], {"checked_under_model": 1})
         self.assertEqual(suite.find("testcase/failure").text, "inputs changed")
+
+    def test_unified_v1_report_sections(self):
+        pin = "c" * 64
+        self.row.update(checks=[dict(
+            endpoint="p::cap", root="cap", replay="passed", scope="source",
+            statement_sha256=pin, proof_sha256=pin, frozen_sha256=pin,
+            status="proved_under_assumptions",
+        )])
+        self.report["repository"].update(
+            endpoint_index={
+                "p::cap": dict(
+                    source=dict(status="resolved", file="src/lib.rs", line=10),
+                    closure=dict(status="resolved", helpers=[]),
+                    translation="translated",
+                ),
+            },
+            storage_inference={
+                "p::cap": dict(outputs=1, status="drafted", drafts=1, diagnostics=[]),
+            },
+            llbc_effects=dict(endpoints={"p::cap": dict(comparison="same")}),
+            inferences=[
+                dict(
+                    id="acct-round", kind="accounting", entrypoints=["p::cap"],
+                    source="inferred", intent="inferred", status="proved",
+                    predicate=dict(operation="rounding"),
+                    lean_checks=[dict(
+                        method="fixed_div_floor", actual="floor", required="floor",
+                        ok=True, axioms=["propext", "Quot.sound"],
+                    )],
+                ),
+                dict(
+                    id="draft-bridge", kind="storage", entrypoints=["p::cap"],
+                    source="storage", intent="inferred", status="bridged_to_extraction",
+                    replay="passed",
+                    bridge=dict(status="bridged_to_extraction", theorem="Bridge0.claim", receipt=pin),
+                    theorem_types={"Bridge0.claim": pin},
+                ),
+                dict(
+                    id="hyp-1", entrypoints=["p::cap"], source="provider", intent="inferred",
+                    status="open", hypothesis=True, description="check fee cap",
+                    ai_review=dict(status="flagged"),
+                ),
+            ],
+        )
+        data, md, _ = self.render()
+        self.assertEqual(data["accounting"]["counts"], {"proved": 1, "conditional": 1})
+        self.assertEqual(len(data["lean_receipts"]), 3)
+        for heading in (
+            "Translation status: translated 1",
+            "LLBC differential: same 1",
+            "### Accounting math proofs & refutations",
+            "fixed_div_floor: floor vs floor",
+            "## Bridged extraction drafts",
+            "Bridge0.claim",
+            "## Provider hypotheses",
+            "check fee cap",
+            "## Lean standard-axiom receipts",
+            "propext, Quot.sound",
+        ):
+            self.assertIn(heading, md)
