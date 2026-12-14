@@ -87,6 +87,78 @@ class Canonical(unittest.TestCase):
             dict(kind="auth", op="require_auth", arg="from"),
             dict(kind="opaque", op="ttl", text="instance.extend_ttl(1, 2)")])
 
+    def test_llbc_arm_dump_from_ir_file(self):
+        import json, tempfile
+        import llbc_effects_dump as dump
+        ir = dict(
+            format="srbl-llbc-effects-v1",
+            endpoints={
+                "m::deposit": dict(
+                    status="partial",
+                    issues=["loop_writes_storage"],
+                    paths=[
+                        dict(
+                            index=0,
+                            outcome="ok",
+                            effects=[
+                                dict(effect="auth", address={"arg": "from"}),
+                                dict(effect="read", op="get", durability="persistent",
+                                     key={"ctor": "DataKey::Balances", "variant": "Balances",
+                                          "fields": {"0": {"arg": "from"}}}, ty="i128"),
+                                dict(effect="write", op="set", durability="persistent",
+                                     key={"ctor": "DataKey::Balances", "variant": "Balances",
+                                          "fields": {"0": {"arg": "from"}}}, ty="i128"),
+                                dict(effect="token", method="transfer", token={"arg": "token"}),
+                                dict(effect="opaque", reason="loop_writes_storage"),
+                            ],
+                        )
+                    ],
+                )
+            },
+        )
+        with tempfile.TemporaryDirectory() as d:
+            run_dir = Path(d) / "run"
+            run_dir.mkdir()
+            (run_dir / "effects-llbc.json").write_text(json.dumps(ir))
+            out_file = Path(d) / "out.json"
+            dump.main(["--arm", "llbc", str(run_dir), str(out_file)])
+            got = json.loads(out_file.read_text())
+        self.assertEqual(got["reader"], "llbc")
+        ep = got["endpoints"]["m::deposit"]
+        self.assertEqual(ep["llbc_status"], "partial")
+        self.assertEqual(ep["llbc_issues"], ["loop_writes_storage"])
+        self.assertEqual([e["op"] for e in ep["effects"]],
+                         ["require_auth", "get", "set", "transfer", "loop_writes_storage"])
+
+    def test_canonical_records_from_effect_dataclass_and_ir_fields(self):
+        import llbc_effects_dump as dump
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from srbl_core import effect_records
+        ep = dict(paths=[dict(effects=[
+            dict(effect="read", op="get", durability="persistent",
+                 key={"ctor": "DataKey::Balances", "variant": "Balances", "fields": {"0": {"arg": "from"}}},
+                 ty="i128"),
+        ])])
+        fields = dump._fields_from_ir(ep)
+        recs = [
+            effect_records.Get(field="balances", address="from", bind="r0"),
+            effect_records.RequireAuth(address="from"),
+        ]
+        self.assertEqual(dump.canonical_records(recs, fields), [
+            dict(kind="storage", op="get", storage="persistent", key="DataKey::Balances", type="i128", arg="from"),
+            dict(kind="auth", op="require_auth", arg="from"),
+        ])
+
+    def test_markdown_surfaces_llbc_issues(self):
+        text = dict(endpoints={"p::a": row(effects=[SET])})
+        llbc = dict(endpoints={"p::a": dict(status="unsupported_effects", drafts=[], effects=[],
+                                            llbc_issues=["loop_writes_storage"])})
+        rows = llbc_diff.compare(text, llbc)
+        self.assertEqual(rows["p::a"]["llbc_issues"], ["loop_writes_storage"])
+        summary = llbc_diff.summarize({"c": dict(endpoints=rows)})
+        md = llbc_diff.markdown(summary, {"c": dict(endpoints=rows)})
+        self.assertIn("[issues: loop_writes_storage]", md)
+
 
 if __name__ == "__main__":
     unittest.main()

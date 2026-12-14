@@ -126,16 +126,35 @@ def run_arm(case, arm, ctx):
     effects = None
     if arm == "text" and (run_dir / "scan" / "report.json").is_file():
         dump = work / "effects.json"
-        proc = subprocess.run([bindir / "python", "-I", HERE / "llbc_effects_dump.py", run_dir, dump],
+        proc = subprocess.run([bindir / "python", "-I", HERE / "llbc_effects_dump.py", "--arm", "text", run_dir, dump],
                               cwd=work, env=env, capture_output=True, text=True, timeout=3600)
         if proc.returncode == 0:
             effects = json.loads(dump.read_text())["endpoints"]
         else:
             result["effects_error"] = proc.stderr[-2000:]
     elif arm == "llbc":
-        effects = llbc_effects(run_dir)
-    for target, row in result["endpoints"].items():
-        row["effects"] = (effects or {}).get(target, {}).get("effects") if effects is not None else None
+        if (run_dir / "effects-llbc.json").is_file() or (run_dir / "scan" / "report.json").is_file():
+            dump = work / "effects-llbc-dump.json"
+            proc = subprocess.run([bindir / "python", "-I", HERE / "llbc_effects_dump.py", "--arm", "llbc", run_dir, dump],
+                                  cwd=work, env=env, capture_output=True, text=True, timeout=3600)
+            if proc.returncode == 0:
+                effects = json.loads(dump.read_text())["endpoints"]
+            else:
+                result["effects_error"] = proc.stderr[-2000:]
+        else:
+            effects = llbc_effects(run_dir)
+    if effects is not None:
+        for target, eff_row in effects.items():
+            row = result["endpoints"].setdefault(target, dict(status=None, drafts=[], diagnostics=[]))
+            row["effects"] = eff_row.get("effects")
+            if arm == "llbc":
+                if eff_row.get("llbc_status") is not None:
+                    row["llbc_status"] = eff_row.get("llbc_status")
+                if eff_row.get("llbc_issues"):
+                    row["llbc_issues"] = eff_row.get("llbc_issues")
+    else:
+        for row in result["endpoints"].values():
+            row["effects"] = None
     return result
 
 
@@ -169,7 +188,10 @@ def collect(run_dir):
             row = endpoints.setdefault(target, dict(status=None, drafts=[], diagnostics=[]))
             row["drafts"].append(dict(id=rec["id"], operation=operation, status=rec.get("status"),
                                       description=str(rec.get("description", ""))[:200]))
-    return dict(endpoints=endpoints)
+    out = dict(endpoints=endpoints)
+    if isinstance(repo.get("llbc_effects"), dict):
+        out["llbc_differential"] = repo["llbc_effects"]
+    return out
 
 
 # ---------------------------------------------------------------- diff
@@ -219,7 +241,10 @@ def compare(text_run, llbc_run):
     for target in targets:
         t = text_run["endpoints"].get(target, {})
         l = None if stub else llbc_run["endpoints"].get(target)
-        rows[target] = dict(text=t, llbc=l, **diff_endpoint(t, l))
+        row = dict(text=t, llbc=l, **diff_endpoint(t, l))
+        if isinstance(l, dict) and l.get("llbc_issues"):
+            row["llbc_issues"] = l["llbc_issues"]
+        rows[target] = row
     return rows
 
 
@@ -256,7 +281,8 @@ def markdown(summary, results):
             continue
         lines += [f"## {case_id}: lost", ""]
         for t, x in sorted(lost.items())[:200]:
-            lines.append(f"- `{t}`: " + "; ".join(x["lost"][:6]) + (" …" if len(x["lost"]) > 6 else ""))
+            issues = f" [issues: {', '.join(x['llbc_issues'][:3])}]" if x.get("llbc_issues") else ""
+            lines.append(f"- `{t}`: " + "; ".join(x["lost"][:6]) + (" …" if len(x["lost"]) > 6 else "") + issues)
         lines.append("")
     return "\n".join(lines)
 
