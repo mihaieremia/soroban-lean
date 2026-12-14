@@ -120,15 +120,21 @@ STALE = HELPERS + PROLOGUE + """    out_rec.balance = out_rec.balance - amount_o
     records.set(token_in, in_rec);
     records.set(token_out, out_rec);
 """ + EPILOGUE
+# Written in the other order, equal tokens lose the computed amount_out instead.
+REORDERED = BUGGY.replace("""    records.set(token_in, in_rec);
+    records.set(token_out, out_rec);
+""", """    records.set(token_out, out_rec);
+    records.set(token_in, in_rec);
+""")
 # The second record is read again after the first write.
-FIXED = HELPERS + PROLOGUE + """    records.set(token_in, in_rec);
+FIXED = HELPERS + PROLOGUE + """    pull(&e, &token_in, &user, amount_in);
+    push(&e, &token_out, &user, amount_out);
+    records.set(token_in, in_rec);
     let mut out_rec = records
         .get(token_out.clone())
         .unwrap_or_else(|| panic_with_error!(&e, Error::Missing));
     out_rec.balance = out_rec.balance - amount_out;
     records.set(token_out, out_rec);
-    pull(&e, &token_in, &user, amount_in);
-    push(&e, &token_out, &user, amount_out);
 """ + EPILOGUE
 
 
@@ -212,8 +218,12 @@ class RecordDrafts(unittest.TestCase):
             self.assertEqual(row["predicate"]["collection"]["member"], "balance")
             self.assertEqual([(o["key"], o["sign"], o["amount"]) for o in row["predicate"]["observations"]],
                              [("token_in", 1, "amount_in"), ("token_out", -1, "amount_out")])
+        self.assertNotIn("unless", search(BUGGY)[0])
+        # The lost delta is computed: the draft fails for every nonzero amount_out.
+        witness = search(REORDERED)[0]
+        self.assertEqual(witness["unless"], dict(coefficients={"amount_out": 1}, equals=0))
         self.assertIsNone(search(FIXED)[0])
-        for text in (BUGGY, STALE, FIXED):
+        for text in (BUGGY, STALE, REORDERED, FIXED):
             self.assertIsNone(search(text, "storage_frame")[0])
 
     def test_drafts_cite_inlined_helpers_and_assumptions(self):
@@ -277,7 +287,7 @@ pub fn quote(""").replace("    write_records(&e, records);", "    check(amount_o
     @unittest.skipUnless(shutil.which("lake"), "requires the pinned Lean toolchain")
     def test_lean_settles_record_drafts(self):
         verdicts = {}
-        for label, text in (("buggy", BUGGY), ("stale", STALE), ("fixed", FIXED)):
+        for label, text in (("buggy", BUGGY), ("stale", STALE), ("reordered", REORDERED), ("fixed", FIXED)):
             rows, resolved, closures, _ = drafts(text)
             items = list(rows.values())
             with tempfile.TemporaryDirectory() as out:
@@ -294,6 +304,8 @@ pub fn quote(""").replace("    write_records(&e, records);", "    check(amount_o
             ("buggy", "storage_reconciliation"): "refuted_under_model",
             ("stale", "storage_frame"): "checked_under_model",
             ("stale", "storage_reconciliation"): "refuted_under_model",
+            ("reordered", "storage_frame"): "checked_under_model",
+            ("reordered", "storage_reconciliation"): "refuted_under_model",
             ("fixed", "storage_frame"): "checked_under_model",
             ("fixed", "storage_reconciliation"): "checked_under_model"})
 
@@ -328,7 +340,7 @@ class RepositoryRun(unittest.TestCase):
                                 "--out", str(root / "out")], cwd=root, capture_output=True, timeout=3000)
                 report = json.loads((root / "out/repository.json").read_text())
                 for row in report["advisory"]:
-                    operation = (row.get("predicate") or {}).get("operation")
+                    operation = row["id"].split("-")[1] if row["id"].startswith("state-") else None
                     if row["entrypoints"] == ["record-pool::trade"] and operation in (
                             "storage_frame", "storage_reconciliation"):
                         verdicts[label, operation] = row["status"]

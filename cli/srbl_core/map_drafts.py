@@ -271,19 +271,34 @@ def holds(predicate, pre, args, post, k, record=False):
     return _tracked(post.get(k), record) == _tracked(pre.get(k), record) + delta
 
 
+def _gap(prog, predicate, pre, args, k):
+    """post − (pre + matching deltas) of the tracked value at k, or None if the call aborts."""
+    post = run_program(prog, pre, args)
+    if post is None:
+        return None
+    record = prog["record"]
+    delta = sum(site["sign"] * args[site["amount"]] for site in predicate["observations"]
+                if args[site["key"]] == k)
+    return _tracked(post.get(k), record) - _tracked(pre.get(k), record) - delta
+
+
 def counterexample(prog, predicate):
     """Search every aliasing pattern with generic values; return the first violation.
 
-    A violation must not depend on computed locals: it is kept only if it
-    holds for two unrelated assignments of every opaque value.
+    The model is affine in its computed locals, so a reconciliation gap is
+    d0 + Σ a·o. A violation with every a = 0 holds for all computed values;
+    otherwise it holds exactly off the hyperplane Σ a·o = −d0, which the
+    witness names in `unless`. Frames must fail for generic and zero values.
     """
     primes = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41]
     free = prog["ints"] + prog["opaque"]
     require(len(free) <= len(primes) // 2 and len(prog["keys"]) <= 6, "too many arguments to search")
     record = prog["record"]
+    reconcile = predicate["operation"] == "storage_reconciliation"
     # Only keys the program indexes can alias meaningfully; the rest stay apart.
     indexed = [k for k in prog["keys"] if any(step[0] in ("read", "get", "set") and k in step for step in prog["steps"])]
     others = [k for k in prog["keys"] if k not in indexed]
+    found = None
     for part in _partitions(indexed):
         base = {name: primes[i] for i, name in enumerate(prog["ints"])}
         for cls, members in enumerate(part + [[k] for k in others], start=1):
@@ -291,24 +306,36 @@ def counterexample(prog, predicate):
                 base[name] = cls
         universe = range(1, len(part) + len(others) + 2)
         full = {k: (100 * k + 1, 1000 * k + 7) if record else 100 * k + 1 for k in universe}
+        generic = {n: primes[len(prog["ints"]) + i] for i, n in enumerate(prog["opaque"])}
+        zero = {n: 0 for n in prog["opaque"]}
         for pre in ([full] if record else [{}, full]):
-            assignments = [{n: primes[len(prog["ints"]) + i + shift] for i, n in enumerate(prog["opaque"])}
-                           for shift in (0, len(prog["opaque"]))]
             for k in universe:
-                bad = True
-                for values in assignments:
-                    args = dict(base, **values)
-                    post = run_program(prog, pre, args)
-                    if post is None or holds(predicate, pre, args, post, k, record):
-                        bad = False
-                        break
-                if bad:
-                    args = dict(base, **assignments[0])
-                    post = run_program(prog, pre, args)
-                    return dict(arguments={n: base[n] for n in prog["inputs"]}, pre=pre, key=k,
-                                post=post.get(k), aliases=[sorted(p) for p in part if len(p) > 1],
-                                opaque=sorted(prog["opaque"]))
-    return None
+                if reconcile:
+                    gap = _gap(prog, predicate, pre, dict(base, **generic), k)
+                    if not gap:
+                        continue
+                    d0 = _gap(prog, predicate, pre, dict(base, **zero), k)
+                    slopes = {n: _gap(prog, predicate, pre, {**base, **zero, n: 1}, k) - d0
+                              for n in prog["opaque"]}
+                    unless = {n: a for n, a in slopes.items() if a}
+                else:
+                    runs = [dict(base, **values) for values in (generic, zero)]
+                    posts = [run_program(prog, pre, args) for args in runs]
+                    if any(post is None or holds(predicate, pre, args, post, k, record)
+                           for post, args in zip(posts, runs)):
+                        continue
+                    unless, d0 = {}, 0
+                post = run_program(prog, pre, dict(base, **generic))
+                witness = dict(arguments={n: base[n] for n in prog["inputs"]}, pre=pre, key=k,
+                               post=post.get(k), aliases=[sorted(p) for p in part if len(p) > 1],
+                               opaque=sorted(prog["opaque"]))
+                if unless:
+                    witness["unless"] = dict(coefficients=unless, equals=-d0)
+                elif found is None or "unless" in found:
+                    return witness
+                if found is None:
+                    found = witness
+    return found
 
 
 def _lean_expr(node):
@@ -378,8 +405,8 @@ def claim(fn, prog, predicate):
     return f"∀ (pre : Int → Option {entry}) {binders} (k : Int), {_body(prog, predicate, call)}"
 
 
-def refutation(fn, prog, predicate):
-    """A witness that fails the draft for every value of the computed locals."""
+def refutation(fn, prog, predicate, witness=None):
+    """A witness that fails the draft for every value of the computed locals off its `unless` hyperplane."""
     entry = _entry(prog)
     if not prog["opaque"] and not prog["record"]:
         return f"¬ ({claim(fn, prog, predicate)})"
@@ -387,6 +414,9 @@ def refutation(fn, prog, predicate):
     inner = " ".join(f"(v_{n} : Int)" for n in prog["opaque"])
     call = f"({fn} pre {' '.join('v_' + n for n in _params(prog))})"
     forall = f"∀ {inner}, " if inner else ""
+    if witness and witness.get("unless"):
+        terms = " + ".join(f"({a} : Int) * v_{n}" for n, a in sorted(witness["unless"]["coefficients"].items()))
+        forall += f"{terms} ≠ ({witness['unless']['equals']} : Int) → "
     return (f"∃ (pre : Int → Option {entry}) {outer} (k : Int), {forall}∃ post, {call} = some post ∧ "
             f"¬ ({_body(prog, predicate, 'post')})")
 
@@ -418,6 +448,8 @@ def proof(fn, prog, witness, predicate=None):
   have w := h {_witness_fn(witness['pre'])} {args} ({witness['key']} : Int)
   simp [{fn}, upd] at w"""
     intro = f"\n  intro {' '.join('v_' + n for n in prog['opaque'])}" if prog["opaque"] else ""
+    if witness.get("unless"):
+        intro += " off"
     return f"""  refine ⟨{_witness_fn(witness['pre'])}, {', '.join(str(witness['arguments'][n]) for n in prog['inputs'])}, {witness['key']}, ?_⟩{intro}
   refine ⟨_, rfl, ?_⟩
   simp [upd]
@@ -488,7 +520,7 @@ def discharge(rows, resolutions, out, library, closures=None):
             witness = counterexample(prog, row["predicate"])
             statement = claim("step", prog, row["predicate"])
             if witness is not None:
-                statement = refutation("step", prog, row["predicate"])
+                statement = refutation("step", prog, row["predicate"], witness)
             theorem = f"Draft{i}.claim"
             entry = _entry(prog)
             header = ("import SorobanLean.ProofAudit\n\nnamespace Draft" + str(i) + "\n\n"
@@ -521,7 +553,7 @@ def discharge(rows, resolutions, out, library, closures=None):
                          "moved with its entry. Reading an absent entry aborts the call.")
         if prog["opaque"]:
             extra.append("Computed locals " + ", ".join(prog["opaque"]) + " are free integers. A refutation "
-                         "holds for every value they take.")
+                         "holds for every value they take, except where its stated `unless` equation holds.")
         if prog["skipped"]:
             extra.append("Skipped effects (" + ", ".join(prog["skipped"]) + ") write no modeled storage.")
         if witness and "guard" in prog["skipped"]:
