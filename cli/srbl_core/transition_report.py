@@ -141,7 +141,8 @@ def plan(subject):
             names = names + extra
             laws += chained
         assumption = ("Outer map admission and ordered raw entries. "
-                      "Only the requested record is decoded. Conversion panic is a modeled failure. Guest export uses the supplied frame.")
+                      "Only the requested record is decoded. Conversion panic is a modeled failure. Guest export uses the supplied frame. "
+                      "Edit laws assume a typed initial map and successful modeled batch, independent of Rust writers.")
     else:
         generated = render(writes, model["endpoint"].split("::")[0])
         names = ["rollback"]

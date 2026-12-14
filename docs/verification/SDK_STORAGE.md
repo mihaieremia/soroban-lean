@@ -236,7 +236,7 @@ the strict transition generator and replays its model proofs in isolated
 Lean builds. Inspection verifies the ordered trace and requires readback
 of the second persistent Accounts write, the temporary Accounts value and
 the final persistent TotalSupply value. The earlier writes have been
-overwritten. It checks all sixteen transition theorem names, the generated
+overwritten. It checks all nineteen transition theorem names, the generated
 proof sources, and the saved dependency evidence. It does not run macro capture or the entire repository verification command.
 
 For the supported address-to-optional-record read, the generator checks the
@@ -254,3 +254,10 @@ committed empty map returns the exact Void word and leaves the supplied
 frame unchanged. `return_failure` proves equality of the entire modeled
 read outcome before and after a failed transaction, including errors, for
 every argument word and the same starting frame.
+
+The separate edit laws take a successful typed initial read and a successful
+`StoredMap.commit`. For arbitrary ordered batches, `read_after_edits` gives
+the queried key's final value. For two edits on one key, `abi_repeated_key`
+returns a word decoding to `second (first previous)` given a valid argument
+and export capacity. A replacement can ignore its incoming value. These
+laws do not assert that any Rust writer implements the supplied edits.

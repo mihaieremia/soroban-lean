@@ -113,6 +113,7 @@ def verify(out, report):
                           (read, ["read_failure", "read_absent", "read_present", "read_after_set",
                                   "read_missing_key", "read_selected", "read_invalid",
                                   "abi_return", "abi_after_set", "abi_invalid",
+                                  "abi_readback", "read_after_edits", "abi_repeated_key",
                                   "Chain0.after_commit", "Chain0.after_failure", "Chain0.return_commit", "Chain0.return_failure"])):
         require(set(row["statements"]) == {"RecordProof.Ledger." + n for n in expected},
                 "unexpected theorem inventory")
@@ -121,7 +122,7 @@ def verify(out, report):
     for i in range(5):
         require((f"(cell{i} ctx).read t = .ok (some value{i})" in claim) == (i in (2, 3, 4)),
                 "wrong final storage slot")
-    print("Five writes and sixteen model statements checked. Production correspondence remains open.")
+    print("Five writes and nineteen model statements checked. Production correspondence remains open.")
 
 
 if __name__ == "__main__":

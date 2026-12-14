@@ -175,6 +175,7 @@ end RecordProof.Ledger
 
 def laws(model, arg_codec, ret_codec):
     record = "T_" + identifier(model["record"].split("::")[-1])
+    key_type = "T_" + identifier(model["key"][0].split("::")[-1])
     return f"""
 namespace RecordProof.Ledger
 open SorobanLean.Host SorobanLean.Host.LedgerState SorobanLean.SDK.StorageCodecs SrblTypes
@@ -247,17 +248,58 @@ theorem abi_return (ctx : Context) (s : State) (f g : GuestAbi.Frame) (arg w : V
         ∀ h, GuestAbi.Extends g h → {ret_codec}.fromGuest h w = .ok v :=
   returned_iff _ _ _ _ _ _ _
 
+theorem abi_readback (ctx : Context) (t : State) (owner : StellarAsset.Address)
+    (value : Option {record}) (read : readLedger ctx t owner = .ok (.ok value))
+    (f : GuestAbi.Frame) (arg : Value.Word) (decoded : {arg_codec}.fromGuest f arg = .ok owner)
+    (capacity : value = none ∨ (f.objects.length < 2^31 ∧ f.relative.length < 2^31)) :
+    ∃ w g, invokeRead ctx t f arg = .returned w g ∧
+      {ret_codec}.fromGuest g w = .ok value := by
+  obtain ⟨w, g, enc, ext, later⟩ := ({record}.codec.optionMap_export
+    (fun _ => ⟨_, rfl⟩) (by intro x bad; cases bad) f value).mpr capacity
+  have back := ({ret_codec}.guest_roundtrip value enc).1
+  exact ⟨w, g, (abi_return ctx t f g arg w).mpr
+    ⟨owner, _, decoded, read, enc, back, ext, later⟩, back⟩
+
 theorem abi_after_set (ctx : Context) (s t : State) (owner : StellarAsset.Address)
     (xs : OrderedMap ValCodec.address {record}) (h : ((accounts ctx).set xs).run s = (.ok (), t))
     (f : GuestAbi.Frame) (arg : Value.Word) (decoded : {arg_codec}.fromGuest f arg = .ok owner)
     (capacity : xs.val.lookup owner = none ∨ (f.objects.length < 2^31 ∧ f.relative.length < 2^31)) :
     ∃ w g, invokeRead ctx t f arg = .returned w g ∧
-      {ret_codec}.fromGuest g w = .ok (xs.val.lookup owner) := by
-  obtain ⟨w, g, enc, ext, later⟩ := ({record}.codec.optionMap_export
-    (fun _ => ⟨_, rfl⟩) (by intro x bad; cases bad) f (xs.val.lookup owner)).mpr capacity
-  have back := ({ret_codec}.guest_roundtrip (xs.val.lookup owner) enc).1
-  exact ⟨w, g, (abi_return ctx t f g arg w).mpr
-    ⟨owner, _, decoded, read_after_set ctx s t owner xs h, enc, back, ext, later⟩, back⟩
+      {ret_codec}.fromGuest g w = .ok (xs.val.lookup owner) :=
+  abi_readback ctx t owner _ (read_after_set ctx s t owner xs h) f arg decoded capacity
+
+open SorobanLean.SDK
+
+def editCell (ctx : Context) : StoredMap.Cell {key_type} :=
+  ⟨ctx, .persistent, (accounts ctx).kc, (accounts ctx).key⟩
+
+def editSchema := OrderedMap.schema ValCodec.address {record}.codec
+
+theorem read_after_edits (ctx : Context) (s t : State) (owner : StellarAsset.Address)
+    (xs : OrderedMap ValCodec.address {record}) (initial : (accounts ctx).read s = .ok (some xs))
+    (edits : List (StoredMap.Edit StellarAsset.Address {record}))
+    (ok : StoredMap.commit editSchema (editCell ctx) s edits = some t) :
+    readLedger ctx t owner = .ok (.ok ((edits.foldl StoredMap.update (fun k => xs.val.lookup k)) owner)) := by
+  have rep : StoredMap.Stored editSchema (editCell ctx) s (fun k => xs.val.lookup k) :=
+    ⟨_, TypedStorage.outer_of_typed ctx .persistent (accounts ctx).kc (accounts ctx).key
+      ValCodec.address {record}.codec s initial, OrderedMap.represents ValCodec.address {record}.codec xs⟩
+  obtain ⟨entries, load, view⟩ := (StoredMap.commit_sound editSchema (editCell ctx) edits rep ok).1
+  change (outerAccounts ctx).read t = .ok (some entries) at load
+  simp only [readLedger, load]
+  exact congrArg Except.ok (view.2 owner)
+
+theorem abi_repeated_key (ctx : Context) (s t : State) (owner : StellarAsset.Address)
+    (xs : OrderedMap ValCodec.address {record}) (initial : (accounts ctx).read s = .ok (some xs))
+    (first second : Option {record} → Option {record})
+    (ok : StoredMap.commit editSchema (editCell ctx) s [⟨owner, first⟩, ⟨owner, second⟩] = some t)
+    (f : GuestAbi.Frame) (arg : Value.Word) (decoded : {arg_codec}.fromGuest f arg = .ok owner)
+    (capacity : second (first (xs.val.lookup owner)) = none ∨
+      (f.objects.length < 2^31 ∧ f.relative.length < 2^31)) :
+    ∃ w g, invokeRead ctx t f arg = .returned w g ∧
+      {ret_codec}.fromGuest g w = .ok (second (first (xs.val.lookup owner))) := by
+  have read := read_after_edits ctx s t owner xs initial _ ok
+  rw [StoredMap.repeated] at read
+  exact abi_readback ctx t owner _ read f arg decoded capacity
 
 theorem abi_invalid (ctx : Context) (s : State) (owner : StellarAsset.Address)
     (f : GuestAbi.Frame) (arg : Value.Word) (decoded : {arg_codec}.fromGuest f arg = .ok owner)
@@ -271,4 +313,4 @@ theorem abi_invalid (ctx : Context) (s : State) (owner : StellarAsset.Address)
 
 
 NAMES = ["read_failure", "read_absent", "read_present", "read_after_set", "read_missing_key", "read_selected", "read_invalid",
-         "abi_return", "abi_after_set", "abi_invalid"]
+         "abi_return", "abi_after_set", "abi_invalid", "abi_readback", "read_after_edits", "abi_repeated_key"]
