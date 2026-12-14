@@ -176,7 +176,7 @@ def closure(text, root="p::trade"):
                 break
     calls = {name: {other for other in names if other != name and re.search(r"\b" + other + r"\(", body)}
              for name, (_, body) in bodies.items()}
-    helpers, pending, callers = [], ["trade"], {}
+    helpers, pending, callers = [], [root.split("::")[-1]], {}
     while pending:
         current = pending.pop()
         for callee in sorted(calls[current]):

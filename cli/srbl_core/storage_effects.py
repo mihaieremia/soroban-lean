@@ -87,6 +87,9 @@ class _Method:
     def type_(self):
         return _type(self.p)
 
+    def input_type(self):
+        return _type(self.p)
+
     def signature(self):
         p = self.p
         p.expect("(")
@@ -99,7 +102,7 @@ class _Method:
             name = p.name()
             _check(name != self.env and name not in self.inputs)
             p.expect(":")
-            self.inputs[name] = self.types[name] = _type(p)
+            self.inputs[name] = self.types[name] = self.input_type()
         p.expect(")")
         self.output = None
         if p.accept("->"):
@@ -168,9 +171,13 @@ class _Method:
         return kind, "".join(p.tokens[start:p.i])
 
     unwraps = ("unwrap", "unwrap_or")
+    key_argument = None
 
     def key(self):
         return _key(self.p)
+
+    def diverges(self, mode):
+        raise _Unsupported
 
     def key_type(self):
         self.p.expect("_")
@@ -209,6 +216,10 @@ class _Method:
             field, key = self.key()
             _check(key not in self.inputs)
             item = dict(op=op, field=field)
+            if self.key_argument is not None:
+                # A tuple-variant key over one argument: a keyed family, like an Address key.
+                item["address"] = self.key_argument
+                self.key_argument = None
         kind = result = None
         if op == "set":
             p.expect(",", "&")
@@ -222,6 +233,8 @@ class _Method:
                 p.expect("(")
                 if mode == "unwrap_or":
                     _, item["default"] = self.expression(expected)
+                elif mode in ("unwrap_or_else", "expect"):
+                    self.diverges(mode)
                 p.expect(")")
                 kind = result = expected
             else:
@@ -356,7 +369,7 @@ class _Method:
 
 _GUARDS = {"assert_with_error", "assert", "assert_eq", "assert_ne", "debug_assert"}
 _MAP_READS = {"get", "contains_key", "len", "keys", "values", "clone", "is_empty"}
-_ENV_PURE = {"events", "ledger", "current_contract_address"}
+_ENV_PURE = {"events", "ledger", "current_contract_address", "clone"}
 # Token clients and methods are accepted only as renamed by Helpers.mark, which
 # checks each call site's exact LLBC callee (impl self type included).
 _TOKEN_CLIENTS = {"__srbl_token_client"}
@@ -382,7 +395,19 @@ class _Extended(_Method):
     Struct-valued map entries and one-member updates are typed by use.
     """
 
-    unwraps = ("unwrap", "unwrap_or", "unwrap_optimized")
+    unwraps = ("unwrap", "unwrap_or", "unwrap_optimized", "unwrap_or_else", "expect")
+
+    def diverges(self, mode):
+        """The argument of an aborting unwrap: `|| panic…!(…)` or a message."""
+        p = self.p
+        if mode == "unwrap_or_else":
+            p.expect("|", "|")
+            _check(p.take() in ("panic_with_error", "panic") and p.peek() == "!")
+            p.take()
+            _check(p.peek() == "(")
+            p.i = self._group(p.i) + 1
+        else:
+            _check(p.take().startswith('"'))
 
     def __init__(self, p, address_keys, helpers):
         super().__init__(p, address_keys)
@@ -396,11 +421,30 @@ class _Extended(_Method):
     def type_(self):
         return _type(self.p, structs=True)
 
+    def input_type(self):
+        # A contracttype argument (struct or enum key) by name; `&T` is not an ABI type.
+        return _type(self.p, structs=True)
+
     def key(self):
         p = self.p
-        if p.tokens[p.i:p.i + 1] == ["&"] and p.tokens[p.i + 1] in self.keys:
+        if p.tokens[p.i:p.i + 1] == ["&"] and p.tokens[p.i + 1:p.i + 2] and p.tokens[p.i + 1] in self.keys:
             p.take()
-            return self.keys[p.take()]
+            field, key, argument = self.keys[p.take()]
+            self.key_argument = argument
+            return field, key
+        tokens = p.tokens[p.i:p.i + 9]
+        # `&Enum::Variant(arg)` or `&Enum::Variant(arg.clone())` over one argument.
+        if (len(tokens) >= 7 and tokens[0] == "&" and tokens[2] == "::" and tokens[4] == "("
+                and re.fullmatch(r"[A-Z]\w*", tokens[1]) and re.fullmatch(r"[A-Z]\w*", tokens[3])
+                and tokens[5] in self.inputs and (tokens[6] == ")" or tokens[6:9] == [".", "clone", "("])):
+            p.expect("&")
+            first, _, variant = p.take(), p.take(), p.take()
+            p.expect("(")
+            self.key_argument = p.take()
+            if p.accept("."):
+                p.expect("clone", "(", ")")
+            p.expect(")")
+            return variant[0].lower() + variant[1:], f"{first}::{variant}(_)"
         return _key(p)
 
     def key_type(self):
@@ -642,7 +686,7 @@ class _Extended(_Method):
                                                   or len(rest) == 4 and rest[2] == "::"):
             # A storage key alias, e.g. `let key = DataKey::Pool;`.
             p.i = start + 2
-            self.keys[name] = _key_name(p)
+            self.keys[name] = _key_name(p) + (None,)
             _check(p.i == end)
             return
         snapshot = (dict(self.types), dict(self.members), dict(self.fields), len(self.effects), dict(self.stores))
@@ -668,6 +712,32 @@ class _Extended(_Method):
         self.types[name] = expected or "?"
         self.effects.append(dict(op="opaque", kind=kind, text=_join(body), bind=name,
                                  **({"helpers": helpers} if helpers else {})))
+
+    def result_expression(self, ty, index):
+        """A precise result, else one checked opaque value (a single output only)."""
+        p = self.p
+        start = p.i
+        snapshot = (dict(self.types), dict(self.members), len(self.effects))
+        try:
+            return super().result_expression(ty, index)
+        except _Unsupported:
+            self.types, self.members, size = snapshot
+            del self.effects[size:]
+            p.i = start
+        _check(index == 0 and result_types(self.output) == [ty])
+        end = self._end()
+        _check(p.tokens[end] in ("}", ";"))
+        tokens = p.tokens[start:end]
+        _check(tokens)
+        kind, helpers = self.opaque(tokens, "value")
+        p.i = end
+        name = f"__srbl_result_{index}"
+        while name in p.tokens or name in self.types:
+            name += "_"
+        self.types[name] = ty
+        self.effects.append(dict(op="opaque", kind=kind, text=_join(tokens), bind=name,
+                                 **({"helpers": helpers} if helpers else {})))
+        return name
 
     def parse(self):
         row = super().parse()
@@ -705,7 +775,11 @@ class _Extended(_Method):
                 if ty.startswith("Map<") and calls and method not in _MAP_READS:
                     reject(f"`{token}.{method}` may mutate a tracked map")
                 if self._is_struct(ty) and calls and method != "clone":
-                    reject(f"`{token}.{method}` may mutate a tracked entry")
+                    helper = self.helpers.lookup(method)
+                    if helper is None or not self.helpers.reads_self(helper["path"]):
+                        reject(f"`{token}.{method}` may mutate a tracked entry")
+                    tags |= self.helpers.tag(helper["path"])
+                    paths.append(helper["path"])
             if token == self.env and nxt == ["."] and tokens[i - 1:i] not in (["."], ["::"]):
                 if after[0] not in _ENV_PURE:
                     reject(f"environment call `{after[0]}`")
@@ -718,8 +792,9 @@ class _Extended(_Method):
                 elif qualified and re.fullmatch(r"[A-Z]\w*", before[0]):
                     if token == "new" and (before[0].endswith("Client") or before[0] in _TOKEN_CLIENTS):
                         tags.add("external")
-                else:
-                    reject(f"`{token}` is neither a unique closure helper nor an associated function")
+                elif not self.helpers.external_function(token):
+                    reject(f"`{token}` is neither a unique closure helper, a Charon-resolved library function "
+                           "nor an associated function")
         if kind in ("value", "call") and "external" in tags:
             kind = "external_call"
         return kind, " ".join(dict.fromkeys(paths))

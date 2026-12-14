@@ -298,6 +298,11 @@ def _unshadow(formals, statements, tail):
     return out, _rename(tail, mapping)
 
 
+# `#[contractevent]` expands to generated `publish` and `spec_shaking_marker`
+# declarations that Charon reports as unresolved spans.
+_EVENT_DECLARATION = re.compile(r"[\w:]+::(?:publish|spec_shaking_marker): generated or unsupported declaration at .+")
+
+
 # Token interfaces whose `transfer`/`transfer_from`/`balance`/`approve` move or
 # read custody exactly. Matched against the impl self type of each LLBC call.
 _TOKEN_TYPES = ("soroban_sdk::token::TokenClient", "soroban_sdk::token::StellarAssetClient")
@@ -339,8 +344,34 @@ def _close(tokens, open_index):
 class Helpers:
     """Content-pinned local helpers of one complete closure, indexed by final path segment."""
 
-    def __init__(self, closure):
-        _check(closure.get("status") == "complete")
+
+def closure_gaps(closure, guarded=False):
+    """(usable, event gaps, other gaps) of a closure for storage effects.
+
+    A partial closure whose only gaps are generated event declarations is
+    usable: events publish and write no storage. With guarded, the root's own
+    generated declaration (its resolved guard attribute, stated separately as
+    a guard assumption) is accounted for too. Every other gap declines.
+    """
+    gaps = closure.get("unresolved", [])
+    root = (closure.get("root") or {}).get("path")
+    own = f"{root}: generated or unsupported declaration at "
+
+    def accounted(gap):
+        return _EVENT_DECLARATION.fullmatch(gap) or guarded and root and gap.startswith(own)
+
+    events = [g for g in gaps if accounted(g)]
+    others = [g for g in gaps if not accounted(g)]
+    usable = closure.get("status") == "complete" or (closure.get("status") == "partial" and bool(events)
+                                                     and not others)
+    return usable, events, others
+
+
+class Helpers:
+    """Content-pinned local helpers of one usable closure, indexed by final path segment."""
+
+    def __init__(self, closure, guarded=False):
+        _check(closure_gaps(closure, guarded)[0])
         helpers = closure.get("helpers", [])
         require(isinstance(helpers, list) and all(
             isinstance(h, dict) and isinstance(h.get("source"), str) and isinstance(h.get("path"), str)
@@ -433,6 +464,19 @@ class Helpers:
                     out[i] = f"{TOKEN_METHOD}{token}__{ident}"
         return out
 
+    def reads_self(self, path):
+        """An impl method whose receiver is `&self`: it cannot mutate the struct it is called on."""
+        tokens = self.sources[path]
+        if "fn" not in tokens:
+            return False
+        i = tokens.index("fn")
+        return tokens[i + 2:i + 6] == ["(", "&", "self", ")"] or tokens[i + 2:i + 6] == ["(", "&", "self", ","]
+
+    def external_function(self, name):
+        """Charon resolved a non-local callee with this final segment (a library function)."""
+        return any(e.endswith("::" + name) and not e.startswith(("soroban_sdk::storage", "soroban_sdk::env::storage"))
+                   for e in self.external)
+
     def calls_tokens(self, path):
         """The helper's reachable bodies call a token interface (per LLBC call site)."""
         return any(self._site(p, s["line"], s["end_line"], _CLIENT_SITE.fullmatch(s["callee"])[2])
@@ -489,7 +533,7 @@ def _call(tokens):
     return tokens[i], args, end
 
 
-def expand(source, name, closure, depth=8, tokens=False):
+def expand(source, name, closure, depth=8, tokens=False, guarded=False):
     """Splice storage-touching local helpers into one flat body with unique let names.
 
     Returns the rewritten source and the ordered list of inlined helper
@@ -498,7 +542,7 @@ def expand(source, name, closure, depth=8, tokens=False):
     """
     from .infer import method_parser
 
-    helpers = Helpers(closure)
+    helpers = Helpers(closure, guarded)
     inline_tokens = tokens
     cursor = method_parser(source, name)
     tokens = cursor.tokens
@@ -511,20 +555,44 @@ def expand(source, name, closure, depth=8, tokens=False):
     formals, _ = _formals(tokens, 0)
     chain = []
 
-    def splice(body, visible, level):
+    def inlinable(value):
+        call = _call(value)
+        helper = call and helpers.lookup(call[0])
+        if helper and (helpers.touches_storage(helper["path"]) or
+                       inline_tokens and helpers.calls_tokens(helper["path"])):
+            return call, helper
+        return None, None
+
+    def parts(body, visible):
+        """Statements with their tail flag. `helper(..).member` becomes a fresh let and its member."""
         statements, tail = _statements(body)
-        out = []
         for statement in statements + ([tail] if tail else []):
             is_tail = statement is tail
+            bind, value = [], statement
+            if statement[:1] == ["let"]:
+                _check("=" in statement)
+                eq = statement.index("=")
+                bind, value = statement[:eq + 1], statement[eq + 1:]
+            call, _ = inlinable(value)
+            if call and call[2] < len(value) - 2 and value[call[2] + 1] == ".":
+                # `helper(..).member` or `helper(..).method(..)`: bind the result first.
+                fresh = _fresh(call[0] + "_result", visible | set(body))
+                visible.add(fresh)
+                yield ["let", fresh, "="] + value[:call[2] + 1], False
+                yield bind + [fresh] + value[call[2] + 1:], is_tail
+            else:
+                yield statement, is_tail
+
+    def splice(body, visible, level):
+        out = []
+        for statement, is_tail in list(parts(body, visible)):
             bind, value = None, statement
             if statement[:1] == ["let"]:
                 eq = statement.index("=") if "=" in statement else None
                 _check(eq is not None)
                 bind, value = statement[:eq + 1], statement[eq + 1:]
-            call = _call(value)
-            helper = call and helpers.lookup(call[0])
-            if not (helper and call[2] == len(value) - 1 and (
-                    helpers.touches_storage(helper["path"]) or inline_tokens and helpers.calls_tokens(helper["path"]))):
+            call, helper = inlinable(value)
+            if not (helper and call[2] == len(value) - 1):
                 out.append(statement + ([] if is_tail else [";"]))
                 name_ = _declared(statement)
                 if name_:
@@ -561,6 +629,10 @@ def expand(source, name, closure, depth=8, tokens=False):
             elif bind is not None:
                 _check(inner and inner[-1] != ";")
                 cut = _tail_start(inner)
+                returns = h_head[h_head.index("->") + 1:] if "->" in h_head else []
+                if ":" not in bind and returns and _untyped_read(inner[cut:]):
+                    # An untyped `.get(&k)` takes its type from the helper's declared result.
+                    bind = bind[:-1] + [":"] + returns + ["="]
                 inner = inner[:cut] + bind + inner[cut:] + [";"]
                 visible.add(_declared(bind))
             out.append(inner)
@@ -571,6 +643,12 @@ def expand(source, name, closure, depth=8, tokens=False):
     statements, tail = _unshadow(formals, statements, tail)
     body = [t for s in statements for t in s + [";"]] + tail
     return " ".join(head + ["{"] + body + ["}"]), chain, helpers
+
+
+def _untyped_read(tokens):
+    """A storage `.get(` without a turbofish in this expression."""
+    return any(t == "get" and tokens[i - 1:i] == ["."] and tokens[i + 1:i + 2] == ["("] and "storage" in tokens
+               for i, t in enumerate(tokens))
 
 
 def _tail_start(tokens):
@@ -586,16 +664,19 @@ def _tail_start(tokens):
     return last
 
 
-def extended(source, name, closure, tokens=False):
+def extended(source, name, closure, tokens=False, guarded=False):
     """Expand storage helpers and inventory the flat body with the extended statement set.
 
     Returns (analysis, inlined chain), (None, reason) when the method body
     cannot be expanded, or (None, None) without a complete closure.
     """
-    if closure.get("status") != "complete":
+    usable, events, others = closure_gaps(closure, guarded)
+    if not usable:
+        if closure.get("status") == "partial":
+            return None, "helper closure is partial: " + "; ".join(others)
         return None, None
     try:
-        text, chain, helpers = expand(source, name, closure, tokens=tokens)
+        text, chain, helpers = expand(source, name, closure, tokens=tokens, guarded=guarded)
     except (_Unsupported, ValueError) as error:
         return None, f"helper expansion failed: {str(error) or type(error).__name__}"
     return storage_effects.extract(text, [name], address_keys=True, helpers=helpers), chain
