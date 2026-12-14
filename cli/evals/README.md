@@ -92,6 +92,10 @@ of the same case. `provider-transcript.json` holds every response.
   match exactly once. Symlinks are rejected.
 - `command` is the srbl subcommand and flags. The runner appends
   `--workspace`, `--soroban-lean`, `--out`, `--json` and the arm flags.
+- Only the cases a run selects are validated: by `--case`, by acceptance
+  tag, or every non-manual case by default. Another case that fails
+  validation, for example one written for a newer runner, is named in a
+  single warning line on stderr and skipped.
 - `manual: true` keeps a long case, such as a corpus scan, out of default
   runs. It runs only when named with `--case` or tagged for an acceptance run.
 - `spec`, which is optional, names an independent specification inside the

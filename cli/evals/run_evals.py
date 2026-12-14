@@ -166,8 +166,27 @@ def check_expect(case_id, expect, required=False):
              and all(type(v) is int and v >= 0 for v in bound.values()), f"{case_id}: invalid translation bound")
 
 
-def discover(suite, wanted, include_manual=False):
-    """Cases of a suite. A `manual` case (a long corpus scan) runs only when named or tagged for acceptance."""
+def _peek(path):
+    """The id, tags and manual flag of a case file, without validating it."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        return dict(id=None, tags=[], manual=False, error=str(error))
+    if not isinstance(data, dict):
+        return dict(id=None, tags=[], manual=False, error="not a JSON object")
+    tags = data.get("tags", [])
+    return dict(id=data.get("id"), tags=tags if isinstance(tags, list) else [], manual=data.get("manual") is True)
+
+
+def discover(suite, wanted, include_manual=False, tags=None):
+    """Cases of a suite, validating only the selected ones.
+
+    Selection is by id (`wanted`), by tag (`tags`, for acceptance runs, which
+    include manual cases) or by default every non-manual case. A `manual` case
+    (a long corpus scan) runs only when named or tagged. An unselected case
+    that fails validation is reported in one warning line and does not stop
+    the run.
+    """
     if suite == "public":
         folder = HERE / "cases"
     else:
@@ -175,16 +194,33 @@ def discover(suite, wanted, include_manual=False):
         need(not inside_repo(folder), "private cases must live outside the repository")
     need(folder.is_dir(), f"no case directory at {folder}")
     files = sorted([*folder.glob("*.json"), *folder.glob("*/case.json")])
-    cases = [load_case(p, suite) for p in files]
-    ids = [c["id"] for c in cases]
+    peeks = [(path, _peek(path)) for path in files]
+    ids = [peek["id"] for _, peek in peeks if peek["id"] is not None]
     need(len(ids) == len(set(ids)), "duplicate case id")
     if wanted:
         missing = set(wanted) - set(ids)
         need(not missing, f"unknown case: {sorted(missing)}")
-        cases = [c for c in cases if c["id"] in wanted]
-    elif not include_manual:
-        cases = [c for c in cases if not c.get("manual")]
-    need(cases, "no cases selected")
+
+    def selected(peek):
+        if wanted:
+            return peek["id"] in wanted
+        if tags is not None:
+            return bool(set(tags) & set(peek["tags"]))
+        return include_manual or not peek["manual"]
+    cases, skipped = [], []
+    for path, peek in peeks:
+        if selected(peek):
+            cases.append(load_case(path, suite))
+            continue
+        try:
+            load_case(path, suite)
+        except (EvalError, KeyError, TypeError, ValueError) as error:
+            skipped.append(f"{peek['id'] or path.name}: {error}")
+    if skipped:
+        print(f"warning: unselected {suite} cases fail validation and were skipped: " + "; ".join(skipped),
+              file=sys.stderr)
+    if tags is None:
+        need(cases, "no cases selected")
     return cases
 
 
@@ -797,14 +833,13 @@ def acceptance_cases(definition):
     """Tagged cases per suite. A private suite without a case directory contributes nothing."""
     cases = []
     for suite in sorted({s for step in definition["steps"] for s in step["suites"]}):
+        tags = {step["tag"] for step in definition["steps"] if suite in step["suites"]}
         try:
-            found = discover(suite, set(), include_manual=True)
+            cases += discover(suite, set(), tags=tags)
         except EvalError as error:
             if suite == "private" and "no case directory" in str(error):
                 continue
             raise
-        tags = {step["tag"] for step in definition["steps"] if suite in step["suites"]}
-        cases += [c for c in found if tags & set(c.get("tags", []))]
     ids = [c["id"] for c in cases]
     need(len(ids) == len(set(ids)), "duplicate case id across suites")
     return cases
