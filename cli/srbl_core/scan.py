@@ -439,6 +439,151 @@ def _build_env(report):
     return sdk_versions.build_env(None, override=applied) if applied else None
 
 
+def _apply_attempt(report, attempt, functions, endpoints=None, root_fn=None):
+    report["attempts"].append(attempt)
+    mode = attempt["mode"]
+    for row in report["endpoints"]:
+        if endpoints is not None and row["name"] not in endpoints:
+            continue
+        if attempt["status"] != "generated":
+            stages = attempt.get("stages", [])
+            failure = stages[-1] if stages and stages[-1]["status"] == "failed" else {}
+            summary = failure.get("diagnostics") or [attempt.get("error") or failure.get("error")]
+            row["diagnostics"].append({"mode": mode, "stage": failure.get("stage"),
+                                       "reason": summary[0], "log": failure.get("log")})
+            continue
+        evidence, reason = scan_endpoint(row["name"], functions, mode, root_fn)
+        if evidence:
+            if "compatibility" in attempt:
+                evidence["compatibility"] = attempt["compatibility"]
+            annotate_rewrite(evidence, attempt)
+            if attempt.get("opaque_entrypoints"):
+                evidence["opaque_entrypoints"] = attempt["opaque_entrypoints"]
+            row["evidence"].append({"mode": mode, "artifact": attempt["lean"], **evidence})
+            if row["status"] == "adapter_required" or mode != "adapter":
+                row["status"] = {"native": "translated", "shim": "translated_with_shim",
+                                 "adapter": "translated_with_adapter"}[mode]
+        else:
+            row["diagnostics"].append({"mode": mode, "reason": reason})
+
+
+def _retry_package_endpoints(report, root, directory, metadata, timeout, cargo_args,
+                             attempt, functions, body_roots, external, only=None):
+    keys_override = {}
+    for index, row in enumerate(report["endpoints"]):
+        endpoint = row["name"]
+        if only is not None and endpoint not in only:
+            continue
+        if row["status"] != "adapter_required" or (attempt["status"] != "failed" and endpoint not in external):
+            continue
+        retry = None
+        if endpoint in body_roots:
+            root_fn = body_roots[endpoint]
+            # Charon can reach sibling methods through the trait impl even when the
+            # endpoint never calls them. Keep those entrypoints explicit and opaque.
+            opaque = sorted({fn["selector"] for other, fn in body_roots.items() if other != endpoint})
+            body, body_functions = scan_extract("native", root, directory / f"body-{index + 1}",
+                                                timeout, cargo_args, start_from=root_fn["selector"],
+                                                opaque=opaque)
+            body.update(endpoint=endpoint, selector=root_fn["selector"], opaque_entrypoints=opaque)
+            if "compatibility" in attempt:
+                body["compatibility"] = attempt["compatibility"]
+            _apply_attempt(report, body, body_functions, endpoints={endpoint}, root_fn=root_fn)
+            if row["status"] == "adapter_required" and fn_item_eta.failed_shims(body):
+                eta = _retry_eta(root, directory / f"eta-{index + 1}", metadata, body, timeout, cargo_args)
+                if eta is not None:
+                    eta_attempt, eta_functions = eta
+                    eta_attempt.update(endpoint=endpoint, selector=root_fn["selector"], opaque_entrypoints=opaque)
+                    if "compatibility" in attempt:
+                        eta_attempt["compatibility"] = attempt["compatibility"]
+                    _apply_attempt(report, eta_attempt, eta_functions, endpoints={endpoint}, root_fn=root_fn)
+            if row["status"] == "adapter_required" and _codec_failure(body):
+                keys = _retry_keys(root, directory, keys_override, body, timeout,
+                                   cargo_args, directory / f"keys-{index + 1}")
+                if keys is not None:
+                    keys_attempt, keys_functions = keys
+                    keys_attempt.update(endpoint=endpoint, selector=root_fn["selector"], opaque_entrypoints=opaque)
+                    if "compatibility" in attempt:
+                        keys_attempt["compatibility"] = attempt["compatibility"]
+                    _apply_attempt(report, keys_attempt, keys_functions, endpoints={endpoint}, root_fn=root_fn)
+            if row["status"] != "adapter_required":
+                continue
+            if _codec_failure(body):
+                retry = root_fn["selector"], opaque, _replay(body)["includes"]
+        dispatchers = scan_dispatchers(endpoint, functions)
+        if len(dispatchers) != 1:
+            row["diagnostics"].append({"mode": "native", "reason": "no unique SDK dispatcher for isolated retry"})
+            continue
+        include = (external[endpoint],) if endpoint in external else ()
+        scoped, scoped_functions = scan_extract("native", root, directory / f"endpoint-{index + 1}",
+                                                timeout, cargo_args,
+                                                start_from=dispatchers[0]["path"], includes=include)
+        scoped["endpoint"] = endpoint
+        if "compatibility" in attempt:
+            scoped["compatibility"] = attempt["compatibility"]
+        _apply_attempt(report, scoped, scoped_functions, endpoints={endpoint})
+        if row["status"] == "adapter_required" and endpoint not in external and _codec_failure(scoped):
+            keys = _retry_keys(root, directory, keys_override, scoped, timeout,
+                               cargo_args, directory / f"keys-dispatch-{index + 1}")
+            if keys is not None:
+                keys_attempt, keys_functions = keys
+                keys_attempt["endpoint"] = endpoint
+                if "compatibility" in attempt:
+                    keys_attempt["compatibility"] = attempt["compatibility"]
+                _apply_attempt(report, keys_attempt, keys_functions, endpoints={endpoint})
+        if row["status"] == "adapter_required" and endpoint not in external:
+            if not retry and _codec_failure(scoped):
+                retry = dispatchers[0]["path"], [], _replay(scoped)["includes"]
+            if retry:
+                selector, siblings, includes = retry
+                _retry_codec(report, row, functions, root, directory / f"codec-{index + 1}",
+                             timeout, cargo_args, selector, siblings, attempt.get("compatibility"),
+                             includes=includes)
+
+
+def retry_endpoints(scan, selected_targets, timeout=600):
+    """Run per-endpoint Aeneas retries lazily only for selected_targets still needing translation."""
+    from . import helper_graph
+    root = Path(scan["workspace"])
+    needed_by_pkg = {}
+    for target in selected_targets:
+        if "::" in target:
+            pkg, ep = target.split("::", 1)
+            needed_by_pkg.setdefault(pkg, set()).add(ep)
+    changed = False
+    for name, only in needed_by_pkg.items():
+        report = scan["packages"].get(name)
+        if not report or not report.get("lazy_aeneas"):
+            continue
+        pending = {r["name"] for r in report["endpoints"] if r["name"] in only and r["status"] == "adapter_required"}
+        if not pending:
+            continue
+        meta = report["lazy_aeneas"]
+        inventory, _ = helper_graph._load(report, ("native", "native-compatible"))
+        functions = list(inventory.functions.values())
+        attempt = next((a for a in reversed(report.get("attempts", [])) if a.get("mode") == "native"), {})
+        roots_by_ep = {r["name"]: scan_dispatched_roots(r["name"], functions) for r in report["endpoints"]
+                       if r["name"] in pending}
+        external = {ep: rs[0]["path"] for ep, rs in roots_by_ep.items() if len(rs) == 1 and not rs[0]["local"]}
+        body_roots = {ep: rs[0] for ep, rs in roots_by_ep.items()
+                      if len(rs) == 1 and rs[0]["local"] and rs[0].get("selector")}
+        metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--locked"], cwd=root)["stdout"])
+        _retry_package_endpoints(report, root, Path(meta["directory"]), metadata, timeout,
+                                 meta["cargo_args"], attempt, functions, body_roots, external, only=pending)
+        changed = True
+    if changed:
+        counts = dict.fromkeys(("translated", "translated_with_shim", "translated_with_adapter", "adapter_required"), 0)
+        for report in scan["packages"].values():
+            for row in report["endpoints"]:
+                counts[row["status"]] += 1
+                if row["status"] != "adapter_required":
+                    row["blockers"] = []
+        scan["counts"] = counts
+        if scan.get("report"):
+            write_json(Path(scan["report"]), scan)
+    return scan
+
+
 def scan_workspace(args):
     requested = args.workspace.resolve()
     try:
@@ -635,32 +780,7 @@ def scan_workspace(args):
             break
         pending = retry
 
-    def apply(report, attempt, functions, endpoints=None, root_fn=None):
-        report["attempts"].append(attempt)
-        mode = attempt["mode"]
-        for row in report["endpoints"]:
-            if endpoints is not None and row["name"] not in endpoints:
-                continue
-            if attempt["status"] != "generated":
-                stages = attempt.get("stages", [])
-                failure = stages[-1] if stages and stages[-1]["status"] == "failed" else {}
-                summary = failure.get("diagnostics") or [attempt.get("error") or failure.get("error")]
-                row["diagnostics"].append({"mode": mode, "stage": failure.get("stage"),
-                                           "reason": summary[0], "log": failure.get("log")})
-                continue
-            evidence, reason = scan_endpoint(row["name"], functions, mode, root_fn)
-            if evidence:
-                if "compatibility" in attempt:
-                    evidence["compatibility"] = attempt["compatibility"]
-                annotate_rewrite(evidence, attempt)
-                if attempt.get("opaque_entrypoints"):
-                    evidence["opaque_entrypoints"] = attempt["opaque_entrypoints"]
-                row["evidence"].append({"mode": mode, "artifact": attempt["lean"], **evidence})
-                if row["status"] == "adapter_required" or mode != "adapter":
-                    row["status"] = {"native": "translated", "shim": "translated_with_shim",
-                                     "adapter": "translated_with_adapter"}[mode]
-            else:
-                row["diagnostics"].append({"mode": mode, "reason": reason})
+    apply = _apply_attempt
 
     compatibility = {}
     for pkg, target in targets:
@@ -719,83 +839,11 @@ def scan_workspace(args):
             if "compatibility" in attempt:
                 dependencies["compatibility"] = attempt["compatibility"]
             apply(report, dependencies, dep_functions, endpoints=external)
-        keys_override = {}
-        if (attempt["status"] == "failed" or external) and functions:
-            for index, row in enumerate(report["endpoints"]):
-                endpoint = row["name"]
-                if row["status"] != "adapter_required" or (attempt["status"] != "failed" and endpoint not in external):
-                    continue
-                retry = None
-                if endpoint in body_roots:
-                    root_fn = body_roots[endpoint]
-                    # Charon can reach sibling methods through the trait impl even when the
-                    # endpoint never calls them. Keep those entrypoints explicit and opaque.
-                    opaque = sorted({fn["selector"] for other, fn in body_roots.items() if other != endpoint})
-                    body, body_functions = scan_extract("native", root, directory / f"body-{index + 1}",
-                                                        args.timeout, cargo_args, start_from=root_fn["selector"],
-                                                        opaque=opaque)
-                    body.update(endpoint=endpoint, selector=root_fn["selector"], opaque_entrypoints=opaque)
-                    if "compatibility" in attempt:
-                        body["compatibility"] = attempt["compatibility"]
-                    apply(report, body, body_functions, endpoints={endpoint}, root_fn=root_fn)
-                    if row["status"] == "adapter_required" and fn_item_eta.failed_shims(body):
-                        # A function item passed as a closure: retry once in a
-                        # workspace copy with only that argument eta-expanded.
-                        eta = _retry_eta(root, directory / f"eta-{index + 1}", metadata, body,
-                                         args.timeout, cargo_args)
-                        if eta is not None:
-                            eta_attempt, eta_functions = eta
-                            eta_attempt.update(endpoint=endpoint, selector=root_fn["selector"],
-                                               opaque_entrypoints=opaque)
-                            if "compatibility" in attempt:
-                                eta_attempt["compatibility"] = attempt["compatibility"]
-                            apply(report, eta_attempt, eta_functions, endpoints={endpoint}, root_fn=root_fn)
-                    if row["status"] == "adapter_required" and _codec_failure(body):
-                        # A generated field-name table: retry with the SDK macro
-                        # emitting it as a local array before any opaque codec.
-                        keys = _retry_keys(root, directory, keys_override, body, args.timeout,
-                                           cargo_args, directory / f"keys-{index + 1}")
-                        if keys is not None:
-                            keys_attempt, keys_functions = keys
-                            keys_attempt.update(endpoint=endpoint, selector=root_fn["selector"],
-                                                opaque_entrypoints=opaque)
-                            if "compatibility" in attempt:
-                                keys_attempt["compatibility"] = attempt["compatibility"]
-                            apply(report, keys_attempt, keys_functions, endpoints={endpoint}, root_fn=root_fn)
-                    if row["status"] != "adapter_required":
-                        continue
-                    if _codec_failure(body):
-                        retry = root_fn["selector"], opaque, _replay(body)["includes"]
-                dispatchers = scan_dispatchers(endpoint, functions)
-                if len(dispatchers) != 1:
-                    row["diagnostics"].append({"mode": "native", "reason": "no unique SDK dispatcher for isolated retry"})
-                    continue
-                include = (external[endpoint],) if endpoint in external else ()
-                scoped, scoped_functions = scan_extract("native", root, directory / f"endpoint-{index + 1}",
-                                                        args.timeout, cargo_args,
-                                                        start_from=dispatchers[0]["path"], includes=include)
-                scoped["endpoint"] = endpoint
-                if "compatibility" in attempt:
-                    scoped["compatibility"] = attempt["compatibility"]
-                apply(report, scoped, scoped_functions, endpoints={endpoint})
-                if row["status"] == "adapter_required" and endpoint not in external and _codec_failure(scoped):
-                    # Same field-name table retry for endpoints without a body selector.
-                    keys = _retry_keys(root, directory, keys_override, scoped, args.timeout,
-                                       cargo_args, directory / f"keys-dispatch-{index + 1}")
-                    if keys is not None:
-                        keys_attempt, keys_functions = keys
-                        keys_attempt["endpoint"] = endpoint
-                        if "compatibility" in attempt:
-                            keys_attempt["compatibility"] = attempt["compatibility"]
-                        apply(report, keys_attempt, keys_functions, endpoints={endpoint})
-                if row["status"] == "adapter_required" and endpoint not in external:
-                    if not retry and _codec_failure(scoped):
-                        retry = dispatchers[0]["path"], [], _replay(scoped)["includes"]
-                    if retry:
-                        selector, siblings, includes = retry
-                        _retry_codec(report, row, functions, root, directory / f"codec-{index + 1}",
-                                     args.timeout, cargo_args, selector, siblings, attempt.get("compatibility"),
-                                     includes=includes)
+        if getattr(args, "lazy_aeneas", False) and (attempt["status"] == "failed" or external):
+            report["lazy_aeneas"] = dict(cargo_args=cargo_args, directory=str(directory))
+        elif (attempt["status"] == "failed" or external) and functions:
+            _retry_package_endpoints(report, root, directory, metadata, args.timeout,
+                                     cargo_args, attempt, functions, body_roots, external)
         if shim and any(row["status"] == "adapter_required" for row in report["endpoints"]):
             scratch = directory / "shim"
             unresolved = {row["name"] for row in report["endpoints"] if row["status"] == "adapter_required"}

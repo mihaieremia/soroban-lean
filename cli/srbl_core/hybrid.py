@@ -116,7 +116,9 @@ def _scan(args, out, router):
                                         changed=getattr(args, "changed", False),
                                         no_cache=getattr(args, "no_cache", False),
                                         soroban_lean=args.soroban_lean, timeout=scan_timeout(args), out=dest,
-                                        strict_preflight=getattr(args, "strict", False)))
+                                        strict_preflight=getattr(args, "strict", False),
+                                        lazy_aeneas=(getattr(args, "lazy_aeneas", False)
+                                                     or getattr(args, "effects", "text") == "llbc")))
     workspace = args.workspace
     try:
         scan = attempt(args.workspace, out / "scan")

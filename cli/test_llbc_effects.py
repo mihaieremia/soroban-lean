@@ -381,6 +381,52 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual(recs[0].op, "opaque")
         self.assertEqual(recs[0].kind, "external_call")
 
+    def test_lazy_aeneas_retry_endpoints_filters_to_needed_only(self):
+        import json
+        from unittest import mock
+        from srbl_core import helper_graph, scan as scan_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report_path = root / "report.json"
+            scan_doc = {
+                "workspace": str(root),
+                "report": str(report_path),
+                "counts": {"translated": 0, "translated_with_shim": 0, "translated_with_adapter": 0, "adapter_required": 2},
+                "packages": {
+                    "pkg": {
+                        "lazy_aeneas": {"cargo_args": ["--package", "pkg"], "directory": str(root / "pkg")},
+                        "attempts": [{"mode": "native", "status": "failed"}],
+                        "endpoints": [
+                            {"name": "needed_ep", "status": "adapter_required", "blockers": [{"stage": "aeneas"}],
+                             "diagnostics": [], "evidence": []},
+                            {"name": "unused_ep", "status": "adapter_required", "blockers": [{"stage": "aeneas"}],
+                             "diagnostics": [], "evidence": []},
+                        ],
+                    }
+                },
+            }
+            report_path.write_text(json.dumps(scan_doc))
+            fake_inv = mock.MagicMock()
+            fake_inv.functions.values.return_value = []
+            seen_only = []
+
+            def fake_retry(report, *args, only=None, **kwargs):
+                seen_only.append(set(only))
+                for r in report["endpoints"]:
+                    if r["name"] in only:
+                        r["status"] = "translated"
+
+            with mock.patch.object(helper_graph, "_load", return_value=(fake_inv, "pin")), \
+                 mock.patch.object(scan_mod, "scan_dispatched_roots", return_value=[]), \
+                 mock.patch.object(scan_mod, "run", return_value={"stdout": json.dumps({"packages": []})}), \
+                 mock.patch.object(scan_mod, "_retry_package_endpoints", side_effect=fake_retry):
+                scan_mod.retry_endpoints(scan_doc, {"pkg::needed_ep"})
+
+            self.assertEqual(seen_only, [{"needed_ep"}])
+            self.assertEqual(scan_doc["counts"]["translated"], 1)
+            self.assertEqual(scan_doc["counts"]["adapter_required"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -34,6 +34,8 @@ def configure(sub):
     sub.add_argument("--effects", choices=("text", "llbc"), default="text",
                      help="Effect source: the source-text reader (default) or the LLBC extractor, "
                           "which also writes effects-llbc.json and a differential against the text reader")
+    sub.add_argument("--lazy-aeneas", action="store_true",
+                     help="Skip per-endpoint Aeneas retries during scan; retry only endpoints with drafts/obligations")
     sub.set_defaults(stop_after=None, storage_manifest=[], expect=None, rules=None)
 
 
@@ -148,6 +150,13 @@ def collect(scan, plan, models, library, out, *, index=None, router=None, effect
             )
             observations = [r for r in observations if r.get("kind") != "accounting"]
             observations.extend(acct_rows)
+            if any(p.get("lazy_aeneas") for p in scan.get("packages", {}).values()):
+                from . import scan as scan_mod
+                needed = ({ep for r in drafts for ep in r["entrypoints"]}
+                          | {ep for r in acct_rows for ep in r["entrypoints"]}
+                          | {ep for r, _ in models for ep in r["entrypoints"]})
+                if needed:
+                    scan_mod.retry_endpoints(scan, needed)
         else:
             drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
         from . import map_drafts
