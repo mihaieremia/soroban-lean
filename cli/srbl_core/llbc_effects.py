@@ -42,6 +42,10 @@ _TOKEN_CLIENTS = ("soroban_sdk::token::{soroban_sdk::token::TokenClient}",
 _TOKEN_METHODS = ("transfer", "transfer_from", "approve", "balance", "burn", "burn_from", "mint")
 _ADDRESS = "soroban_sdk::address::{soroban_sdk::address::Address}::"
 _EVENTS = "soroban_sdk::events::{soroban_sdk::events::Events}::publish"
+_MAP = "soroban_sdk::map::{soroban_sdk::map::Map}::"
+_FN_TRAITS = ("core::ops::function::FnOnce::call_once",
+              "core::ops::function::FnMut::call_mut",
+              "core::ops::function::Fn::call")
 _IDENTITY = ("::clone", "::into_val", "::from_val", "::into", "::from", "::to_owned", "::borrow", "::deref")
 _UNWRAPS = {"unwrap": "unwrap", "expect": "expect", "unwrap_optimized": "unwrap",
             "unwrap_or": "unwrap_or", "unwrap_or_default": "unwrap_or", "unwrap_or_else": "unwrap_or_else"}
@@ -75,6 +79,8 @@ class _Program:
             elif isinstance(node, list):
                 pending.extend(node)
         self.types = {t["def_id"]: t for t in filter(None, data.get("type_decls", []))}
+        self.closure_types = {k: t for k, t in self.types.items()
+                              if isinstance(t.get("src"), dict) and "Closure" in t["src"]}
         self.type_names = {i: "::".join(p["Ident"][0] for p in t["item_meta"]["name"] if "Ident" in p)
                            for i, t in self.types.items()}
         self.funs = {f["def_id"]: f for f in filter(None, data["fun_decls"])}
@@ -191,6 +197,10 @@ def _get(term, field):
         fields = term.get("fields") or {}
         if field in fields:
             return fields[field]
+    if isinstance(term, dict) and "closure" in term:
+        caps = term.get("captures") or []
+        if str(field).isdigit() and int(field) < len(caps):
+            return caps[int(field)]
     if isinstance(term, dict) and "ref" in term:
         return None
     return {"field": field, "of": term}
@@ -359,6 +369,10 @@ class Extractor:
                 adt = ref.get("id") if isinstance(ref, dict) else None
                 if (ref or {}).get("builtin") == "Tuple" or adt is None:
                     return {"ctor": "tuple", "variant": None, "fields": {str(k): t for k, t in enumerate(terms)}}
+                if adt in self.p.closure_types:
+                    info = self.p.closure_types[adt]["src"]["Closure"]["info"]
+                    target_id = (info.get("closure_body") or {}).get("id")
+                    return {"closure": target_id, "captures": terms}
                 name, names = self.p.variant(adt, variant or 0)
                 return {"ctor": self.p.type_names.get(adt, "?"), "variant": name,
                         "fields": {names[k] if k < len(names) else str(k): t for k, t in enumerate(terms)}}
@@ -490,12 +504,16 @@ class Extractor:
     def _call(self, call, dest, frame, state, depth, stack):
         fid = self.p.callee(call["func"])
         args = [self._operand(a, frame, state) for a in call["args"]]
+        if fid is None or self.p.paths.get(fid, "").startswith(_FN_TRAITS):
+            callee_val = self._deref(args[0], state) if args else None
+            if isinstance(callee_val, dict) and isinstance(callee_val.get("closure"), int):
+                fid = callee_val["closure"]
         if fid is None:
             state.effects.append({"effect": "opaque", "reason": "unresolved call", "may_write": True})
             self._write(dest, _opaque("unresolved call"), frame, state)
             return [state]
         path = self.p.paths.get(fid, "")
-        sdk = self._sdk(path, args, state)
+        sdk = self._sdk(path, args, state, depth, stack)
         if sdk is not None:
             kind, value = sdk
             if kind == "panic":
@@ -548,15 +566,37 @@ class Extractor:
                 s.ret = s.memory.get(frame.locals[0])
         return states
 
-    def _sdk(self, path, args, state):
+    def _sdk(self, path, raw_args, state, depth=0, stack=()):
         """(kind, value) for a recognized SDK operation, else None."""
-        args = [self._deref(a, state) for a in args]
+        args = [self._deref(a, state) for a in raw_args]
         if path == _ENV_STORAGE:
             return "value", {"handle": "storage"}
         if path in _HANDLES:
             return "value", {"handle": _HANDLES[path]}
         if path == _ENV_EVENTS:
             return "value", {"handle": "events"}
+        if path == _ENV + "current_contract_address":
+            return "value", {"current_contract": True}
+        if path.startswith(_MAP):
+            op = path[len(_MAP):]
+            if op == "new":
+                return "value", {"map_new": True}
+            if op in ("get", "get_unchecked") and len(args) >= 2:
+                return "value", {"map_get": args[0], "key": args[1]}
+            if op == "contains_key" and len(args) >= 2:
+                return "value", {"map_has": args[0], "key": args[1]}
+            if op == "set" and len(args) >= 3:
+                updated = {"map_set": args[0], "key": args[1], "value": args[2]}
+                if isinstance(raw_args[0], dict) and raw_args[0].get("ref"):
+                    cell, at = raw_args[0]["ref"]
+                    state.memory[cell] = _set(state.memory.get(cell), list(at), updated)
+                return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+            if op == "remove" and len(args) >= 2:
+                updated = {"map_remove": args[0], "key": args[1]}
+                if isinstance(raw_args[0], dict) and raw_args[0].get("ref"):
+                    cell, at = raw_args[0]["ref"]
+                    state.memory[cell] = _set(state.memory.get(cell), list(at), updated)
+                return "value", {"ctor": "tuple", "variant": None, "fields": {}}
         for prefix, durability in _DURABILITY.items():
             if path.startswith(prefix + "::"):
                 op = path[len(prefix) + 2:]
@@ -576,6 +616,21 @@ class Extractor:
                                           "key": args[1] if durability != "instance" else None,
                                           "args": args[2:] if durability != "instance" else args[1:]})
                     return "value", {"ctor": "tuple", "variant": None, "fields": {}}
+                if op in ("update", "try_update") and len(args) >= 3:
+                    closure = args[2]
+                    if isinstance(closure, dict) and isinstance(closure.get("closure"), int):
+                        cid = closure["closure"]
+                        if depth < MAX_DEPTH and cid not in stack and self.p.body(cid) is not None:
+                            read_eff = {"effect": "read", "op": "get", "durability": durability,
+                                        "key": args[1], "id": len(state.effects)}
+                            state.effects.append(read_eff)
+                            done = self._call_function(cid, [closure, {"read": read_eff["id"]}],
+                                                       state, depth + 1, list(stack) + [cid])
+                            if len(done) == 1 and done[0].outcome in ("return", None):
+                                val = self._deref(done[0].ret, done[0])
+                                state.effects.append({"effect": "write", "op": "set", "durability": durability,
+                                                      "key": args[1], "value": val})
+                                return "value", val
                 state.effects.append({"effect": "opaque", "reason": f"storage operation {op}",
                                       "may_write": True, "callee": path})
                 return "value", _opaque(f"storage {op}")
