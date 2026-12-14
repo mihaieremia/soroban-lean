@@ -82,6 +82,19 @@ class DivergingCalls(unittest.TestCase):
         self.assertEqual(len(block_ids), len(set(block_ids)), "block ids stay unique")
         self.assertEqual(dc.rewrite(data), ([], []), "the rewrite is idempotent")
 
+    def test_never_interned_in_a_generic_argument_is_found(self):
+        # Charon interns `!` where it first occurs, here inside a generics list;
+        # every later use, including the call destination, is a reference.
+        data = llbc()
+        body = data["translated"]["fun_decls"][0]["body"]["Structured"]["body"]
+        then = body["statements"][1]["kind"]["Switch"]["If"][1]
+        then["statements"][0]["kind"]["Call"]["dest"]["ty"] = {"Deduplicated": 7}
+        body["statements"][2]["kind"]["Call"]["dest"]["ty"] = {"Deduplicated": 7}
+        body["statements"][0]["kind"]["Call"]["call"]["func"]["Regular"]["generics"] = {
+            "types": [{"Value": [7, "Never"]}]}
+        records, _ = dc.rewrite(data)
+        self.assertEqual(len(records), 2)
+
     def test_only_declared_never_callees_are_rewritten(self):
         data = llbc()
         # A generic `fn f<T>() -> T` instantiated at `!`: the destination is `!`

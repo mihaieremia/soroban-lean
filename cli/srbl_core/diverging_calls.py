@@ -34,20 +34,24 @@ _SUMMARY = ("name", "charon_llbc_sha256", "rewritten_llbc_sha256")
 
 
 def _never_ids(data):
-    """Return the interned id of the `!` type; Charon interns each type once."""
+    """Return the interned id of the `!` type; Charon interns each type once.
+
+    The first occurrence carries the definition and may sit in any type
+    position (a local's ty, a signature output, a generic argument list), so
+    search everywhere. Only a type interns the bare payload "Never".
+    """
     ids = set()
 
-    def walk(o, key=None):
+    def walk(o):
         if isinstance(o, dict):
             value = o.get("Value")
-            if (key in ("ty", "output", "skip_binder") or key is None) and isinstance(value, list) \
-                    and len(value) == 2 and value[1] == "Never":
+            if isinstance(value, list) and len(value) == 2 and value[1] == "Never":
                 ids.add(value[0])
-            for k, v in o.items():
-                walk(v, k)
+            for v in o.values():
+                walk(v)
         elif isinstance(o, list):
             for v in o:
-                walk(v, key)
+                walk(v)
     walk(data["translated"])
     require(len(ids) <= 1, f"expected at most one interned Never type, found {sorted(ids)}")
     return ids
