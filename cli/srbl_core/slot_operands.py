@@ -7,6 +7,8 @@ the value written at each site and the order of returned components.
 import json
 import re
 
+from . import effect_records
+from .effect_records import Get, Let, Set
 from .execution import CheckError, require
 from .storage_effects import result_types
 from .storage_review import _index, _path, _place, _straight, STORE, ENV, DURABILITY, UNWRAP
@@ -36,20 +38,19 @@ def _source(method, fields):
         return ("site", len(trace))
 
     direct = None
-    for item in method["effects"]:
-        op = item["op"]
-        if op == "get":
-            trace.append(("get", fields[item["field"]]["key"]))
+    for item in effect_records.of(method):
+        if isinstance(item, Get):
+            trace.append(("get", fields[item.field]["key"]))
             result = ("site", len(trace))
-            if "bind" in item:
-                locals_[item["bind"]] = result
+            if item.bind is not None:
+                locals_[item.bind] = result
             else:
                 direct = result
-        elif op == "let":
-            locals_[item["bind"]] = expression(item["value"])
+        elif isinstance(item, Let):
+            locals_[item.bind] = expression(item.value)
         else:
-            require(op == "set", "unexpected slot operation")
-            trace.append(("set", fields[item["field"]]["key"], expression(item["value"])))
+            require(isinstance(item, Set), "unexpected slot operation")
+            trace.append(("set", fields[item.field]["key"], expression(item.value)))
     returns = [expression(x) for x in method.get("result_expressions", [])]
     if direct:
         returns.append(direct)

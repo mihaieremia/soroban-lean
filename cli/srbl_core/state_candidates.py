@@ -8,7 +8,8 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import re
 
-from . import storage_effects, storage_helpers
+from . import effect_records, storage_effects, storage_helpers
+from .effect_records import Get, Let, MapSet, Remove, Set
 from .design import _inventory
 from .evidence import fingerprint
 from .execution import require
@@ -31,7 +32,7 @@ def _updates(row, fields):
     arithmetic still permits a frame goal if the written keys are known.
     """
     inputs = row["inputs"]
-    effects = row["effects"]
+    effects = effect_records.of(row)
     origins, maps = {}, {}
     groups = defaultdict(list)
 
@@ -55,49 +56,48 @@ def _updates(row, fields):
         groups[domain].append(site)
 
     for i, effect in enumerate(effects):
-        op = effect["op"]
-        if op == "let":
-            match = _MAP_READ.fullmatch(effect["value"])
+        if isinstance(effect, Let):
+            match = _MAP_READ.fullmatch(effect.value)
             if match and match[1] in maps:
                 field, ty, _ = maps[match[1]]
                 if inputs.get(match[2]) == "Address" and _zero(match[3], ty):
-                    origins[effect["bind"]] = dict(field=field, key=match[2], type=ty, read=i)
+                    origins[effect.bind] = dict(field=field, key=match[2], type=ty, read=i)
             else:
-                origins[effect["bind"]] = origin(effect["value"])
-        elif op == "map_set" and effect["variable"] in maps:
-            var = effect["variable"]
+                origins[effect.bind] = origin(effect.value)
+        elif isinstance(effect, MapSet) and effect.variable in maps:
+            var = effect.variable
             field, ty, commit = maps[var]
-            key = effect["index"].removesuffix(".clone()")
+            key = effect.index.removesuffix(".clone()")
             if i < commit and inputs.get(key) == "Address":
-                record(field, key, ty, "map", effect["value"], i, commit)
+                record(field, key, ty, "map", effect.value, i, commit)
             elif i < commit:
                 # A partial key set would make the frame's exclusion list wrong.
                 return {}
-        elif op in ("get", "set", "remove"):
-            field = effect["field"]
+        elif isinstance(effect, (Get, Set, Remove)):
+            field = effect.field
             info = fields[field]
             ty = info["type"]
             map_type = re.fullmatch(r"Map<Address,(" + _INTEGER + r")>", ty)
-            if map_type and op == "get" and "default" not in effect:
+            if map_type and isinstance(effect, Get) and effect.default is None:
                 # A local update matters only if this exact map returns to the
                 # same field, once. Never infer persistence from Map.set alone.
                 commits = [(j, e) for j, e in enumerate(effects)
-                           if e.get("field") == field and e["op"] in ("set", "remove")]
-                if len(commits) == 1 and "bind" in effect:
+                           if isinstance(e, effect_records.Write) and e.field == field]
+                if len(commits) == 1 and effect.bind is not None:
                     j, final = commits[0]
-                    var = effect["bind"]
-                    if j > i and final.get("value") == var:
+                    var = effect.bind
+                    if j > i and effect_records.value_of(final) == var:
                         maps[var] = field, map_type[1], j
             if not re.fullmatch(_INTEGER, ty):
                 continue
-            key = effect.get("address", info["key"])
-            if op == "get":
+            key = effect.address if effect.address is not None else info["key"]
+            if isinstance(effect, Get):
                 # A read returned without a binding cannot originate a later delta.
-                if "bind" in effect and _zero(effect.get("default", "0"), ty):
-                    origins[effect["bind"]] = dict(field=field, key=key, type=ty, read=i)
+                if effect.bind is not None and _zero(effect.default or "0", ty):
+                    origins[effect.bind] = dict(field=field, key=key, type=ty, read=i)
             else:
-                kind = "address" if "address" in effect else "slot"
-                record(field, key, ty, kind, effect.get("value", ""), i, i)
+                kind = "address" if effect.address is not None else "slot"
+                record(field, key, ty, kind, effect_records.value_of(effect) or "", i, i)
     return groups
 
 

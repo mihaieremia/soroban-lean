@@ -9,6 +9,8 @@ destructors, key serialization and host behavior remain assumptions.
 import json
 import re
 
+from . import effect_records
+from .effect_records import Get, Let, MapSet, Set
 from .execution import CheckError, require
 
 ENV = "soroban_sdk::env::storage"
@@ -131,31 +133,32 @@ def _observed(data, origin):
 
 
 def _expected(method, fields):
-    stores = {STORE + fields[e["field"]]["storage"] for e in method["effects"] if "field" in e}
+    effects = effect_records.of(method)
+    stores = {STORE + fields[e.field]["storage"] for e in effects if isinstance(e, effect_records.Storage)}
     require(len(stores) == 1 and stores <= DURABILITY, "expected one supported storage durability")
     calls = [(ENV, 1, None, None), (stores.pop(), 1, None, None)]
-    for item in method["effects"]:
-        op, value = item["op"], item.get("value", "")
+    for item in effects:
+        op, value = item.op, effect_records.value_of(item) or ""
         checked = re.search(r"\.(checked_add|checked_sub)\(", value)
         if checked:
             calls.extend([("core::num::" + checked[1], 2, None, None), (UNWRAP, 1, None, None)])
-        if op in ("set", "get"):
-            info = fields[item["field"]]
+        if isinstance(item, (Set, Get)):
+            info = fields[item.field]
             match = re.fullmatch(r"([0-9][0-9_]*)([iu](?:32|64|128))?", value.strip("()"))
             literal = str(int(match[1].replace("_", ""))) + info["type"] if match else None
             calls.append((STORE + op, 2 if op == "get" else 3, info["key"], literal))
-            if op == "get":
-                calls.append((UNWRAP + "_or", 2, None, None) if "default" in item else (UNWRAP, 1, None, None))
-        elif op == "map_set":
+            if isinstance(item, Get):
+                calls.append((UNWRAP + "_or", 2, None, None) if item.default is not None else (UNWRAP, 1, None, None))
+        elif isinstance(item, MapSet):
             calls.append((MAP + "set", 3, None, None))
-        elif op == "let" and value.startswith("Map::new("):
+        elif isinstance(item, Let) and value.startswith("Map::new("):
             calls.append((MAP + "new", 1, None, None))
-        elif op == "let" and ".get(" in value:
+        elif isinstance(item, Let) and ".get(" in value:
             if ".clone()" in value:
                 calls.append(("soroban_sdk::address::clone", 1, None, None))
             calls.extend([(MAP + "get", 2, None, None), (UNWRAP + "_or", 2, None, None)])
         else:
-            require(op == "let" and (checked or re.fullmatch(r"\w+(?:[+-]\w+)?", value.strip("()"))),
+            require(isinstance(item, Let) and (checked or re.fullmatch(r"\w+(?:[+-]\w+)?", value.strip("()"))),
                     "unsupported source effect in LLBC review")
     for value in method.get("result_expressions", []):
         checked = re.search(r"\.(checked_add|checked_sub)\(", value)

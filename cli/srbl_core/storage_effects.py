@@ -8,6 +8,7 @@ the ABI inventory and separately check correspondence to extracted code.
 from hashlib import sha256
 import re
 
+from . import effect_records
 from .infer import _Unsupported, _check, _tokens, method_parser
 
 
@@ -361,6 +362,10 @@ def extract(source: str, endpoints=None, *, address_keys=False) -> dict:
             errors.append(f"{name}: missing storage value type")
     if not fields:
         errors.append("no typed storage fields found")
+    # The shapes consumers rely on. A producer change that breaks them fails
+    # here, loudly, instead of as a KeyError in whichever consumer runs first.
+    for method in methods.values():
+        effect_records.validate(method.get("effects", ()))
     return dict(format="srbl-storage-effects-v1", source_sha256=sha256(source.encode()).hexdigest(),
                 status="blocked" if errors else "supported", correspondence="open",
                 fields=fields, endpoints=methods, diagnostics=errors)

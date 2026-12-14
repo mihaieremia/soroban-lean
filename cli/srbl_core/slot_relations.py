@@ -10,7 +10,8 @@ from fractions import Fraction
 from math import gcd, lcm
 import re
 
-from . import slot_invariants, slot_model
+from . import effect_records, slot_invariants, slot_model
+from .effect_records import Get, Let, Set
 from .execution import require
 
 _ONE = ("constant", None)
@@ -44,18 +45,17 @@ def _expression(raw, bindings):
 def _execute(fields, row):
     values = {k: {("pre", k): 1} for k in fields}
     bindings = {k: {("argument", k): 1} for k in row["inputs"]}
-    for item in row["effects"]:
-        op = item["op"]
-        if op == "get":
-            term = values[item["field"]]
-            if "bind" not in item:
+    for item in effect_records.of(row):
+        if isinstance(item, Get):
+            term = values[item.field]
+            if item.bind is None:
                 return values, [term]  # terminal direct get
-            bindings[item["bind"]] = term
-        elif op == "let":
-            bindings[item["bind"]] = _expression(item["value"], bindings)
+            bindings[item.bind] = term
+        elif isinstance(item, Let):
+            bindings[item.bind] = _expression(item.value, bindings)
         else:
-            require(op == "set", "expected a numeric assignment")
-            values[item["field"]] = _expression(item["value"], bindings)
+            require(isinstance(item, Set), "expected a numeric assignment")
+            values[item.field] = _expression(item.value, bindings)
     return values, [_expression(v, bindings) for v in row.get("result_expressions", [])]
 
 

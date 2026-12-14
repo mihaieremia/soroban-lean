@@ -9,10 +9,11 @@ effect model, not compiled execution, and stay conditional on extraction.
 """
 from itertools import count
 import re
+import subprocess
 
-from . import state_candidates, storage_effects
+from . import effect_records, state_candidates, storage_effects
 from .evidence import fingerprint
-from .execution import digest, require, run, write_json
+from .execution import CheckError, digest, require, run, write_json
 from .lean import signature_hashes, statement_hashes, theorem_commands
 
 _INTEGER = r"[iu](?:32|64|128)"
@@ -99,36 +100,37 @@ def program(row, fields, field):
         raise Unsupported("unsupported argument type")
     scope = set(ints)
     maps, version, steps, committed = {}, count(1), [], None
-    for effect in row["effects"]:
+    for effect in effect_records.of(row):
         if committed is not None:
             raise Unsupported("effect after commit")
-        op = effect["op"]
-        if op == "require_auth":
+        if isinstance(effect, effect_records.RequireAuth):
             continue
-        if op == "get" and effect.get("field") == field and "bind" in effect and "default" not in effect:
+        if (isinstance(effect, effect_records.Get) and effect.field == field and effect.bind is not None
+                and effect.default is None and effect.address is None):
             if maps:
                 raise Unsupported("second map read")
-            maps[effect["bind"]] = "m0"
-        elif op == "let":
-            read = _MAP_READ.fullmatch(effect["value"])
+            maps[effect.bind] = "m0"
+        elif isinstance(effect, effect_records.Let):
+            read = _MAP_READ.fullmatch(effect.value)
             if read and read[1] in maps:
                 if read[2] not in keys:
                     raise Unsupported("map key is not an Address argument")
-                steps.append(("read", effect["bind"], maps[read[1]], read[2], int(read[3].replace("_", ""))))
+                steps.append(("read", effect.bind, maps[read[1]], read[2], int(read[3].replace("_", ""))))
             else:
-                steps.append(("let", effect["bind"], _expr(effect["value"], scope)))
-            scope.add(effect["bind"])
-        elif op == "map_set" and effect["variable"] in maps:
-            key = effect["index"].removesuffix(".clone()")
+                steps.append(("let", effect.bind, _expr(effect.value, scope)))
+            scope.add(effect.bind)
+        elif isinstance(effect, effect_records.MapSet) and effect.variable in maps:
+            key = effect.index.removesuffix(".clone()")
             if key not in keys:
                 raise Unsupported("map key is not an Address argument")
             new = f"m{next(version)}"
-            steps.append(("set", new, maps[effect["variable"]], key, _expr(effect["value"], scope)))
-            maps[effect["variable"]] = new
-        elif op == "set" and effect.get("field") == field and effect.get("value") in maps:
-            committed = maps[effect["value"]]
+            steps.append(("set", new, maps[effect.variable], key, _expr(effect.value, scope)))
+            maps[effect.variable] = new
+        elif (isinstance(effect, effect_records.Set) and effect.field == field and effect.address is None
+              and effect.value in maps):
+            committed = maps[effect.value]
         else:
-            raise Unsupported(f"unsupported effect {op}")
+            raise Unsupported(f"unsupported effect {effect.op}")
     if committed is None:
         raise Unsupported("map is not committed")
     return dict(keys=keys, ints=ints, inputs=list(inputs), steps=steps, result=committed)
@@ -304,7 +306,6 @@ def _check(directory, library, name, body, signature):
 
 def discharge(rows, resolutions, out, library):
     """Settle each supported map draft as checked or refuted under the extracted model."""
-    from .pipeline import ERRORS
     for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions)):
         try:
             prog = program(method, fields, field)
@@ -325,7 +326,7 @@ def discharge(rows, resolutions, out, library):
                     + proof("step", prog, witness) + f"\n\nend Draft{i}\n")
             directory = out / "map-drafts" / f"draft-{i}"
             statement_sha256, proof_sha256 = _check(directory, library, theorem, body, signature)
-        except (Unsupported, *ERRORS) as error:
+        except (Unsupported, CheckError, OSError, subprocess.TimeoutExpired) as error:
             row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + [f"map draft: {error}"]))
             row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})
             continue

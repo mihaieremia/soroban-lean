@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import re
 
+from . import effect_records
 from .demo import new_run, offline
+from .effect_records import Get, Let, MapSet, Set
 from .evidence import fingerprint
 from .execution import CheckError, digest, require, run, write_json
 from .lean import signature_hashes, statement_hashes, theorem_commands
@@ -354,16 +356,19 @@ theorem preserve_{name} (s : State) (h : Valid s) {binders} :
 
 def _check_action(row, role, total, balances, ty):
     """Match the ordered writes and the origin of each operand, allowing local renaming."""
-    effects = row["effects"]
     inputs = row["inputs"]
-    require(isinstance(inputs, dict) and isinstance(effects, list), "missing method shape")
+    require(isinstance(inputs, dict) and isinstance(row["effects"], list), "missing method shape")
+    effects = effect_records.of(row)
     require(row["output"] is None and len(effects) == (3 if role == "init" else 6),
             "unexpected output or effect count")
+    bind = effect_records.bind_of
+    # Records compare field by field, every optional field included. A record
+    # equals the template exactly when the producer dict had the same keys.
     if role == "init":
         require(not inputs, "initializer must have no arguments")
-        m = effects[0]["bind"]
-        expected = [dict(op="let", bind=m, value=f"Map::new(&{row['env']})"),
-                    dict(op="set", field=total, value=f"0{ty}")]
+        m = bind(effects[0])
+        expected = [Let(bind=m, value=f"Map::new(&{row['env']})"),
+                    Set(field=total, value=f"0{ty}")]
     else:
         owners = [k for k, v in inputs.items() if v == "Address"]
         amounts = [k for k, v in inputs.items() if v == ty]
@@ -371,22 +376,23 @@ def _check_action(row, role, total, balances, ty):
         require(len(owners) == (2 if move else 1) and len(amounts) == 1
                 and len(inputs) == len(owners) + 1, "unexpected account or amount parameters")
         amount, = amounts
-        m = effects[0 if move else 1]["bind"]
+        m = bind(effects[0 if move else 1])
         expected = []
         if not move:
-            t = effects[0]["bind"]
-            expected.append(dict(op="get", field=total, bind=t))
-        expected.append(dict(op="get", field=balances, bind=m))
+            t = bind(effects[0])
+            expected.append(Get(field=total, bind=t))
+        expected.append(Get(field=balances, bind=m))
         for index, owner in enumerate(owners):
             op = "+" if role == "credit" or index == 1 else "-"
-            prior = effects[len(expected)]["bind"]
-            expected += [dict(op="let", bind=prior, value=f"{m}.get({owner}.clone()).unwrap_or(0)"),
-                         dict(op="map_set", variable=m, index=owner, value=f"{prior}{op}{amount}")]
+            prior = bind(effects[len(expected)])
+            expected += [Let(bind=prior, value=f"{m}.get({owner}.clone()).unwrap_or(0)"),
+                         MapSet(variable=m, index=owner, value=f"{prior}{op}{amount}")]
         if not move:
-            expected.append(dict(op="set", field=total, value=f"({t}{op}{amount})"))
-    expected.append(dict(op="set", field=balances, value=m))
-    locals_ = {e["bind"]: f"Map<Address,{ty}>" if e["bind"] == m else ty
-               for e in expected if "bind" in e}
+            expected.append(Set(field=total, value=f"({t}{op}{amount})"))
+    require(None not in (m, *(bind(e) for e in expected if isinstance(e, Let))), "template local is unbound")
+    expected.append(Set(field=balances, value=m))
+    locals_ = {bind(e): f"Map<Address,{ty}>" if bind(e) == m else ty
+               for e in expected if bind(e) is not None}
     require(row["local_types"] == locals_, "unexpected local types")
     require(effects == expected, f"ordered effects do not implement the {role} template")
 

@@ -12,7 +12,8 @@ proposed statements again against the guarded transition model.
 
 from math import gcd
 
-from . import slot_invariants, slot_model, slot_relations
+from . import effect_records, slot_invariants, slot_model, slot_relations
+from .effect_records import Get, Let, Set
 from .execution import require
 from .storage_effects import result_types
 
@@ -130,13 +131,13 @@ def _guarded_columns(fields, row, keys, columns, signed):
     # The slot model forbids rebinding. Reuse its validated expressions as
     # extra observations so intermediate and overwritten values aren't lost.
     # An unbound terminal get ends execution early and adds no numeric check.
-    effects = [item for item in row["effects"] if item["op"] != "get" or "bind" in item]
-    values = [item["value"] for item in effects if item["op"] in ("let", "set")]
+    effects = [item for item in effect_records.of(row) if not (isinstance(item, Get) and item.bind is None)]
+    values = [item.value for item in effects if isinstance(item, (Let, Set))]
     values.extend(row.get("result_expressions", []))
     _, observations = slot_relations._execute(fields, dict(row, effects=effects, result_expressions=values))
     if signed:
-        types = [fields[item["field"]]["type"] if item["op"] == "set" else row["local_types"][item["bind"]]
-                 for item in effects if item["op"] in ("let", "set")]
+        types = [fields[item.field]["type"] if isinstance(item, Set) else row["local_types"][item.bind]
+                 for item in effects if isinstance(item, (Let, Set))]
         types.extend(result_types(row["output"])[:len(row.get("result_expressions", []))])
         return _signed_columns(fields, row, keys, columns, observations, types)
     guards = {tuple(form.get(k, 0) for k in keys) for form in observations if any(x < 0 for x in form.values())}
