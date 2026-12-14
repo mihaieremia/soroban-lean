@@ -168,6 +168,10 @@ def program(row, fields, field, member=None):
             if effect.bind is not None and isinstance(effect, effect_records.Get):
                 free(effect.bind)
             continue
+        if isinstance(effect, effect_records.FieldSet) and effect.variable not in records and effect.variable not in maps:
+            # A member of a local struct the map never receives (e.g. an event literal): no map effect.
+            # A map write needs a tracked entry, so such a value cannot reach the map.
+            continue
         if committed is not None:
             raise Unsupported(f"{effect.op} effect after the map commit")
         if (isinstance(effect, effect_records.Get) and effect.field == field and effect.bind is not None
