@@ -22,6 +22,7 @@ import time
 from .evidence import fingerprint
 from .execution import CheckError, require
 from .goals import unique_object
+from . import skill_library
 from .stages import _seconds
 
 FORMAT = "srbl-router-v1"
@@ -137,7 +138,7 @@ class Router:
 
     def __init__(self, directory, *, provider="offline", responses=None, attempts=2,
                  budget=60, timeout=30, max_requests=32, max_usd=None, synthetic_root=None, permit=None,
-                 authorization=None):
+                 authorization=None, skills="auto", force_skills=()):
         require(provider in ("offline", "recorded", "claude", "codex"), "unknown provider")
         require(provider != "codex" or max_usd is None, "Codex reports no cost estimate, bound it by requests and seconds")
         require(type(attempts) is int and attempts > 0 and type(max_requests) is int and max_requests > 0,
@@ -151,7 +152,14 @@ class Router:
         self.limits = dict(attempts=attempts, budget=budget, timeout=timeout,
                            max_requests=max_requests, max_usd=max_usd)
         self.permit = permit
+        require(skills in skill_library.MODES, "unknown skills mode")
+        self.skills = skills
+        self.force_skills = tuple(sorted(set(force_skills)))
         self.identity = dict(provider=provider)
+        if provider != "offline":
+            # A journal answered under one skill library never replays under another.
+            library = skill_library.library_digest() if skills != "off" else None
+            self.identity.update(skills=dict(mode=skills, force=list(self.force_skills), library_sha256=library))
         self.authorization = authorization
         if authorization is not None:
             from .provider_authorization import Authorization
@@ -204,22 +212,32 @@ class Router:
         with self._locked() as state:
             rows = state["events"]
             return dict(provider=self.provider, origin=state["identity"]["provider"],
+                        skills=state["identity"].get("skills"),
                         requests=len(rows), elapsed=sum(r["elapsed"] for r in rows),
                         estimated_usd=_estimate(rows),
                         limits=self.limits.copy(), sha256=fingerprint(state),
                         events=[{k: v for k, v in r.items() if k != "response"} for r in rows])
 
+    def _prompt(self, dispatch, row):
+        """Stage instruction preamble: the fixed contract, then the selected skills."""
+        selected = skill_library.select(dispatch["stage"], dispatch["packet"], self.skills,
+                                        force=self.force_skills)
+        record = skill_library.manifest(selected)
+        row["skills"] = dict(loaded=[s["name"] for s in record["loaded"]], sha256=record["sha256"])
+        return PROMPT + skill_library.render(selected) + _encode(dispatch)
+
     def _response(self, request, index, deadline, row, allowance):
         if self.provider == "recorded":
+            self._prompt(request, row)  # Record the skills a live provider would receive.
             if index >= len(self.responses):
                 raise _Refusal("no recorded response remains")
             answer = deepcopy(self.responses[index])
             if answer == {"_error": "timeout"}:
                 raise subprocess.TimeoutExpired("recorded", 0)
         elif self.provider == "codex":
-            answer = _codex(PROMPT + _encode(request), deadline, row)
+            answer = _codex(self._prompt(request, row), deadline, row)
         else:
-            answer = _claude(PROMPT + _encode(request), deadline, row, allowance)
+            answer = _claude(self._prompt(request, row), deadline, row, allowance)
         if answer == {"_error": "refused"}:
             raise _Refusal("provider declined the request")
         require(isinstance(answer, dict) and answer and "_error" not in answer and

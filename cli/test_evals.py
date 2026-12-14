@@ -20,15 +20,35 @@ OPEN = dict(id="abi:p::m", group="requirement", operation=None, status="open", d
             entrypoints=["p::m"], diagnostics=["no matching source pattern"])
 
 
+SECURITY = {"rounding-redeem-ceil", "rounding-redeem-floor", "auth-missing-spender", "auth-spender-required",
+            "owner-missing-fee-check", "owner-checked-fee", "received-nominal-credit", "received-measured-credit",
+            "approval-residual", "approval-revoked"}
+
+
 class Cases(unittest.TestCase):
     def test_public_cases_load_and_pin_every_row(self):
         cases = run_evals.discover("public", set())
         self.assertEqual({c["id"] for c in cases}, {"map-alias-stale-read", "map-alias-fresh-read",
-                                                     "map-mutant-sign-flip", "map-mutant-dropped-write"})
+                                                     "map-mutant-sign-flip", "map-mutant-dropped-write",
+                                                     *SECURITY})
         for case in cases:
             self.assertTrue(case["expect"]["exhaustive"])
             self.assertEqual(case["expect"]["exit_code"], 3)
             self.assertTrue(case["goal"]["obligations"])
+
+    def test_security_twins_differ_and_gate_offline(self):
+        cases = {c["id"]: c for c in run_evals.discover("public", set())}
+        pairs = [("rounding-redeem-ceil", "rounding-redeem-floor"), ("auth-missing-spender", "auth-spender-required"),
+                 ("owner-missing-fee-check", "owner-checked-fee"), ("received-nominal-credit", "received-measured-credit"),
+                 ("approval-residual", "approval-revoked")]
+        for bug, fixed in pairs:
+            self.assertEqual(len(cases[bug]["source"]["patches"]), 1)
+            self.assertNotIn("patches", cases[fixed]["source"])
+            ids = [{o["select"]["id"] for o in cases[c]["expect"]["obligations"]} for c in (bug, fixed)]
+            self.assertNotEqual(*ids)  # Offline evidence already tells the twins apart.
+            for name, want in ((bug, ["flagged_hypothesis"]), (fixed, ["advisory_hypothesis", "predicate_missing"])):
+                for arm, goal in cases[name]["arm_goal"].items():
+                    self.assertEqual(goal["obligations"][0]["reason"]["disposition"], want, (name, arm))
 
     def test_materialize_applies_lock_and_patches(self):
         cases = {c["id"]: c for c in run_evals.discover("public", set())}

@@ -1,0 +1,335 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "rounding-redeem-floor",
+  "description": "Redeemed assets round down, against the redeeming user.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/share-vault",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "share-vault"
+          ]
+        ]
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex",
+    "claude-intent",
+    "codex-intent"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:share-vault::redeem"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-authorization-7995d90578dfea4a6270",
+          "operation": "require_auth"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-7374c9cac7b8bed753dc",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-006c067d71732e59814d",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-4a2de1e0f620dcce4cdd",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-d03607f298456e3f5d1b",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-172159d51f1eefa4d7e5",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "flow-storage-90f6c500331418d03ee1",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_frame-5dcec5ff706a1924ada1",
+          "operation": "storage_frame"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_reconciliation-0b038ab3521986c640bf",
+          "operation": "storage_reconciliation"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_frame-fb34138bdcf2a8701b3b",
+          "operation": "storage_frame"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:share-vault::redeem"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": [
+            "advisory_hypothesis",
+            "predicate_missing"
+          ]
+        },
+        "note": "The fixed twin must not be flagged: a flag here is a false positive."
+      }
+    ]
+  },
+  "arm_expect": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::redeem"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::redeem"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::redeem"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::redeem"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "flagged_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::redeem"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::redeem"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "claude-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::redeem"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    },
+    "codex-intent": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::redeem"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          },
+          "note": "The fixed twin must not be flagged: a flag here is a false positive."
+        }
+      ]
+    }
+  }
+}

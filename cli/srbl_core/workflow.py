@@ -85,6 +85,10 @@ def configure(name, sub):
         sub.add_argument("--independent-judge", action="store_true")
         sub.add_argument("--provider-max-usd", type=float, help="Claude subscription usage estimate cap")
         sub.add_argument("--max-requests", type=int, default=32)
+        sub.add_argument("--skills", choices=("auto", "off", "all"), default="auto",
+                         help="Security skills sent to providers: by stage and trigger (auto), none, or every stage skill")
+        sub.add_argument("--skill", action="append", default=[], metavar="NAME",
+                         help="Always load this security skill for its stages (repeatable)")
         sub.add_argument("--require-coverage", action="store_true", help="Reject excluded methods")
         sub.add_argument("--out", type=Path, required=name != "repo",
                          help="Fresh evidence directory (repo defaults to .srbl/runs under cwd)")

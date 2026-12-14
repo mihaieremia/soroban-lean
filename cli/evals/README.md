@@ -38,6 +38,8 @@ setup error.
 | codex | `--mode hybrid --provider codex --synthetic-root ROOT` | `--max-requests`, `--provider-budget` seconds |
 | claude-intent, codex-intent | the provider flags plus `--draft-intent` | as above |
 
+Provider arms also pass `--skills` from `--provider-skills` (default `auto`).
+
 The intent arms also ask the provider for intended storage relations from the
 interface alone: endpoint names, argument names and types, ABI docs and
 declared storage fields, never method bodies. These become locked
@@ -137,6 +139,20 @@ witness in Lean and checks the fixed twin. It infers drafts from the
 implementation, so each mutant's draft describes the mutated behavior and is
 checked. Both mutant goals stay unmet until an independent intent can be
 pinned for map reconciliation.
+
+Five security twin pairs exercise the provider skills, one small fixture
+each: `share-vault` (redeem rounds up, against floor), `allowance-ledger`
+(`transfer_from` without the spender's `require_auth`), `fee-config`
+(`set_fee_bps` without the administrator check), `deposit-pool` (credits the
+nominal amount instead of the measured balance delta) and `strategy-vault`
+(an approval to the strategy is never revoked). The offline arm pins every
+row exhaustively by id, so a change that loses evidence fails the suite.
+The goal for a defective twin is a `flagged_hypothesis` on the endpoint; for
+the fixed twin it is the absence of a flag, so a false positive is measured.
+Compare provider arms with and without skills by running the same arms with
+`--provider-skills auto` and `--provider-skills off` into two output
+directories. Receipts record the loaded skills per request and the library
+digest.
 
 ## Private cases
 

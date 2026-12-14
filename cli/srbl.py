@@ -84,6 +84,7 @@ def main():
         ("prove", "Try bounded tactic drafts against a fixed Lean theorem"),
         ("statements", "Generate a candidate lock for reviewing theorem statements"),
         ("suite", "Run cross-contract Wasm regressions and audit existing Lean models"),
+        ("skills", "List, show or select the security skills sent to providers"),
     ):
         sub = subs.add_parser(name, help=description)
         sub.add_argument("--json", action="store_true", help="Write machine-readable results to stdout")
@@ -91,6 +92,12 @@ def main():
             sub.add_argument("--manifest", type=Path, default=None if name in ("doctor", "verify") else Path(MANIFEST))
         if name in workflow.COMMANDS:
             workflow.configure(name, sub)
+        if name == "skills":
+            sub.add_argument("action", choices=("list", "show", "select"))
+            sub.add_argument("name", nargs="?", help="Skill name for show")
+            sub.add_argument("--stage", help="Provider stage for select")
+            sub.add_argument("--packet", type=Path, help="JSON packet file for select")
+            sub.add_argument("--mode", choices=("auto", "off", "all"), default="auto")
         if name == "pipeline":
             from srbl_core import pipeline
             pipeline.configure(sub)
@@ -299,6 +306,20 @@ def main():
                 with args.lean.open("x") as stream:
                     stream.write(bindings(data))
             print(json.dumps(data, indent=2))
+            return 0
+        if args.command == "skills":
+            from srbl_core import skill_library
+            if args.action == "list":
+                print(json.dumps(skill_library.describe(), indent=2))
+            elif args.action == "show":
+                require(args.name, "skills show needs a skill name")
+                skill = skill_library.show(args.name)
+                print(json.dumps(skill, indent=2) if args.json else skill["body"], end="" if not args.json else "\n")
+            else:
+                require(args.stage in skill_library.STAGES and args.packet, "skills select needs --stage and --packet")
+                packet = json.loads(args.packet.read_text())
+                chosen = skill_library.select(args.stage, packet, args.mode)
+                print(json.dumps(skill_library.manifest(chosen), indent=2))
             return 0
         if args.command == "scalar":
             from srbl_core.scalar import draft

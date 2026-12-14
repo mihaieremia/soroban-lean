@@ -123,24 +123,27 @@ Read summary.md, report.json and replay/report.json. Exit 3 means open productio
 
 ### 6. Agent guidance and autonomous proof engineering
 
-Inspect `agents.py`, `authoring.py`, `infer.py`, `invariant_compiler.py`, `invariant_paths.py`, `functional_review.py`, `proof_repair.py`, `theorem_registry.py` and the repository commands. Existing agent and repair modules provide a starting point. Implement a versioned, wheel-packaged skill library available to the CLI offline. Proposed commands such as `srbl skills list` and `srbl skills show storage` are design targets. Confirm current command availability before documenting anything as shipped.
+Shipped: a versioned security skill library in `cli/srbl_core/skills/` (`srbl-skills-v1`), packaged in the wheel and resolved offline by `cli/srbl_core/skill_library.py`. `srbl skills list`, `srbl skills show NAME` and `srbl skills select --stage S --packet FILE` inspect it. It replaces the eight workflow skills proposed earlier: discovery, translation, storage tracing, replay and reporting are deterministic CLI stages, not provider guidance. What providers lacked was skepticism, so every skill is about finding defects.
 
-Each skill should declare its purpose, input evidence, allowed edits, output schema, examples, validation command, stopping condition and unsupported cases. Resolve guidance from installed package resources. Hash guidance and tool versions in the run manifest. Keep provider adapters interchangeable and optional. A fresh consumer must be able to run the deterministic workflow without a subscription.
+`core.md` is always loaded: state the intended rules from names, types and docs before reading a body, enumerate hypotheses per argument and per external call, compare, then report a concrete counterexample. Describing a defect and answering `matched` is a contradiction. Locked requirements and frozen statements are never edited. Eleven class skills follow the same layout (Checks, Theorem shapes, Counterexample hypotheses, Output) and cite the existing Lean library:
 
-Provide these skills and test them in the installed CLI.
-
-| Skill | Required output |
+| Skill | Class |
 | --- | --- |
-| Repository discovery | Workspace and ABI inventory, macro expansion provenance, method-to-source map and unresolved declarations |
-| Translation | Typed call graph, compiler identities, translation diagnostics and exact residual dependencies |
-| Storage tracing | Ordered action records, key-equality cases, before and after values, return, failure, TTL and frame effects |
-| Requirement authoring | Typed JSON proposals with source citations, design citations, intent classification, preconditions and counterexamples to overbroad statements |
-| Lean theorem authoring | Frozen propositions over extracted functions, explicit state relation, initialization, success, failure and reachability claims |
-| Proof search | Compatible checked lemmas, bounded tactics, diagnostics and proof-only repair with immutable claim hashes |
-| Specification review | Independent checks for missing endpoints, vacuity, contradictory premises, unsupported assumptions and weakened claims |
-| Replay and reporting | Independent inventory reconstruction, dependency comparison, kernel audit, evidence links and exact open obligations |
+| `rounding` | conversions round against the user; BPS/WAD/RAY floor, ceil, half-up (`RoundingSigned.lean`) |
+| `authorization` | `require_auth` on the debited address; spender versus `from`; allowance paths |
+| `privileged-access` | owner, role and pause guards (`OzGuards.lean`, `OpenZeppelin/*`); re-initialization |
+| `money-flow` | where value enters and leaves; stored accounting tracks custody (`Custody.lean`, `CustodySac.lean`) |
+| `entrypoint-arguments` | negative, zero, aliased, unregistered token, overflow-edge arguments |
+| `arithmetic` | overflow paths, decimal scaling, division by zero, multiply-before-divide (`Int256Specs.lean`) |
+| `external-calls` | repeated calls in one transaction, callbacks, stale reads across calls |
+| `storage` | expected writes, lost updates, key aliasing, frames (`storage_reconciliation`, `storage_frame`) |
+| `return-values` | returns match the state change and the documented meaning |
+| `approvals` | approvals the contract grants are bounded and revoked or consumed |
+| `received-amounts` | credit the measured balance delta; fee-on-transfer and rebasing tokens |
 
-Combine ABI-driven templates, deterministic code patterns, structured inference and optional AI proposals. Keep user-specified requirements locked. Label inferred properties separately. Require explicit provenance for every assumption. Reject silent changes to quantifiers, types, return conditions, failure cases and covered endpoints. A revised requirement receives a new identity and independent review. An assistant cannot approve its own proof by changing the acceptance procedure.
+Every provider request goes through `Router` (`cli/srbl_core/routing.py`). It loads `core` plus up to seven class skills whose `stages` include the request stage and whose `triggers` occur in the outgoing packet (the stage instruction excluded), ranked by saturating trigger hits. Selection is deterministic. `--skills auto|off|all` and repeatable `--skill NAME` on the hybrid commands control it. The journal identity binds the library digest, so a response drafted under one library never replays under another. Each journal event records the loaded skills and the SHA-256 of the rendered skill text, and the eval receipts copy both. `propose`, `plan`, `prove` and `assist` prepend skills to their free-form prompts and record the same manifest. Skills never change a response format or the acceptance procedure: an assistant still cannot approve its own proof by changing the acceptance procedure, and a revised requirement still receives a new identity and independent review.
+
+Open: a skill evaluation per class beyond the five public twin pairs in `cli/evals/cases`, and settlement of provider intent so a skill-guided intent can refute in Lean rather than only flag.
 
 ### 7. CLI evidence, diagnostics and release qualification
 

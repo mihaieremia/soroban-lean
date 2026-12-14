@@ -478,6 +478,7 @@ def arm_flags(arm, args, root):
         flags += ["--provider-max-usd", str(args.provider_max_usd)]
     if arm.endswith("-intent"):
         flags.append("--draft-intent")
+    flags += ["--skills", args.provider_skills]
     return flags
 
 
@@ -528,10 +529,10 @@ def run_case(case, arm, args, ctx):
         if provider:
             events = provider.get("events", [])
             receipt["provider"] = dict(
-                provider=provider.get("provider"), requests=provider.get("requests"),
+                provider=provider.get("provider"), requests=provider.get("requests"), skills=provider.get("skills"),
                 estimated_usd=provider.get("estimated_usd"), limits=provider.get("limits"),
                 events=[{k: e.get(k) for k in ("stage", "status", "attempt", "request_sha256", "response_sha256",
-                                                 "estimated_usd", "tokens") if k in e} for e in events])
+                                                 "estimated_usd", "tokens", "skills") if k in e} for e in events])
             timing["provider_seconds"] = round(provider.get("elapsed") or 0, 3)
             journal = run_dir / "queue" / "router.json"
             if journal.is_file():
@@ -661,6 +662,8 @@ def main(argv=None):
     parser.add_argument("--max-requests", type=int, default=20, help="Provider requests per case")
     parser.add_argument("--provider-budget", type=int, default=600, help="Provider seconds per case")
     parser.add_argument("--provider-timeout", type=int, default=120, help="Provider seconds per request")
+    parser.add_argument("--provider-skills", choices=("auto", "off", "all"), default="auto",
+                        help="Security skills the provider arms load (srbl --skills)")
     parser.add_argument("--keep-work", action="store_true", help="Keep temporary workspaces for debugging")
     args = parser.parse_args(argv)
     arms = args.arm or ["offline"]
@@ -693,7 +696,8 @@ def main(argv=None):
                        library=library_info, runner_sha256=digest(Path(__file__).read_bytes()),
                        suite=args.suite, arms=arms,
                        limits=dict(provider_max_usd=args.provider_max_usd, max_requests=args.max_requests,
-                                   provider_budget=args.provider_budget, provider_timeout=args.provider_timeout))
+                                   provider_budget=args.provider_budget, provider_timeout=args.provider_timeout),
+                       provider_skills=args.provider_skills)
     ctx = dict(out=out, wheel=wheel, wheel_sha256=environment["wheel_sha256"], library=library,
                library_info=library_info)
     jobs = [(c, a) for a in arms for c in cases if a in c["arms"]]

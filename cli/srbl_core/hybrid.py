@@ -311,6 +311,7 @@ def _router(args, out, previous=None):
     return Router(out / "queue", provider=args.provider, responses=args.responses,
                   attempts=args.attempts, timeout=args.timeout, budget=args.budget,
                   max_requests=args.max_requests, max_usd=getattr(args, "provider_max_usd", None), synthetic_root=root, permit=permit,
+                  skills=getattr(args, "skills", None) or "auto", force_skills=getattr(args, "skill", None) or (),
                   **({"authorization": authorization} if authorization is not None else {}))
 
 
