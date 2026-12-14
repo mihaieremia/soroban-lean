@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 
+from . import contract_imports
 from .execution import CheckError, commit_info, digest, doctor, require, run, write_json
 from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
@@ -326,6 +327,42 @@ def scan_workspace(args):
             report["blockers"].append(dict(kind="verification_features",
                 recovery="Confirm selected features in the audit and production build before using a v1 manifest."))
         pending.append((pkg, target))
+    # contractimport! reads sibling Wasm at compile time. Build those inputs
+    # first, at the referenced path, and pin every file that exists.
+    built_imports = {}
+    ready = []
+    for pkg, target in pending:
+        name = pkg["name"]
+        report = packages[name]
+        directory = out / name
+        directory.mkdir(exist_ok=True)
+        try:
+            rows, failures = contract_imports.prepare(
+                metadata, pkg, target,
+                lambda stage, argv: scan_stage(stage, argv, root, directory, args.timeout), built_imports)
+        except (OSError, CheckError, ValueError) as error:
+            rows, failures = [], [dict(importer=name, detail=str(error))]
+        report["contract_imports"] = rows
+        for row in rows:
+            if row.get("origin") == "unreproduced":
+                report["blockers"].append(dict(
+                    kind="contract_import_unreproduced", detail=f"{row['file']}:{row['line']} {row['path']}",
+                    recovery="This existing file is hashed but not rebuilt; the scan cannot show where it "
+                             "came from. Remove it or build it reproducibly before relying on the importer."))
+        if failures:
+            report.update(status="build_failed", error="contractimport inputs unavailable")
+            for row in failures:
+                build = row.get("build", {})
+                report["blockers"].append(dict(
+                    kind="contract_import",
+                    detail=(f"{row['importer']} {row.get('file')}:{row.get('line')} {row.get('literal')!r}: "
+                            f"{row.get('kind', 'error')}" + (f" ({row['detail']})" if row.get("detail") else "")),
+                    recovery="Build the imported contract at exactly the referenced path and target, "
+                             "or correct the contractimport! path.",
+                    **({"log": build["log"]} if build.get("log") else {})))
+            continue
+        ready.append((pkg, target))
+    pending = ready
     while pending:
         retry = []
         for pkg, target in pending:
@@ -340,6 +377,13 @@ def scan_workspace(args):
             report["builds"].append(build)
             if build["status"] != "passed":
                 retry.append((pkg, target))
+                continue
+            try:
+                contract_imports.recheck(report["contract_imports"])
+            except CheckError as error:
+                report.update(status="build_failed", error=str(error))
+                report["blockers"].append(dict(kind="contract_import", detail=str(error),
+                                               recovery="Repeat the scan without concurrent builds."))
                 continue
             wasm = directory / (target["name"].replace("-", "_") + ".wasm")
             try:
@@ -359,6 +403,10 @@ def scan_workspace(args):
                 build = report["builds"][-1]
                 detail = "\n".join(build["diagnostics"]) or build["error"]
                 report["blockers"].append(blocker("build", detail, build["log"]))
+                unread = contract_imports.explain(report["contract_imports"])
+                if unread:
+                    report["blockers"].append(dict(kind="contract_import", detail="\n".join(unread),
+                        recovery="The build may need these contractimport! inputs; build or commit them."))
             break
         pending = retry
 
