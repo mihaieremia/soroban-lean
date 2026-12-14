@@ -1,15 +1,16 @@
-"""Connect extracted persistent map reads to compatible ordered write pairs."""
+"""Connect extracted persistent map reads to compatible ordered writes."""
 from .storage_transition import identifier, render
 
 
 def matching_slot(writer, reader):
     writes = writer["writes"]
-    if len(writes) != 2 or any(w["durability"] != "persistent" or w["key"][0] != reader["key"][0]
-                               for w in writes):
-        return None
     # Select the last write to this key before checking its type.
-    for i in (1, 0):
+    for i in reversed(range(len(writes))):
         w = writes[i]
+        if w["durability"] != "persistent":
+            continue
+        if w["key"][0] != reader["key"][0]:
+            return None
         if tuple(w["key"]) != tuple(reader["key"]):
             continue
         ty, value = w["value"]
@@ -17,6 +18,59 @@ def matching_slot(writer, reader):
             return i
         return None
     return None
+
+
+def split_steps(writes):
+    lines = ["  unfold initializeLedger at ok"]
+    if len(writes) == 2:
+        lines.append("  unfold writePair at ok")
+    lines.append("  have rest0 := commit_run ok")
+    for j in range(len(writes) - 1):
+        lines.append(f"  obtain ⟨mid{j}, step{j}, rest{j+1}⟩ := split_write (cell{j} ctx) value{j} rest{j}")
+    lines.append(f"  have step{len(writes)-1} := rest{len(writes)-1}")
+    return lines
+
+
+def readback(writes, slot):
+    """Prove noninterference for every subsequent write, including other namespaces."""
+    lines = [f"  have loaded{slot} := (cell{slot} ctx).set_readback step{slot}"]
+    first = writes[slot]
+    for j in range(slot + 1, len(writes)):
+        later = writes[j]
+        lines.extend([f"  have ne{slot}_{j} : (cell{slot} ctx).slot ≠ (cell{j} ctx).slot := by", "    intro eq"])
+        if first["durability"] != later["durability"]:
+            lines.append("    have impossible := congrArg SorobanLean.Host.Storage.Slot.durability eq")
+        else:
+            if first["key"][0] != later["key"][0] or first["key"][1] == later["key"][1]:
+                raise ValueError("unresolved or overwritten slot")
+            key = "SrblTypes.T_" + identifier(first["key"][0].split("::")[-1])
+            variant = identifier(first["key"][1])
+            other = identifier(later["key"][1])
+            lines.extend([f"    have impossible : {key}.v_{variant} = .v_{other} :=",
+                          f"      {key}.codec.injective (congrArg SorobanLean.Host.Storage.Slot.key eq)"])
+        lines.extend(["    cases impossible",
+                      f"  have loaded{slot} := ((cell{j} ctx).set_frame (cell{slot} ctx) ne{slot}_{j} step{j}).trans loaded{slot}"])
+    return lines
+
+
+def final_values(writes):
+    slots = []
+    for i, item in enumerate(writes):
+        later = [w for w in writes[i+1:] if w["durability"] == item["durability"]]
+        if any(tuple(item["key"]) == tuple(w["key"]) for w in later):
+            continue
+        if any(item["key"][0] != w["key"][0] for w in later):
+            raise ValueError("cross-codec storage key equality unresolved")
+        slots.append(i)
+    goals = " ∧\n    ".join(f"(cell{i} ctx).read t = .ok (some value{i})" for i in slots)
+    lines = ["", "theorem final_values (ctx : Context) (s t : State)",
+             "    (ok : runTx (initializeLedger ctx) s = (.ok (), t)) :", f"    {goals} := by",
+             *split_steps(writes)]
+    for slot in slots:
+        lines.extend(readback(writes, slot))
+    terms = [f"loaded{i}" for i in slots]
+    lines.append("  exact " + (terms[0] if len(terms) == 1 else "⟨" + ", ".join(terms) + "⟩"))
+    return "\n".join(lines) + "\n"
 
 
 def generate(reader, writers):
@@ -29,18 +83,8 @@ def generate(reader, writers):
         names += [ns + ".after_commit", ns + ".after_failure"]
         body = render(writer["writes"], writer["endpoint"].split("::")[0])
         body = body.split("namespace RecordProof.Ledger\n", 1)[1].split("end RecordProof.Ledger")[0]
-        if slot == 1:
-            proof = "  have loaded := result.1"
-        else:
-            key = "T_" + identifier(reader["key"][0].split("::")[-1])
-            variant = identifier(reader["key"][1])
-            other = identifier(writer["writes"][1]["key"][1])
-            proof = f"""  have ne : (cell0 ctx).slot ≠ (cell1 ctx).slot := by
-    intro eq
-    have impossible : {key}.v_{variant} = .v_{other} :=
-      {key}.codec.injective (congrArg SorobanLean.Host.Storage.Slot.key eq)
-    cases impossible
-  have loaded := result.2 ne"""
+        writes = writer["writes"]
+        proof = "\n".join(split_steps(writes) + readback(writes, slot))
         sections.append(f"""
 namespace {ns}
 {body}
@@ -48,9 +92,8 @@ open SorobanLean.Host
 theorem after_commit (ctx : Context) (s t : State) (owner : StellarAsset.Address)
     (ok : runTx (initializeLedger ctx) s = (.ok (), t)) :
     readLedger ctx t owner = .ok (.ok none) := by
-  have result := read_after_pair (cell0 ctx) value0 (cell1 ctx) value1 ok
 {proof}
-  exact read_present ctx t owner value{slot} loaded
+  exact read_present ctx t owner value{slot} loaded{slot}
 
 theorem after_failure (ctx : Context) (s t : State) (owner : StellarAsset.Address) (e : HostError)
     (bad : runTx (initializeLedger ctx) s = (.error e, t)) :

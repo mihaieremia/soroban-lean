@@ -125,7 +125,7 @@ def plan(subject):
         laws = map_read_transition.laws(model)
         if subject.get("writers"):
             extra, chained = transition_chain.generate(model, subject["writers"])
-            generated = "import SorobanLean.SDK.WriteRead\n" + generated
+            generated = "import SorobanLean.SDK.WriteSequence\n" + generated
             names = names + extra
             laws += chained
         assumption = ("Outer map admission and ordered raw entries. "
@@ -137,8 +137,9 @@ def plan(subject):
         if len(writes) == 2:
             names += ["committed", "second_failure"]
             laws += "\n" + _PAIR
-        else:
-            laws += "\n"
+        generated = "import SorobanLean.SDK.WriteSequence\n" + generated
+        names.append("final_values")
+        laws += transition_chain.final_values(writes)
         assumption = "Ordered decoded writes projected from Wasm-target rlib LLBC."
     result["theorems"] = ["RecordProof.Ledger." + name for name in names]
     header, body = generated.split("namespace RecordProof.Ledger", 1)

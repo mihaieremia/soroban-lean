@@ -190,7 +190,7 @@ an inner model error, separate from outer host errors. Exact production
 trap propagation and resource charging remain open.
 
 The [chain generator](../../cli/srbl_core/transition_chain.py) pairs a read
-with each compatible two-write endpoint in the same extraction. It selects
+with each compatible write sequence in the same extraction. It selects
 the last write to the persistent key and checks that it stores an empty map
 with the same record type. After commit, every owner lookup returns None.
 After failure, the entire lookup result agrees with the pre-call result.
@@ -198,7 +198,14 @@ Both statements use the same ledger context. TTL advancement, intervening
 transactions and production dispatch are outside these laws. Each producer
 is recorded in order in the read receipt's `chains` list.
 
-For writes the checker derives a storage and TTL rollback theorem. For two writes it
+For writes the checker derives storage and TTL rollback and final readbacks.
+The [sequence laws](../../SorobanLean/SDK/WriteSequence.lean) decompose a
+successful commit into individual steps. The generator selects the last
+write to each key within its storage class and proves that later writes
+preserve that slot. It leaves equality between different key codecs open.
+The [five-write fixture](../../experiments/strict/SequenceRegistry.rs)
+overwrites both persistent keys and stores a separate temporary value.
+Instance writes describe the frame view before host persistence. For two writes it
 also checks the second failure and successful typed readbacks, requiring
 different slots to retain the first value. The proof assumes decoded
 storage operations. No disposition closes the source, SDK, production host

@@ -29,7 +29,8 @@ jq -e '
   (.strict.endpoints | length) == 2 and
   (.strict.endpoints["strict-registry::initialize"].transition |
     .status == "checked_under_model" and .writes == 2 and
-    (.statements | keys) == ["RecordProof.Ledger.committed", "RecordProof.Ledger.rollback",
+    (.statements | keys) == ["RecordProof.Ledger.committed", "RecordProof.Ledger.final_values",
+                            "RecordProof.Ledger.rollback",
                             "RecordProof.Ledger.second_failure"]) and
   (.strict.endpoints["strict-registry::read"].transition |
     .status == "checked_under_model" and .writes == 0 and

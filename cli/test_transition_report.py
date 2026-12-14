@@ -22,6 +22,21 @@ class TransitionTests(unittest.TestCase):
                 self.assertIn("codec", row["diagnostic"])
                 self.assertNotIn("statements", row)
 
+    def test_last_write_per_namespace(self):
+        reader = dict(key=["crate::Key", "Accounts"], record="crate::Position")
+        accounts = dict(key=reader["key"], durability="persistent",
+                        value=(("map", "soroban_sdk::address::Address", reader["record"]), "empty"))
+        supply = dict(key=["crate::Key", "Supply"], durability="persistent", value=("i128", 42))
+        temporary = dict(accounts, durability="temporary", value=("i128", 7))
+        writes = [supply, accounts, accounts, temporary, dict(supply, value=("i128", 0))]
+        self.assertEqual(tr.transition_chain.matching_slot(dict(writes=writes), reader), 2)
+        text = tr.transition_chain.final_values(writes)
+        for i in range(len(writes)):
+            self.assertEqual(f"(cell{i} ctx).read t" in text, i in [2, 3, 4])
+        writes.append(dict(temporary, durability="persistent"))
+        self.assertIsNone(tr.transition_chain.matching_slot(dict(writes=writes), reader))
+        self.assertEqual(tr.transition_chain.matching_slot(dict(writes=[accounts]), reader), 0)
+
     def test_source_required(self):
         for source in ({"status": "open"}, {"status": "resolved", "trait_impl": True}):
             with self.assertRaisesRegex(tr.UnsupportedTransition, "resolved inherent"):
@@ -72,7 +87,7 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(init["status"], "checked_under_model")
         self.assertEqual(init["writes"], 2)
         self.assertEqual(set(init["statements"]), {"RecordProof.Ledger." + name for name in
-                                                   ("committed", "second_failure", "rollback")})
+                                                   ("committed", "second_failure", "rollback", "final_values")})
         read = rows[package + "::read"]["transition"]
         self.assertEqual(read["status"], "checked_under_model")
         self.assertEqual(read["writes"], 0)
