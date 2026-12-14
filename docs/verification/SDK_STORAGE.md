@@ -576,3 +576,35 @@ for independent checks of method names, both argument orders, malformed
 inputs and rejection before mutation. The modeled ID is supplied by the
 caller. These proofs do not establish which Wasm is deployed there, or
 cover other methods, raw guest handles, execution costs or VM dispatch.
+
+### Checking the installed code digest
+
+For a direct getter with compatible writers, strict verification pins
+`dispatch_wasm` to the scanned Wasm artifact. Inspection checks its bytes
+against the package and schema digests and regenerates the embedded
+`artifactHash`. An absent or malformed SHA-256 pin prevents generation.
+
+`History.runInstalled` is a separate entry point for one invocation on a
+restored ledger. It resolves the executable using `Host.Dispatch.resolve`
+(including external references and footprint checks), requires a code entry
+with actual bytes, and recomputes the digest using the Lean SHA-256 model.
+The instance’s resolved hash and the code digest must both match the pin.
+A hash-only code marker is insufficient. The canonical argument check then
+selects a writer. Accepted calls use the modeled host registry and ordinary
+or recovering invocation. The selected handler has checked frame and event
+effects.
+
+* `installed_identity` binds any returned response, including host errors,
+  to the resolved executable, stored bytes, digest and canonical invocation.
+* `installed_rejected` returns the unchanged state and no local response
+  for an unverified installation or unresolved writer.
+* `installed_bound` equates this route to the decoded writer invocation
+  given valid public symbol and reentry checks.
+* `installed_frame` preserves the queried slot in a different namespace
+  under those same preflight conditions.
+
+Existing decoded histories do not automatically check deployment on each
+step. The guard checks the supplied state each time `runInstalled` is used.
+The ledger snapshot, restoration, SHA-256 implementation correspondence
+and collision resistance remain assumptions. Matching hashes do not
+establish compiled Wasm semantics, VM execution or resource equivalence.

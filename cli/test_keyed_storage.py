@@ -13,6 +13,7 @@ class KeyedStorage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         root = Path(os.environ["SRBL_KEYED_RUN"]).resolve()
+        cls.wasm = root / "wasm/strict_registry.wasm"
         cls.doc = tr.read(root / "capture/contract.llbc")
         cls.schema = type_compiler.extract(root / "wasm/strict_registry.wasm", crate=root)
         src = root / "src/lib.rs"
@@ -41,7 +42,8 @@ class KeyedStorage(unittest.TestCase):
         self.assertEqual([w.get("value_slot") for w in writers], [None, 0, 1])
         proof = tr.plan(subject)
         for claim in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits",
-                        "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history"):
+                        "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history",
+                        "installed_identity", "installed_rejected", "installed_bound", "installed_frame"):
             self.assertIn("RecordProof.Ledger.History." + claim, proof["theorems"])
         self.assertIn("Writer1.target ctx a0 a1).key, some a0", proof["source"])
         self.assertIn("Writer2.target ctx a0 a1).key, some a1", proof["source"])
@@ -54,6 +56,20 @@ class KeyedStorage(unittest.TestCase):
                 self.assertNotIn("writers", tr._subject(self.schema, models["position"], {"wrong": wrong}))
                 with self.assertRaisesRegex(UnsupportedTransition, "incompatible keyed history"):
                     tr.plan(dict(subject, writers=[wrong]))
+
+    def test_dispatch_artifact(self):
+        from srbl_core.execution import CheckError
+        package = dict(wasm=tr.digest(self.wasm), schema=tr.fingerprint(self.schema))
+        self.assertEqual(tr._writer_artifact(self.schema, package, self.wasm), package["wasm"])
+        models = {n: tr.project(self.doc, src, n) for n, src in self.sources.items()}
+        subject = tr._subject(self.schema, models["position"], models)
+        self.assertIn("def artifactHash : ContractTtl.Hash := 0x" + package["wasm"], tr.plan(subject)["source"])
+        wrong = dict(self.schema, wasm_sha256="0" * 64)
+        with self.assertRaisesRegex(CheckError, "different writer dispatch artifact"):
+            tr._writer_artifact(wrong, dict(package, schema=tr.fingerprint(wrong)), self.wasm)
+        for malformed in (None, "0" * 63, "g" * 64):
+            with self.assertRaisesRegex(UnsupportedTransition, "invalid writer Wasm digest"):
+                tr.plan(dict(subject, schema=dict(self.schema, wasm_sha256=malformed)))
 
     def test_field_order(self):
         model = tr.project(self.doc, self.sources["exists"], "exists")

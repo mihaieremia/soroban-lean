@@ -1,5 +1,5 @@
 """Compose decoded direct storage calls from one compiler subject."""
-from . import keyed_dispatch, storage_operations as ops
+from . import keyed_dispatch, pinned_dispatch, storage_operations as ops
 from .storage_transition import require
 
 
@@ -28,7 +28,8 @@ def generate(reader, writers, schema, codecs):
     query = "target ctx" + args
     output = codecs["abi_codecs"][reader["endpoint"].split("::")[-1] + "::output:0"]
     names = ["History." + n for n in ("binding", "read_history", "return_history", "disjoint", "preserves", "adaptive_calls", "foreign_edits",
-                        "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history")]
+                        "dispatch_roundtrip", "dispatch_exact", "dispatch_rejected", "dispatch_bound", "dispatch_frame", "dispatch_history",
+                        "installed_identity", "installed_rejected", "installed_bound", "installed_frame")]
     laws = f"""
 namespace History
 open KeyedHistory SorobanLean.SDK.Invocation
@@ -113,6 +114,7 @@ theorem foreign_edits (ctx : Context){params}
   exact foreign_frame ({query}) x.1.val x.2.1 ({query}) (edit ctx{args} x.2.2) x.1.property
 
 {keyed_dispatch.generate(writers, codecs, params, args)}
+{pinned_dispatch.generate(schema, params, args)}
 end History
 """
     return names, laws

@@ -38,5 +38,36 @@ example (ctx : Context) (id : Auth.ContractId) (owner : Domain F_save.input_0) (
       (none, s) := by
   rfl
 
+open SorobanLean.SDK.PinnedDispatch
+
+example (ctx : Context) (owner : Domain F_save.input_0) (targetCall : Dispatch.Target)
+    (recover : Bool) (s : State)
+    (absent : s.contractTtl (ContractTtl.slot (.code artifactHash)) = none) :
+    runInstalled ctx owner targetCall recover s = (none, s) := by
+  apply installed_rejected
+  left
+  cases h : installed ctx s targetCall.contract artifactHash with
+  | false => rfl
+  | true =>
+    obtain ⟨_, bytes, ttl, found, _⟩ := (installed_iff _ _ _ _).mp h
+    rw [absent] at found
+    cases found
+
+example (ctx : Context) (owner : Domain F_save.input_0) (targetCall : Dispatch.Target)
+    (recover : Bool) (s : State) (code : ByteArray) (deadline : Option UInt32)
+    (found : s.contractTtl (ContractTtl.slot (.code artifactHash)) =
+      some ⟨.wasmBytes code, deadline⟩)
+    (changed : codeHash code ≠ artifactHash) :
+    runInstalled ctx owner targetCall recover s = (none, s) := by
+  apply installed_rejected
+  left
+  cases h : installed ctx s targetCall.contract artifactHash with
+  | false => rfl
+  | true =>
+    obtain ⟨_, bytes, ttl, loaded, digest⟩ := (installed_iff _ _ _ _).mp h
+    rw [found] at loaded
+    cases loaded
+    contradiction
+
 end RecordProof.Ledger.History
 #assert_module_standard_axioms
