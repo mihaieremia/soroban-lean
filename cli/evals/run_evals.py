@@ -329,7 +329,26 @@ def prime_library(cache, seed):
         if target.exists():
             shutil.rmtree(target)
         work.rename(target)
+    prime_bridge(target, seed)
     return target, dict(lean_tree_sha256=key, primed_from_commit=(target / ".primed").read_text().strip())
+
+
+BRIDGE_MODULE = "SorobanLeanAeneas.Custody"
+BRIDGE_OLEAN = Path(".lake/build/lib/lean/SorobanLeanAeneas/Custody.olean")
+
+
+def prime_bridge(library, seed):
+    """Build the bridge module that custody claims import, once per primed library."""
+    bridge = library / "aeneas-bridge"
+    if not bridge.is_dir() or (library / ".primed-bridge").is_file():
+        return
+    seeded = seed / "aeneas-bridge" / ".lake" if seed else None
+    if seeded and seeded.is_dir() and not (bridge / ".lake").exists():
+        shutil.copytree(seeded, bridge / ".lake", symlinks=True)
+    proc = subprocess.run(["lake", "build", BRIDGE_MODULE], cwd=bridge, capture_output=True, text=True)
+    need(proc.returncode == 0 and (bridge / BRIDGE_OLEAN).is_file(),
+         "lake build of the custody bridge failed in the primed library:\n" + proc.stdout[-2000:])
+    (library / ".primed-bridge").write_text(BRIDGE_MODULE + "\n")
 
 
 def provider_of(arm):

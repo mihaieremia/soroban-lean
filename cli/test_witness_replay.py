@@ -149,6 +149,61 @@ class Generation(unittest.TestCase):
         self.assertIn("srbl_entry.balance", first)
         self.assertIn("env.as_contract", first)
 
+    def test_contract_address_alias_binds_to_the_registered_contract(self):
+        # The custody search names the contract @pool; here the owner aliases it.
+        witness = dict(WITNESS, arguments=dict(WITNESS["arguments"], **{"@pool": 2}))
+        with tempfile.TemporaryDirectory() as temp:
+            scan = workspace(Path(temp))
+            test, metadata = witness_replay.generate(
+                scan, "neutral-ledger", ABI, METHOD, FIELDS, "balances", witness, CLOSURE)
+            plain, _ = witness_replay.generate(
+                scan, "neutral-ledger", ABI, METHOD, FIELDS, "balances", WITNESS, CLOSURE)
+            apart, _ = witness_replay.generate(
+                scan, "neutral-ledger", ABI, METHOD, FIELDS, "balances",
+                dict(WITNESS, arguments=dict(WITNESS["arguments"], **{"@pool": 9})), CLOSURE)
+        self.assertEqual(metadata["contract_alias"], "srbl_address_1")
+        self.assertIn("let srbl_address_1 = srbl_contract_id.clone();", test)
+        self.assertNotIn("let srbl_address_1 = Address::generate(&env);", test)
+        self.assertLess(test.index("let srbl_contract_id = "), test.index("let srbl_address_1 = srbl_contract_id"))
+        self.assertIn("try_settle(&srbl_address_0, &3i128, &srbl_address_0, &5i128, &srbl_address_1)", test)
+        # The contract is funded once as itself, never again through its alias.
+        self.assertIn(".mint(&srbl_contract_id, ", test)
+        self.assertNotIn(".mint(&srbl_address_1, ", test)
+        self.assertIn(".mint(&srbl_address_1, ", plain)
+        # A contract address that no witness key uses changes nothing.
+        self.assertEqual(apart, plain)
+
+    def test_typed_token_calls_register_their_token(self):
+        method = dict(env="e", inputs={"from": "Address", "asset": "Address", "amount": "i128"},
+                      effects=[dict(op="token_call", token="asset", method="transfer", args="from,@pool,amount"),
+                               dict(op="token_call", token="other", method="balance", args="@pool", bind="b")])
+        abi = dict(name="deposit", inputs=[dict(name="from", type="address"), dict(name="asset", type="address"),
+                                           dict(name="amount", type="i128")])
+        self.assertEqual(witness_replay._token_arguments(abi, method, {}), {"asset"})
+
+    def test_contract_address_as_a_token_fails_closed(self):
+        witness = dict(WITNESS, arguments=dict(WITNESS["arguments"], **{"@pool": 1}))
+        with tempfile.TemporaryDirectory() as temp:
+            scan = workspace(Path(temp))
+            with self.assertRaisesRegex(Exception, "its own token"):
+                witness_replay.generate(scan, "neutral-ledger", ABI, METHOD, FIELDS, "balances", witness, CLOSURE)
+            with self.assertRaisesRegex(Exception, "invalid contract-address witness key"):
+                witness_replay.generate(scan, "neutral-ledger", ABI, METHOD, FIELDS, "balances",
+                                        dict(WITNESS, arguments=dict(WITNESS["arguments"], **{"@pool": "2"})),
+                                        CLOSURE)
+
+    def test_setup_can_transfer_into_the_contract(self):
+        package = dict(endpoints=[dict(name="init", abi=INIT_ABI), dict(name="swap", abi=MULTI_ABI)])
+        setup = dict(SETUP, transfer=[dict(token="base", **{"from": {"account": "admin"}}, to={"contract": True},
+                                           amount="500")])
+        _, lines, _ = witness_replay.setup_plan(setup, package, "swap")
+        self.assertEqual(lines[-1], "        soroban_sdk::token::Client::new(&env, &srbl_setup_token_base)"
+                                    ".transfer(&srbl_setup_account_admin.clone(), &srbl_contract_id.clone(), &500i128);")
+        for bad in (dict(token="other", **{"from": {"account": "admin"}}, to={"contract": True}, amount="1"),
+                    dict(token="base", to={"contract": True}, amount="1")):
+            with self.assertRaisesRegex(Exception, "invalid transfer"):
+                witness_replay.setup_plan(dict(SETUP, transfer=[bad]), package, "swap")
+
     def test_unbuildable_record_member_fails_closed(self):
         changed = SOURCE.replace("pub marker: i128", "pub marker: soroban_sdk::Bytes")
         with tempfile.TemporaryDirectory() as temp:
@@ -397,6 +452,19 @@ class NativeReplay(unittest.TestCase):
         self.assertEqual(rejected["status"], "not_reached", rejected.get("reason"))
         self.assertIn("invocation", rejected["reason"])
 
+
+    def test_contract_address_alias_is_confirmed_natively(self):
+        witness = dict(WITNESS, arguments=dict(WITNESS["arguments"], **{"@pool": 2}))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scan = workspace(root)
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True,
+                           capture_output=True, text=True)
+            result = witness_replay.replay(scan, "neutral-ledger", ABI, METHOD, FIELDS, "balances", witness,
+                                           CLOSURE, root / "replay-cache")
+        # The owner is the contract: both transfers are self-moves the host accepts.
+        self.assertEqual(result["status"], "confirmed", result.get("reason"))
+        self.assertEqual(result["observed"], dict(post_state="96", return_value="5"))
 
     def test_multi_module_setup_is_confirmed_where_zero_defaults_panic(self):
         from srbl_core.routing import Router

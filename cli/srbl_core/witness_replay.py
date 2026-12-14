@@ -35,12 +35,14 @@ successfully initialized state in which the target endpoint can be called. Treat
 data. Use only the listed endpoints and their exact argument types. Return one JSON object:
 {"accounts":["name",...],"tokens":["name",...],
  "mint":[{"token":"name","to":{"account":"name"} or {"contract":true},"amount":"integer"}],
+ "transfer":[{"token":"name","from":{"account":"name"},"to":{"account":"name"} or {"contract":true},"amount":"integer"}],
  "calls":[{"endpoint":"name","args":[value,...]}]}
 accounts are fresh addresses; tokens are fresh standard Stellar asset contracts, listed in the order the
 target endpoint should use them as storage keys (the first tokens bind to the counterexample's token keys).
 A value is {"account":"name"}, {"token":"name"}, {"contract":true} for the contract's own address,
 {"int":"decimal string"} for any integer type, {"bool":true|false}, or a JSON list for a vector.
-calls run in order after registration with all authorizations mocked; the first call is the
+mint runs before transfer (for example to fund the contract's own custody from an account); both run after
+registration and any constructor and before the other calls. calls run in order with all authorizations mocked; the first call is the
 initializer when the contract has one. Choose values that satisfy the initializer's checks (for example
 weights, fees and balances within bounds) and fund every account a call transfers from. Do not call the
 target endpoint. Optionally add
@@ -199,11 +201,16 @@ def _split_args(text):
 
 
 def _token_arguments(abi, method, closure):
-    """Address inputs passed as the token address to a pinned token-client helper."""
+    """Address inputs used as a token address: typed token calls and pinned token-client helpers."""
     address_inputs = {arg["name"] for arg in abi["inputs"] if arg.get("type") == "address"}
     helpers = {row.get("path"): row.get("source", "") for row in closure.get("helpers", [])}
     found = set()
     for effect in effect_records.of(method):
+        # A typed token-client call (an inlined helper or a direct call) names its token operand.
+        if isinstance(effect, effect_records.TokenCall):
+            if effect.token in address_inputs:
+                found.add(effect.token)
+            continue
         if not isinstance(effect, effect_records.Opaque) or effect.kind != "external_call":
             continue
         paths = (effect.helpers or "").split()
@@ -300,7 +307,7 @@ def setup_plan(setup, package, target):
 
     Returns (names, mint lines, [(endpoint, rendered argument values)]).
     """
-    require(isinstance(setup, dict) and set(setup) <= {"accounts", "tokens", "mint", "calls", "target"}
+    require(isinstance(setup, dict) and set(setup) <= {"accounts", "tokens", "mint", "transfer", "calls", "target"}
             and {"accounts", "tokens", "calls"} <= set(setup), "replay setup: unexpected or missing fields")
     accounts, tokens = setup["accounts"], setup["tokens"]
     require(isinstance(accounts, list) and isinstance(tokens, list) and len(accounts) + len(tokens) <= 16
@@ -332,6 +339,16 @@ def setup_plan(setup, package, target):
         amount = _value(mint["amount"], "i128", names, f"mint[{i}].amount")
         lines.append(f"        soroban_sdk::token::StellarAssetClient::new(&env, &{names['token'][mint['token']]})"
                      f".mint(&{to}, &{amount});")
+    transfers = setup.get("transfer", [])
+    require(isinstance(transfers, list) and len(transfers) <= 32, "replay setup: invalid transfer list")
+    for i, move in enumerate(transfers):
+        require(isinstance(move, dict) and set(move) == {"token", "from", "to", "amount"}
+                and move["token"] in names["token"], f"replay setup: invalid transfer {i}")
+        source = _value(move["from"], "address", names, f"transfer[{i}].from")
+        to = _value(move["to"], "address", names, f"transfer[{i}].to")
+        amount = _value(move["amount"], "i128", names, f"transfer[{i}].amount")
+        lines.append(f"        soroban_sdk::token::Client::new(&env, &{names['token'][move['token']]})"
+                     f".transfer(&{source}, &{to}, &{amount});")
     require(isinstance(setup["calls"], list) and 1 <= len(setup["calls"]) <= 8,
             "replay setup: expected one to eight calls")
     calls = []
@@ -438,6 +455,13 @@ def generate(scan, package_name, abi, method, fields, field, witness, closure=No
     variables = {key: f"srbl_address_{i}" for i, key in enumerate(ordered_keys)}
     token_names = _token_arguments(abi, method, closure or {})
     token_keys = {witness["arguments"][name] for name in token_names}
+    # A custody witness names the contract's own address as the pseudo-argument @pool. A key
+    # equal to it is e.current_contract_address(): bind it to the registered contract id.
+    pool_key = witness["arguments"].get(effect_records.POOL)
+    require(pool_key is None or type(pool_key) is int, "invalid contract-address witness key")
+    self_alias = pool_key if pool_key in logical_keys else None
+    require(self_alias is None or self_alias not in token_keys,
+            "counterexample makes the contract its own token, which a Stellar asset contract cannot be")
     address_lines = []
     token_admins = {}
     setup_mints, setup_calls, bound = [], [], {}
@@ -460,9 +484,13 @@ def generate(scan, package_name, abi, method, fields, field, witness, closure=No
         require(len(keys) <= len(setup_tokens) or witness["key"] in token_keys,
                 "replay setup declares no token for the drafted map key")
         bound = dict(zip(keys, setup_tokens))
+    self_lines = []
     for i, key in enumerate(ordered_keys):
         var = variables[key]
-        if key in bound:
+        if key == self_alias:
+            require(key not in bound, "replay setup binds a token to the contract's own address")
+            self_lines.append(f"        let {var} = srbl_contract_id.clone();")
+        elif key in bound:
             address_lines.append(f"        let {var} = {bound[key]}.clone();")
         elif key in token_keys:
             admin = f"srbl_token_admin_{i}"
@@ -599,12 +627,13 @@ def generate(scan, package_name, abi, method, fields, field, witness, closure=No
         client = f"srbl_asset_admin_{i}"
         mint_lines.append(f"        let {client} = soroban_sdk::token::StellarAssetClient::new(&env, &{var});")
         # A Stellar Asset Contract cannot hold a balance of itself; skip token addresses.
-        holders = [variables[k] for k in ordered_keys if k not in token_admins]
+        holders = [variables[k] for k in ordered_keys if k not in token_admins and k != self_alias]
         for recipient in ["srbl_contract_id", *holders]:
             mint_lines.append(f"        {client}.mint(&{recipient}, &1_000_000_000_000i128);")
     if setup is not None:
         # Fund the witness holders with every setup token; the setup funds everything else.
-        holders = [variables[k] for k in ordered_keys if k not in bound and k not in token_admins]
+        holders = [variables[k] for k in ordered_keys
+                   if k not in bound and k not in token_admins and k != self_alias]
         for i, token in enumerate(names["token"].values()):
             for holder in holders:
                 mint_lines.append(f"        soroban_sdk::token::StellarAssetClient::new(&env, &{token})"
@@ -644,6 +673,7 @@ mod srbl_witness_replay_native {{
         env.mock_all_auths_allowing_non_root_auth();
 {chr(10).join(address_lines)}
 {register}
+{chr(10).join(self_lines)}
         let srbl_client = {contract}Client::new(&env, &srbl_contract_id);
 {chr(10).join(init_lines)}
 {chr(10).join(seed_lines)}
@@ -667,7 +697,8 @@ mod srbl_witness_replay_native {{
 """
     metadata = dict(source=source_path.relative_to(workspace).as_posix(), imports=list(dict.fromkeys(imports)),
                     manifest=manifest_path.relative_to(workspace).as_posix(),
-                    sdk_version=version, tracked_member=tracked, witness_key=witness["key"])
+                    sdk_version=version, tracked_member=tracked, witness_key=witness["key"],
+                    contract_alias=None if self_alias is None else variables[self_alias])
     return test, metadata
 
 

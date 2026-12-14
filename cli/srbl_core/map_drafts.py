@@ -1109,12 +1109,6 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
                     _open(row, "counterexample reachability unchecked: skipped guard/call " + "; ".join(unchecked),
                           "unchecked_counterexample", witness)
                     continue
-                if custody and witness["arguments"][POOL] in {
-                        v for k, v in witness["arguments"].items() if k != POOL}:
-                    # Replay registers the contract at a fresh address; it cannot place an argument there.
-                    _open(row, "counterexample aliases the contract address, which native replay cannot place",
-                          "unchecked_counterexample", witness)
-                    continue
                 from . import witness_replay
                 package, name = target.split("::", 1)
                 endpoints = [ep["abi"] for ep in scan.get("packages", {}).get(package, {}).get("endpoints", [])

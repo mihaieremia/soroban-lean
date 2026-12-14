@@ -34,6 +34,7 @@ class Cases(unittest.TestCase):
         self.assertEqual({c["id"] for c in cases},
                          {"map-alias-stale-read", "map-alias-fresh-read", "map-mutant-sign-flip",
                           "map-mutant-dropped-write", "sdk20-map-ledger", "sdk22-map-ledger", "sdk30-map-ledger",
+                          "self-custody-deposit",
                           *SECURITY} | {"map-intent-" + s for s in shapes})
         for case in cases:
             self.assertTrue(case["expect"]["exhaustive"])
@@ -62,6 +63,17 @@ class Cases(unittest.TestCase):
         from argparse import Namespace
         flags = run_evals.arm_flags("journal", Namespace(), Path("/w/root"))
         self.assertEqual(flags, ["--mode", "offline", "--provider", "offline", "--replay-journal", "/w/journal.json"])
+
+    def test_primed_bridge_matches_the_custody_library(self):
+        from srbl_core import map_drafts
+        self.assertEqual(str(run_evals.BRIDGE_OLEAN), map_drafts.CUSTODY_OLEAN)
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp)
+            run_evals.prime_bridge(library, None)  # no bridge directory: nothing to build
+            (library / "aeneas-bridge").mkdir()
+            (library / ".primed-bridge").write_text("done\n")
+            with patch.object(run_evals.subprocess, "run", side_effect=AssertionError("rebuilt")):
+                run_evals.prime_bridge(library, None)
 
     def test_materialize_applies_lock_and_patches(self):
         cases = {c["id"]: c for c in run_evals.discover("public", set())}

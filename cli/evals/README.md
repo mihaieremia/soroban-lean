@@ -18,7 +18,9 @@ runs in isolation:
 The soroban-lean Lean library is primed once per Lean source tree under
 `--cache` (default `~/.cache/srbl-evals`). It is extracted from the commit,
 seeded from an existing `.lake` (`--seed-lake`, default `SRBL_HOME` or the
-main checkout) and `lake build` must succeed. Cases share it read-only.
+main checkout) and `lake build` must succeed. The custody bridge module
+(`aeneas-bridge`, `SorobanLeanAeneas.Custody`) is built in it as well,
+because custody claims import it. Cases share it read-only.
 
 ```bash
 python3 cli/evals/run_evals.py --out "$(mktemp -d)/offline"
@@ -221,6 +223,13 @@ The `sdkNN-map-ledger` cases pin the fixed twin to soroban-sdk 20.5.0,
 22.0.7 and 30.0.0 with lockfiles under `fixtures/locks`. They need the
 toolchains in the [SDK version table](../../docs/tutorials/sdk-versions.md)
 (1.86.0 for 20 and 22, a 1.100 release for 30) in the rustup home.
+
+`self-custody-deposit` is a pool whose `deposit` pulls a token from `from`
+into the contract and credits the token's reserve. The payer is not
+authorized, so it may be the pool itself. The custody draft is then refuted
+with a witness that aliases `from` with the contract's own address
+(`@pool`). Native replay binds that party to the registered contract,
+registers the token as a Stellar asset and confirms reachability.
 
 ## Private cases
 

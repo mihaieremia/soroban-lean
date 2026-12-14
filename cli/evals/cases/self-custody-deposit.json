@@ -1,0 +1,156 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "self-custody-deposit",
+  "description": "A deposit credits the asset reserve although the payer may be the pool itself. The custody refutation's witness aliases the payer with the contract's own address; native replay must place that alias on the registered contract and confirm reachability.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/self-custody",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "experiments/wasm/fee.lock",
+        "replace": [
+          [
+            "fee-split-contract",
+            "self-custody"
+          ]
+        ]
+      }
+    ],
+    "patches": []
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "exhaustive": true,
+    "obligations": [
+      {
+        "select": {
+          "group": "requirement",
+          "id": "abi:self-custody::deposit"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "predicate_missing",
+          "diagnostic": "no matching source pattern"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "token_transfer"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "get"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "set"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "invoke"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_frame"
+        },
+        "status": "checked_under_model"
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "storage_reconciliation"
+        },
+        "status": "checked_under_model",
+        "note": "The reserve grows by the deposited amount, as the code says."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "record_tracks_custody"
+        },
+        "status": "refuted_under_model",
+        "witness": [
+          {
+            "eq": [
+              "arguments.from",
+              "arguments.@pool"
+            ]
+          },
+          {
+            "ne": [
+              "arguments.asset",
+              "arguments.@pool"
+            ]
+          },
+          {
+            "equals": [
+              "aliases",
+              [
+                [
+                  "@pool",
+                  "from"
+                ]
+              ]
+            ]
+          }
+        ],
+        "note": "The payer is the pool itself: a self-move leaves custody unchanged while the reserve grows. Native replay places the payer on the registered contract and confirms reachability."
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "group": "advisory",
+          "operation": "record_tracks_custody"
+        },
+        "status": "refuted_under_model"
+      }
+    ]
+  }
+}
