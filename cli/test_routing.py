@@ -36,6 +36,31 @@ class RoutingTests(unittest.TestCase):
         return Router(self.directory, provider="claude", permit=permit,
                       synthetic_root=self.root, **kwargs)
 
+    def test_rendering_change_is_reported_not_silent(self):
+        fixture = self.root / "recorded.json"
+        fixture.write_text(json.dumps([DRAFT, DRAFT]))
+        self.assertEqual(self.fake(fixture).request("propose", PACKET, rendering=1), DRAFT)
+        journal = json.loads((self.directory / "router.json").read_text())
+        self.assertEqual([e.get("rendering") for e in journal["events"]], [1])
+        offline = Router(self.directory)
+        # Same packet: the rendering version is not part of the cache key.
+        self.assertEqual(offline.request("propose", PACKET, rendering=1), DRAFT)
+        changed = dict(PACKET, line="Return the smaller value (rendered differently).")
+        with self.assertRaisesRegex(CheckError, "recorded with rendering 1, current rendering is 2"):
+            offline.request("propose", changed, rendering=2)
+        # A miss at the same rendering stays a plain miss.
+        with self.assertRaisesRegex(CheckError, "no cached response. Offline provider disabled"):
+            offline.request("propose", changed, rendering=1)
+
+    def test_unversioned_journal_names_the_possible_rendering_change(self):
+        fixture = self.root / "recorded.json"
+        fixture.write_text(json.dumps([DRAFT]))
+        self.fake(fixture).request("propose", PACKET)
+        with self.assertRaisesRegex(CheckError, "unversioned rendering, current rendering is 1"):
+            Router(self.directory).request("propose", dict(PACKET, line="other"), rendering=1)
+        with self.assertRaisesRegex(CheckError, "Offline provider disabled"):
+            Router(self.directory).request("review", PACKET, rendering=1)
+
     def test_offline_empty(self):
         router = Router(self.directory)
         with self.assertRaisesRegex(CheckError, "Offline"):

@@ -265,12 +265,15 @@ class Router:
                 len(_encode(answer)) <= LIMIT, "invalid provider response")
         return answer
 
-    def request(self, stage, packet, *, validate=None, feedback=None):
+    def request(self, stage, packet, *, validate=None, feedback=None, rendering=None):
         """Check each draft. Only trusted, structured feedback can enter a retry.
 
         The original request identifies the shared attempt budget and cache.
         A retry additionally binds the actual outgoing packet in its event.
         Feedback must never contain a raw response or compiler message.
+        `rendering` versions how the caller builds its packets. It is recorded
+        on each event but kept out of the cache key, so an offline miss after a
+        rendering change is reported as such instead of as a plain miss.
         """
         require(feedback is None or (callable(feedback) and callable(validate) and stage in ("propose", "discover")),
                 "feedback requires proposal validation")
@@ -290,18 +293,27 @@ class Router:
                 return response
             failure = state.get("failures", {}).get(key)
             if self.provider == "offline":
+                if failure is None and rendering is not None:
+                    recorded = {e.get("rendering") for e in events if e["stage"] == stage}
+                    if recorded and rendering not in recorded:
+                        known = sorted(str(r) for r in recorded if r is not None)
+                        origin = (f"rendering {', '.join(known)}" if known else
+                                  "an unversioned rendering")
+                        raise CheckError(f"no cached {stage} response: the journal was recorded with {origin}, "
+                                         f"current rendering is {rendering}. Recorded responses cannot replay "
+                                         f"if the {stage} packet changed; rerun {stage} with a provider")
                 raise CheckError(failure or "no cached response. Offline provider disabled")
             if previous and previous[-1]["status"] == "refused":
                 raise CheckError(failure or "provider refused request")
             try:
-                return self._attempt(state, request, key, previous, validate, feedback)
+                return self._attempt(state, request, key, previous, validate, feedback, rendering)
             except CheckError as error:
                 # A failed or skipped request must also replay with the same disposition.
                 state.setdefault("failures", {})[key] = str(error)
                 self._save(state)
                 raise
 
-    def _attempt(self, state, request, key, previous, validate, feedback):
+    def _attempt(self, state, request, key, previous, validate, feedback, rendering=None):
         events, stage = state["events"], request["stage"]
         # A timeout during redrafting must not erase the earlier rejection.
         rejection = next((e["feedback"] for e in reversed(previous) if "feedback" in e), None)
@@ -331,6 +343,8 @@ class Router:
             index = len(events)
             row = dict(stage=stage, request_sha256=key, attempt=number, elapsed=limit,
                        status="interrupted", limits=self.limits.copy(), estimated_usd=None)
+            if rendering is not None:
+                row["rendering"] = rendering
             if dispatch is not request:
                 row["dispatch_sha256"] = fingerprint(dispatch)
             events.append(row)
