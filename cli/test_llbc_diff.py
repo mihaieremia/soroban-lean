@@ -101,15 +101,17 @@ class Canonical(unittest.TestCase):
                             index=0,
                             outcome="ok",
                             effects=[
-                                dict(effect="auth", address={"arg": "from"}),
-                                dict(effect="read", op="get", durability="persistent",
+                                dict(id=0, effect="auth", address={"arg": "from"}),
+                                dict(id=1, effect="read", op="get", durability="persistent",
                                      key={"ctor": "DataKey::Balances", "variant": "Balances",
                                           "fields": {"0": {"arg": "from"}}}, ty="i128"),
-                                dict(effect="write", op="set", durability="persistent",
+                                dict(id=2, effect="write", op="set", durability="persistent",
                                      key={"ctor": "DataKey::Balances", "variant": "Balances",
-                                          "fields": {"0": {"arg": "from"}}}, ty="i128"),
-                                dict(effect="token", method="transfer", token={"arg": "token"}),
-                                dict(effect="opaque", reason="loop_writes_storage"),
+                                          "fields": {"0": {"arg": "from"}}}, ty="i128",
+                                     value={"read": 1}),
+                                dict(id=3, effect="token", method="transfer", token={"arg": "token"},
+                                     args=[{"arg": "from"}, {"arg": "to"}, {"arg": "amount"}]),
+                                dict(id=4, effect="opaque", reason="loop_writes_storage"),
                             ],
                         )
                     ],
@@ -128,7 +130,8 @@ class Canonical(unittest.TestCase):
         self.assertEqual(ep["llbc_status"], "partial")
         self.assertEqual(ep["llbc_issues"], ["loop_writes_storage"])
         self.assertEqual([e["op"] for e in ep["effects"]],
-                         ["require_auth", "get", "set", "transfer", "loop_writes_storage"])
+                         ["require_auth", "get", "set", "transfer", "call"])
+        self.assertEqual(ep["effects"][4]["text"], "loop_writes_storage")
 
     def test_canonical_records_from_effect_dataclass_and_ir_fields(self):
         import llbc_effects_dump as dump
