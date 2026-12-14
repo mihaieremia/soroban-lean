@@ -62,7 +62,7 @@ def project_paths(metadata, package, target, flags):
     }
 
 
-def resolve_project(root, name, project, timeout):
+def resolve_project(root, name, project, timeout, env=None):
     """Resolve the selected Wasm build, excluding tests and sibling packages.
 
     Cargo metadata's workspace graph unifies features from unrelated packages.
@@ -74,7 +74,7 @@ def resolve_project(root, name, project, timeout):
         require(not missing, f"unknown features for {name}: {', '.join(sorted(missing))}")
     tree = run(["cargo", "tree", "--locked", "--package", name, "--target", "wasm32v1-none",
                 "--edges", "normal,build", "--depth", "1", "--prefix", "depth", "--format", "{p}\t{f}",
-                "--color", "never", *flags], root, timeout=timeout)
+                "--color", "never", *flags], root, timeout=timeout, env=env)
     deps = []
     for line in tree.splitlines():
         if not line.strip():

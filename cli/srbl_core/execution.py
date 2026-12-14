@@ -25,7 +25,7 @@ def require(condition, message):
 def run(args, cwd, log=None, env=None, timeout=None):
     args = list(map(str, args))
     if log is None:
-        p = subprocess.run(args, cwd=cwd, text=True, capture_output=True, timeout=timeout)
+        p = subprocess.run(args, cwd=cwd, text=True, capture_output=True, env=env, timeout=timeout)
         if p.returncode:
             raise CheckError(f"{args[0]} exited {p.returncode}: {p.stderr.strip()}")
         return p.stdout

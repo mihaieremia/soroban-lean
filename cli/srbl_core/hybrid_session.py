@@ -12,7 +12,7 @@ from .session import _lock
 FORMAT = "srbl-hybrid-session-v1"
 PATHS = ("workspace", "soroban_lean", "spec", "design", "responses", "synthetic_root", "previous", "knowledge", "authorization")
 OPTIONS = ("mode", "provider", "attempts", "budget", "timeout", "jobs", "max_requests",
-           "auto_repair", "independent_judge", "require_coverage", "provider_max_usd")
+           "auto_repair", "independent_judge", "require_coverage", "provider_max_usd", "scan_timeout")
 
 
 def _save(base, state):
@@ -68,7 +68,7 @@ def start(args):
     from .hybrid import _inputs
     offline()
     base = new_run(args.out)
-    config = {k: getattr(args, k) for k in OPTIONS}
+    config = {k: getattr(args, k, None) for k in OPTIONS}
     config["strict"] = getattr(args, "strict", False)
     config["repo_packages"] = getattr(args, "repo_packages", [])
     config["repository"] = getattr(args, "repository", False)
