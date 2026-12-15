@@ -1,0 +1,67 @@
+name: Release Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  smoke-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax check install.sh
+        run: bash -n install.sh
+
+      - name: Smoke-test local installer
+        run: |
+          chmod +x install.sh
+          ./install.sh \
+            --repo "$GITHUB_WORKSPACE" \
+            --ref "$GITHUB_SHA" \
+            --prefix /tmp/srbl-ci \
+            --no-path \
+            --skip-lean-build
+          /tmp/srbl-ci/bin/srbl --help >/dev/null
+          /tmp/srbl-ci/bin/srbl doctor --json || true
+          ./install.sh --prefix /tmp/srbl-ci --uninstall
+          test ! -d /tmp/srbl-ci
+
+  package-wheel:
+    needs: smoke-install
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build srbl wheel
+        run: |
+          mkdir -p dist
+          bash scripts/compat/wheel.sh dist
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/srbl-*.whl
+            install.sh

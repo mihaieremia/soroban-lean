@@ -10,6 +10,21 @@ checks proofs, and runs tests against compiled Wasm.
 development build. Each result applies to a named property, implementation
 and set of assumptions.
 
+## One-line install (macOS & Linux)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mihaieremia/soroban-lean/main/install.sh | sh
+```
+
+This installs an isolated `~/.srbl/` environment (`SRBL_HOME`, Python venv,
+Lean cache, and `~/.srbl/bin/srbl`). After installing, verify and run on any
+Soroban repository:
+
+```bash
+srbl doctor
+srbl repo --workspace /path/to/your-soroban-repo --mode offline --jobs 2 --out ./srbl-report --json
+```
+
 ## Verify a repository
 
 After [setup](docs/tutorials/quickstart.md), point the installed CLI at a

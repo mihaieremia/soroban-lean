@@ -12,6 +12,13 @@ their native tests, Wasm regressions and explicit theorem locks.
 the properties you register. The default workflow is local and provider-free.
 Use trusted workspaces because builds and tests execute project code.
 
+## One-line install (macOS & Linux)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mihaieremia/soroban-lean/main/install.sh | sh
+srbl doctor
+```
+
 ## Run your first proof
 
 After [setup](../docs/tutorials/quickstart.md), try the fee example from the
