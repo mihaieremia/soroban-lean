@@ -26,8 +26,27 @@ from .llbc_paths import (
 
 FORMAT = "srbl-llbc-effects-v1"
 MAX_PATHS = 32
-MAX_STATES = 512
+MAX_STATES = 4096
 MAX_DEPTH = 16
+
+
+def _dedup_states(states, locals_map=None):
+    """Deduplicate states that have identical outcome, return, effects, and locals."""
+    if len(states) <= 64:
+        return states
+    deduped, seen = [], set()
+    for s in states:
+        loc = {k: _close(s.memory.get(c), s) for k, c in locals_map.items()} if locals_map else None
+        key = (
+            s.outcome,
+            fingerprint(_close(s.ret, s)),
+            fingerprint([_close(e, s) for e in s.effects]),
+            fingerprint(loc),
+        )
+        if key not in seen:
+            seen.add(key)
+            deduped.append(s)
+    return deduped
 
 
 # ---------------------------------------------------------------------------
@@ -459,6 +478,8 @@ class Extractor:
                         self._panics += 1
                     else:
                         out.append(res)
+            if len(out) > 64:
+                out = _dedup_states(out, frame.locals)
             if len(out) > MAX_STATES:
                 raise Unsupported("too many paths")
             states = out
@@ -650,6 +671,7 @@ class Extractor:
             if s.outcome in ("return", None):
                 s.outcome = "return"
                 s.ret = s.memory.get(frame.locals[0])
+        states = _dedup_states(states)
         return states
 
     def _sdk(self, path, raw_args, state, depth=0, stack=(), generics=()):
@@ -775,6 +797,8 @@ class Extractor:
                       "fallible": False}
             state.effects.append(effect)
             return "value", {"external_result": effect["id"]}
+        if path.startswith("soroban_sdk::iter::") and path.endswith("::next"):
+            return "value", {"loop_item": "entry"}
         if any(path.startswith(p) for p in _PANICS):
             return "panic", None
         if path.startswith("core::option::") or path.startswith("core::result::"):
@@ -922,6 +946,8 @@ def _term_str(term, reads=None):
         return str(term)
     if "arg" in term:
         return term["arg"]
+    if "loop_item" in term:
+        return term["loop_item"]
     if "current_contract" in term:
         return effect_records.POOL
     if "const" in term:
@@ -940,11 +966,15 @@ def _term_str(term, reads=None):
     if "unwrap" in term:
         inner_term = term["unwrap"]
         kind = term.get("kind", "unwrap")
-        if kind in ("unwrap", "expect") and isinstance(inner_term, dict) and "read" in inner_term:
+        if isinstance(inner_term, dict) and "loop_item" in inner_term:
+            return inner_term["loop_item"]
+        if kind in ("unwrap", "expect", "unwrap_or_else") and isinstance(inner_term, dict) and "read" in inner_term:
             return _term_str(inner_term, reads)
         inner = _term_str(inner_term, reads)
         if kind == "unwrap_or" and "default" in term:
             return f"{inner}.unwrap_or({_term_str(term['default'], reads)})"
+        if kind == "unwrap_or_else":
+            return f"{inner}.unwrap()"
         return f"{inner}.{kind}()"
     if "op" in term and "args" in term:
         op, args = term["op"], term["args"]
@@ -958,6 +988,8 @@ def _term_str(term, reads=None):
     if "map_get" in term:
         return f"{_term_str(term['map_get'], reads)}.get({_term_str(term['key'], reads)})"
     if "field" in term and "of" in term:
+        if term["field"] == "0" and isinstance(term["of"], dict) and "loop_item" in term["of"]:
+            return term["of"]["loop_item"]
         return f"{_term_str(term['of'], reads)}.{term['field']}"
     if "ctor" in term:
         variant = term.get("variant") or term["ctor"]
@@ -966,7 +998,11 @@ def _term_str(term, reads=None):
             return variant
         return f"{variant}({', '.join(_term_str(v, reads) for v in fields.values())})"
     if "call" in term:
-        return f"{term['call']}({', '.join(_term_str(a, reads) for a in term.get('args', []))})"
+        callee, cargs = term["call"], term.get("args", [])
+        if len(cargs) == 2 and (callee.endswith("::checked_add") or callee.endswith("::checked_sub")):
+            op_name = "checked_add" if callee.endswith("::checked_add") else "checked_sub"
+            return f"{_term_str(cargs[0], reads)}.{op_name}({_term_str(cargs[1], reads)})"
+        return f"{callee}({', '.join(_term_str(a, reads) for a in cargs)})"
     if "opaque" in term:
         return f"opaque({term['opaque']})"
     return json.dumps(term, sort_keys=True)
@@ -985,7 +1021,7 @@ def _key_parts(key):
 
 
 def _unwrap_read(cur):
-    while isinstance(cur, dict) and "unwrap" in cur and cur.get("kind") in ("unwrap", "expect"):
+    while isinstance(cur, dict) and "unwrap" in cur and cur.get("kind") in ("unwrap", "expect", "unwrap_or_else"):
         cur = cur["unwrap"]
     return cur["read"] if isinstance(cur, dict) and "read" in cur else None
 
@@ -1004,8 +1040,16 @@ def _unwind_map_sets(value):
     return None, []
 
 
+def _unwrap_ctor_field(term):
+    if isinstance(term, dict) and "call" in term and term["call"].endswith("::raw") and len(term.get("args", [])) == 1:
+        term = term["args"][0]
+    if isinstance(term, dict) and "field" in term and "of" in term:
+        return term["field"], _unwrap_read(term["of"])
+    return None, None
+
+
 def _unwind_with_sets(value):
-    """If value is a chain of struct field updates over a read, return (base_read_id, [(field, val), ...])."""
+    """If value is a chain of struct field updates or a Ctor over a read struct, return (base_read_id, [(field, val), ...])."""
     updates = []
     cur = value
     while isinstance(cur, dict) and "with" in cur:
@@ -1015,6 +1059,22 @@ def _unwind_with_sets(value):
     if base_id is not None:
         updates.reverse()
         return base_id, updates
+    if isinstance(value, dict) and "ctor" in value and isinstance(value.get("fields"), dict):
+        base_ids = set()
+        for fname, fval in value["fields"].items():
+            cf, cid = _unwrap_ctor_field(fval)
+            if cf == fname and cid is not None:
+                base_ids.add(cid)
+        if len(base_ids) == 1:
+            bid = next(iter(base_ids))
+            c_updates = []
+            for fname, fval in value["fields"].items():
+                cf, cid = _unwrap_ctor_field(fval)
+                if cf == fname and cid == bid:
+                    continue
+                c_updates.append((fname, fval))
+            if c_updates:
+                return bid, c_updates
     return None, []
 
 
@@ -1202,6 +1262,9 @@ def _endpoint_context(abi, ep, path, recs):
     inputs = {arg["name"]: ("Address" if state_candidates._abi_type(arg["type"]) == "address"
                             else state_candidates._abi_type(arg["type"]))
               for arg in abi.get("inputs", [])}
+    for node in _walk(ep.get("paths") or []):
+        if isinstance(node, dict) and "loop_item" in node:
+            inputs.setdefault(node["loop_item"], "Struct")
     row = dict(inputs=inputs, effects=[effect_records.to_dict(r) for r in recs],
                output=None, local_types=local_types,
                record_members=ep.get("record_members", {}), untyped_client_calls=0)
