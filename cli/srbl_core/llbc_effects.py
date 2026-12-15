@@ -29,8 +29,8 @@ FORMAT = "srbl-llbc-effects-v1"
 MAX_PATHS = 32
 MAX_STATES = 1024
 MAX_DEPTH = 16
-MAX_STEPS = 50_000
-MAX_ENDPOINT_SECONDS = 1.0
+MAX_STEPS = 80_000
+MAX_ENDPOINT_SECONDS = 2.0
 
 
 def _freeze(x):
@@ -41,9 +41,9 @@ def _freeze(x):
     return x
 
 
-def _dedup_states(states, locals_map=None):
+def _dedup_states(states, locals_map=None, min_len=64):
     """Deduplicate states that have identical outcome, return, effects, and locals."""
-    if len(states) <= 64:
+    if len(states) <= min_len:
         return states
     deduped, seen = [], set()
     for s in states:
@@ -689,7 +689,9 @@ class Extractor:
             if s.outcome in ("return", None):
                 s.outcome = "return"
                 s.ret = s.memory.get(frame.locals[0])
-        states = _dedup_states(states)
+        if depth > 0:
+            arg_locals = {k: frame.locals[k] for k in range(1, len(args) + 1)}
+            states = _dedup_states(states, arg_locals, min_len=1)
         return states
 
     def _sdk(self, path, raw_args, state, depth=0, stack=(), generics=()):
