@@ -224,6 +224,27 @@
         "reason": {
           "disposition": "proof_open"
         }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-strategy-vault-invest-field_delta",
+          "operation": "field_delta"
+        },
+        "status": "proved",
+        "note": "Added for --effects llbc default."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_frame-2f2f0745fad941604874",
+          "operation": "storage_frame"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        },
+        "note": "Added for --effects llbc default."
       }
     ]
   },
