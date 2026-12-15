@@ -148,6 +148,14 @@
           }
         ],
         "note": "The inferred per-key reconciliation is refuted by an aliasing witness checked in Lean."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-map-ledger-rebalance-field_delta"
+        },
+        "status": "proved",
+        "note": "With --effects llbc default, llbc_accounting also proves the field_delta obligation in Lean."
       }
     ]
   },

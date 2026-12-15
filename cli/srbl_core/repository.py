@@ -43,9 +43,9 @@ def configure(sub):
     sub.add_argument("--scan-timeout", type=int, default=SCAN_TIMEOUT,
                      help=f"Seconds per scan stage: build, extraction and translation (default {SCAN_TIMEOUT})")
     sub.add_argument("--jobs", type=int, choices=range(1, 25), help=parallelism.HELP)
-    sub.add_argument("--effects", choices=("text", "llbc"), default="text",
-                     help="Effect source: the source-text reader (default) or the LLBC extractor, "
-                          "which also writes effects-llbc.json and a differential against the text reader")
+    sub.add_argument("--effects", choices=("text", "llbc"), default="llbc",
+                     help="Effect source: the LLBC extractor (default, also writes effects-llbc.json "
+                          "and a differential against the text reader) or the source-text reader")
     sub.add_argument("--lazy-aeneas", action="store_true",
                      help="Skip per-endpoint Aeneas retries during scan; retry only endpoints with drafts/obligations")
     sub.set_defaults(stop_after=None, storage_manifest=[], expect=None, rules=None)
@@ -100,7 +100,7 @@ def _endpoint_index(scan, index):
     return table
 
 
-def collect(scan, plan, models, library, out, *, index=None, router=None, effects="text"):
+def collect(scan, plan, models, library, out, *, index=None, router=None, effects="llbc"):
     """Protocol observations can earn model evidence, never user intent or source credit."""
     from . import protocol
     root = Path(scan["workspace"])

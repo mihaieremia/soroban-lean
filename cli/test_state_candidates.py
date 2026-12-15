@@ -64,7 +64,7 @@ class StateCandidates(unittest.TestCase):
             Path(root, "lib.rs").write_text(DIRECT)
             index = repository.index_sources(scan)
             plan = dict(selected=["p::move_units"])
-            data = repository.collect(scan, plan, [], Path(root), Path(root), index=index)
+            data = repository.collect(scan, plan, [], Path(root), Path(root), index=index, effects="text")
         report = repository_report.summary(dict(repository=data, independent_judge=False, obligations=[],
                                                  require_coverage=True, mode="offline", status="incomplete",
                                                  exit_code=3, assumptions=[], diagnostics=[]))
