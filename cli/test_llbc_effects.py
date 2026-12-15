@@ -849,6 +849,73 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual(coverage["pkg::swap"]["status"], "drafted")
         self.assertTrue(any(r["predicate"]["collection"].get("member") == "balance" for r in rows))
 
+    def test_struct_map_entry_lifts_computed_rhs_for_member_goals(self):
+        from srbl_core import map_drafts
+        scan = {
+            "status": "completed",
+            "workspace": "/tmp",
+            "packages": {"pkg": {"status": "discovered", "endpoints": [
+                {"name": "swap", "abi": {"name": "swap", "inputs": [
+                    {"name": "token_in", "type": "address"}, {"name": "amount_in", "type": "i128"},
+                    {"name": "token_out", "type": "address"},
+                ], "outputs": []}},
+            ]}},
+        }
+        ir = {"endpoints": {"pkg::swap": {
+            "status": "extracted",
+            "issues": [],
+            "record_members": {"Record.balance": "i128"},
+            "paths": [{
+                "index": 0,
+                "conditions": [],
+                "effects": [
+                    {"effect": "read", "op": "get", "durability": "persistent",
+                     "key": {"ctor": "pkg::DataKey", "variant": "Records", "fields": {}},
+                     "id": 0, "ty": "Map<Address,Record>"},
+                    {"effect": "write", "op": "set", "durability": "persistent",
+                     "key": {"ctor": "pkg::DataKey", "variant": "Records", "fields": {}},
+                     "value": {
+                         "map_set": {
+                             "map_set": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                             "key": {"arg": "token_in"},
+                             "value": {
+                                 "with": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                     "key": {"arg": "token_in"}}, "kind": "unwrap"},
+                                 "field": "balance",
+                                 "value": {"op": "add", "args": [
+                                     {"field": "balance", "of": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                                            "key": {"arg": "token_in"}}, "kind": "unwrap"}},
+                                     {"arg": "amount_in"},
+                                 ], "overflow": "panic"},
+                             },
+                         },
+                         "key": {"arg": "token_out"},
+                         "value": {
+                             "with": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                 "key": {"arg": "token_out"}}, "kind": "unwrap"},
+                             "field": "balance",
+                             "value": {"op": "sub", "args": [
+                                 {"field": "balance", "of": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                                        "key": {"arg": "token_out"}}, "kind": "unwrap"}},
+                                 {"call": "pkg::quote_out", "args": [{"arg": "amount_in"}]},
+                             ], "overflow": "panic"},
+                         },
+                     }, "ty": "Map<Address,Record>"},
+                ],
+            }],
+        }}}
+        rows, coverage = llbc_effects.analyze(scan, {}, {}, selected=["pkg::swap"], ir=ir)
+        self.assertEqual(coverage["pkg::swap"]["status"], "drafted")
+        ops = {(r["predicate"]["operation"], r["predicate"]["collection"].get("member")) for r in rows}
+        self.assertIn(("storage_frame", "balance"), ops)
+        self.assertIn(("storage_reconciliation", "balance"), ops)
+        ep = ir["endpoints"]["pkg::swap"]
+        row, fields = llbc_effects._endpoint_context(
+            scan["packages"]["pkg"]["endpoints"][0]["abi"], ep, ep["paths"][0],
+            llbc_effects.to_records(ep, ep["paths"][0]))
+        prog = map_drafts.program(row, fields, "Records", "balance")
+        self.assertTrue(prog["opaque"])
+
 
 if __name__ == "__main__":
     unittest.main()
