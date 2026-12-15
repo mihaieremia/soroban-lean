@@ -1497,14 +1497,15 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
             goals = list(state_candidates._goals(row, fields, path_self_auth)) + list(keyed_drafts.goals(row, fields))
             for predicate, description in goals:
                 pred_fp = fingerprint(predicate)
-                if pred_fp in seen_predicates:
+                dedup_fp = fingerprint([pred_fp, row["effects"]])
+                if dedup_fp in seen_predicates:
                     continue
-                seen_predicates.add(pred_fp)
+                seen_predicates.add(dedup_fp)
                 op_key = fingerprint([predicate["collection"], predicate["operation"]])
                 occ = seen_ops.get(op_key, 0)
                 seen_ops[op_key] = occ + 1
                 key = (fingerprint([target, predicate["collection"], predicate["operation"]])
-                       if occ == 0 else fingerprint([target, pred_fp]))
+                       if occ == 0 else fingerprint([target, dedup_fp]))
                 item = dict(id=f"state-{predicate['operation']}-{key[:20]}", kind="accounting",
                             entrypoints=[target], predicate=predicate, description=description,
                             citation=f"{site.get('file', 'llbc')}#L{site.get('line', 0)}",

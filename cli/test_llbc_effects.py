@@ -970,6 +970,7 @@ class LlbcEffectsTest(unittest.TestCase):
              }, "ty": "Map<Address,Record>"},
         ]
         conds = [{"term": {"op": "gt", "args": [quote_call, {"const": 0, "ty": "I128"}]}, "not_in": [0]}]
+        conds2 = [{"term": {"op": "gt", "args": [quote_call, {"const": 1, "ty": "I128"}]}, "not_in": [0]}]
         ir = {"endpoints": {"pkg::swap": {
             "status": "extracted",
             "issues": [],
@@ -982,6 +983,19 @@ class LlbcEffectsTest(unittest.TestCase):
         rows, _ = llbc_effects.analyze(scan, {}, {}, selected=["pkg::swap"], ir=ir)
         recons = [r for r in rows if r["predicate"]["operation"] == "storage_reconciliation"]
         self.assertEqual(len(recons), 1)
+        # Same predicate with different guards/recs must preserve both rows.
+        ir_diff = {"endpoints": {"pkg::swap": {
+            "status": "extracted",
+            "issues": [],
+            "record_members": {"Record.balance": "i128"},
+            "paths": [
+                {"index": 0, "conditions": conds, "effects": effects},
+                {"index": 1, "conditions": conds2, "effects": effects},
+            ],
+        }}}
+        rows_diff, _ = llbc_effects.analyze(scan, {}, {}, selected=["pkg::swap"], ir=ir_diff)
+        recons_diff = [r for r in rows_diff if r["predicate"]["operation"] == "storage_reconciliation"]
+        self.assertEqual(len(recons_diff), 2)
         recs = llbc_effects.to_records(ir["endpoints"]["pkg::swap"], ir["endpoints"]["pkg::swap"]["paths"][0])
         guard_texts = [r.text for r in recs if r.op == "opaque" and r.kind == "guard"]
         self.assertIn("assert!(v1>0i128)", guard_texts)
