@@ -750,6 +750,23 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual(rows[0]["predicate"]["operation"], "keyed_member_reconciliation")
         self.assertEqual(rows[0]["predicate"]["collection"]["member"], "cash")
 
+    def test_guard_conditions_emit_guard_opaque_records(self):
+        ep = {
+            "paths": [{
+                "index": 0,
+                "conditions": [
+                    {"term": {"op": "gt", "args": [{"arg": "amount"}, {"const": 0, "ty": "I128"}]}, "not_in": [0]},
+                    {"term": {"op": "le", "args": [{"arg": "amount"}, {"const": 100, "ty": "I128"}]}, "equals": 1},
+                ],
+                "effects": [],
+            }],
+        }
+        recs = llbc_effects.to_records(ep, ep["paths"][0])
+        effect_records.validate([effect_records.to_dict(r) for r in recs])
+        self.assertEqual([r.kind for r in recs], ["guard", "guard"])
+        self.assertEqual(recs[0].text, "assert!(amount>0i128)")
+        self.assertEqual(recs[1].text, "assert!(amount<=100i128)")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1145,9 +1145,45 @@ def _lift_field_rhs(term, reads, out, seq):
     return term, seq
 
 
+_CMP_SYM = {"gt": ">", "ge": ">=", "lt": "<", "le": "<=", "eq": "==", "ne": "!="}
+_CMP_INV = {">": "<=", ">=": "<", "<": ">=", "<=": ">", "==": "!=", "!=": "=="}
+
+
+def _guard_text(cond, reads):
+    """Render a boolean comparison path condition as `assert!(lhs op rhs)` for guard encoding."""
+    if not isinstance(cond, dict):
+        return None
+    if "equals" in cond:
+        eq = cond.get("equals")
+    elif isinstance(cond.get("not_in"), list) and len(cond["not_in"]) == 1:
+        excluded = cond["not_in"][0]
+        if excluded not in (0, 1, False, True):
+            return None
+        eq = 1 if excluded in (0, False) else 0
+    else:
+        return None
+    term = cond.get("term")
+    if eq not in (0, 1, False, True) or not isinstance(term, dict):
+        return None
+    if term.get("op") == "not" and len(term.get("args") or []) == 1:
+        term = term["args"][0]
+        eq = 0 if eq in (1, True) else 1
+    if not isinstance(term, dict) or term.get("op") not in _CMP_SYM or len(term.get("args") or []) != 2:
+        return None
+    sym = _CMP_SYM[term["op"]]
+    if eq in (0, False):
+        sym = _CMP_INV[sym]
+    a, b = term["args"]
+    return f"assert!({_term_str(a, reads)}{sym}{_term_str(b, reads)})"
+
+
 def to_records(endpoint_row, path):
     """Convert one IR Path into a list of typed effect_records (SPEC §4)."""
     out, reads, entry_seq = [], {}, 0
+    for cond in path.get("conditions", []):
+        text = _guard_text(cond, reads)
+        if text is not None:
+            out.append(effect_records.Opaque(kind="guard", text=text))
     for eff in path.get("effects", []):
         kind = eff.get("effect")
         if kind == "read":
@@ -1331,6 +1367,15 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
         ir = extract(scan)
     inventory = state_candidates._inventory(scan)
     targets = sorted(inventory if selected is None else set(selected))
+    self_auth = {}
+    for package, project in scan.get("packages", {}).items():
+        wasm = (project.get("wasm") or {}).get("path")
+        exports = None
+        if isinstance(wasm, str):
+            wpath = Path(wasm)
+            exports = state_candidates.wasm_exports(
+                wpath if wpath.is_absolute() else Path(scan["workspace"]) / wpath)
+        self_auth[package] = exports is not None and "__check_auth" not in exports
     rows, coverage = [], {}
     for target in targets:
         abi = inventory[target]
@@ -1341,13 +1386,18 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
             detail["diagnostics"] = ep.get("issues") or [ep.get("status", "unavailable")]
             continue
         site = resolutions.get(target, {})
-        deps = dict(abi_sha256=fingerprint(abi), llbc_sha256=ep.get("llbc_sha256"),
-                    effects_sha256=fingerprint(ep), source="llbc")
+        excluded = self_auth.get(target.split("::")[0], False)
         for path, recs in records(ep):
             if path.get("outcome") == "err":
                 continue
             row, fields = _endpoint_context(abi, ep, path, recs)
-            goals = list(state_candidates._goals(row, fields)) + list(keyed_drafts.goals(row, fields))
+            has_token = any(isinstance(r, effect_records.TokenCall) for r in recs)
+            path_self_auth = excluded and has_token
+            deps = dict(abi_sha256=fingerprint(abi), llbc_sha256=ep.get("llbc_sha256"),
+                        effects_sha256=fingerprint(ep), source="llbc")
+            if path_self_auth:
+                deps["self_auth_exclusion"] = True
+            goals = list(state_candidates._goals(row, fields, path_self_auth)) + list(keyed_drafts.goals(row, fields))
             for predicate, description in goals:
                 key = fingerprint([target, path["index"], predicate["collection"], predicate["operation"]])
                 item = dict(id=f"state-{predicate['operation']}-{key[:20]}", kind="accounting",
