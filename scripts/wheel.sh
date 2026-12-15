@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compare the working checkout with a disposable copy of the committed files.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 dest=${1:?pass a fresh wheel directory}
 mkdir "$dest"
 work=$(mktemp -d)

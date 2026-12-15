@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "aeneas-bridge"
 FIXTURE = Path(__file__).with_name("lean_api.lean").resolve()
 BASELINE = ROOT / "baseline/lean.json"

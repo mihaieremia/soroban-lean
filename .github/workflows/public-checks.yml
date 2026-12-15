@@ -32,7 +32,7 @@ jobs:
         run: |
           PYTHONPATH=cli python3 -m unittest discover -s cli/tests
           python3 scaffold/test_scaffold.py
-          python3 scripts/compat/consumers.py
+          python3 scripts/consumers.py
       - name: Check aeneas-bridge Rust workspace
         run: cargo check --manifest-path aeneas-bridge/rust/Cargo.toml
       - name: Check aeneas-bridge stand-in checker fixture
@@ -44,5 +44,5 @@ jobs:
       - name: Fetch Mathlib cache and build aeneas-bridge
         run: |
           (cd aeneas-bridge && lake exe cache get) || true
-          python3 scripts/compat/lean.py
-          python3 scripts/compat/templates.py
+          python3 scripts/lean.py
+          python3 scripts/templates.py

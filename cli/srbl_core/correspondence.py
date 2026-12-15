@@ -251,12 +251,12 @@ def attach(report, out, args):
 def compiled(report, out, library, destination):
     """Run the restricted transfer against an immutable pre-verdict snapshot."""
     import shutil
-    import sys
     import tempfile
+    from . import compiled_claim
     from .hybrid import _receipt
-    script = library / "scripts/compat/compiled_claim.py"
-    require(script.is_file(), "missing compiled transfer tool")
     destination.mkdir()
+    proof_out = destination / "proof"
+    proof_out.mkdir()
     with tempfile.TemporaryDirectory(prefix="srbl-compiled-") as work:
         subject = Path(work).resolve()
         for rel, pin in report["artifacts"].items():
@@ -270,12 +270,11 @@ def compiled(report, out, library, destination):
         write_json(subject / "hybrid.json", receipt)
         write_json(destination / "subject.json", receipt)
         _receipt(subject)
-        with (destination / "transfer.log").open("w") as log:
-            rc = subprocess.run([sys.executable, "-B", script, "--run", subject, "--out", destination / "proof",
-                                 "--all", "--require-total", "--jobs", "2"],
-                                stdout=log, stderr=subprocess.STDOUT, timeout=3600).returncode
-        require(rc in (0, 3), "compiled transfer did not finish")
-        result = read(destination / "proof/report.json")
+        try:
+            result = compiled_claim.batch(subject, proof_out, jobs=2, require_total=True, library=library)
+        except (ValueError, OSError, CheckError, subprocess.SubprocessError) as error:
+            result = dict(status="incomplete", error=str(error))
+        write_json(proof_out / "report.json", result)
         require(result.get("receipt") == receipt["sha256"] == _receipt(subject)["sha256"],
                 "compiled evidence is unbound")
     return dict(status=result["status"], claims=[

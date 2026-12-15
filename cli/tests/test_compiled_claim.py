@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import compiled_claim as c
+from srbl_core import compiled_claim as c
 from srbl_core.typed_rule import compile_parts
 
 

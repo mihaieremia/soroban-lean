@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
@@ -17,7 +17,7 @@ def main():
     versions = subprocess.check_output(["stellar", "--version"], text=True).splitlines()
     if [v.split()[:2] for v in versions[:2]] != [["stellar", stellar], ["stellar-xdr", "30.0.0"]]:
         sys.exit(f"Expected stellar {stellar} and stellar-xdr 30.0.0, got {versions}")
-    result = subprocess.run(["lake", "env", "lean", "--run", "scripts/compat/reference.lean"],
+    result = subprocess.run(["lake", "env", "lean", "--run", "scripts/reference.lean"],
                             cwd=ROOT, stdout=subprocess.PIPE, text=True)
     if result.returncode:
         sys.exit(result.stdout or "Lean reference checks failed")
