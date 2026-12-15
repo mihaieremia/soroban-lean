@@ -1041,6 +1041,21 @@ def _lift_map_reads(term, reads, out, seq):
     return term, seq
 
 
+def _lift_field_rhs(term, reads, out, seq):
+    """Lift non-leaf RHS of struct FieldSet (e.g. amount/100 or nested checked_sub) into Opaque(value)."""
+    if not isinstance(term, dict):
+        return term, seq
+    if "op" in term and "args" in term and len(term["args"]) == 2:
+        a, b = term["args"]
+        if isinstance(a, dict) and ("field" in a or "read" in a or "unwrap" in a):
+            if isinstance(b, dict) and ("op" in b or "call" in b):
+                var = f"v{seq}"
+                seq += 1
+                out.append(effect_records.Opaque(kind="value", text=_term_str(b, reads), bind=var))
+                return dict(term, args=[a, {"arg": var}]), seq
+    return term, seq
+
+
 def to_records(endpoint_row, path):
     """Convert one IR Path into a list of typed effect_records (SPEC §4)."""
     out, reads, entry_seq = [], {}, 0
@@ -1082,8 +1097,9 @@ def to_records(endpoint_row, path):
                     if struct_id is not None:
                         struct_var = reads.get(struct_id, f"r{struct_id}")
                         for f_name, f_val in f_updates:
+                            lifted_val, entry_seq = _lift_field_rhs(f_val, reads, out, entry_seq)
                             out.append(effect_records.FieldSet(
-                                variable=struct_var, member=f_name, value=_term_str(f_val, reads)))
+                                variable=struct_var, member=f_name, value=_term_str(lifted_val, reads)))
                         out.append(effect_records.Set(field=field, address=addr, value=struct_var))
                     else:
                         out.append(effect_records.Set(
@@ -1158,6 +1174,64 @@ def records(endpoint_row):
 # Draft analysis (SPEC §5).
 
 
+def _endpoint_context(abi, ep, path, recs):
+    """Build (method_row, fields) for one extracted IR path."""
+    fields, local_types = {}, {}
+    for p in ep.get("paths") or []:
+        for expanded in _expand_loop_paths(p):
+            for eff in expanded.get("effects", []):
+                if eff.get("effect") in ("read", "write"):
+                    f_name, _ = _key_parts(eff["key"])
+                    ty = eff.get("ty") or "i128"
+                    fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type=ty))
+                    if eff.get("effect") == "read" and "id" in eff and eff.get("ty"):
+                        local_types[f"r{eff['id']}"] = eff["ty"]
+                elif eff.get("effect") == "loop":
+                    for sub in (eff.get("summary") or {}).get("per_item_paths") or []:
+                        for se in sub.get("effects", []):
+                            if se.get("effect") in ("read", "write"):
+                                f_name, _ = _key_parts(se["key"])
+                                ty = se.get("ty") or "i128"
+                                fields.setdefault(f_name, dict(storage=se["durability"], key=f_name, type=ty))
+                                if se.get("effect") == "read" and "id" in se and se.get("ty"):
+                                    local_types[f"r{se['id']}"] = se["ty"]
+    for r in recs:
+        if isinstance(r, effect_records.Opaque) and r.kind == "value" and r.bind:
+            local_types.setdefault(r.bind, "i128")
+    from . import state_candidates
+    inputs = {arg["name"]: ("Address" if state_candidates._abi_type(arg["type"]) == "address"
+                            else state_candidates._abi_type(arg["type"]))
+              for arg in abi.get("inputs", [])}
+    row = dict(inputs=inputs, effects=[effect_records.to_dict(r) for r in recs],
+               output=None, local_types=local_types,
+               record_members=ep.get("record_members", {}), untyped_client_calls=0)
+    return row, fields
+
+
+def draft_context(ir, scan, row):
+    """Build (method, fields, field) from pinned LLBC IR for map_drafts.drafts_for, or None."""
+    from . import state_candidates
+    target, = row["entrypoints"]
+    ep = ir.get("endpoints", {}).get(target)
+    if not ep or ep.get("status") != "extracted" or not ep.get("paths"):
+        return None
+    if fingerprint(ep) != row["dependencies"].get("effects_sha256"):
+        return None
+    inventory = state_candidates._inventory(scan)
+    abi = inventory.get(target)
+    if not abi:
+        return None
+    path_idx = row.get("path_index")
+    path = next((p for p in ep["paths"] if p.get("index") == path_idx), ep["paths"][0])
+    recs = to_records(ep, path)
+    method, fields = _endpoint_context(abi, ep, path, recs)
+    predicate = row["predicate"]
+    field = next((f for f, v in fields.items()
+                  if v["key"] == predicate["collection"]["field"]
+                  and v["storage"] == predicate["collection"]["storage"]), None)
+    return (method, fields, field) if field else None
+
+
 def analyze(scan, resolutions, closures, selected=None, *, ir=None):
     """Run draft/goal inference over LLBC effects without modifying state_candidates.py."""
     from . import keyed_drafts, state_candidates
@@ -1174,37 +1248,13 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
         if ep.get("status") != "extracted" or not ep.get("paths"):
             detail["diagnostics"] = ep.get("issues") or [ep.get("status", "unavailable")]
             continue
-        fields, local_types = {}, {}
-        for path in ep["paths"]:
-            for expanded in _expand_loop_paths(path):
-                for eff in expanded.get("effects", []):
-                    if eff.get("effect") in ("read", "write"):
-                        f_name, _ = _key_parts(eff["key"])
-                        ty = eff.get("ty") or "i128"
-                        fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type=ty))
-                        if eff.get("effect") == "read" and "id" in eff and eff.get("ty"):
-                            local_types[f"r{eff['id']}"] = eff["ty"]
-                    elif eff.get("effect") == "loop":
-                        for sub in (eff.get("summary") or {}).get("per_item_paths") or []:
-                            for se in sub.get("effects", []):
-                                if se.get("effect") in ("read", "write"):
-                                    f_name, _ = _key_parts(se["key"])
-                                    ty = se.get("ty") or "i128"
-                                    fields.setdefault(f_name, dict(storage=se["durability"], key=f_name, type=ty))
-                                    if se.get("effect") == "read" and "id" in se and se.get("ty"):
-                                        local_types[f"r{se['id']}"] = se["ty"]
-        inputs = {arg["name"]: ("Address" if state_candidates._abi_type(arg["type"]) == "address"
-                                else state_candidates._abi_type(arg["type"]))
-                  for arg in abi.get("inputs", [])}
         site = resolutions.get(target, {})
         deps = dict(abi_sha256=fingerprint(abi), llbc_sha256=ep.get("llbc_sha256"),
                     effects_sha256=fingerprint(ep), source="llbc")
         for path, recs in records(ep):
             if path.get("outcome") == "err":
                 continue
-            row = dict(inputs=inputs, effects=[effect_records.to_dict(r) for r in recs],
-                       output=None, local_types=local_types,
-                       record_members=ep.get("record_members", {}), untyped_client_calls=0)
+            row, fields = _endpoint_context(abi, ep, path, recs)
             goals = list(state_candidates._goals(row, fields)) + list(keyed_drafts.goals(row, fields))
             for predicate, description in goals:
                 key = fingerprint([target, path["index"], predicate["collection"], predicate["operation"]])
