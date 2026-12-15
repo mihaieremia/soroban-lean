@@ -1260,13 +1260,17 @@ def to_records(endpoint_row, path):
                             entry_var = f"entry{entry_seq}"
                             entry_seq += 1
                             depth, let_val = _entry_read_expr(v_term["with"], map_var, reads, len(updates))
-                            fval_str = _term_str(_subst_entry(v_term["value"], entry_var), reads)
+                            pre_recs = []
+                            lifted_rhs, entry_seq = _lift_field_rhs(
+                                _subst_entry(v_term["value"], entry_var), reads, pre_recs, entry_seq)
+                            fval_str = _term_str(lifted_rhs, reads)
                             if fval_str.startswith("(") and fval_str.endswith(")"):
                                 fval_str = fval_str[1:-1]
                             if depth < len(staged):
                                 by_depth.setdefault(depth, []).append(
                                     effect_records.Let(bind=entry_var, value=let_val))
                                 staged.append((
+                                    *pre_recs,
                                     effect_records.FieldSet(
                                         variable=entry_var, member=v_term["field"], value=fval_str),
                                     effect_records.MapSet(variable=map_var, index=k_str, value=entry_var),
@@ -1274,6 +1278,7 @@ def to_records(endpoint_row, path):
                             else:
                                 staged.append((
                                     effect_records.Let(bind=entry_var, value=let_val),
+                                    *pre_recs,
                                     effect_records.FieldSet(
                                         variable=entry_var, member=v_term["field"], value=fval_str),
                                     effect_records.MapSet(variable=map_var, index=k_str, value=entry_var),
