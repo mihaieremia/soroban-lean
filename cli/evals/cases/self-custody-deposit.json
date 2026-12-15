@@ -139,6 +139,15 @@
           }
         ],
         "note": "The payer is the pool itself: a self-move leaves custody unchanged while the reserve grows. Native replay places the payer on the registered contract and confirms reachability."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-self-custody-deposit-field_delta",
+          "operation": "field_delta"
+        },
+        "status": "proved",
+        "note": "Added for --effects llbc default."
       }
     ]
   },

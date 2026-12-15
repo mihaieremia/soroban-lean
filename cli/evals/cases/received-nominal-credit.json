@@ -147,6 +147,15 @@
         "reason": {
           "disposition": "proof_open"
         }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-deposit-pool-deposit-field_delta",
+          "operation": "field_delta"
+        },
+        "status": "proved",
+        "note": "Added for --effects llbc default."
       }
     ]
   },

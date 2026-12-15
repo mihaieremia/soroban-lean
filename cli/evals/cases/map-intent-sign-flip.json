@@ -123,6 +123,15 @@
           }
         ],
         "note": "Offline inference drafts the mutated relation from the code and proves it."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-map-ledger-rebalance-field_delta",
+          "operation": "field_delta"
+        },
+        "status": "proved",
+        "note": "Added for --effects llbc default."
       }
     ]
   },

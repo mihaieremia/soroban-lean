@@ -118,6 +118,18 @@
         "reason": {
           "disposition": "proof_open"
         }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_frame-83416808f7269bf44615",
+          "operation": "storage_frame"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        },
+        "note": "Added for --effects llbc default."
       }
     ]
   },

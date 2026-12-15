@@ -188,7 +188,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "state-storage_frame-5dcec5ff706a1924ada1",
+          "id": "state-storage_frame-2edbaca7a416265c4503",
           "operation": "storage_frame"
         },
         "status": "open",
@@ -199,7 +199,7 @@
       {
         "select": {
           "group": "advisory",
-          "id": "state-storage_reconciliation-0b038ab3521986c640bf",
+          "id": "state-storage_reconciliation-9667ff2cb68469c13bcc",
           "operation": "storage_reconciliation"
         },
         "status": "open",
@@ -210,13 +210,34 @@
       {
         "select": {
           "group": "advisory",
-          "id": "state-storage_frame-fb34138bdcf2a8701b3b",
+          "id": "state-storage_frame-db2891fd0212dd0b1843",
           "operation": "storage_frame"
         },
         "status": "open",
         "reason": {
           "disposition": "proof_open"
         }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-share-vault-redeem-field_delta",
+          "operation": "field_delta"
+        },
+        "status": "proved",
+        "note": "Added for --effects llbc default."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-share-vault-redeem-rounding",
+          "operation": "rounding"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        },
+        "note": "Added for --effects llbc default."
       }
     ]
   },

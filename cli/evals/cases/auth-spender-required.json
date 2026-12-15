@@ -108,6 +108,63 @@
         "reason": {
           "disposition": "proof_open"
         }
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "accounting-allowance-ledger-transfer_from-field_delta",
+          "operation": "field_delta"
+        },
+        "status": "proved",
+        "note": "Added for --effects llbc default."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_conservation-da08873d5b63c41d91ad",
+          "operation": "storage_conservation"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        },
+        "note": "Added for --effects llbc default."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_frame-6ee9fa89c35a1c519046",
+          "operation": "storage_frame"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        },
+        "note": "Added for --effects llbc default."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_frame-c099b40928918a9f2d58",
+          "operation": "storage_frame"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        },
+        "note": "Added for --effects llbc default."
+      },
+      {
+        "select": {
+          "group": "advisory",
+          "id": "state-storage_reconciliation-49358a8d04cc74f35912",
+          "operation": "storage_reconciliation"
+        },
+        "status": "open",
+        "reason": {
+          "disposition": "proof_open"
+        },
+        "note": "Added for --effects llbc default."
       }
     ]
   },
