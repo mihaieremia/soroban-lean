@@ -460,6 +460,20 @@ class TestLlbcPaths(unittest.TestCase):
         self.assertEqual(ep["issues"], [])
         self.assertLess(len(ep["paths"]), 128)
 
+    def test_endpoint_step_budget_fails_closed(self):
+        # Exceeding MAX_STEPS fails closed to unsupported ('too many paths')
+        stmts = [{"kind": {"Assign": [_local(2), _const_int(1)]}} for _ in range(10)]
+        stmts.append(_ret())
+        llbc = _base_llbc([_fun(100, "p::budget", _block(*stmts), arg_count=1, locals_extra=3)])
+        old_steps = llbc_effects.MAX_STEPS
+        llbc_effects.MAX_STEPS = 5
+        try:
+            ep = llbc_effects.extract_llbc(llbc, {"budget": 100})["budget"]
+        finally:
+            llbc_effects.MAX_STEPS = old_steps
+        self.assertEqual(ep["status"], "unsupported")
+        self.assertEqual(ep["issues"], ["too many paths"])
+
     def test_for_each_loop_item_ctor_keyed_draft(self):
         # for_each loop using UnwrappedIter::next + Ctor struct update -> keyed_member_reconciliation
         iter_next = _fun(14, "soroban_sdk::iter::UnwrappedIter::next", is_local=False)
