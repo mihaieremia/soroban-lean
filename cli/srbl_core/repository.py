@@ -10,6 +10,18 @@ from .execution import require
 SCAN_TIMEOUT = 600
 
 
+def _aeneas_bridge_dir(library):
+    """Locate aeneas-bridge whether library points to soroban-lean root or SorobanLean/."""
+    base = Path(library).resolve()
+    for candidate in (base / "aeneas-bridge", base.parent / "aeneas-bridge"):
+        if candidate.is_dir() and (candidate / "SorobanLeanAeneas.lean").is_file():
+            return candidate
+    for candidate in (base / "aeneas-bridge", base.parent / "aeneas-bridge"):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
 def configure(sub):
     sub.add_argument("--workspace", type=Path, help="Trusted repository or Cargo workspace (default cwd)")
     sub.add_argument("--soroban-lean", type=Path, help="Primed checkout (default SRBL_HOME or cwd)")
@@ -141,11 +153,11 @@ def collect(scan, plan, models, library, out, *, index=None, router=None, effect
             extra["llbc_effects"] = llbc_effects.differential(ir, scan, resolved, closures, sorted(selected))
             drafts, extra["storage_inference"] = llbc_effects.analyze(
                 scan, resolved, closures, sorted(selected), ir=ir)
-            bridge = Path(library).resolve().parent / "aeneas-bridge"
+            bridge = _aeneas_bridge_dir(library)
             acct_rows = llbc_accounting.infer(
                 ir.get("endpoints", {}),
-                aeneas_bridge_dir=bridge if bridge.is_dir() else None,
-                check_lean=bridge.is_dir(),
+                aeneas_bridge_dir=bridge,
+                check_lean=bridge is not None,
                 selected=sorted(selected),
                 scan=scan,
             )
