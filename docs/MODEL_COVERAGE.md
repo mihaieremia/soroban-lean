@@ -8,7 +8,7 @@ The rows below identify checked statements a consumer can reuse. A Lean theorem 
 
 | Layer | Version or evidence |
 |---|---|
-| Host model | The [historical audit](../AUDIT_REPORT.md) targeted soroban-env-host and soroban-env-common 30.0.0. This matrix carries forward that scope without claiming a fresh line-by-line upstream comparison. |
+| Host model | The historical audit targeted soroban-env-host and soroban-env-common 30.0.0. This matrix carries forward that scope without claiming a fresh line-by-line upstream comparison. |
 | XDR comparison | Stellar CLI 30.0.1 with stellar-xdr 30.0.0. The checker verifies both versions before encoding. |
 | Bundled fee and storage Wasm tests | Both Cargo manifests pin soroban-sdk 28.0.0. This run resolved soroban-env-host 28.0.2 and stellar-xdr 28.0.0. Local Cargo lockfiles can change. |
 | Extraction | See the [toolchain pins](../cli/compatibility.json) and [Rust bridge inventory](../baseline/rust.json). Opaque SDK calls require explicit interpretation. |
@@ -38,7 +38,7 @@ Module names below are relative to [SorobanLean](../SorobanLean/). The last colu
 | Frame randomness | [Host.FramePrng](../SorobanLean/Host/FramePrng.lean) · reserve_position, unused | [Frame tests](../tests/host/FramePrng.lean) cover nested calls and reseeding with Rust vectors. Requires a supplied host seed and valid handles. Sampling can exhaust its fuel. |
 | Archived entries | [RestoredFrame](../SorobanLean/Host/RestoredFrame.lean) · persistent_restored, restore_promotes, failed_preserves_ledger | [Tests](../tests/host/RestoredFrame.lean) exercise explicit snapshots, TTL, footprints and rollback. Archive contents are supplied. |
 | Smart accounts | [AccountCallback](../SorobanLean/Host/AccountCallback.lean) · custom_success, requireAuth_failed | [Tests](../tests/host/AccountCallback.lean) cover nonce handling and atomic failure with a supplied callback registry. |
-| Decoded vector operations | [VecRefinement](../SorobanLean/Host/VecRefinement.lean) · execute_refines | The Lean list and array models agree for 14 operations. The separate [Rust check](../experiments/vec-reference/README.md) compares 430 observations across 17 host methods on u32 vectors. |
+| Decoded vector operations | [VecRefinement](../SorobanLean/Host/VecRefinement.lean) · execute_refines | The Lean list and array models agree for 14 operations. A separate Rust check compares 430 observations across 17 host methods on u32 vectors. |
 | Atomic TTL updates | [Host.FrameTtl](../SorobanLean/Host/FrameTtl.lean) · commit, rollback, failed_extension | [Tests](../tests/host/FrameTtl.lean) cover shared executable references and a denied flush. Assumes decoded requests and restored entries. |
 | Nested authorized calls | [Host.AuthorizedCall](../SorobanLean/Host/AuthorizedCall.lean) · direct_parent, invoke_denied | [Tests](../tests/host/AuthorizedCall.lean) cover commit and outer rollback. Requires a registry of handlers and the default classic authenticator. |
 | Byte operations | [Host.Refinement](../SorobanLean/Host/Refinement.lean) · execute_refines, call_refines, call_success | [Tests](../tests/host/Refinement.lean) check typed guest calls. The reference semantics use Lean lists. General Rust and metering correspondence remain open. |
@@ -57,7 +57,7 @@ Module names below are relative to [SorobanLean](../SorobanLean/). The last colu
 | SDK environment | [SDK.Environment](../SorobanLean/SDK/Environment.lean) · u32_from_xdr, Frame.copy_into_slice_spec, Frame.gen_range_half_open | The caller provides guest memory and frame-local random state. Sampling has bounded fuel. |
 | Deployment | [Host.ContractCreation](../SorobanLean/Host/ContractCreation.lean) · stage_effect, stage_load_instance | Modeled creation and instance lookup. Deployment transactions, code validation and deployed code identity need separate evidence. |
 | Invocation | [SDK actions](../SorobanLean/SDK/Invocation.lean) and [host frames](../SorobanLean/Host/Invocation.lean) | Callee context, direct parent authorization under the unsigned model, persistent writes with codec and access hypotheses, nested success, recoverable failure and parent rollback. Dispatch and append-only event history are assumptions. |
-| Extracted evaluator | [Cost](../experiments/budget-reference/Cost.lean) · charge_refines | [Replay](../experiments/budget-reference/README.md) checks the 30.0.1 evaluator against the Lean model for every input with explicit saturating multiplication and an unused error type. |
+| Extracted evaluator | `Cost.charge_refines` | Replay checks the 30.0.1 evaluator against the Lean model for every input with explicit saturating multiplication and an unused error type. |
 | Metering | [Budget](../SorobanLean/Host/Budget.lean) | Selected protocol 30 cost components, saturation, scale, CPU and memory failure order, refund and fuel. Full execution charge traces and network cost parameters remain external. |
 
 The storage and fee examples exercise selected behaviors on SDK 28. Their results should stay separate from the protocol 30 model target. A consumer upgrading dependencies should review the operation-specific assumptions, regenerated definitions, external bindings, new model fingerprints and theorem types.
@@ -126,7 +126,7 @@ resources. A trap can leave partial effects before enclosing VM rollback.
 | Map and vector operations | [CollectionAbi](../SorobanLean/Host/CollectionAbi.lean) supplies value ordering and packed search results on admitted inputs. |
 | Encoded curve points | [PointAbi](../SorobanLean/Host/PointAbi.lean) covers 20 operations. Pairing identity equivalence remains open. |
 | Calls and rollback | [Dispatch](../SorobanLean/Host/Dispatch.lean) resolves ledger entries and restores state on failure. The handler registry must correspond to deployed code. |
-| Extracted evaluator | [Cost](../experiments/budget-reference/Cost.lean) · charge_refines | [Replay](../experiments/budget-reference/README.md) checks the 30.0.1 evaluator against the Lean model for every input with explicit saturating multiplication and an unused error type. |
+| Extracted evaluator | `Cost.charge_refines` | Replay checks the 30.0.1 evaluator against the Lean model for every input with explicit saturating multiplication and an unused error type. |
 | Metering | [Meter](../SorobanLean/Host/Meter.lean) covers 95 default cost rows and 16 decoded operations. It assumes supplied traces and fuel. |
 | Pure SDK collections | [Collection externals](../aeneas-bridge/COLLECTIONS.md) cover selected shim signatures and a separate Lean model. |
 | Compiled arithmetic | [Checked arithmetic](../experiments/wasm/checked/README.md) connects two restricted exports to their extracted source under explicit calling conventions. |
@@ -153,7 +153,7 @@ lake env lean tests/host/LinearMemory.lean
 
 ## Compare selected host operations offline
 
-The [byte comparison](../experiments/host-reference/README.md) checks
+The byte comparison checks
 275 observations from twelve Rust host 30.0.1 operations, including typed
 errors. Lean separately proves length, lookup, replacement and slicing
 agree with list semantics on the admitted domains. The sample comparison

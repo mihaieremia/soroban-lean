@@ -37,7 +37,7 @@ srbl verify --manifest srbl.json --require-coverage \
 | 13–17 | Added evidence review, independent proposition checks, exact fees and rounded quotes, two-key frame and rollback proofs, attributed plans, and checked local tactic repair. Both generated proposition templates matched the existing proof types. Replacing either with True was rejected before locking. |
 | 18 | Two fresh consumer repositories checked two clean Git revisions each. Second revisions added a native boundary test without changing the registered properties. A synthetic strict-review fixture accepted matching inputs and rejected the previous revision's Rust file. |
 | 19–21 | [Model matrix](MODEL_COVERAGE.md), 19 XDR and 19 SHA-256 reference results, two live Wasm contracts with five model theorems, and an extracted local quote related to the OpenZeppelin model. The lending suite passed on an isolated copy of locally modified sources, separate from pinned release evidence. |
-| 22 | [Compiled fragment](COMPILED_EVIDENCE.md) checked on Rust 1.100.1. Decoder refinement, full control flow, memory, host effects, budgets and deployment correspondence remain outside the result. |
+| 22 | Compiled fragment checked on Rust 1.100.1. Decoder refinement, full control flow, memory, host effects, budgets and deployment correspondence remain outside the result. |
 | 23–24 | [External translation benchmark](../benchmarks/README.md), installed CLI tests, candidate wheel and migration guidance. No package upload, tag or remote push. |
 
 ## Cost and reproducibility
