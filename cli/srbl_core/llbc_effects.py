@@ -25,7 +25,7 @@ from .llbc_paths import (
 )
 
 FORMAT = "srbl-llbc-effects-v1"
-MAX_PATHS = 16
+MAX_PATHS = 32
 MAX_STATES = 256
 MAX_DEPTH = 16
 
@@ -806,7 +806,7 @@ def endpoint(program, fid):
     issues = sorted({e["reason"] for p in paths for e in p["effects"] if e.get("effect") == "opaque"})
     status = "extracted" if len(paths) <= MAX_PATHS else "too_many_paths"
     if status == "too_many_paths":
-        issues = sorted(set(issues) | {"more than 16 paths"})
+        issues = sorted(set(issues) | {"more than 32 paths"})
     for k, p in enumerate(paths):
         p["index"] = k
     res = dict(root=dict(def_id=fid, llbc_path=program.paths.get(fid)), params=params, status=status,

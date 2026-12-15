@@ -18,7 +18,7 @@ import json
 from .evidence import fingerprint
 
 FORMAT = "srbl-llbc-effects-v1"
-MAX_PATHS = 16
+MAX_PATHS = 32
 MAX_STATES = 256
 MAX_LOOP_STATES = 64
 MAX_DEPTH = 16

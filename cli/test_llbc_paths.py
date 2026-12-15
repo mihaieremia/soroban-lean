@@ -288,14 +288,21 @@ class TestLlbcPaths(unittest.TestCase):
         self.assertIsNone(opaques[0]["loop_summary"])
 
     def test_path_cap_fails_closed(self):
-        # 5 sequential branches => 2^5 = 32 > 16 paths
-        stmts = [_switch_val(2, [_case_int(k, 0)], [_block(), _block()], fallback=1) for k in range(5)]
-        stmts.append(_ret())
-        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::many", _block(*stmts), arg_count=2, locals_extra=2)]))
-        res = llbc_paths.enumerate_paths(prog, 100)
-        self.assertEqual(res["status"], "too_many_paths")
-        self.assertIsNone(res["paths"])
-        self.assertIn("more than 16 paths", res["issues"])
+        # 5 sequential branches => 2^5 = 32 <= 32 paths (extracted)
+        stmts_32 = [_switch_val(2, [_case_int(k, 0)], [_block(), _block()], fallback=1) for k in range(5)]
+        stmts_32.append(_ret())
+        prog_32 = llbc_paths.Program(_base_llbc([_fun(100, "p::ok32", _block(*stmts_32), arg_count=2, locals_extra=2)]))
+        res_32 = llbc_paths.enumerate_paths(prog_32, 100)
+        self.assertEqual(res_32["status"], "extracted")
+        self.assertEqual(len(res_32["paths"]), 32)
+        # 6 sequential branches => 2^6 = 64 > 32 paths (too_many_paths)
+        stmts_64 = [_switch_val(2, [_case_int(k, 0)], [_block(), _block()], fallback=1) for k in range(6)]
+        stmts_64.append(_ret())
+        prog_64 = llbc_paths.Program(_base_llbc([_fun(100, "p::many", _block(*stmts_64), arg_count=2, locals_extra=2)]))
+        res_64 = llbc_paths.enumerate_paths(prog_64, 100)
+        self.assertEqual(res_64["status"], "too_many_paths")
+        self.assertIsNone(res_64["paths"])
+        self.assertIn("more than 32 paths", res_64["issues"])
 
     def test_real_pool_llbc_loops_and_try(self):
         llbc_path = Path("/home/truststaking/.cache/lending-audit-harness/srbl/work-90NllZ/run/scan/pool/native/contract.llbc")
