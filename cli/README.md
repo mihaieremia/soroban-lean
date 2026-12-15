@@ -1,8 +1,8 @@
 # srbl command guide
 
-Run [automatic source verification](../docs/tutorials/automatic.md) with
+Run automatic source verification with
 `srbl verify --auto --workspace . --jobs 2 --json` on a primed workspace.
-Use [generated storage proofs](../docs/tutorials/storage-auto.md) for a
+Use generated storage proofs for a
 supported locked project. Existing `srbl verify --manifest` workflows retain
 their native tests, Wasm regressions and explicit theorem locks.
 
@@ -34,13 +34,11 @@ includes the property, evidence scope, review status and repeat command.
 
 ## Local development wheel
 
-The [qualification workflow](../.github/workflows/qualify.yml) checks repeat
-builds and runs the installed CLI. Build from the complete repository with
-Python 3.10+ and GNU patch. Run the following in a fresh virtual environment.
+Build from the complete repository with Python 3.10+ and GNU patch. Run the following in a fresh virtual environment.
 
 ```bash
 work=$(mktemp -d)
-bash scripts/compat/wheel.sh "$work/wheels"
+python -m pip wheel --no-deps --wheel-dir "$work/wheels" ./cli
 python -m pip install --no-deps "$work"/wheels/srbl-*.whl
 srbl demo --json
 ```
@@ -48,18 +46,18 @@ srbl demo --json
 | Command | Output to inspect |
 | --- | --- |
 | `doctor` | Tool versions and compatibility |
-| `pipeline` | [Workspace coverage, repeated checks and aggregate receipt](../docs/tutorials/pipeline.md) |
-| `stateful` | [Generated stateful drafts checked against project adapters](../docs/tutorials/storage-policy.md) |
+| `pipeline` | Workspace coverage, repeated checks and aggregate receipt |
+| `stateful` | Generated stateful drafts checked against project adapters |
 | `start` | Workspace inventory, draft plan and open questions |
 | `scan`, `extract` | Translation attempts, generated Lean and external bindings |
 | `plan`, `assist`, `propose` | Candidate requirements or advisory text |
 | `host` | [Protocol 30 import inventory and model aliases](../docs/MODEL_COVERAGE.md#inspect-host-imports) |
-| `scalar` | [Nested u32 formulas and checked counterexamples](../docs/tutorials/formulas.md) or [rounded fees](../docs/tutorials/consumer.md) |
-| `qualify` | [Two automated offline checks and a comparable receipt](../docs/tutorials/qualification.md) |
+| `scalar` | Nested u32 formulas, rounded fees and checked counterexamples |
+| `qualify` | Two automated offline checks and a comparable receipt |
 | `prove`, `statements` | Checked candidate proofs or proposed statement locks |
 | `verify`, `suite` | Contract or multi-contract reports and logs |
 | `check`, `explain`, `review` | Scoped evidence, missing obligations and unsigned review draft |
-| `bundle`, `recheck` | [Offline reproduction](../docs/tutorials/offline-bundle.md) for the canonical fee project |
+| `bundle`, `recheck` | Offline reproduction for the canonical fee project |
 | `bench` | [External property panel](../benchmarks/recheck/README.md) with three pinned projects |
 
 Use `srbl COMMAND --help` for options. Use `--json` for automation and a
@@ -187,11 +185,11 @@ approves a requirement or updates a lock.
 ## Review a proof with an agent
 
 Run `srbl assist` to preview a session or `srbl propose` for a single
-property. [Advisory sessions](../docs/agent/README.md) explains what leaves
+property. Advisory sessions explain what leaves
 the machine when you opt in to an external provider and how to resume work.
 Use `srbl doctor --providers` to see which integrations are available.
 
-For a standalone rule, [derive a proof from a signature](../docs/tutorials/formal-spec.md)
+For a standalone rule, derive a proof from a signature
 with `srbl prove --auto --signatures PATH --inventory PATH`. Use
 `statements --formal-goals PATH --signatures PATH --inventory PATH` to
 create a candidate statement lock and formal binding. Pass that binding to
@@ -224,9 +222,9 @@ Use `srbl statements --manifest srbl.json --out .srbl/review` to check the Lean 
 ## Require a reviewed evidence record
 
 The following steps cover `srbl verify` and its v1 review format. For
-`srbl check`, use the separate [v2 review procedure](../docs/verification/REVIEW.md).
+`srbl check`, use the separate v2 review procedure.
 The v2 scoped checker recognizes the bundled fee goals and the
-[scalar rule templates](../docs/tutorials/consumer.md). Use `verify` and
+scalar rule templates. Use `verify` and
 `suite` for other project-specific manifests.
 
 A successful single-contract verification writes `evidence.json` with the
@@ -271,10 +269,9 @@ A suite can add a `compiled_replay` stage for a pinned Wasm. Its local driver re
 
 ## Test the installed CLI
 
-From the repository root with the wheel environment active, run
-`python -I scripts/compat/installed.py --portable`. For the complete Linux
-suite, follow the [qualification setup](../docs/verification/QUALIFICATION.md)
-and omit `--portable`. The authenticated provider test stays disabled.
+From the repository root with the wheel environment active, run `srbl doctor`
+and `python3 -B -m unittest discover -s cli/tests -p 'test_*.py'`.
+See [Model coverage](../docs/MODEL_COVERAGE.md) for checked anchors and limits.
 
 The [arithmetic evaluation](../benchmarks/evals/README.md) checks known
 correct and incorrect implementations. The [example tests](tests/test_examples.py)

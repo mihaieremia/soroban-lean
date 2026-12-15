@@ -37,16 +37,14 @@ srbl repo --workspace "$workspace" --out "$work/check"
 srbl replay --evidence "$work/check" --offline --out "$work/replay"
 ```
 
-The [repository workflow](docs/tutorials/repository.md) runs offline by
+The repository workflow (`srbl repo`) runs offline by
 default. Add `--design` or `--spec` to check independent requirements.
 Read `repository.md` for proofs, refutations, open cases and inferred
 protocol relationships. An inferred rule describes the implementation.
-It cannot establish the developer's intent. The
-[qualification results](benchmarks/qualification/RESULTS.md) describe
-the initial hybrid benchmark and its limits.
+It cannot establish the developer's intent.
 
-For a contract-wide invariant and explicit implementation dependency checks,
-see [strict verification](docs/tutorials/strict.md). The current strict gate
+For contract-wide invariants and explicit implementation dependency checks,
+see the [evidence guide](docs/verification/CONTRACT.md). The current strict gate
 keeps production SDK and host correspondence open.
 
 ## Try a proof
@@ -80,12 +78,12 @@ its lockfile committed.
 srbl verify --auto --workspace . --jobs 2 --json
 ```
 
-[Automatic source verification](docs/tutorials/automatic.md) extracts supported
+Automatic source verification (`srbl verify --auto`) extracts supported
 native Rust methods, proposes exact behavior, challenges the statements and
 replays Lean proofs in fresh projects. Read `README.md` and `source.json`
 in the output directory. Inferred properties describe the implementation.
 Use `--rules` to check independent requirements, or `--storage-manifest`
-for a [prepared persistent storage project](docs/tutorials/storage-auto.md).
+for a prepared persistent storage project.
 
 For an inventory and a package-specific qualification plan, run
 
@@ -95,9 +93,9 @@ srbl pipeline --workspace . --json
 
 A successful inventory without a plan returns exit code **3**. Read
 `pipeline.json` and `intake/plan.json` in the reported directory for endpoints,
-translation gaps and open questions. Supply [formal properties](docs/tutorials/formal-spec.md)
-or [stateful adapters](docs/tutorials/storage-policy.md) and rerun with
-`--plan PLAN.json`. The [workspace pipeline](docs/tutorials/pipeline.md)
+translation gaps and open questions. Supply formal properties
+or stateful adapters and rerun with
+`--plan PLAN.json`. The workspace pipeline
 checks every contract twice, compares the results and reports adapter
 assumptions separately. The command needs no human sign-off.
 
@@ -105,10 +103,8 @@ All 200 protocol 30 imports have [Lean references](docs/MODEL_COVERAGE.md).
 These cover decoded operations with explicit limits. Arbitrary Rust
 extraction, proof search and production runtime equivalence remain incomplete.
 
-For a complete example outside this checkout, [check a quota rule twice](docs/tutorials/consumer.md).
-Or [check fee rounding](docs/tutorials/consumer.md#prove-how-a-percentage-fee-rounds)
-and replay a contradictory requirement. For stateful contracts, start with
-[policy drafts](docs/tutorials/policies.md) and [host imports](docs/MODEL_COVERAGE.md#inspect-host-imports).
+For scalar and stateful policy workflows, see the [CLI reference](cli/README.md)
+and [host imports](docs/MODEL_COVERAGE.md#inspect-host-imports).
 A draft stays open until a proof connects it to the implementation.
 
 ## Choose the evidence you need
@@ -129,7 +125,7 @@ any of these as a guarantee about a contract.
 ## Explore the repository
 
 - [Host and SDK models](SorobanLean/) · [OpenZeppelin models](SorobanLean/OpenZeppelin/) · [Rust bridge](aeneas-bridge/)
-- [Agent-assisted proofs](docs/agent/README.md) · [Independent review](docs/verification/REVIEW.md) · [Offline replay](docs/tutorials/offline-bundle.md)
-- [External property panel](benchmarks/registry/README.md) · [Compatibility tests](baseline/README.md) · [Release history](docs/RELEASE.md)
+- [Translation assumptions](docs/TRANSLATION_ASSUMPTIONS.md) · [SDK versions](docs/tutorials/sdk-versions.md) · [Model coverage](docs/MODEL_COVERAGE.md)
+- [Compatibility tests](baseline/README.md) · [Release history](docs/RELEASE.md)
 
 [Apache 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

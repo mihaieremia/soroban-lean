@@ -112,10 +112,10 @@ srbl check --manifest examples/fee-split/exact-fee.json \
 Inspect `claims[0].requested`, `evidence`, `missing` and `assumptions`. The
 `--technical` flag permits an unsigned technical result. Without it, a missing
 independent review keeps the check incomplete. See [exit codes](../verification/CONTRACT.md)
-and [review instructions](../verification/REVIEW.md).
+and [the evidence contract](../verification/CONTRACT.md).
 
 ## Next steps
 
 - [Bring your own contract](../../cli/README.md#bring-your-own-contract) to create a draft plan.
 - See [Model coverage](../MODEL_COVERAGE.md) for storage, authorization, and cross-contract model anchors.
-- [Replay a bundle](offline-bundle.md) to compare a fresh run against recorded evidence.
+- Run `srbl bundle` / `srbl recheck` to compare a fresh run against recorded evidence.
