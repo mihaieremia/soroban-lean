@@ -9,6 +9,7 @@ unrecognized becomes an Opaque term or effect with a reason; nothing is guessed.
 import copy
 import json
 import re
+import time
 from pathlib import Path
 
 from . import effect_records, extraction, llbc_paths
@@ -26,8 +27,18 @@ from .llbc_paths import (
 
 FORMAT = "srbl-llbc-effects-v1"
 MAX_PATHS = 32
-MAX_STATES = 4096
+MAX_STATES = 1024
 MAX_DEPTH = 16
+MAX_STEPS = 50_000
+MAX_ENDPOINT_SECONDS = 1.0
+
+
+def _freeze(x):
+    if isinstance(x, dict):
+        return tuple(sorted((k, _freeze(v)) for k, v in x.items()))
+    if isinstance(x, (list, tuple)):
+        return tuple(_freeze(v) for v in x)
+    return x
 
 
 def _dedup_states(states, locals_map=None):
@@ -37,12 +48,12 @@ def _dedup_states(states, locals_map=None):
     deduped, seen = [], set()
     for s in states:
         loc = {k: _close(s.memory.get(c), s) for k, c in locals_map.items()} if locals_map else None
-        key = (
+        key = _freeze((
             s.outcome,
-            fingerprint(_close(s.ret, s)),
-            fingerprint([_close(e, s) for e in s.effects]),
-            fingerprint(loc),
-        )
+            _close(s.ret, s),
+            [_close(e, s) for e in s.effects],
+            loc,
+        ))
         if key not in seen:
             seen.add(key)
             deduped.append(s)
@@ -281,6 +292,8 @@ class Extractor:
         self.p = program
         self.globals = {}
         self._panics = 0
+        self._steps = 0
+        self._deadline = None
 
     # -- places ---------------------------------------------------------------
     def _place(self, place, frame, state):
@@ -467,10 +480,15 @@ class Extractor:
 
     # -- statements -----------------------------------------------------------
     def _block(self, block, frame, states, depth, stack):
+        if self._deadline is None:
+            self._deadline = time.monotonic() + MAX_ENDPOINT_SECONDS
         for statement in block["statements"]:
             running = [s for s in states if s.outcome is None]
             if not running:
                 break
+            self._steps += len(running)
+            if self._steps > MAX_STEPS or ((self._steps & 63) == 0 and time.monotonic() > self._deadline):
+                raise Unsupported("too many paths")
             out = [s for s in states if s.outcome is not None]
             for state in running:
                 for res in self._statement(statement, frame, state, depth, stack):
@@ -478,7 +496,7 @@ class Extractor:
                         self._panics += 1
                     else:
                         out.append(res)
-            if len(out) > 64:
+            if len(out) > len(states) and len(out) > 64:
                 out = _dedup_states(out, frame.locals)
             if len(out) > MAX_STATES:
                 raise Unsupported("too many paths")
