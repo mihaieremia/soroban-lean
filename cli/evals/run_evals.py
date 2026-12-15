@@ -702,8 +702,13 @@ def evaluate(expect, outcome, *, exhaustive_default=True):
         hits = [r for r in rows if matches(r, want["select"])]
         label = json.dumps(want["select"], sort_keys=True)
         if "count" in want:
-            # At least `min` matching rows must reach the status; others may stay open.
-            good = [r for r in hits if r["status"] in STATUS_ALIASES.get(want["status"], {want["status"]})]
+            # At least `min` matching rows must reach the status and satisfy constraints; others may stay open.
+            good = [
+                r for r in hits
+                if r["status"] in STATUS_ALIASES.get(want["status"], {want["status"]})
+                and not constraint_failures(r.get("counterexample"), want.get("witness", []), label + " witness")
+                and not constraint_failures(r.get("predicate"), want.get("predicate", []), label + " predicate")
+            ]
             used.update(r["id"] for r in hits)
             if len(good) < want["count"]["min"]:
                 failures.append(f"{label}: {len(good)} of {len(hits)} rows {want['status']}, "

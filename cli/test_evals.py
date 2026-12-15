@@ -267,6 +267,18 @@ class Scoring(unittest.TestCase):
             with self.assertRaises(run_evals.EvalError):
                 run_evals.check_expect("c", bad)
 
+    def test_count_enforces_witness_and_predicate_constraints(self):
+        bad_witness = dict(ROW, id="r1", entrypoints=["p::move"], status="refuted_under_model",
+                           counterexample=dict(arguments=dict(a="addr0", b="addr1")))
+        good_witness = dict(ROW, id="r2", entrypoints=["p::move"], status="refuted_under_model",
+                            counterexample=dict(arguments=dict(a="addr0", b="addr0")))
+        witness = [dict(eq=["arguments.a", "arguments.b"])]
+        goal = dict(obligations=[dict(select=dict(entrypoint="p::move"), status="refuted",
+                                      count=dict(min=1), witness=witness)])
+        failures = run_evals.evaluate(goal, self.outcome(bad_witness))[0]
+        self.assertTrue(any("0 of 1 rows refuted, expected at least 1" in f for f in failures))
+        self.assertEqual(run_evals.evaluate(goal, self.outcome(bad_witness, good_witness))[0], [])
+
     def test_acceptance_steps(self):
         definition = run_evals.load_acceptance(HERE / "evals/acceptance.json")
         self.assertEqual([s["id"] for s in definition["steps"]],
