@@ -277,8 +277,8 @@ suite, follow the [qualification setup](../docs/verification/QUALIFICATION.md)
 and omit `--portable`. The authenticated provider test stays disabled.
 
 The [arithmetic evaluation](../benchmarks/evals/README.md) checks known
-correct and incorrect implementations. The [example tests](test_examples.py)
+correct and incorrect implementations. The [example tests](tests/test_examples.py)
 also exercise storage, event and authorization properties. A proof failure
 leaves a claim open until a separately checked negation establishes it is false.
 
-[Tool versions](compatibility.json) · [Roadmap](ROADMAP.md) · [Documentation](../docs/README.md)
+[Tool versions](compatibility.json) · [Documentation](../docs/README.md)

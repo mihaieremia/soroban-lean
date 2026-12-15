@@ -30,7 +30,7 @@ jobs:
         run: python3 scripts/test_public.py
       - name: Check srbl CLI
         run: |
-          python3 -m unittest discover -s cli
+          PYTHONPATH=cli python3 -m unittest discover -s cli/tests
           python3 scaffold/test_scaffold.py
           python3 scripts/compat/consumers.py
       - name: Check aeneas-bridge Rust workspace
