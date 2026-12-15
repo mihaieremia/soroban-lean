@@ -728,6 +728,7 @@ def scan_workspace(args):
                 root, metadata, pkg, flags=flags[name], toolchain=report.get("toolchain_applied"),
                 versions=versions, initial_lock=initial_lock, shim=shim,
                 strict_preflight=getattr(args, "strict_preflight", False),
+                lazy_aeneas=getattr(args, "lazy_aeneas", False),
                 endpoints=endpoint_filter, contract_imports=report.get("contract_imports", ()))
             cache_keys[name] = key
             cached = scan_cache.restore(key, out / name)
