@@ -1483,7 +1483,7 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
             continue
         site = resolutions.get(target, {})
         excluded = self_auth.get(target.split("::")[0], False)
-        seen_predicates, seen_ops = set(), {}
+        seen_predicates = set()
         for path, recs in records(ep):
             if path.get("outcome") == "err":
                 continue
@@ -1501,11 +1501,7 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
                 if dedup_fp in seen_predicates:
                     continue
                 seen_predicates.add(dedup_fp)
-                op_key = fingerprint([predicate["collection"], predicate["operation"]])
-                occ = seen_ops.get(op_key, 0)
-                seen_ops[op_key] = occ + 1
-                key = (fingerprint([target, predicate["collection"], predicate["operation"]])
-                       if occ == 0 else fingerprint([target, dedup_fp]))
+                key = fingerprint([target, path["index"], predicate["collection"], predicate["operation"]])
                 item = dict(id=f"state-{predicate['operation']}-{key[:20]}", kind="accounting",
                             entrypoints=[target], predicate=predicate, description=description,
                             citation=f"{site.get('file', 'llbc')}#L{site.get('line', 0)}",
