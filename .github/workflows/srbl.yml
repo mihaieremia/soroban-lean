@@ -54,8 +54,8 @@ jobs:
           export SRBL_E2E_ARTIFACTS="$RUNNER_TEMP/srbl-reports"
           python3 scripts/compat/cli.py
           python3 scripts/compat/feature_matrix.py
-          "$RUNNER_TEMP/srbl-venv/bin/python" -I cli/test_srbl.py
-          python3 -m unittest discover -s cli -p test_examples.py -v
+          "$RUNNER_TEMP/srbl-venv/bin/python" -I cli/tests/test_srbl.py
+          PYTHONPATH=cli python3 -m unittest discover -s cli/tests -p test_examples.py -v
       - name: Check planning, models and additional consumers
         run: |
           export SRBL_BIN="$RUNNER_TEMP/srbl-venv/bin/srbl"
