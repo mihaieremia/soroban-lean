@@ -5,7 +5,7 @@ description: Packet credits a user after pulling tokens, or derives accounting f
 stages: [intent, discover, review, propose]
 classes: [received-amounts]
 triggers: ["transfer(", "balance(", deposit, received, donat, total_assets, fee_on, rebas, clawback]
-links: [docs/verification/CUSTODY_DRAFTS.md, aeneas-bridge/SorobanLeanAeneas/Custody.lean, aeneas-bridge/SorobanLeanAeneas/CustodySac.lean, aeneas-bridge/SorobanLeanAeneas/SacConservation.lean, SorobanLean/Host/StellarAsset.lean]
+links: [docs/MODEL_COVERAGE.md, aeneas-bridge/SorobanLeanAeneas/Custody.lean, aeneas-bridge/SorobanLeanAeneas/CustodySac.lean, aeneas-bridge/SorobanLeanAeneas/SacConservation.lean, SorobanLean/Host/StellarAsset.lean]
 ---
 ## Checks
 1. First decide the token model, not only its source: an Address stored at init is fixed but of unknown model unless the packet proves it is the standard asset. A caller-supplied token: see entrypoint-arguments.

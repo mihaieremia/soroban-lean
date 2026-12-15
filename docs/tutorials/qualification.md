@@ -3,7 +3,7 @@
 `srbl qualify` runs two fresh offline technical checks and compares their
 receipts. A successful result means both runs satisfied the requested scopes
 under the recorded assumptions. The command needs no reviewer or signed
-decision. It leaves [historical decisions](../verification/ledger.json) and
+decision. It leaves historical decisions and
 the optional [release review process](../verification/REVIEW.md) unchanged.
 
 ## Prepare a trusted checkout

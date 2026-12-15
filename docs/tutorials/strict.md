@@ -63,7 +63,7 @@ compiler-assigned declaration IDs.
 | `correspondence/compiled/proof/report.json` | When source proofs exist, which two-U32 arithmetic claims transferred to Wasm? |
 
 The inventory files are lexical candidates. Use the separate
-[compiler configuration inventory](../verification/SEMANTIC_INVENTORY.md)
+compiler configuration inventory
 for active declarations. A contract's import list covers its entire module.
 It does not establish that each import executes on every endpoint.
 
@@ -81,7 +81,7 @@ See [contract invariants](contract-invariants.md), [macro resolution](macro-reso
 ## Link compiler candidates and check drift
 
 To include typed SDK call candidates, regenerate the
-[configuration matrix](../verification/SEMANTIC_INVENTORY.md) with
+configuration matrix with
 `--out "$SRBL_HOME/.srbl/sdk-index"` before starting the strict check.
 The local index is optional. Its absence, stale content, or a feature
 mismatch leaves the compiler lookup open. The scoped evidence is in
@@ -123,7 +123,7 @@ substituting rewards for balance fails, use a fresh output directory.
 python3 -B experiments/strict/history.py .srbl/strict-example/run .srbl/history-check
 ```
 
-See the [SDK and storage roadmap](../verification/SDK_STORAGE.md) for the remaining acceptance gates.
+See [Model coverage](../MODEL_COVERAGE.md) for SDK and storage model coverage.
 
 ## Native primitive and optional values
 

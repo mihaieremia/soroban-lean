@@ -117,5 +117,5 @@ and [review instructions](../verification/REVIEW.md).
 ## Next steps
 
 - [Bring your own contract](../../cli/README.md#bring-your-own-contract) to create a draft plan.
-- [Explore additional demos](../verification/DEMO.md) for storage and cross-contract calls.
+- See [Model coverage](../MODEL_COVERAGE.md) for storage, authorization, and cross-contract model anchors.
 - [Replay a bundle](offline-bundle.md) to compare a fresh run against recorded evidence.

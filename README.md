@@ -4,7 +4,7 @@ Prove specific properties of Stellar smart contracts in Lean. The `srbl` CLI
 builds Soroban contracts, translates supported Rust with Charon and Aeneas,
 checks proofs, and runs tests against compiled Wasm.
 
-[Quickstart](docs/tutorials/quickstart.md) · [CLI reference](cli/README.md) · [Documentation](docs/README.md) · [Verification status](docs/verification/QUALIFICATION.md)
+[Quickstart](docs/tutorials/quickstart.md) · [CLI reference](cli/README.md) · [Documentation](docs/README.md) · [Model coverage](docs/MODEL_COVERAGE.md)
 
 **Free to run locally.** No account or AI provider is required. This is a
 development build. Each result applies to a named property, implementation

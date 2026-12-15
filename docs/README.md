@@ -48,12 +48,10 @@
 
 ## Scope and maintenance
 
-The [qualification report](verification/QUALIFICATION.md) records measured
-results and pending independent review. The [translation benchmark](../benchmarks/README.md)
+The [model coverage matrix](MODEL_COVERAGE.md) records checked Lean anchors and SDK/bridge coverage. The [translation benchmark](../benchmarks/README.md)
 counts endpoints. The [property panel](../benchmarks/registry/README.md)
 counts requirements. [Reproduce the panel](../benchmarks/recheck/README.md)
 to compare proof and artifact identities across runs.
 
 [CLI commands](../cli/README.md) · [Model coverage](MODEL_COVERAGE.md) ·
-[Demo timings](verification/DEMO.md) · [Migration notes](RELEASE.md) ·
-[Candidate results](verification/NEXT.md#candidate-results) · [Implementation ledger](verification/README.md) · [Original engineering plan](VERIFICATION_PLAN.md)
+[Translation assumptions](TRANSLATION_ASSUMPTIONS.md) · [Migration notes](RELEASE.md)
