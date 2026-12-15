@@ -943,6 +943,11 @@ class LlbcEffectsTest(unittest.TestCase):
                 ], "outputs": []}},
             ]}},
         }
+        quote_call = {"call": "pkg::quote_in", "args": [
+            {"field": "weight", "of": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                  "key": {"arg": "token_in"}}, "kind": "unwrap"}},
+            {"arg": "amount_out"},
+        ]}
         effects = [
             {"effect": "read", "op": "get", "durability": "persistent",
              "key": {"ctor": "pkg::DataKey", "variant": "Records", "fields": {}},
@@ -959,13 +964,12 @@ class LlbcEffectsTest(unittest.TestCase):
                      "value": {"op": "add", "args": [
                          {"field": "balance", "of": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
                                                                 "key": {"arg": "token_in"}}, "kind": "unwrap"}},
-                         {"call": "pkg::quote_in", "args": [{"arg": "amount_out"}]},
+                         quote_call,
                      ], "overflow": "panic"},
                  },
              }, "ty": "Map<Address,Record>"},
         ]
-        conds = [{"term": {"op": "gt", "args": [
-            {"call": "pkg::quote_in", "args": [{"arg": "amount_out"}]}, {"const": 0, "ty": "I128"}]}, "not_in": [0]}]
+        conds = [{"term": {"op": "gt", "args": [quote_call, {"const": 0, "ty": "I128"}]}, "not_in": [0]}]
         ir = {"endpoints": {"pkg::swap": {
             "status": "extracted",
             "issues": [],

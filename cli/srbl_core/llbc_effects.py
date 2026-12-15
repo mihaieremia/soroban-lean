@@ -1265,9 +1265,8 @@ def to_records(endpoint_row, path):
                             entry_seq += 1
                             depth, let_val = _entry_read_expr(v_term["with"], map_var, reads, len(updates))
                             pre_recs = []
-                            lifted_rhs, entry_seq = _lift_field_rhs(
-                                _subst_entry(v_term["value"], entry_var), reads, pre_recs, entry_seq)
-                            fval_str = _term_str(lifted_rhs, reads)
+                            lifted_rhs, entry_seq = _lift_field_rhs(v_term["value"], reads, pre_recs, entry_seq)
+                            fval_str = _term_str(_subst_entry(lifted_rhs, entry_var), reads)
                             if fval_str.startswith("(") and fval_str.endswith(")"):
                                 fval_str = fval_str[1:-1]
                             if depth < len(staged):
