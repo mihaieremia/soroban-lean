@@ -1121,14 +1121,23 @@ def _source(site):
     return "pub " + method if site.get("trait_impl") and re.match(r"fn\b", method) else method
 
 
-def drafts_for(rows, resolutions, closures=None):
+def drafts_for(rows, resolutions, closures=None, scan=None):
     """Pair each open map draft with the exact effects it was inferred from."""
+    llbc_ir = None
     for row in rows:
         predicate = row.get("predicate") or {}
         if (row.get("status") != "open" or row.get("kind") != "accounting" or len(row["entrypoints"]) != 1
                 or predicate.get("operation") not in ("storage_frame", "storage_reconciliation",
                                                       "record_tracks_custody")
                 or predicate["collection"]["kind"] != "map" or row["dependencies"].get("helper_calls")):
+            continue
+        if row["dependencies"].get("source") == "llbc" and scan is not None:
+            from . import llbc_effects
+            if llbc_ir is None:
+                llbc_ir = llbc_effects.extract(scan)
+            ctx = llbc_effects.draft_context(llbc_ir, scan, row)
+            if ctx is not None:
+                yield row, *ctx
             continue
         target, = row["entrypoints"]
         name = target.split("::")[-1]
@@ -1169,7 +1178,7 @@ def _check(directory, library, name, body, signature):
 
 def discharge(rows, resolutions, out, library, closures=None, scan=None, router=None):
     """Settle each supported map draft as checked or refuted under the extracted model."""
-    for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions, closures)):
+    for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions, closures, scan=scan)):
         replay_evidence = None
         try:
             prog = program(method, fields, field, row["predicate"]["collection"].get("member"))
