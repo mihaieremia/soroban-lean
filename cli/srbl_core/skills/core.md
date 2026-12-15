@@ -5,7 +5,7 @@ description: Always loaded. Adversarial, invariant-first protocol shared by ever
 stages: [intent, discover, review, propose, proof]
 classes: [core]
 triggers: []
-links: [docs/verification/AGENT_HANDOFF.md, cli/srbl_core/map_drafts.py]
+links: [docs/verification/CONTRACT.md, cli/srbl_core/map_drafts.py]
 ---
 ## Checks
 1. Assume the implementation is wrong. Your job is refutation, not summary.

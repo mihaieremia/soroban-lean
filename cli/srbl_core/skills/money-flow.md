@@ -5,7 +5,7 @@ description: Packet moves tokens or keeps balances, reserves or totals; fix the 
 stages: [intent, discover, review, propose]
 classes: [money-flow]
 triggers: [transfer, "transfer(", transfer_from, mint, burn, reserve, deposit, withdraw, claim, payout, supply, escrow, treasury, swap, liquidity, collateral, refund, sweep]
-links: [docs/verification/CUSTODY_DRAFTS.md, aeneas-bridge/SorobanLeanAeneas/Custody.lean, aeneas-bridge/SorobanLeanAeneas/CustodySac.lean, aeneas-bridge/SorobanLeanAeneas/SacConservation.lean]
+links: [docs/MODEL_COVERAGE.md, aeneas-bridge/SorobanLeanAeneas/Custody.lean, aeneas-bridge/SorobanLeanAeneas/CustodySac.lean, aeneas-bridge/SorobanLeanAeneas/SacConservation.lean]
 ---
 ## Checks
 1. First write the flow table from the interface: per endpoint, each token, direction, counterparty, amount source and the record that must move with it.
