@@ -767,6 +767,88 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual(recs[0].text, "assert!(amount>0i128)")
         self.assertEqual(recs[1].text, "assert!(amount<=100i128)")
 
+    def test_stale_map_read_order_and_struct_map_entry_substitution(self):
+        from srbl_core import map_drafts, state_candidates
+        # 1. Stale read: both map_gets read m0 (depth 0), so both Lets precede both MapSets.
+        ep_stale = {
+            "paths": [{
+                "index": 0,
+                "conditions": [],
+                "effects": [
+                    {"effect": "read", "op": "get", "durability": "persistent",
+                     "key": {"ctor": "pkg::DataKey", "variant": "Balances", "fields": {}},
+                     "id": 0, "ty": "Map<Address,i128>"},
+                    {"effect": "write", "op": "set", "durability": "persistent",
+                     "key": {"ctor": "pkg::DataKey", "variant": "Balances", "fields": {}},
+                     "value": {
+                         "map_set": {
+                             "map_set": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                             "key": {"arg": "credit_to"},
+                             "value": {"op": "add", "args": [
+                                 {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                             "key": {"arg": "credit_to"}},
+                                  "kind": "unwrap_or", "default": {"const": 0, "ty": "I128"}},
+                                 {"arg": "credit"},
+                             ], "overflow": "panic"},
+                         },
+                         "key": {"arg": "debit_from"},
+                         "value": {"op": "sub", "args": [
+                             {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                         "key": {"arg": "debit_from"}},
+                              "kind": "unwrap_or", "default": {"const": 0, "ty": "I128"}},
+                             {"arg": "debit"},
+                         ], "overflow": "panic"},
+                     }, "ty": "Map<Address,i128>"},
+                ],
+            }],
+        }
+        recs = llbc_effects.to_records(ep_stale, ep_stale["paths"][0])
+        self.assertEqual([r.op for r in recs], ["get", "let", "let", "map_set", "map_set", "set"])
+
+        # 2. Struct map entry update: single .unwrap() in Let, entry0.balance in FieldSet, drafts member.
+        scan = {
+            "status": "completed",
+            "workspace": "/tmp",
+            "packages": {"pkg": {"status": "discovered", "endpoints": [
+                {"name": "swap", "abi": {"name": "swap", "inputs": [
+                    {"name": "token_in", "type": "address"}, {"name": "amount_in", "type": "i128"},
+                ], "outputs": []}},
+            ]}},
+        }
+        ir = {"endpoints": {"pkg::swap": {
+            "status": "extracted",
+            "issues": [],
+            "record_members": {"Record.balance": "i128"},
+            "paths": [{
+                "index": 0,
+                "conditions": [],
+                "effects": [
+                    {"effect": "read", "op": "get", "durability": "persistent",
+                     "key": {"ctor": "pkg::DataKey", "variant": "Records", "fields": {}},
+                     "id": 0, "ty": "Map<Address,Record>"},
+                    {"effect": "write", "op": "set", "durability": "persistent",
+                     "key": {"ctor": "pkg::DataKey", "variant": "Records", "fields": {}},
+                     "value": {
+                         "map_set": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                         "key": {"arg": "token_in"},
+                         "value": {
+                             "with": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                 "key": {"arg": "token_in"}}, "kind": "unwrap"},
+                             "field": "balance",
+                             "value": {"op": "add", "args": [
+                                 {"field": "balance", "of": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                                        "key": {"arg": "token_in"}}, "kind": "unwrap"}},
+                                 {"arg": "amount_in"},
+                             ], "overflow": "panic"},
+                         },
+                     }, "ty": "Map<Address,Record>"},
+                ],
+            }],
+        }}}
+        rows, coverage = llbc_effects.analyze(scan, {}, {}, selected=["pkg::swap"], ir=ir)
+        self.assertEqual(coverage["pkg::swap"]["status"], "drafted")
+        self.assertTrue(any(r["predicate"]["collection"].get("member") == "balance" for r in rows))
+
 
 if __name__ == "__main__":
     unittest.main()
