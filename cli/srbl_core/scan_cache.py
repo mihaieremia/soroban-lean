@@ -10,7 +10,7 @@ import tempfile
 from .evidence import digest
 from .execution import write_json
 
-CACHE_FORMAT = "srbl-scan-cache-v1"
+CACHE_FORMAT = "srbl-scan-cache-v2"
 
 
 def cache_dir():
@@ -58,7 +58,8 @@ def _member_dep_dirs(metadata, pkg):
 
 
 def package_key(root, metadata, pkg, *, flags, toolchain, versions, initial_lock,
-                shim=None, strict_preflight=False, endpoints=(), contract_imports=()):
+                shim=None, strict_preflight=False, endpoints=(), contract_imports=(),
+                lazy_aeneas=False):
     """Deterministic content-addressed key for one contract package's scan artifacts."""
     root = Path(root)
     pkg_dir = Path(pkg["manifest_path"]).resolve().parent
@@ -73,6 +74,7 @@ def package_key(root, metadata, pkg, *, flags, toolchain, versions, initial_lock
         "package": pkg["name"],
         "flags": sorted(flags),
         "strict_preflight": bool(strict_preflight),
+        "lazy_aeneas": bool(lazy_aeneas),
         "endpoints": sorted(endpoints),
         "toolchain": toolchain,
         "versions": {k: (v.get("version") or v.get("path")) for k, v in sorted(versions.items())},

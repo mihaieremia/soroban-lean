@@ -69,6 +69,11 @@ class ScanCacheTest(unittest.TestCase):
                                           versions=versions, initial_lock="lock1")
             self.assertNotEqual(k_dep, k_tc)
 
+            # lazy_aeneas=True vs False -> different key
+            k_lazy = scan_cache.package_key(root, metadata, pkg, flags=(), toolchain="1.100.0",
+                                            versions=versions, initial_lock="lock1", lazy_aeneas=True)
+            self.assertNotEqual(k_dep, k_lazy)
+
     def test_store_and_restore_rewrites_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
