@@ -19,8 +19,8 @@ from .evidence import fingerprint
 
 FORMAT = "srbl-llbc-effects-v1"
 MAX_PATHS = 32
-MAX_STATES = 256
-MAX_LOOP_STATES = 64
+MAX_STATES = 512
+MAX_LOOP_STATES = 512
 MAX_DEPTH = 16
 
 _UNWRAPS = {
@@ -346,8 +346,21 @@ def assert_states(assertion, extractor, frame, state):
     return [ok, fail]
 
 
+def _has_iterator_exit(loop_block):
+    """True if loop_block has a conditional Break 0 (e.g. for_each / while-let loop)."""
+    for stmt in loop_block.get("statements", []):
+        kind = stmt.get("kind")
+        if isinstance(kind, dict) and "Switch" in kind:
+            for br in kind["Switch"].get("branches", []):
+                for inner in br.get("statements", []):
+                    ik = inner.get("kind")
+                    if isinstance(ik, dict) and ik.get("Break") == 0:
+                        return True
+    return False
+
+
 def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=None):
-    """Analyze one loop body and either summarize (if storage-write-free) or fail closed."""
+    """Analyze one loop body and summarize (pure or for_each) or fail closed."""
     if loop_id is None:
         n = getattr(extractor, "_loop_counter", 0) + 1
         extractor._loop_counter = n
@@ -356,9 +369,15 @@ def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=No
     probe.effects = []
     probe.conditions = []
     probe.modified_cells = set()
+    saved_panics = getattr(extractor, "_panics", 0)
+    extractor._panics = 0
     try:
         body_states = extractor._block(loop_block, frame, [probe], depth, stack)
-    except Unsupported as exc:
+        loop_panics = extractor._panics
+    except Exception as exc:
+        extractor._panics = saved_panics
+        if type(exc).__name__ != "Unsupported":
+            raise
         state.effects.append({
             "effect": "opaque",
             "reason": f"loop_unsummarizable: {exc}",
@@ -367,6 +386,7 @@ def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=No
             "loop_summary": None,
         })
         return [state]
+    extractor._panics = saved_panics + loop_panics
     if len(body_states) > MAX_LOOP_STATES:
         state.effects.append({
             "effect": "opaque",
@@ -378,15 +398,70 @@ def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=No
         return [state]
     all_effects = [e for s in body_states for e in s.effects]
     writes = [e for e in all_effects if _effect_may_write(e)]
+    opaques_mw = [e for e in all_effects if e.get("effect") == "opaque" and e.get("may_write", True)]
     outer_jumps = [s for s in body_states if s.outcome in ("break", "continue") and s.jump_depth > 0]
-    if writes or outer_jumps:
-        reason = "loop_writes_storage" if writes else "loop_outer_jump"
+    has_exit = any(s.outcome == "break" and s.jump_depth == 0 for s in body_states)
+    if opaques_mw or outer_jumps:
+        reason = "loop_outer_jump" if outer_jumps else "loop_writes_storage"
         state.effects.append({
             "effect": "opaque",
             "reason": reason,
             "may_write": True,
             "loop_id": loop_id,
             "loop_summary": None,
+        })
+        return [state]
+    if writes:
+        if not (has_exit and _has_iterator_exit(loop_block)):
+            state.effects.append({
+                "effect": "opaque",
+                "reason": "loop_writes_storage",
+                "may_write": True,
+                "loop_id": loop_id,
+                "loop_summary": None,
+            })
+            return [state]
+        per_item_paths = []
+        written_keys = []
+        seen_w = set()
+        seen_p = set()
+        for s in body_states:
+            if s.outcome == "break" and s.jump_depth == 0 and not s.effects:
+                continue
+            closed_effs = [_close(e, s) for e in s.effects]
+            for ce in closed_effs:
+                if ce.get("effect") == "write":
+                    wf = (ce.get("durability"), json.dumps(ce.get("key"), sort_keys=True))
+                    if wf not in seen_w:
+                        seen_w.add(wf)
+                        written_keys.append({"durability": ce.get("durability"), "key": ce.get("key")})
+            outcome = classify_outcome(s)
+            pf = (outcome, fingerprint(closed_effs))
+            if pf in seen_p:
+                continue
+            seen_p.add(pf)
+            per_item_paths.append({
+                "conditions": [_close(c, s) for c in s.conditions],
+                "effects": closed_effs,
+                "outcome": outcome,
+            })
+        modified = set()
+        for s in body_states:
+            modified.update(s.modified_cells)
+        for cell in modified:
+            if cell in state.memory:
+                state.memory[cell] = {"opaque": "loop_value", "loop_id": loop_id}
+                state.modified_cells.add(cell)
+        state.effects.append({
+            "effect": "loop",
+            "loop_id": loop_id,
+            "summary": {
+                "kind": "for_each",
+                "may_write": True,
+                "written_keys": written_keys,
+                "per_item_paths": per_item_paths,
+                "panicking_arms": loop_panics,
+            },
         })
         return [state]
     seen_keys = set()
