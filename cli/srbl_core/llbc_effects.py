@@ -1126,11 +1126,22 @@ def _lift_field_rhs(term, reads, out, seq):
     if "op" in term and "args" in term and len(term["args"]) == 2:
         a, b = term["args"]
         if isinstance(a, dict) and ("field" in a or "read" in a or "unwrap" in a):
-            if isinstance(b, dict) and ("op" in b or "call" in b):
+            if isinstance(b, dict) and ("op" in b or "call" in b or "unwrap" in b):
                 var = f"v{seq}"
                 seq += 1
                 out.append(effect_records.Opaque(kind="value", text=_term_str(b, reads), bind=var))
                 return dict(term, args=[a, {"arg": var}]), seq
+    inner = term.get("unwrap") if isinstance(term.get("unwrap"), dict) else term
+    call_name = inner.get("call", "")
+    if call_name.endswith(("::checked_add", "::checked_sub")) and len(inner.get("args", [])) == 2:
+        a, b = inner["args"]
+        if isinstance(a, dict) and ("field" in a or "read" in a or "unwrap" in a):
+            if isinstance(b, dict) and ("op" in b or "call" in b or "unwrap" in b):
+                var = f"v{seq}"
+                seq += 1
+                out.append(effect_records.Opaque(kind="value", text=_term_str(b, reads), bind=var))
+                new_inner = dict(inner, args=[a, {"arg": var}])
+                return (dict(term, unwrap=new_inner) if "unwrap" in term else new_inner), seq
     return term, seq
 
 
