@@ -474,6 +474,36 @@ class TestLlbcPaths(unittest.TestCase):
         self.assertEqual(ep["status"], "unsupported")
         self.assertEqual(ep["issues"], ["too many paths"])
 
+    def test_helper_return_dedup_collapses_identical_states(self):
+        # Inner helper (depth > 0) with 2 switches returning identical tuple/effects -> collapsed to 1 state
+        helper_body = _block(
+            _switch_val(1, [_case_bool(True, 0)], [
+                _block({"kind": {"Assign": [_local(2), _const_int(1)]}}),
+                _block({"kind": {"Assign": [_local(2), _const_int(1)]}}),
+            ], fallback=1),
+            _switch_val(1, [_case_bool(True, 0)], [
+                _block({"kind": {"Assign": [_local(2), _const_int(1)]}}),
+                _block({"kind": {"Assign": [_local(2), _const_int(1)]}}),
+            ], fallback=1),
+            _ret(),
+        )
+        helper = _fun(101, "p::helper", helper_body, arg_count=1, locals_extra=3)
+        caller_body = _block(
+            _call(101, [_copy(1)], 3),
+            _call(101, [_copy(1)], 4),
+            _call(1, [_copy(1)], 5),
+            _call(2, [_copy(5)], 6),
+            _call(4, [_copy(6), _copy(2), _copy(2)], 0),
+            _ret(),
+        )
+        ep = llbc_effects.extract_llbc(
+            _base_llbc([helper, _fun(100, "p::caller", caller_body, arg_count=2, locals_extra=6)]),
+            {"caller": 100},
+        )["caller"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+        self.assertEqual(len(ep["paths"]), 1)
+
     def test_for_each_loop_item_ctor_keyed_draft(self):
         # for_each loop using UnwrappedIter::next + Ctor struct update -> keyed_member_reconciliation
         iter_next = _fun(14, "soroban_sdk::iter::UnwrappedIter::next", is_local=False)
