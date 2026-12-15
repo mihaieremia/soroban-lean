@@ -457,7 +457,7 @@ def _execute(args, out, replay_from=None):
         from .repository import collect
         repo = collect(scan, plan, models, args.soroban_lean, out, index=index,
                        router=router if args.mode != "offline" or router.summary()["requests"] else None,
-                       effects=getattr(args, "effects", None) or "text")
+                       effects=getattr(args, "effects", None) or "llbc")
         if getattr(args, "repo_packages", None):
             repo["packages"] = sorted(set(args.repo_packages))
             repo["excluded_packages"] = sorted(k for k, v in scan["members"].items() if v["status"] == "excluded")
