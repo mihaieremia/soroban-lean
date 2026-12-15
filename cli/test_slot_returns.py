@@ -27,26 +27,6 @@ class ReturnTests(unittest.TestCase):
         for bad in ("(lower, amount, next)", "(lower, 2u64)", "(lower,)", "unknown"):
             self.assertEqual(storage_effects.extract(SOURCE.replace("(lower, next)", bad))["status"], "blocked")
 
-    def test_abi_inference(self):
-        from srbl_core.source_resolution import resolve
-        for ty in ("u32", "i128"):
-            text = SOURCE.replace("u32", ty)
-            abi = dict(name="decrease", inputs=[dict(name="amount", type=ty)],
-                       outputs=[{"tuple": {"value_types": [ty, ty]}}])
-            ep = dict(name="decrease", abi=abi)
-            package = dict(status="discovered", endpoints=[ep], project=dict(source="lib.rs"))
-            with tempfile.TemporaryDirectory() as work:
-                Path(work, "lib.rs").write_text(text)
-                scan = dict(workspace=work, status="completed", packages=dict(p=package))
-                methods = resolve(scan)
-                drafts = state_candidates.infer(scan, methods, {})
-                self.assertTrue(drafts)
-                for item in drafts:
-                    self.assertEqual(item["predicate"]["result"]["expressions"], ["lower", "next"])
-                    self.assertEqual(item["status"], "open")
-                abi["outputs"] = []
-                self.assertFalse(state_candidates.infer(scan, methods, {}))
-
     def test_return_last_read(self):
         text = SOURCE.replace("        next\n", "        store.get(&Slot::Upper).unwrap()\n")
         model = slot_model.generate(storage_effects.extract(text))

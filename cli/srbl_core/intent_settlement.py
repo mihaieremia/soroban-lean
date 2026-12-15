@@ -16,7 +16,7 @@ from itertools import count
 import re
 import subprocess
 
-from . import map_drafts, state_candidates
+from . import llbc_effects, map_drafts
 from .evidence import fingerprint
 from .execution import CheckError, require, write_json
 
@@ -26,20 +26,20 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
 HOST = "Production host correspondence is assumed, not checked: the verdict concerns the extracted model."
 
 
-def _effects(target, index):
-    """The endpoint's effects, expanded through pinned helpers exactly as inferred drafts are."""
+def _effects(target, index, scan=None, ir=None):
+    """The endpoint's effects from pinned LLBC IR."""
     site = (index or {}).get("resolved", {}).get(target)
     if not site or site.get("status") != "resolved":
         raise map_drafts.Unsupported("endpoint source unresolved")
-    name = target.split("::")[-1]
-    closure = (index.get("closures") or {}).get(target, {})
-    analysis, forwarded, inlined = state_candidates.extract(map_drafts._source(site), name, closure)
-    if forwarded:
-        raise map_drafts.Unsupported("effects are forwarded through a helper chain")
-    method = analysis["endpoints"].get(name)
-    if analysis["status"] != "supported" or not method or method.get("status") == "blocked":
+    if scan is None:
+        raise map_drafts.Unsupported("LLBC intent settlement requires a scanned workspace")
+    if ir is None:
+        ir = llbc_effects.extract(scan)
+    ctx = llbc_effects.intent_context(ir, scan, target)
+    if ctx is None:
         raise map_drafts.Unsupported("endpoint effects outside the supported subset")
-    return site, analysis, method, inlined
+    analysis, method, _ = ctx
+    return site, analysis, method, []
 
 
 class Unchecked(Exception):
@@ -77,7 +77,7 @@ def _reachability(prog, witness, target, method, fields, field, index, scan, dir
 
 def _map_settler(row, predicate, index, directory, library, namespace, scan=None):
     target, = row["entrypoints"]
-    site, analysis, method, inlined = _effects(target, index)
+    site, analysis, method, inlined = _effects(target, index, scan=scan)
     collection = predicate["collection"]
     field = next((f for f, v in analysis["fields"].items()
                   if v["key"] == collection["field"] and v["storage"] == collection["storage"]), None)

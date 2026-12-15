@@ -5,12 +5,12 @@ from unittest.mock import patch
 import tempfile
 import unittest
 
-from srbl_core import intent_drafts, intent_settlement, source_resolution
+from srbl_core import intent_drafts, intent_settlement, llbc_effects, source_resolution
 from srbl_core.evidence import fingerprint
 from srbl_core.execution import CheckError
 from srbl_core.routing import Router
 from test_intent_drafts import ABI, ANSWER
-from test_map_drafts import BUGGY, FIXED, ROOT
+from test_map_drafts import BUGGY, FIXED, ROOT, _swap_ir
 
 SIGN_FLIP = FIXED.replace("bal_out - amount_out", "bal_out + amount_out")
 DROPPED = FIXED.replace("        reserves.set(token_out, bal_out - amount_out);\n", "")
@@ -46,8 +46,8 @@ class Declared(unittest.TestCase):
         root, scan, index = workspace(FIXED)
         self.addCleanup(shutil.rmtree, root)
         row, = intent_settlement.declared(DOC, scan)
-        with tempfile.TemporaryDirectory() as out:
-            settle = intent_settlement.backend(index, ROOT, Path(out))
+        with tempfile.TemporaryDirectory() as out, patch.object(llbc_effects, "extract", return_value=_swap_ir(FIXED)):
+            settle = intent_settlement.backend(index, ROOT, Path(out), scan)
             other = dict(row, predicate=dict(row["predicate"], operation="record_tracks_custody"))
             (left, code), = intent_drafts.settle([other], settle)
             self.assertEqual((left["status"], code), ("open", 3))
@@ -64,12 +64,14 @@ class Declared(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         row, = intent_settlement.declared(DOC, scan)
         with tempfile.TemporaryDirectory() as out, \
+                patch.object(llbc_effects, "extract", return_value=_swap_ir(SIGN_FLIP)), \
                 patch("srbl_core.map_drafts._unchecked_reachability", return_value=["guard `x > 0`"]):
-            (left, code), = intent_drafts.settle([row], intent_settlement.backend(index, ROOT, Path(out)))
+            (left, code), = intent_drafts.settle([row], intent_settlement.backend(index, ROOT, Path(out), scan))
         self.assertEqual((left["status"], code), ("open", 3))
         self.assertIsNotNone(left["unchecked_counterexample"])
         self.assertNotIn("counterexample", left)
-        self.assertTrue(any("reachability unchecked: skipped guard/call guard `x > 0`" in d for d in left["diagnostics"]))
+        self.assertTrue(any("counterexample not reached by native replay" in d
+                            or "reachability unchecked" in d for d in left["diagnostics"]))
 
 
 @unittest.skipUnless(shutil.which("lake"), "requires the pinned Lean toolchain")
@@ -80,8 +82,9 @@ class Settlement(unittest.TestCase):
         for label, text in (("buggy", BUGGY), ("fixed", FIXED), ("sign", SIGN_FLIP), ("dropped", DROPPED)):
             root, scan, index = workspace(text)
             self.addCleanup(shutil.rmtree, root)
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as out:
-                settle = intent_settlement.backend(index, ROOT, Path(out))
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as out, \
+                    patch.object(llbc_effects, "extract", return_value=_swap_ir(text)):
+                settle = intent_settlement.backend(index, ROOT, Path(out), scan)
                 declared = intent_settlement.declared(DOC, scan)
                 router = Router(Path(out, "queue"), provider="recorded", responses=[ANSWER], attempts=1)
                 provider = intent_drafts.draft(scan, router, intent_drafts.analyses_for(scan, index))

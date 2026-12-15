@@ -313,9 +313,9 @@ def _reserve_replay_setup(args, scan, router, index):
     """
     if index is None or args.mode == "offline" or router.provider == "offline":
         return
-    from . import map_drafts, state_candidates
-    drafts, _ = state_candidates.analyze(scan, index["resolved"], index["closures"])
-    needed = sum(1 for _ in map_drafts.drafts_for(drafts, index["resolved"], index["closures"]))
+    from . import llbc_effects, map_drafts
+    drafts, _ = llbc_effects.analyze(scan, index["resolved"], index["closures"])
+    needed = sum(1 for _ in map_drafts.drafts_for(drafts, index["resolved"], index["closures"], scan=scan))
     limit = router.limits["max_requests"]
     # One draft and at most one refinement per map draft.
     granted = router.reserve("replay_setup", min(2 * needed, limit // 2),
@@ -456,8 +456,7 @@ def _execute(args, out, replay_from=None):
     if getattr(args, "repository", False):
         from .repository import collect
         repo = collect(scan, plan, models, args.soroban_lean, out, index=index,
-                       router=router if args.mode != "offline" or router.summary()["requests"] else None,
-                       effects=getattr(args, "effects", None) or "llbc")
+                       router=router if args.mode != "offline" or router.summary()["requests"] else None)
         if getattr(args, "repo_packages", None):
             repo["packages"] = sorted(set(args.repo_packages))
             repo["excluded_packages"] = sorted(k for k, v in scan["members"].items() if v["status"] == "excluded")

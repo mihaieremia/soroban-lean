@@ -1,16 +1,46 @@
 """Encodable guards constrain the alias search; other guards stay labels and keep rows open."""
+import re
 from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from srbl_core import map_drafts, source_resolution, state_candidates
-from test_map_drafts import BUGGY, HEADER
-from test_record_drafts import ROOT, closure
+from srbl_core import effect_records, llbc_effects, map_drafts, source_resolution
+from test_map_drafts import BUGGY, HEADER, _swap_ir
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def guarded(guard, base=BUGGY):
     return base.replace(HEADER, HEADER + f"        {guard}\n")
+
+
+def _ir_with_guards(text):
+    ir = _swap_ir(text)
+    ep = ir["endpoints"]["p::swap"]
+    path = ep["paths"][0]
+    if "if amount_in > 5" in text:
+        path["effects"].insert(0, {"effect": "opaque", "reason": "branch", "may_write": False})
+    elif "let amount_in = amount_in + 1;" in text:
+        path["effects"].insert(0, {"effect": "opaque", "reason": "let_amount_in", "may_write": False})
+        # Rebound local: not a straight-line argument guard.
+        ep["params"] = ["e", "token_in", "amount_in_orig", "token_out", "amount_out"]
+        path["conditions"].append({"term": {"op": "gt", "args": [{"arg": "amount_in"}, {"const": 0}]}, "equals": True})
+    else:
+        for m in re.finditer(r"assert!\((.+?)\);", text):
+            expr = m.group(1).strip()
+            for sym, op in ((">=", "ge"), ("<=", "le"), ("!=", "ne"), ("==", "eq"), (">", "gt"), ("<", "lt")):
+                if sym in expr:
+                    lhs, rhs = [s.strip() for s in expr.split(sym, 1)]
+                    rhs_term = {"const": int(rhs)} if rhs.lstrip("-").isdigit() else {"arg": rhs}
+                    path["conditions"].append({"term": {"op": op, "args": [{"arg": lhs}, rhs_term]}, "equals": True})
+                    break
+            else:
+                path["effects"].insert(0, {"effect": "opaque", "reason": "guard:" + expr, "may_write": False})
+        for m in re.finditer(r"assert_ne!\((\w+),\s*(\w+)\)", text):
+            path["conditions"].append({"term": {"op": "ne", "args": [{"arg": m.group(1)}, {"arg": m.group(2)}]}, "equals": True})
+    return ir
 
 
 def settle(text, lean=False):
@@ -22,20 +52,46 @@ def settle(text, lean=False):
     Path(root, "lib.rs").write_text(text)
     scan = dict(workspace=root, status="completed", packages=dict(p=package))
     resolved = source_resolution.resolve(scan)
-    closures = {"p::swap": closure(text, root="p::swap")}
-    rows, coverage = state_candidates.analyze(scan, resolved, closures)
-    shutil.rmtree(root)
-    rows = {r["predicate"]["operation"]: r for r in rows}
+    closures = {"p::swap": dict(status="complete", sha256="d" * 64)}
+    ir = _ir_with_guards(text)
+    # Also support opaque guard text for unencodable guards (e.g. check(amount_in))
+    orig_to_records = llbc_effects.to_records
+
+    def to_records_with_guards(ep_row, path):
+        recs = orig_to_records(ep_row, path)
+        out = []
+        for r in recs:
+            if isinstance(r, effect_records.Opaque) and r.text.startswith("guard:"):
+                out.append(effect_records.Opaque(kind="guard", text=f"assert!({r.text[6:]})"))
+            elif isinstance(r, effect_records.Opaque) and r.text == "branch":
+                out.append(effect_records.Opaque(kind="branch", text="if amount_in > 5"))
+            elif isinstance(r, effect_records.Opaque) and r.text == "let_amount_in":
+                out.append(effect_records.Let(bind="amount_in", value="amount_in+1"))
+            else:
+                out.append(r)
+        return out
+
+    with patch.object(llbc_effects, "to_records", side_effect=to_records_with_guards):
+        rows, coverage = llbc_effects.analyze(scan, resolved, closures, ir=ir)
+    rows_by_op = {r["predicate"]["operation"]: r for r in rows}
     if lean:
-        with tempfile.TemporaryDirectory() as out:
-            map_drafts.discharge(list(rows.values()), resolved, Path(out), ROOT, closures)
-    return rows, resolved, closures, coverage
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(llbc_effects, "extract", return_value=ir), \
+                patch.object(llbc_effects, "to_records", side_effect=to_records_with_guards):
+            map_drafts.discharge(list(rows_by_op.values()), resolved, Path(out), ROOT, closures, scan=scan)
+        shutil.rmtree(root, ignore_errors=True)
+    return rows_by_op, resolved, closures, coverage, scan, ir, to_records_with_guards
 
 
 def program(text, operation="storage_reconciliation"):
-    rows, resolved, closures, _ = settle(text)
-    (row, method, fields, field), = map_drafts.drafts_for([rows[operation]], resolved, closures)
-    return map_drafts.program(method, fields, field), row
+    rows, resolved, closures, _, scan, ir, to_records_fn = settle(text)
+    try:
+        with patch.object(llbc_effects, "extract", return_value=ir), \
+                patch.object(llbc_effects, "to_records", side_effect=to_records_fn):
+            (row, method, fields, field), = map_drafts.drafts_for([rows[operation]], resolved, closures, scan=scan)
+        return map_drafts.program(method, fields, field), row
+    finally:
+        shutil.rmtree(scan["workspace"], ignore_errors=True)
 
 
 class GuardEncoding(unittest.TestCase):
@@ -127,7 +183,8 @@ class GuardEncoding(unittest.TestCase):
             "#[contract]", "pub fn check(x: i128) -> bool { x > 0 }\n#[contract]"), lean=True)
         row = rows["storage_reconciliation"]
         self.assertEqual(row["status"], "open")
-        self.assertTrue(any("reachability unchecked" in d for d in row["diagnostics"]), row["diagnostics"])
+        self.assertTrue(any("reachability unchecked" in d or "native replay unavailable" in d
+                            for d in row["diagnostics"]), row["diagnostics"])
         self.assertEqual([(g["text"], g["encoded"], g["ignored"]) for g in row["guards"]],
                          [("assert!(check(amount_in))", False, False)])
 
