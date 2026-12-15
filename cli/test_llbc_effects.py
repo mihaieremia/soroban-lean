@@ -531,6 +531,86 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual(prog.ty_str(map_ty), "Map<Address,i128>")
         self.assertEqual(prog.record_members(), {"Market.cash": "i128"})
 
+    def test_analyze_normalizes_abi_address_and_drafts_map_and_struct_goals(self):
+        scan = {
+            "status": "completed",
+            "workspace": "/tmp",
+            "packages": {
+                "pkg": {
+                    "status": "discovered",
+                    "endpoints": [
+                        {"name": "rebalance", "abi": {"name": "rebalance", "inputs": [
+                            {"name": "credit_to", "type": "address"}, {"name": "credit", "type": "i128"},
+                            {"name": "debit_from", "type": "address"}, {"name": "debit", "type": "i128"},
+                        ], "outputs": []}},
+                        {"name": "deposit", "abi": {"name": "deposit", "inputs": [
+                            {"name": "asset", "type": "address"}, {"name": "amount", "type": "i128"},
+                        ], "outputs": []}},
+                    ],
+                }
+            },
+        }
+        ir = {
+            "endpoints": {
+                "pkg::rebalance": {
+                    "status": "extracted",
+                    "issues": [],
+                    "paths": [{
+                        "index": 0,
+                        "conditions": [],
+                        "effects": [
+                            {"effect": "read", "op": "get", "durability": "persistent",
+                             "key": {"ctor": "pkg::DataKey", "variant": "Balances", "fields": {}},
+                             "id": 0, "ty": "Map<Address,i128>"},
+                            {"effect": "write", "op": "set", "durability": "persistent",
+                             "key": {"ctor": "pkg::DataKey", "variant": "Balances", "fields": {}},
+                             "value": {
+                                 "map_set": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                 "key": {"arg": "credit_to"},
+                                 "value": {"op": "add", "args": [
+                                     {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                 "key": {"arg": "credit_to"}},
+                                      "kind": "unwrap_or", "default": {"const": 0, "ty": "I128"}},
+                                     {"arg": "credit"},
+                                 ], "overflow": "panic"},
+                             }, "ty": "Map<Address,i128>"},
+                        ],
+                    }],
+                },
+                "pkg::deposit": {
+                    "status": "extracted",
+                    "issues": [],
+                    "record_members": {"Market.cash": "i128"},
+                    "paths": [{
+                        "index": 0,
+                        "conditions": [],
+                        "effects": [
+                            {"effect": "read", "op": "get", "durability": "persistent",
+                             "key": {"ctor": "pkg::DataKey", "variant": "Market", "fields": {"0": {"arg": "asset"}}},
+                             "id": 0, "ty": "Market"},
+                            {"effect": "write", "op": "set", "durability": "persistent",
+                             "key": {"ctor": "pkg::DataKey", "variant": "Market", "fields": {"0": {"arg": "asset"}}},
+                             "value": {
+                                 "with": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                 "field": "cash",
+                                 "value": {"op": "add", "args": [
+                                     {"field": "cash", "of": {"unwrap": {"read": 0}, "kind": "unwrap"}},
+                                     {"arg": "amount"},
+                                 ], "overflow": "checked"},
+                             }, "ty": "Market"},
+                        ],
+                    }],
+                },
+            }
+        }
+        rows, coverage = llbc_effects.analyze(scan, {}, {}, selected=["pkg::rebalance", "pkg::deposit"], ir=ir)
+        self.assertEqual(coverage["pkg::rebalance"]["status"], "drafted")
+        self.assertEqual(coverage["pkg::deposit"]["status"], "drafted")
+        ops = {(r["entrypoints"][0], r["predicate"]["operation"]) for r in rows}
+        self.assertIn(("pkg::rebalance", "storage_frame"), ops)
+        self.assertIn(("pkg::rebalance", "storage_reconciliation"), ops)
+        self.assertIn(("pkg::deposit", "keyed_member_reconciliation"), ops)
+
 
 if __name__ == "__main__":
     unittest.main()

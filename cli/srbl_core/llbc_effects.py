@@ -1131,7 +1131,9 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
                     fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type=ty))
                     if eff.get("effect") == "read" and "id" in eff and eff.get("ty"):
                         local_types[f"r{eff['id']}"] = eff["ty"]
-        inputs = {arg["name"]: state_candidates._abi_type(arg["type"]) for arg in abi.get("inputs", [])}
+        inputs = {arg["name"]: ("Address" if state_candidates._abi_type(arg["type"]) == "address"
+                                else state_candidates._abi_type(arg["type"]))
+                  for arg in abi.get("inputs", [])}
         site = resolutions.get(target, {})
         deps = dict(abi_sha256=fingerprint(abi), llbc_sha256=ep.get("llbc_sha256"),
                     effects_sha256=fingerprint(ep), source="llbc")
