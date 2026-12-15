@@ -5,7 +5,7 @@ from pathlib import Path
 import runpy
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "baseline/consumers.json"
 
 

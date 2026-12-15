@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 BASE = json.loads((ROOT / "baseline/cli.json").read_text())
 BIN = os.environ.get("SRBL_BIN", "srbl")
 

@@ -46,14 +46,14 @@ jobs:
         run: |
           cmp LICENSE cli/LICENSE
           python3 -m venv "$RUNNER_TEMP/srbl-venv"
-          bash scripts/compat/wheel.sh "$RUNNER_TEMP/srbl-wheel"
+          bash scripts/wheel.sh "$RUNNER_TEMP/srbl-wheel"
           "$RUNNER_TEMP/srbl-venv/bin/pip" install --no-deps "$RUNNER_TEMP"/srbl-wheel/srbl-*.whl
       - name: Verify the examples and failure cases
         run: |
           export SRBL_E2E=1 SRBL_BIN="$RUNNER_TEMP/srbl-venv/bin/srbl"
           export SRBL_E2E_ARTIFACTS="$RUNNER_TEMP/srbl-reports"
-          python3 scripts/compat/cli.py
-          python3 scripts/compat/feature_matrix.py
+          python3 scripts/cli.py
+          python3 scripts/feature_matrix.py
           "$RUNNER_TEMP/srbl-venv/bin/python" -I cli/tests/test_srbl.py
           PYTHONPATH=cli python3 -m unittest discover -s cli/tests -p test_examples.py -v
       - name: Check planning, models and additional consumers
@@ -61,8 +61,8 @@ jobs:
           export SRBL_BIN="$RUNNER_TEMP/srbl-venv/bin/srbl"
           reports="$RUNNER_TEMP/srbl-reports"
           lake build
-          python3 scripts/compat/reference.py
-          python3 scripts/compat/review.py
+          python3 scripts/reference.py
+          python3 scripts/review.py
           examples/storage-contract/additional/check.sh
           "$SRBL_BIN" verify --manifest examples/fee-split/exact-fee.json --require-coverage --out "$reports/exact-fee"
           "$SRBL_BIN" verify --manifest examples/oz-vault-audit/quote/srbl.json --require-coverage --out "$reports/quote"

@@ -57,7 +57,7 @@ jobs:
       - name: Build srbl wheel
         run: |
           mkdir -p dist
-          bash scripts/compat/wheel.sh dist
+          bash scripts/wheel.sh dist
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
