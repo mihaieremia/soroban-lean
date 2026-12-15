@@ -28,7 +28,7 @@ class BuildExamples(build_py):
                 archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
 
             adapters = root / "benchmarks/external"
-            add("panel.lock.json", (root / "benchmarks/panel.lock.json").read_bytes())
+            add("panel.lock.json", (root / "cli/tests/fixtures/panel.lock.json").read_bytes())
             pins = {str(f.relative_to(adapters)): sha256(f.read_bytes()).hexdigest()
                     for f in sorted(adapters.glob("*/*")) if f.is_file() and f.suffix != ".md"}
             add("adapters.json", json.dumps(pins).encode())

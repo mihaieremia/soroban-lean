@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-PANEL = ROOT / "benchmarks/panel.lock.json"
+PANEL = ROOT / "cli/tests/fixtures/panel.lock.json"
 
 
 @unittest.skipUnless(os.getenv("SRBL_E2E") == "1", "requires installed wheel")
