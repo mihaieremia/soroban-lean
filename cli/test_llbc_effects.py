@@ -696,6 +696,60 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual(len(paired), 2)
         self.assertEqual(paired[0][3], "Balances")
 
+    def test_checked_add_field_rhs_lifting(self):
+        scan = {
+            "status": "completed",
+            "workspace": "/tmp",
+            "packages": {
+                "pkg": {
+                    "status": "discovered",
+                    "endpoints": [
+                        {"name": "repay", "abi": {"name": "repay", "inputs": [
+                            {"name": "asset", "type": "address"}, {"name": "amount", "type": "i128"},
+                        ], "outputs": []}},
+                    ],
+                }
+            },
+        }
+        ir = {
+            "endpoints": {
+                "pkg::repay": {
+                    "status": "extracted",
+                    "issues": [],
+                    "record_members": {"Market.cash": "i128"},
+                    "paths": [{
+                        "index": 0,
+                        "conditions": [],
+                        "effects": [
+                            {"effect": "read", "op": "get", "durability": "persistent",
+                             "key": {"ctor": "pkg::DataKey", "variant": "Market", "fields": {"0": {"arg": "asset"}}},
+                             "id": 0, "ty": "Market"},
+                            {"effect": "write", "op": "set", "durability": "persistent",
+                             "key": {"ctor": "pkg::DataKey", "variant": "Market", "fields": {"0": {"arg": "asset"}}},
+                             "value": {
+                                 "with": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                 "field": "cash",
+                                 "value": {"unwrap": {
+                                     "call": "core::num::{impl}::checked_add",
+                                     "args": [
+                                         {"field": "cash", "of": {"unwrap": {"read": 0}, "kind": "unwrap"}},
+                                         {"unwrap": {"call": "core::num::{impl}::checked_sub", "args": [
+                                             {"arg": "amount"},
+                                             {"field": "1", "of": {"call": "pkg::resolve_repay", "args": [{"arg": "amount"}]}},
+                                         ]}},
+                                     ],
+                                 }},
+                             }, "ty": "Market"},
+                        ],
+                    }],
+                },
+            }
+        }
+        rows, coverage = llbc_effects.analyze(scan, {}, {}, selected=["pkg::repay"], ir=ir)
+        self.assertEqual(coverage["pkg::repay"]["status"], "drafted")
+        self.assertEqual(rows[0]["predicate"]["operation"], "keyed_member_reconciliation")
+        self.assertEqual(rows[0]["predicate"]["collection"]["member"], "cash")
+
 
 if __name__ == "__main__":
     unittest.main()
