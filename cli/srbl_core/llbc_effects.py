@@ -1098,24 +1098,74 @@ def _unwind_with_sets(value):
     return None, []
 
 
-def _lift_map_reads(term, reads, out, seq):
-    """Bind map_get / unwrap_or(map_get, d) subterms to Let records so drafts see _MAP_READ."""
+def _map_set_depth(term):
+    """Count how many map_set updates wrap the underlying read in a map term."""
+    depth = 0
+    while isinstance(term, dict) and "map_set" in term:
+        depth += 1
+        term = term["map_set"]
+    return depth
+
+
+def _subst_entry(term, entry_var):
+    """Replace map_get / unwrap(map_get) entry base in a FieldSet RHS with entry_var."""
+    if not isinstance(term, dict):
+        return term
+    if "unwrap" in term and isinstance(term["unwrap"], dict) and "map_get" in term["unwrap"]:
+        return {"arg": entry_var}
+    if "map_get" in term:
+        return {"arg": entry_var}
+    if "field" in term and "of" in term:
+        return dict(term, of=_subst_entry(term["of"], entry_var))
+    if "args" in term and isinstance(term["args"], list):
+        return dict(term, args=[_subst_entry(a, entry_var) for a in term["args"]])
+    if "unwrap" in term:
+        return dict(term, unwrap=_subst_entry(term["unwrap"], entry_var))
+    return term
+
+
+def _entry_read_expr(base_term, map_var, reads, max_depth):
+    """(depth, let_value_str) for a Map<Address, Struct> entry read."""
+    if isinstance(base_term, dict) and "unwrap" in base_term and isinstance(base_term["unwrap"], dict) and "map_get" in base_term["unwrap"]:
+        mg = base_term["unwrap"]
+        depth = min(_map_set_depth(mg["map_get"]), max_depth)
+        return depth, f"{map_var}.get({_term_str(mg['key'], reads)}).unwrap()"
+    if isinstance(base_term, dict) and "map_get" in base_term:
+        depth = min(_map_set_depth(base_term["map_get"]), max_depth)
+        return depth, f"{map_var}.get({_term_str(base_term['key'], reads)}).unwrap()"
+    base_str = _term_str(base_term, reads)
+    val = base_str if base_str.endswith((".unwrap()", ".unwrap_optimized()")) else f"{base_str}.unwrap()"
+    return max_depth, val
+
+
+def _lift_map_reads(term, reads, by_depth, seq, map_var, max_depth):
+    """Bind map_get / unwrap_or(map_get, d) subterms to Let records bucketed by map_set depth."""
     if not isinstance(term, dict):
         return term, seq
     if "unwrap" in term and isinstance(term["unwrap"], dict) and "map_get" in term["unwrap"]:
+        mg = term["unwrap"]
+        depth = min(_map_set_depth(mg["map_get"]), max_depth)
         var = f"v{seq}"
         seq += 1
-        out.append(effect_records.Let(bind=var, value=_term_str(term, reads)))
+        k_str = _term_str(mg["key"], reads)
+        kind = term.get("kind", "unwrap")
+        if kind == "unwrap_or" and "default" in term:
+            val = f"{map_var}.get({k_str}).unwrap_or({_term_str(term['default'], reads)})"
+        else:
+            val = f"{map_var}.get({k_str}).{kind}()"
+        by_depth.setdefault(depth, []).append(effect_records.Let(bind=var, value=val))
         return {"arg": var}, seq
     if "map_get" in term:
+        depth = min(_map_set_depth(term["map_get"]), max_depth)
         var = f"v{seq}"
         seq += 1
-        out.append(effect_records.Let(bind=var, value=_term_str(term, reads)))
+        val = f"{map_var}.get({_term_str(term['key'], reads)})"
+        by_depth.setdefault(depth, []).append(effect_records.Let(bind=var, value=val))
         return {"arg": var}, seq
     if "args" in term and isinstance(term["args"], list):
         new_args = []
         for a in term["args"]:
-            na, seq = _lift_map_reads(a, reads, out, seq)
+            na, seq = _lift_map_reads(a, reads, by_depth, seq, map_var, max_depth)
             new_args.append(na)
         return dict(term, args=new_args), seq
     return term, seq
@@ -1203,21 +1253,42 @@ def to_records(endpoint_row, path):
                 base_id, updates = _unwind_map_sets(eff.get("value"))
                 if base_id is not None:
                     map_var = reads.get(base_id, f"r{base_id}")
+                    by_depth, staged = {}, []
                     for k_term, v_term in updates:
                         k_str = _term_str(k_term, reads)
                         if isinstance(v_term, dict) and "with" in v_term:
                             entry_var = f"entry{entry_seq}"
                             entry_seq += 1
-                            base_get = _term_str(v_term["with"], reads)
-                            out.append(effect_records.Let(bind=entry_var, value=f"{base_get}.unwrap()"))
-                            out.append(effect_records.FieldSet(
-                                variable=entry_var, member=v_term["field"],
-                                value=_term_str(v_term["value"], reads)))
-                            out.append(effect_records.MapSet(variable=map_var, index=k_str, value=entry_var))
+                            depth, let_val = _entry_read_expr(v_term["with"], map_var, reads, len(updates))
+                            fval_str = _term_str(_subst_entry(v_term["value"], entry_var), reads)
+                            if fval_str.startswith("(") and fval_str.endswith(")"):
+                                fval_str = fval_str[1:-1]
+                            if depth < len(staged):
+                                by_depth.setdefault(depth, []).append(
+                                    effect_records.Let(bind=entry_var, value=let_val))
+                                staged.append((
+                                    effect_records.FieldSet(
+                                        variable=entry_var, member=v_term["field"], value=fval_str),
+                                    effect_records.MapSet(variable=map_var, index=k_str, value=entry_var),
+                                ))
+                            else:
+                                staged.append((
+                                    effect_records.Let(bind=entry_var, value=let_val),
+                                    effect_records.FieldSet(
+                                        variable=entry_var, member=v_term["field"], value=fval_str),
+                                    effect_records.MapSet(variable=map_var, index=k_str, value=entry_var),
+                                ))
                         else:
-                            lifted, entry_seq = _lift_map_reads(v_term, reads, out, entry_seq)
-                            out.append(effect_records.MapSet(
-                                variable=map_var, index=k_str, value=_term_str(lifted, reads)))
+                            lifted, entry_seq = _lift_map_reads(
+                                v_term, reads, by_depth, entry_seq, map_var, len(updates))
+                            staged.append((
+                                effect_records.MapSet(
+                                    variable=map_var, index=k_str, value=_term_str(lifted, reads)),
+                            ))
+                    for step_idx, recs_tuple in enumerate(staged):
+                        out.extend(by_depth.get(step_idx, ()))
+                        out.extend(recs_tuple)
+                    out.extend(by_depth.get(len(staged), ()))
                     out.append(effect_records.Set(field=field, address=addr, value=map_var))
                 else:
                     struct_id, f_updates = _unwind_with_sets(eff.get("value"))
