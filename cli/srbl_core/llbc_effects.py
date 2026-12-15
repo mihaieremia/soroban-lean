@@ -1299,6 +1299,13 @@ def records(endpoint_row):
 # Draft analysis (SPEC §5).
 
 
+def _key_expr(key, fallback):
+    if isinstance(key, dict) and "ctor" in key and key.get("variant"):
+        enum_name = key["ctor"].rsplit("::", 1)[-1]
+        return f"{enum_name}::{key['variant']}" if enum_name else key["variant"]
+    return fallback
+
+
 def _endpoint_context(abi, ep, path, recs):
     """Build (method_row, fields) for one extracted IR path."""
     fields, local_types = {}, {}
@@ -1308,7 +1315,8 @@ def _endpoint_context(abi, ep, path, recs):
                 if eff.get("effect") in ("read", "write"):
                     f_name, _ = _key_parts(eff["key"])
                     ty = eff.get("ty") or "i128"
-                    fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type=ty))
+                    fields.setdefault(f_name, dict(storage=eff["durability"],
+                                                   key=_key_expr(eff["key"], f_name), type=ty))
                     if eff.get("effect") == "read" and "id" in eff and eff.get("ty"):
                         local_types[f"r{eff['id']}"] = eff["ty"]
                 elif eff.get("effect") == "loop":
@@ -1317,7 +1325,8 @@ def _endpoint_context(abi, ep, path, recs):
                             if se.get("effect") in ("read", "write"):
                                 f_name, _ = _key_parts(se["key"])
                                 ty = se.get("ty") or "i128"
-                                fields.setdefault(f_name, dict(storage=se["durability"], key=f_name, type=ty))
+                                fields.setdefault(f_name, dict(storage=se["durability"],
+                                                               key=_key_expr(se["key"], f_name), type=ty))
                                 if se.get("effect") == "read" and "id" in se and se.get("ty"):
                                     local_types[f"r{se['id']}"] = se["ty"]
     for r in recs:
