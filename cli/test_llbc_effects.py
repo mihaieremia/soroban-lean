@@ -916,6 +916,72 @@ class LlbcEffectsTest(unittest.TestCase):
         prog = map_drafts.program(row, fields, "Records", "balance")
         self.assertTrue(prog["opaque"])
 
+    def test_bool_switch_case_lifted_guard_and_predicate_dedup(self):
+        # 1. Bare {"Bool": False} in Switch branch case becomes 0 (not JSON string)
+        funs = [
+            _fun(1, ["contract", "guarded"], arg_count=1, statements=[
+                {"kind": {"Switch": {
+                    "data": {"scrutinee": {"Value": _copy(1)}, "branches": [[[{"Bool": False}, {"Deduplicated": 0}], 0]], "fallback": 1},
+                    "branches": [
+                        {"statements": [{"kind": "Panic"}]},
+                        {"statements": [_assign(0, _const_int(1)), _ret()]},
+                    ],
+                }}},
+            ]),
+        ]
+        res = llbc_effects.extract_llbc(self._base_llbc(funs), {"guarded": 1})
+        self.assertEqual(res["guarded"]["paths"][0]["conditions"], [{"term": {"arg": "arg1"}, "not_in": [0]}])
+
+        # 2. Multi-path endpoint with identical predicate deduplicates to 1 row,
+        #    and lifted call term in condition becomes assert!(v0>0i128).
+        scan = {
+            "status": "completed",
+            "workspace": "/tmp",
+            "packages": {"pkg": {"status": "discovered", "endpoints": [
+                {"name": "swap", "abi": {"name": "swap", "inputs": [
+                    {"name": "token_in", "type": "address"}, {"name": "amount_out", "type": "i128"},
+                ], "outputs": []}},
+            ]}},
+        }
+        effects = [
+            {"effect": "read", "op": "get", "durability": "persistent",
+             "key": {"ctor": "pkg::DataKey", "variant": "Records", "fields": {}},
+             "id": 0, "ty": "Map<Address,Record>"},
+            {"effect": "write", "op": "set", "durability": "persistent",
+             "key": {"ctor": "pkg::DataKey", "variant": "Records", "fields": {}},
+             "value": {
+                 "map_set": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                 "key": {"arg": "token_in"},
+                 "value": {
+                     "with": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                         "key": {"arg": "token_in"}}, "kind": "unwrap"},
+                     "field": "balance",
+                     "value": {"op": "add", "args": [
+                         {"field": "balance", "of": {"unwrap": {"map_get": {"unwrap": {"read": 0}, "kind": "unwrap"},
+                                                                "key": {"arg": "token_in"}}, "kind": "unwrap"}},
+                         {"call": "pkg::quote_in", "args": [{"arg": "amount_out"}]},
+                     ], "overflow": "panic"},
+                 },
+             }, "ty": "Map<Address,Record>"},
+        ]
+        conds = [{"term": {"op": "gt", "args": [
+            {"call": "pkg::quote_in", "args": [{"arg": "amount_out"}]}, {"const": 0, "ty": "I128"}]}, "not_in": [0]}]
+        ir = {"endpoints": {"pkg::swap": {
+            "status": "extracted",
+            "issues": [],
+            "record_members": {"Record.balance": "i128"},
+            "paths": [
+                {"index": 0, "conditions": conds, "effects": effects},
+                {"index": 1, "conditions": conds, "effects": effects},
+            ],
+        }}}
+        rows, _ = llbc_effects.analyze(scan, {}, {}, selected=["pkg::swap"], ir=ir)
+        recons = [r for r in rows if r["predicate"]["operation"] == "storage_reconciliation"]
+        self.assertEqual(len(recons), 1)
+        recs = llbc_effects.to_records(ir["endpoints"]["pkg::swap"], ir["endpoints"]["pkg::swap"]["paths"][0])
+        guard_texts = [r.text for r in recs if r.op == "opaque" and r.kind == "guard"]
+        self.assertIn("assert!(v1>0i128)", guard_texts)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -591,6 +591,11 @@ class Extractor:
             if isinstance(head, dict) and "Literal" in head:
                 term = self._const([head, value[1]])
                 return term.get("const")
+            if isinstance(head, dict) and "Bool" in head:
+                return int(head["Bool"])
+            if isinstance(head, dict) and "Integer" in head:
+                term = self._const([head, value[1]])
+                return term.get("const")
         return json.dumps(value)[:40]
 
     # -- calls ----------------------------------------------------------------
@@ -1201,7 +1206,7 @@ _CMP_SYM = {"gt": ">", "ge": ">=", "lt": "<", "le": "<=", "eq": "==", "ne": "!="
 _CMP_INV = {">": "<=", ">=": "<", "<": ">=", "<=": ">", "==": "!=", "!=": "=="}
 
 
-def _guard_text(cond, reads):
+def _guard_text(cond, reads, lifted_terms=None):
     """Render a boolean comparison path condition as `assert!(lhs op rhs)` for guard encoding."""
     if not isinstance(cond, dict):
         return None
@@ -1226,16 +1231,15 @@ def _guard_text(cond, reads):
     if eq in (0, False):
         sym = _CMP_INV[sym]
     a, b = term["args"]
-    return f"assert!({_term_str(a, reads)}{sym}{_term_str(b, reads)})"
+    lifted = lifted_terms or {}
+    a_str = lifted.get(_term_str(a, reads), _term_str(a, reads))
+    b_str = lifted.get(_term_str(b, reads), _term_str(b, reads))
+    return f"assert!({a_str}{sym}{b_str})"
 
 
 def to_records(endpoint_row, path):
     """Convert one IR Path into a list of typed effect_records (SPEC §4)."""
     out, reads, entry_seq = [], {}, 0
-    for cond in path.get("conditions", []):
-        text = _guard_text(cond, reads)
-        if text is not None:
-            out.append(effect_records.Opaque(kind="guard", text=text))
     for eff in path.get("effects", []):
         kind = eff.get("effect")
         if kind == "read":
@@ -1339,7 +1343,13 @@ def to_records(endpoint_row, path):
                 out.extend(to_records(endpoint_row, per_item[0]))
             else:
                 out.append(effect_records.Opaque(kind="loop", text=f"for_each({eff.get('loop_id', 'loop')})"))
-    return out
+    lifted_terms = {r.text: r.bind for r in out if isinstance(r, effect_records.Opaque) and r.kind == "value" and r.bind}
+    guards = []
+    for cond in path.get("conditions", []):
+        text = _guard_text(cond, reads, lifted_terms)
+        if text is not None:
+            guards.append(effect_records.Opaque(kind="guard", text=text))
+    return out + guards
 
 
 def _expand_loop_paths(path):
@@ -1474,6 +1484,7 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
             continue
         site = resolutions.get(target, {})
         excluded = self_auth.get(target.split("::")[0], False)
+        seen_predicates, seen_ops = set(), {}
         for path, recs in records(ep):
             if path.get("outcome") == "err":
                 continue
@@ -1486,7 +1497,15 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
                 deps["self_auth_exclusion"] = True
             goals = list(state_candidates._goals(row, fields, path_self_auth)) + list(keyed_drafts.goals(row, fields))
             for predicate, description in goals:
-                key = fingerprint([target, path["index"], predicate["collection"], predicate["operation"]])
+                pred_fp = fingerprint(predicate)
+                if pred_fp in seen_predicates:
+                    continue
+                seen_predicates.add(pred_fp)
+                op_key = fingerprint([predicate["collection"], predicate["operation"]])
+                occ = seen_ops.get(op_key, 0)
+                seen_ops[op_key] = occ + 1
+                key = (fingerprint([target, predicate["collection"], predicate["operation"]])
+                       if occ == 0 else fingerprint([target, pred_fp]))
                 item = dict(id=f"state-{predicate['operation']}-{key[:20]}", kind="accounting",
                             entrypoints=[target], predicate=predicate, description=description,
                             citation=f"{site.get('file', 'llbc')}#L{site.get('line', 0)}",
