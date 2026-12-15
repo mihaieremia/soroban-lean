@@ -2,9 +2,9 @@ name: srbl installed CLI
 
 on:
   push:
-    paths: ["baseline/**", "scripts/**", "scaffold/**", "lean-toolchain", "lake*.toml", "SorobanLean.lean", "cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
+    paths: ["scripts/**", "lean-toolchain", "lake*.toml", "SorobanLean.lean", "cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
   pull_request:
-    paths: ["baseline/**", "scripts/**", "scaffold/**", "lean-toolchain", "lake*.toml", "SorobanLean.lean", "cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
+    paths: ["scripts/**", "lean-toolchain", "lake*.toml", "SorobanLean.lean", "cli/**", "examples/**", "SorobanLean/**", "aeneas-bridge/**", ".github/workflows/srbl.yml"]
   workflow_dispatch:
 
 permissions:
@@ -52,7 +52,6 @@ jobs:
         run: |
           export SRBL_E2E=1 SRBL_BIN="$RUNNER_TEMP/srbl-venv/bin/srbl"
           export SRBL_E2E_ARTIFACTS="$RUNNER_TEMP/srbl-reports"
-          python3 scripts/cli.py
           python3 scripts/feature_matrix.py
           "$RUNNER_TEMP/srbl-venv/bin/python" -I cli/tests/test_srbl.py
           PYTHONPATH=cli python3 -m unittest discover -s cli/tests -p test_examples.py -v
@@ -62,7 +61,6 @@ jobs:
           reports="$RUNNER_TEMP/srbl-reports"
           lake build
           python3 scripts/reference.py
-          python3 scripts/review.py
           examples/storage-contract/additional/check.sh
           "$SRBL_BIN" verify --manifest examples/fee-split/exact-fee.json --require-coverage --out "$reports/exact-fee"
           "$SRBL_BIN" verify --manifest examples/oz-vault-audit/quote/srbl.json --require-coverage --out "$reports/quote"

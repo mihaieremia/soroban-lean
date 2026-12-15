@@ -31,7 +31,7 @@ srbl verify --manifest srbl.json --require-coverage \
 
 | Packets | Outcome |
 |---|---|
-| 01–04 | [Compatibility baselines](../baseline/README.md) for all 83 Lean modules, five Rust crates, ten commands, existing consumer mappings and locks. Libraries and all three generated starters compiled. |
+| 01–04 | Compatibility baselines for all 83 Lean modules, five Rust crates, ten commands, existing consumer mappings and locks. Libraries and all three generated starters compiled. |
 | 05–08 | Narrowed bridge imports, retained aggregate exports, shared stage accounting, related the vault previews to the canonical model and consolidated SDK token method declarations. All 15 example feature selections compiled. |
 | 09–12 | Unified model initialization, shipped templates inside the wheel, reduced example runners to wrappers, separated Python responsibilities, and added CI checks. The old audit now carries its revision. |
 | 13–17 | Added evidence review, independent proposition checks, exact fees and rounded quotes, two-key frame and rollback proofs, attributed plans, and checked local tactic repair. Both generated proposition templates matched the existing proof types. Replacing either with True was rejected before locking. |

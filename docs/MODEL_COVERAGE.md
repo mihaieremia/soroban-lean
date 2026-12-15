@@ -11,7 +11,7 @@ The rows below identify checked statements a consumer can reuse. A Lean theorem 
 | Host model | The historical audit targeted soroban-env-host and soroban-env-common 30.0.0. This matrix carries forward that scope without claiming a fresh line-by-line upstream comparison. |
 | XDR comparison | Stellar CLI 30.0.1 with stellar-xdr 30.0.0. The checker verifies both versions before encoding. |
 | Bundled fee and storage Wasm tests | Both Cargo manifests pin soroban-sdk 28.0.0. This run resolved soroban-env-host 28.0.2 and stellar-xdr 28.0.0. Local Cargo lockfiles can change. |
-| Extraction | See the [toolchain pins](../cli/compatibility.json) and [Rust bridge inventory](../baseline/rust.json). Opaque SDK calls require explicit interpretation. |
+| Extraction | See the [toolchain pins](../cli/compatibility.json). Opaque SDK calls require explicit interpretation. |
 | OpenZeppelin | The library models Stellar Contracts 0.8.0. Proofs about modeled operations require additional correspondence work for consumers of a particular crate revision. |
 
 Run these commands from the repository root with the pinned tools. The first pair needs Lean, Python and Stellar CLI. The contract checks also require the installed srbl wheel, Cargo and extraction tools.

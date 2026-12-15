@@ -126,6 +126,6 @@ any of these as a guarantee about a contract.
 
 - [Host and SDK models](SorobanLean/) · [OpenZeppelin models](SorobanLean/OpenZeppelin/) · [Rust bridge](aeneas-bridge/)
 - [Translation assumptions](docs/TRANSLATION_ASSUMPTIONS.md) · [SDK versions](docs/tutorials/sdk-versions.md) · [Model coverage](docs/MODEL_COVERAGE.md)
-- [Compatibility tests](baseline/README.md) · [Release history](docs/RELEASE.md)
+- [Release history](docs/RELEASE.md)
 
 [Apache 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
