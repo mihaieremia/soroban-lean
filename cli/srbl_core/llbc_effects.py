@@ -158,10 +158,13 @@ class _Program:
         ty = self.ty(node)
         if not isinstance(ty, dict):
             return None
-        if "Literal" in ty:
-            lit = ty["Literal"]
+        if "Literal" in ty or "Scalar" in ty:
+            lit = ty.get("Literal") if "Literal" in ty else ty.get("Scalar")
             if isinstance(lit, dict) and "Integer" in lit:
-                return str(lit["Integer"]).lower()
+                int_ty = lit["Integer"]
+                if isinstance(int_ty, dict):
+                    int_ty = int_ty.get("Signed") or int_ty.get("Unsigned") or ""
+                return str(int_ty).lower() or None
             if lit == "Bool":
                 return "bool"
             return None
@@ -425,8 +428,8 @@ class Extractor:
         self.globals[gid] = _opaque("global")
         decl = self.p.globals.get(gid)
         value = decl.get("value") if decl else None
-        call = None
-        if isinstance(value, dict) and "Value" in value:
+        call = decl.get("init") if decl and isinstance(decl.get("init"), int) else None
+        if call is None and isinstance(value, dict) and "Value" in value:
             payload = value["Value"][1]
             if isinstance(payload, list) and payload and isinstance(payload[0], dict) and "Call" in payload[0]:
                 call = payload[0]["Call"][0].get("kind", {}).get("Fun")
