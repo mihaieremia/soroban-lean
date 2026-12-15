@@ -2,7 +2,7 @@
 import unittest
 from pathlib import Path
 
-from srbl_core import llbc_effects, llbc_paths
+from srbl_core import effect_records, keyed_drafts, llbc_effects, llbc_paths
 
 
 def _ident(name):
@@ -435,6 +435,103 @@ class TestLlbcPaths(unittest.TestCase):
         self.assertEqual(ep["status"], "extracted")
         self.assertEqual(ep["issues"], [])
         self.assertEqual(llbc_effects.accesses(ep), {("set", "?")})
+
+    def test_dedup_states_in_block(self):
+        # 7 consecutive switches where both branches assign the same constant -> 128 > 64 states deduplicated
+        switches = [
+            _switch_val(1, [_case_bool(True, 0)], [
+                _block({"kind": {"Assign": [_local(2), _const_int(1)]}}),
+                _block({"kind": {"Assign": [_local(2), _const_int(1)]}}),
+            ], fallback=1)
+            for _ in range(7)
+        ]
+        body = _block(
+            *switches,
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _call(4, [_copy(4), _copy(2), _copy(2)], 0),
+            _ret(),
+        )
+        ep = llbc_effects.extract_llbc(
+            _base_llbc([_fun(100, "p::dedup", body, arg_count=2, locals_extra=4)]),
+            {"dedup": 100},
+        )["dedup"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+        self.assertLess(len(ep["paths"]), 128)
+
+    def test_for_each_loop_item_ctor_keyed_draft(self):
+        # for_each loop using UnwrappedIter::next + Ctor struct update -> keyed_member_reconciliation
+        iter_next = _fun(14, "soroban_sdk::iter::UnwrappedIter::next", is_local=False)
+        checked_add = _fun(15, "core::num::impl::checked_add", is_local=False)
+        unwrap = _fun(16, "core::option::Option::unwrap", is_local=False)
+        datakey_ty = {"Adt": {"id": 800}}
+        state_ty = {"Adt": {"id": 801}}
+        entry_ty = {"Adt": {"id": 802}}
+        body = _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _loop(
+                _call(14, [_copy(2)], 5),
+                _switch_val(5, [_case_bool(True, 0)], [_block(_break(0)), _block()], fallback=1),
+                {"kind": {"Assign": [_local(6, entry_ty), {"Use": _copy(5)}]}},
+                {"kind": {"Assign": [_local(7), {"Use": {"Copy": {"kind": {"Projection": [_local(6, entry_ty), {"Field": [{"Adt": [802, None]}, 0]}]}, "ty": None}}}]}},
+                {"kind": {"Assign": [_local(8), {"Use": {"Copy": {"kind": {"Projection": [_local(6, entry_ty), {"Field": [{"Adt": [802, None]}, 1]}]}, "ty": None}}}]}},
+                {"kind": {"Assign": [_local(9, datakey_ty), {"Aggregate": [{"Adt": [{"id": 800}, 0, []]}, [_copy(7)]]}]}},
+                _call(3, [_copy(4), _copy(9)], 10),
+                {"kind": {"Assign": [_local(11), {"Use": {"Copy": {"kind": {"Projection": [_local(10, state_ty), {"Field": [{"Adt": [801, None]}, 0]}]}, "ty": None}}}]}},
+                {"kind": {"Assign": [_local(15), {"Use": {"Copy": {"kind": {"Projection": [_local(10, state_ty), {"Field": [{"Adt": [801, None]}, 1]}]}, "ty": None}}}]}},
+                _call(15, [_copy(11), _copy(8)], 12),
+                _call(16, [_copy(12)], 13),
+                {"kind": {"Assign": [_local(14, state_ty), {"Aggregate": [{"Adt": [{"id": 801}, 0, []]}, [_copy(13), _copy(15)]]}]}},
+                _call(4, [_copy(4), _copy(9), _copy(14)], 0),
+            ),
+            _ret(),
+        )
+        llbc = _base_llbc([iter_next, checked_add, unwrap, _fun(100, "p::batch_supply", body, arg_count=2, locals_extra=15)])
+        llbc["type_decls"] = [
+            {
+                "def_id": 800,
+                "item_meta": {"name": [_ident("p"), _ident("DataKey")]},
+                "kind": {"Enum": [{"name": "State", "fields": [{"name": None, "ty": {"Literal": {"Int": "I128"}}}]}]},
+            },
+            {
+                "def_id": 801,
+                "item_meta": {"name": [_ident("p"), _ident("PoolState")]},
+                "kind": {"Struct": [
+                    {"name": "cash", "ty": {"Literal": {"Int": "I128"}}},
+                    {"name": "last_timestamp", "ty": {"Literal": {"Int": "I128"}}},
+                ]},
+            },
+            {
+                "def_id": 802,
+                "item_meta": {"name": [_ident("p"), _ident("Entry")]},
+                "kind": {"Struct": [
+                    {"name": "asset", "ty": {"Literal": {"Int": "I128"}}},
+                    {"name": "amount", "ty": {"Literal": {"Int": "I128"}}},
+                ]},
+            },
+        ]
+        ep = llbc_effects.extract_llbc(llbc, {"batch_supply": 100})["batch_supply"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+        expanded = llbc_effects.records(ep)
+        self.assertTrue(expanded)
+        _, recs = expanded[0]
+        row = {
+            "inputs": {p: "Struct" for p in ep["params"]} | {"entry": "Struct"},
+            "local_types": {"r0": "PoolState"},
+            "record_members": ep.get("record_members", {}),
+            "effects": [effect_records.to_dict(r) for r in recs],
+            "output": None,
+            "untyped_client_calls": 0,
+        }
+        fields = {"State": {"storage": "persistent", "key": "State", "type": "PoolState"}}
+        goals = list(keyed_drafts.goals(row, fields))
+        self.assertEqual(len(goals), 1)
+        predicate, _ = goals[0]
+        self.assertEqual(predicate["operation"], "keyed_member_reconciliation")
+        self.assertEqual(predicate["collection"]["member"], "cash")
 
 
 if __name__ == "__main__":

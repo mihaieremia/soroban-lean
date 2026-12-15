@@ -19,8 +19,8 @@ from .evidence import fingerprint
 
 FORMAT = "srbl-llbc-effects-v1"
 MAX_PATHS = 32
-MAX_STATES = 512
-MAX_LOOP_STATES = 512
+MAX_STATES = 4096
+MAX_LOOP_STATES = 4096
 MAX_DEPTH = 16
 
 _UNWRAPS = {
