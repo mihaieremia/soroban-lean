@@ -394,6 +394,48 @@ class TestLlbcPaths(unittest.TestCase):
         self.assertEqual(ep["panicking_paths"], 1)
         self.assertEqual(len(ep["paths"]), 1)
 
+    def test_for_each_loop_produces_summary_and_accesses(self):
+        # Iterator-style loop (Switch with Break 0 arm) that writes storage -> for_each summary
+        body = _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _loop(
+                _switch_val(2, [_case_bool(True, 0)], [_block(_break(0)), _block()], fallback=1),
+                _call(4, [_copy(4), _copy(2), _copy(2)], 0),
+            ),
+            _ret(),
+        )
+        ep = llbc_effects.extract_llbc(
+            _base_llbc([_fun(100, "p::for_each_w", body, arg_count=2, locals_extra=5)]),
+            {"for_each_w": 100},
+        )["for_each_w"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+        loops = [e for e in ep["paths"][0]["effects"] if e.get("effect") == "loop"]
+        self.assertEqual(len(loops), 1)
+        self.assertEqual(loops[0]["summary"]["kind"], "for_each")
+        self.assertEqual(len(loops[0]["summary"]["written_keys"]), 1)
+        self.assertEqual(llbc_effects.accesses(ep), {("set", "?")})
+
+    def test_fndef_const_in_call_mut(self):
+        fn_mut = _fun(13, "core::ops::function::FnMut::call_mut", is_local=False)
+        worker = _fun(101, "p::worker", _block(
+            _call(1, [_copy(1)], 3),
+            _call(2, [_copy(3)], 4),
+            _call(4, [_copy(4), _copy(2), _copy(2)], 0),
+            _ret(),
+        ), arg_count=2, locals_extra=4)
+        fndef_const = {"Const": {"Value": [700, [{"FnDef": {"kind": {"Fun": 101}, "generics": {}}}, None]]}}
+        caller = _fun(100, "p::caller", _block(
+            {"kind": {"Assign": [_local(3), {"Aggregate": [{"Adt": [{"builtin": "Tuple"}, 0, []]}, [_copy(1), _copy(2)]]}]}},
+            _call(13, [fndef_const, _copy(3)], 0),
+            _ret(),
+        ), arg_count=2, locals_extra=4)
+        ep = llbc_effects.extract_llbc(_base_llbc([fn_mut, worker, caller]), {"caller": 100})["caller"]
+        self.assertEqual(ep["status"], "extracted")
+        self.assertEqual(ep["issues"], [])
+        self.assertEqual(llbc_effects.accesses(ep), {("set", "?")})
+
 
 if __name__ == "__main__":
     unittest.main()

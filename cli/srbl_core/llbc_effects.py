@@ -26,7 +26,7 @@ from .llbc_paths import (
 
 FORMAT = "srbl-llbc-effects-v1"
 MAX_PATHS = 32
-MAX_STATES = 256
+MAX_STATES = 512
 MAX_DEPTH = 16
 
 
@@ -261,6 +261,7 @@ class Extractor:
     def __init__(self, program):
         self.p = program
         self.globals = {}
+        self._panics = 0
 
     # -- places ---------------------------------------------------------------
     def _place(self, place, frame, state):
@@ -365,6 +366,10 @@ class Extractor:
             if isinstance(kind, dict) and "Ref" in kind:
                 inner = kind["Ref"][0] if isinstance(kind["Ref"], list) else kind["Ref"]
                 return self._const(inner)
+            if isinstance(kind, dict) and "FnDef" in kind:
+                fid = self.p.callee({"Regular": kind["FnDef"]})
+                if fid is not None:
+                    return {"fn_def": fid}
         if isinstance(const, dict) and "Literal" in const:
             return self._const([const, None])
         return _opaque("constant")
@@ -449,7 +454,11 @@ class Extractor:
                 break
             out = [s for s in states if s.outcome is not None]
             for state in running:
-                out.extend(self._statement(statement, frame, state, depth, stack))
+                for res in self._statement(statement, frame, state, depth, stack):
+                    if res.outcome == "panic":
+                        self._panics += 1
+                    else:
+                        out.append(res)
             if len(out) > MAX_STATES:
                 raise Unsupported("too many paths")
             states = out
@@ -553,6 +562,16 @@ class Extractor:
             callee_val = self._deref(args[0], state) if args else None
             if isinstance(callee_val, dict) and isinstance(callee_val.get("closure"), int):
                 fid = callee_val["closure"]
+            elif isinstance(callee_val, dict) and isinstance(callee_val.get("fn_def"), int):
+                fid = callee_val["fn_def"]
+                if len(args) == 2:
+                    tup = self._deref(args[1], state)
+                    if isinstance(tup, dict) and tup.get("ctor") == "tuple":
+                        args = list((tup.get("fields") or {}).values())
+                    else:
+                        args = args[1:]
+                else:
+                    args = args[1:]
         if fid is None:
             state.effects.append({"effect": "opaque", "reason": "unresolved call", "may_write": True})
             self._write(dest, _opaque("unresolved call"), frame, state)
@@ -797,7 +816,7 @@ def endpoint(program, fid):
     except Unsupported as error:
         return dict(root=dict(def_id=fid, llbc_path=program.paths.get(fid)), params=params,
                     status="unsupported", issues=[str(error)], paths=None)
-    paths, panics = [], 0
+    paths, panics = [], extractor._panics
     for s in states:
         outcome = llbc_paths.classify_outcome(s)
         if outcome == "panic":
@@ -1094,12 +1113,45 @@ def to_records(endpoint_row, path):
                                             text=f"invoke_contract({_term_str(eff.get('function'), reads)})"))
         elif kind == "opaque":
             out.append(effect_records.Opaque(kind="call", text=eff.get("reason", "opaque")))
+        elif kind == "loop":
+            summary = eff.get("summary") or {}
+            per_item = summary.get("per_item_paths") or []
+            if len(per_item) == 1:
+                out.extend(to_records(endpoint_row, per_item[0]))
+            else:
+                out.append(effect_records.Opaque(kind="loop", text=f"for_each({eff.get('loop_id', 'loop')})"))
+    return out
+
+
+def _expand_loop_paths(path):
+    """Expand any for_each loop summary with multiple per-item paths into flat paths."""
+    loops = [e for e in path.get("effects", []) if e.get("effect") == "loop"
+             and len((e.get("summary") or {}).get("per_item_paths") or []) > 1]
+    if not loops:
+        return [path]
+    first = loops[0]
+    out = []
+    for sub in first["summary"]["per_item_paths"]:
+        if sub.get("outcome") == "err":
+            continue
+        merged_effs = []
+        for e in path.get("effects", []):
+            if e is first:
+                merged_effs.extend(sub.get("effects", []))
+            else:
+                merged_effs.append(e)
+        out.append(dict(path, conditions=list(path.get("conditions", [])) + list(sub.get("conditions", [])),
+                        effects=merged_effs))
     return out
 
 
 def records(endpoint_row):
     """Return [(path, [EffectRecord])] for all extracted paths of an endpoint."""
-    return [(path, to_records(endpoint_row, path)) for path in (endpoint_row.get("paths") or [])]
+    out = []
+    for path in (endpoint_row.get("paths") or []):
+        for expanded in _expand_loop_paths(path):
+            out.append((expanded, to_records(endpoint_row, expanded)))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1124,13 +1176,23 @@ def analyze(scan, resolutions, closures, selected=None, *, ir=None):
             continue
         fields, local_types = {}, {}
         for path in ep["paths"]:
-            for eff in path.get("effects", []):
-                if eff.get("effect") in ("read", "write"):
-                    f_name, _ = _key_parts(eff["key"])
-                    ty = eff.get("ty") or "i128"
-                    fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type=ty))
-                    if eff.get("effect") == "read" and "id" in eff and eff.get("ty"):
-                        local_types[f"r{eff['id']}"] = eff["ty"]
+            for expanded in _expand_loop_paths(path):
+                for eff in expanded.get("effects", []):
+                    if eff.get("effect") in ("read", "write"):
+                        f_name, _ = _key_parts(eff["key"])
+                        ty = eff.get("ty") or "i128"
+                        fields.setdefault(f_name, dict(storage=eff["durability"], key=f_name, type=ty))
+                        if eff.get("effect") == "read" and "id" in eff and eff.get("ty"):
+                            local_types[f"r{eff['id']}"] = eff["ty"]
+                    elif eff.get("effect") == "loop":
+                        for sub in (eff.get("summary") or {}).get("per_item_paths") or []:
+                            for se in sub.get("effects", []):
+                                if se.get("effect") in ("read", "write"):
+                                    f_name, _ = _key_parts(se["key"])
+                                    ty = se.get("ty") or "i128"
+                                    fields.setdefault(f_name, dict(storage=se["durability"], key=f_name, type=ty))
+                                    if se.get("effect") == "read" and "id" in se and se.get("ty"):
+                                        local_types[f"r{se['id']}"] = se["ty"]
         inputs = {arg["name"]: ("Address" if state_candidates._abi_type(arg["type"]) == "address"
                                 else state_candidates._abi_type(arg["type"]))
                   for arg in abi.get("inputs", [])}
@@ -1190,6 +1252,14 @@ def accesses(row):
             if effect.get("effect") in ("read", "write"):
                 named = field(effect["key"])
                 out.add((effect["op"], named[0] if named else "?"))
+            elif effect.get("effect") == "loop":
+                for sub in (effect.get("summary") or {}).get("per_item_paths") or []:
+                    if sub.get("outcome") == "err":
+                        continue
+                    for se in sub.get("effects", []):
+                        if se.get("effect") in ("read", "write"):
+                            named = field(se["key"])
+                            out.add((se["op"], named[0] if named else "?"))
     return out
 
 
