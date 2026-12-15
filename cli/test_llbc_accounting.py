@@ -240,3 +240,19 @@ class LlbcAccountingTests(unittest.TestCase):
             self.assertEqual(rows["accounting-pool-deposit-rounding"]["proof"], "lean")
             self.assertEqual(rows["accounting-pool-deposit-field_delta"]["status"], "proved")
             self.assertEqual(rows["accounting-pool-deposit-token_transfer"]["predicate"]["observations"][0]["method"], "transfer")
+
+    def test_aeneas_bridge_dir_resolution(self):
+        import tempfile
+        from pathlib import Path
+        from srbl_core import repository
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bridge = root / "aeneas-bridge"
+            bridge.mkdir()
+            (bridge / "SorobanLeanAeneas.lean").write_text("-- stub\n")
+            sub = root / "SorobanLean"
+            sub.mkdir()
+            self.assertEqual(repository._aeneas_bridge_dir(root), bridge.resolve())
+            self.assertEqual(repository._aeneas_bridge_dir(sub), bridge.resolve())
+            self.assertIsNone(repository._aeneas_bridge_dir(root / "missing" / "nested"))
