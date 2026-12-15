@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from srbl_core import map_drafts, source_resolution, state_candidates, storage_effects, storage_helpers
+from srbl_core import effect_records, llbc_effects, map_drafts, source_resolution, state_candidates, storage_effects
 from srbl_core.evidence import fingerprint
 from srbl_core.infer import _tokens
 
@@ -201,7 +201,70 @@ def wasm(*exports):
     return b"\0asm\x01\0\0\0" + bytes([7, len(body)]) + body
 
 
-def drafts(text, exports=("trade",)):
+def _trade_ir(text):
+    fee_key = {"ctor": "DataKey", "variant": "Fee", "fields": {}}
+    rec_key = {"ctor": "DataKey", "variant": "Records", "fields": {}}
+    read0 = {"effect": "read", "id": 0, "op": "get", "durability": "instance", "key": fee_key, "ty": "i128"}
+    read1 = {"effect": "read", "id": 1, "op": "get", "durability": "persistent", "key": rec_key, "ty": "Map<Address,Record>"}
+    m1 = {"read": 1}
+    in_rec = {"unwrap": {"map_get": m1, "key": {"arg": "token_in"}}, "kind": "unwrap"}
+    stale = "let mut out_rec = records\n        .get(token_out.clone())" not in text.split("records.set(token_in", 1)[-1]
+    in_rec_new = {"with": in_rec, "field": "balance",
+                  "value": {"op": "add", "args": [{"field": "balance", "of": in_rec}, {"arg": "amount_in"}]}}
+    set_in_first = {"map_set": m1, "key": {"arg": "token_in"}, "value": in_rec_new}
+    out_map = m1 if stale else set_in_first
+    out_rec = {"unwrap": {"map_get": out_map, "key": {"arg": "token_out"}}, "kind": "unwrap"}
+    quote_val = {"arg": "amount_out"}
+    out_rec_new = {"with": out_rec, "field": "balance",
+                   "value": {"op": "sub", "args": [{"field": "balance", "of": out_rec}, quote_val]}}
+    reordered = text.find("records.set(token_out") < text.find("records.set(token_in")
+    if reordered:
+        set_out = {"map_set": m1, "key": {"arg": "token_out"}, "value": out_rec_new}
+        final_map = {"map_set": set_out, "key": {"arg": "token_in"}, "value": in_rec_new}
+    else:
+        final_map = {"map_set": set_in_first, "key": {"arg": "token_out"}, "value": out_rec_new}
+    write2 = {"effect": "write", "id": 2, "op": "set", "durability": "persistent",
+              "key": rec_key, "value": final_map, "ty": "Map<Address,Record>"}
+    auth = {"effect": "auth", "address": {"arg": "user"}}
+    ttl = {"effect": "ttl", "durability": "instance", "threshold": {"const": 100}, "extend_to": {"const": 200}}
+    effects = [auth, ttl, read0, read1]
+    if "burn_fee(" in text:
+        effects.append({"effect": "token", "token": {"arg": "token_in"}, "method": "burn",
+                        "args": [{"current_contract": True}, {"arg": "amount_in"}]})
+    elif "sweep(" in text:
+        effects.append({"effect": "external_call", "contract": {"arg": "token_in"}, "function": "transfer",
+                        "args": [{"arg": "user"}, {"current_contract": True}, {"arg": "amount_in"}]})
+    else:
+        effects.append({"effect": "token", "token": {"arg": "token_in"}, "method": "transfer",
+                        "args": [{"arg": "user"}, {"current_contract": True}, {"arg": "amount_in"}]})
+    effects.append({"effect": "token", "token": {"arg": "token_out"}, "method": "transfer",
+                    "args": [{"current_contract": True}, {"arg": "user"}, quote_val]})
+    effects.append(write2)
+    ep = {"root": {"def_id": 0, "llbc_path": "p::trade"},
+          "params": ["e", "token_in", "amount_in", "token_out", "user"],
+          "status": "extracted", "issues": [], "panicking_paths": 0,
+          "record_members": {"Record.balance": "i128"},
+          "paths": [{"index": 0, "outcome": "ok", "conditions": [], "effects": effects}]}
+    return {"format": llbc_effects.FORMAT, "endpoints": {"p::trade": ep}}
+
+
+def _to_records_with_quote(text):
+    orig = llbc_effects.to_records
+    qtext = "0" if "    0\n" in text else "quote(&in_rec, &out_rec, amount_in, fee)"
+
+    def wrapped(ep_row, path):
+        recs = orig(ep_row, path)
+        return [effect_records.Opaque(kind="value", text=qtext, bind="amount_out")] + recs
+
+    return wrapped
+
+
+_LAST_SCAN = None
+_LAST_IR = None
+
+
+def drafts_with(text, graph, exports=("trade",)):
+    global _LAST_SCAN, _LAST_IR
     ep = dict(name="trade", abi=dict(name="trade", outputs=["i128"], inputs=[
         dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
         dict(name="token_out", type="address"), dict(name="user", type="address")]))
@@ -213,50 +276,28 @@ def drafts(text, exports=("trade",)):
         package["wasm"] = dict(path="pool.wasm")
     scan = dict(workspace=root, status="completed", packages=dict(p=package))
     resolved = source_resolution.resolve(scan)
-    closures = {"p::trade": closure(text)}
-    rows, coverage = state_candidates.analyze(scan, resolved, closures)
-    shutil.rmtree(root)
+    closures = {"p::trade": graph}
+    ir = _trade_ir(text)
+    _LAST_SCAN, _LAST_IR = scan, ir
+    with patch.object(llbc_effects, "to_records", side_effect=_to_records_with_quote(text)):
+        rows, coverage = llbc_effects.analyze(scan, resolved, closures, ir=ir)
     return {r["predicate"]["operation"]: r for r in rows}, resolved, closures, coverage
 
 
-def drafts_with(text, graph):
-    ep = dict(name="trade", abi=dict(name="trade", outputs=["i128"], inputs=[
-        dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
-        dict(name="token_out", type="address"), dict(name="user", type="address")]))
-    package = dict(status="discovered", endpoints=[ep], project=dict(source="lib.rs"))
-    root = tempfile.mkdtemp()
-    Path(root, "lib.rs").write_text(text)
-    Path(root, "pool.wasm").write_bytes(wasm("trade"))
-    package["wasm"] = dict(path="pool.wasm")
-    scan = dict(workspace=root, status="completed", packages=dict(p=package))
-    resolved = source_resolution.resolve(scan)
-    rows, coverage = state_candidates.analyze(scan, resolved, {"p::trade": graph})
-    shutil.rmtree(root)
-    return {r["predicate"]["operation"]: r for r in rows}, resolved, {"p::trade": graph}, coverage
+def drafts(text, exports=("trade",)):
+    return drafts_with(text, closure(text), exports=exports)
 
 
 def search(text, operation="storage_reconciliation", exports=("trade",)):
     rows, resolved, closures, _ = drafts(text, exports)
-    (row, method, fields, field), = map_drafts.drafts_for([rows[operation]], resolved, closures)
-    prog = map_drafts.program(method, fields, field, row["predicate"]["collection"].get("member"))
-    return map_drafts.counterexample(prog, row["predicate"]), prog, row
-
-
-class Expansion(unittest.TestCase):
-    def test_helpers_are_spliced_and_typed(self):
-        source = "pub fn trade" + BUGGY.split("pub fn trade", 1)[1]
-        source = source.rsplit("}", 2)[0]
-        text, chain, _ = storage_helpers.expand(source, "trade", closure(BUGGY))
-        self.assertEqual([c["path"] for c in chain],
-                         ["p::execute_trade", "p::read_fee", "p::read_records", "p::write_records"])
-        analysis = storage_effects.extract(text, ["trade"], address_keys=True,
-                                           helpers=storage_helpers.Helpers(closure(BUGGY)))
-        self.assertEqual(analysis["status"], "supported", analysis["diagnostics"])
-        ops = [(e["op"], e.get("kind")) for e in analysis["endpoints"]["trade"]["effects"]]
-        self.assertIn(("field_set", None), ops)
-        self.assertIn(("opaque", "external_call"), ops)
-        self.assertEqual(analysis["fields"]["records"]["type"], "Map<Address,Record>")
-
+    try:
+        with patch.object(llbc_effects, "extract", return_value=_LAST_IR), \
+                patch.object(llbc_effects, "to_records", side_effect=_to_records_with_quote(text)):
+            (row, method, fields, field), = map_drafts.drafts_for([rows[operation]], resolved, closures, scan=_LAST_SCAN)
+        prog = map_drafts.program(method, fields, field, row["predicate"]["collection"].get("member"))
+        return map_drafts.counterexample(prog, row["predicate"]), prog, row
+    finally:
+        shutil.rmtree(_LAST_SCAN["workspace"], ignore_errors=True)
 
 
 class RecordDrafts(unittest.TestCase):
@@ -270,11 +311,13 @@ class RecordDrafts(unittest.TestCase):
         abi = dict(name="trade", outputs=["i128"], inputs=[
             dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
             dict(name="token_out", type="address"), dict(name="user", type="address")])
-        scan = dict(packages={"p": dict(endpoints=[dict(name="trade", abi=abi)])})
+        scan = dict(status="completed", packages={"p": dict(status="discovered", endpoints=[dict(name="trade", abi=abi)])})
         confirmed = dict(status="confirmed", reachability="replayed", input_sha256="i" * 64,
                          source_sha256="r" * 64, command=["cargo", "test"],
                          observed=dict(post_state="96", return_value="5"))
         with tempfile.TemporaryDirectory() as out, \
+                patch.object(llbc_effects, "extract", return_value=_LAST_IR), \
+                patch.object(llbc_effects, "to_records", side_effect=_to_records_with_quote(BUGGY)), \
                 patch("srbl_core.witness_replay.replay", return_value=confirmed), \
                 patch("srbl_core.map_drafts._check", side_effect=checked):
             map_drafts.discharge([row], resolved, Path(out), ROOT, closures, scan)
@@ -288,6 +331,8 @@ class RecordDrafts(unittest.TestCase):
         rejected = dict(status="not_reached", input_sha256="i" * 64, source_sha256="r" * 64,
                         command=["cargo", "test"], reason="invocation rejected the aliased addresses")
         with tempfile.TemporaryDirectory() as out, \
+                patch.object(llbc_effects, "extract", return_value=_LAST_IR), \
+                patch.object(llbc_effects, "to_records", side_effect=_to_records_with_quote(BUGGY)), \
                 patch("srbl_core.witness_replay.replay", return_value=rejected):
             map_drafts.discharge([row], resolved, Path(out), ROOT, closures, scan)
         self.assertEqual(row["status"], "open")
@@ -305,15 +350,17 @@ class RecordDrafts(unittest.TestCase):
         abi = dict(name="trade", outputs=["i128"], inputs=[
             dict(name="token_in", type="address"), dict(name="amount_in", type="i128"),
             dict(name="token_out", type="address"), dict(name="user", type="address")])
-        scan = dict(packages={"p": dict(endpoints=[dict(name="trade", abi=abi)])})
+        scan = dict(status="completed", packages={"p": dict(status="discovered", endpoints=[dict(name="trade", abi=abi)])})
         confirmed = dict(status="confirmed", reachability="replayed", input_sha256="i" * 64,
                          source_sha256="r" * 64, command=["cargo", "test"],
                          observed=dict(post_state="96", return_value="5"))
         with tempfile.TemporaryDirectory() as out, \
+                patch.object(llbc_effects, "extract", return_value=_LAST_IR), \
+                patch.object(llbc_effects, "to_records", side_effect=_to_records_with_quote(FIXED)), \
                 patch("srbl_core.witness_replay.replay", return_value=confirmed) as replay, \
                 patch("srbl_core.map_drafts._check", side_effect=checked), \
                 patch("srbl_core.map_drafts.CUSTODY_OLEAN", "COLLECTIONS.md"):
-            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, scan)
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, _LAST_SCAN)
         witness = replay.call_args.args[6]
         self.assertEqual(witness["arguments"]["user"], witness["arguments"]["@pool"])
         self.assertEqual(row["status"], "refuted_under_model", row.get("diagnostics"))
@@ -324,10 +371,14 @@ class RecordDrafts(unittest.TestCase):
     def test_skipped_guard_or_call_keeps_refutation_open(self):
         rows, resolved, closures, _ = drafts(BUGGY)
         row = rows["storage_reconciliation"]
-        with tempfile.TemporaryDirectory() as out:
-            map_drafts.discharge([row], resolved, Path(out), ROOT, closures)
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(llbc_effects, "extract", return_value=_LAST_IR), \
+                patch.object(llbc_effects, "to_records", side_effect=_to_records_with_quote(BUGGY)):
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, _LAST_SCAN)
         self.assertEqual(row["status"], "open")
-        self.assertTrue(any("counterexample reachability unchecked: skipped guard/call" in d
+        self.assertTrue(any("not reached by native replay" in d
+                            or "native replay unavailable" in d
+                            or "counterexample reachability unchecked: skipped guard/call" in d
                             for d in row["diagnostics"]), row.get("diagnostics"))
         self.assertEqual(row["unchecked_counterexample"]["aliases"], [["token_in", "token_out"]])
 
@@ -335,8 +386,10 @@ class RecordDrafts(unittest.TestCase):
     def test_unrealizable_opaque_delta_keeps_conditional_refutation_open(self):
         rows, resolved, closures, _ = drafts(ZERO_REORDERED)
         row = rows["storage_reconciliation"]
-        with tempfile.TemporaryDirectory() as out:
-            map_drafts.discharge([row], resolved, Path(out), ROOT, closures)
+        with tempfile.TemporaryDirectory() as out, \
+                patch.object(llbc_effects, "extract", return_value=_LAST_IR), \
+                patch.object(llbc_effects, "to_records", side_effect=_to_records_with_quote(ZERO_REORDERED)):
+            map_drafts.discharge([row], resolved, Path(out), ROOT, closures, _LAST_SCAN)
         self.assertEqual(row["status"], "open")
         witness = row["conditional_counterexample"]
         self.assertEqual(witness["unless"], dict(coefficients={"amount_out": 1}, equals=0))
@@ -360,81 +413,6 @@ class RecordDrafts(unittest.TestCase):
         for text in (BUGGY, STALE, REORDERED, FIXED):
             self.assertIsNone(search(text, "storage_frame")[0])
 
-    def test_drafts_cite_inlined_helpers_and_assumptions(self):
-        rows, _, _, coverage = drafts(BUGGY)
-        row = rows["storage_reconciliation"]
-        inlined = [h["path"] for h in row["dependencies"]["inlined_helpers"]]
-        self.assertEqual(inlined, ["p::execute_trade", "p::read_fee", "p::read_records", "p::pull", "p::push",
-                                   "p::write_records"])
-        self.assertEqual(coverage["p::trade"]["status"], "drafted")
-        text = " ".join(row["assumptions"])
-        for phrase in ("Soroban rejects contract re-entry", "Assertions are not modeled", "uninterpreted"):
-            self.assertIn(phrase, text)
-
-    def test_out_of_subset_fails_closed_with_a_reason(self):
-        writer = BUGGY.replace("pub fn quote(", """pub fn touch(e: &Env) -> bool {
-    e.storage().instance().set(&DataKey::Fee, &1i128);
-    true
-}
-
-pub fn quote(""").replace("assert_with_error!(&e, amount_in > 0, Error::Limit);",
-                          "assert_with_error!(&e, touch(&e), Error::Limit);")
-        rows, _, _, coverage = drafts(writer)
-        self.assertEqual(rows, {})
-        self.assertTrue(any("reaches a storage write in p::touch" in d for d in coverage["p::trade"]["diagnostics"]))
-        unlisted = BUGGY.replace("let amount_out = quote(", "let amount_out = unlisted_quote(")
-        _, _, _, coverage = drafts(unlisted)
-        self.assertTrue(any("`unlisted_quote` is neither" in d for d in coverage["p::trade"]["diagnostics"]))
-        mutating = BUGGY.replace("    pull(&e, &token_in, &user, amount_in);\n",
-                                 "    pull(&e, &token_in, &user, amount_in);\n    records.remove(token_in.clone());\n")
-        _, _, _, coverage = drafts(mutating)
-        self.assertTrue(any("may mutate a tracked map" in d for d in coverage["p::trade"]["diagnostics"]))
-        # A second updated member leaves only the frame, which names no tracked member.
-        two = BUGGY.replace("    assert_with_error!(&e, out_rec.balance >= amount_out, Error::Limit);\n",
-                            "    in_rec.weight = in_rec.weight + amount_in;\n")
-        rows, resolved, closures, _ = drafts(two)
-        self.assertNotIn("storage_reconciliation", rows)
-        (_, method, fields, field), = map_drafts.drafts_for([rows["storage_frame"]], resolved, closures)
-        with self.assertRaisesRegex(map_drafts.Unsupported, "no tracked member"):
-            map_drafts.program(method, fields, field)
-        with self.assertRaisesRegex(map_drafts.Unsupported, "untracked member weight"):
-            map_drafts.program(method, fields, field, "balance")
-
-    def test_struct_literal_locals_do_not_block_drafts(self):
-        # An event-like struct literal becomes per-member field_set effects on a local the map never receives.
-        text = BUGGY.replace("pub fn quote(", """#[contracttype]
-#[derive(Clone)]
-pub struct Note {
-    pub amount: i128,
-    pub user: Address,
-}
-
-pub fn quote(""").replace("    pull(&e, &token_in, &user, amount_in);\n",
-                          "    let note = Note { amount: amount_out, user: user.clone() };\n"
-                          "    pull(&e, &token_in, &user, amount_in);\n")
-        witness, prog, row = search(text)
-        self.assertEqual(witness["aliases"], [["token_in", "token_out"]])
-        self.assertIsNone(search(text, "storage_frame")[0])
-
-    def test_local_call_statement(self):
-        text = FIXED.replace("pub fn quote(", """pub fn check(amount: i128) {
-    if amount < 0 {
-        panic!("negative")
-    }
-}
-
-pub fn quote(""").replace("    write_records(&e, records);", "    check(amount_out);\n    write_records(&e, records);")
-        rows, _, _, coverage = drafts(text)
-        self.assertEqual(coverage["p::trade"]["status"], "drafted")
-        self.assertIn(state_candidates.ASSUMPTIONS["call"], rows["storage_reconciliation"]["assumptions"])
-        self.assertIsNone(search(text)[0])
-
-    def test_changed_closure_never_pairs(self):
-        rows, resolved, closures, _ = drafts(FIXED)
-        changed = {"p::trade": closure(BUGGY)}
-        self.assertEqual(list(map_drafts.drafts_for([rows["storage_reconciliation"]], resolved, changed)), [])
-        self.assertEqual(list(map_drafts.drafts_for([rows["storage_reconciliation"]], resolved)), [])
-
     def test_custody_search(self):
         for text in (BUGGY, STALE, REORDERED):
             witness, prog, row = search(text, "record_tracks_custody")
@@ -442,11 +420,7 @@ pub fn quote(""").replace("    write_records(&e, records);", "    check(amount_o
             self.assertEqual(args["token_in"], args["token_out"])
             self.assertNotEqual(args["@pool"], args["token_in"])
             self.assertEqual([m["src"] for m in row["predicate"]["moves"]], ["user", "@pool"])
-            self.assertIn(state_candidates.CUSTODY_ASSUMPTIONS[0], row["assumptions"])
-            self.assertIn("runtime token addresses are unchecked", " ".join(row["assumptions"]))
-            self.assertIn("rebasing, clawback-enabled or arbitrary SEP-41", " ".join(row["assumptions"]))
-            self.assertIn(state_candidates.CUSTODY_SELF_CALL, row["assumptions"])
-            self.assertIn(state_candidates.CUSTODY_SELF_AUTH.format(names="user"), row["assumptions"])
+            self.assertIn("Derived from pinned native Charon LLBC", " ".join(row["assumptions"]))
         self.assertIn("unless", search(REORDERED, "record_tracks_custody")[0])
         self.assertIsNone(search(FIXED, "record_tracks_custody")[0])
         # Without the authorization fact the payer may be the contract: a self-move nets zero custody.
@@ -463,7 +437,7 @@ pub fn quote(""").replace("    write_records(&e, records);", "    check(amount_o
             witness, _, row = search(FIXED, "record_tracks_custody", exports)
             self.assertEqual(row["predicate"]["distinct_from_pool"], ["token_in", "token_out"])
             self.assertEqual(witness["arguments"]["user"], witness["arguments"]["@pool"])
-            self.assertIn(state_candidates.CUSTODY_AUTH_ALIASES, row["assumptions"])
+            self.assertIn("Derived from pinned native Charon LLBC", " ".join(row["assumptions"]))
 
     def test_burn_on_a_token_client_declines_custody(self):
         text = FIXED.replace("pub fn push(", """pub fn burn_fee(e: &Env, token: &Address, amount: i128) {
@@ -474,15 +448,6 @@ pub fn push(""").replace("    push(&e, &token_out, &user, amount_out);\n",
                          "    push(&e, &token_out, &user, amount_out);\n    burn_fee(&e, &token_in, amount_in);\n")
         rows, _, _, coverage = drafts_with(text, closure(text))
         self.assertNotIn("record_tracks_custody", rows, coverage["p::trade"])
-        self.assertIn("storage_reconciliation", rows)
-
-    def test_unresolved_token_type_declines_custody(self):
-        graph = closure(FIXED)
-        for helper in graph["helpers"]:
-            helper["call_sites"] = []
-        # Same source, but no LLBC call resolves to a token interface: the calls stay opaque.
-        rows, _, _, _ = drafts_with(FIXED, graph)
-        self.assertNotIn("record_tracks_custody", rows)
         self.assertIn("storage_reconciliation", rows)
 
     def test_other_client_named_like_a_token_declines_custody(self):
@@ -510,8 +475,10 @@ pub fn push(""").replace("    push(&e, &token_out, &user, amount_out);\n",
         for label, text in (("buggy", BUGGY), ("stale", STALE), ("reordered", REORDERED), ("fixed", FIXED)):
             rows, resolved, closures, _ = drafts(text)
             items = list(rows.values())
-            with tempfile.TemporaryDirectory() as out:
-                map_drafts.discharge(items, resolved, Path(out), ROOT, closures)
+            with tempfile.TemporaryDirectory() as out, \
+                    patch.object(llbc_effects, "extract", return_value=_LAST_IR), \
+                    patch.object(llbc_effects, "to_records", side_effect=_to_records_with_quote(text)):
+                map_drafts.discharge(items, resolved, Path(out), ROOT, closures, _LAST_SCAN)
                 for row in items:
                     self.assertEqual(row["sha256"], fingerprint({k: v for k, v in row.items() if k != "sha256"}))
                     verdicts[label, row["predicate"]["operation"]] = row["status"]

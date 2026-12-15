@@ -1131,7 +1131,7 @@ def _merge(fields, name, entry):
 def extract(source: str, endpoints=None, *, address_keys=False, helpers=None) -> dict:
     """Inventory all supplied ABI names, defaulting to visible public functions.
 
-    helpers (a storage_helpers.Helpers) selects the extended statement set for
+    selected helpers selects the extended statement set for
     a helper-expanded source. Without it the base subset is unchanged.
     """
     fields, methods, errors = {}, {}, []

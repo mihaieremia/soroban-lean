@@ -43,9 +43,6 @@ def configure(sub):
     sub.add_argument("--scan-timeout", type=int, default=SCAN_TIMEOUT,
                      help=f"Seconds per scan stage: build, extraction and translation (default {SCAN_TIMEOUT})")
     sub.add_argument("--jobs", type=int, choices=range(1, 25), help=parallelism.HELP)
-    sub.add_argument("--effects", choices=("text", "llbc"), default="llbc",
-                     help="Effect source: the LLBC extractor (default, also writes effects-llbc.json "
-                          "and a differential against the text reader) or the source-text reader")
     sub.add_argument("--lazy-aeneas", action="store_true",
                      help="Skip per-endpoint Aeneas retries during scan; retry only endpoints with drafts/obligations")
     sub.set_defaults(stop_after=None, storage_manifest=[], expect=None, rules=None)
@@ -100,7 +97,7 @@ def _endpoint_index(scan, index):
     return table
 
 
-def collect(scan, plan, models, library, out, *, index=None, router=None, effects="llbc"):
+def collect(scan, plan, models, library, out, *, index=None, router=None):
     """Protocol observations can earn model evidence, never user intent or source credit."""
     from . import protocol
     root = Path(scan["workspace"])
@@ -114,7 +111,7 @@ def collect(scan, plan, models, library, out, *, index=None, router=None, effect
     observations = protocol.infer(scan, sources, sorted(selected))
     extra = {}
     if index is not None:
-        from . import protocol_flows, state_candidates
+        from . import protocol_flows
         resolved, closures = index["resolved"], index["closures"]
         extra["endpoint_index"] = _endpoint_index(scan, index)
         # Keep the whole-crate model builders. Per-call observations should
@@ -145,39 +142,35 @@ def collect(scan, plan, models, library, out, *, index=None, router=None, effect
                 row["sha256"] = fingerprint(row)
                 observations.append(row)
         observations.extend(protocol_flows.infer(scan, resolved, closures, sorted(selected)))
-        if effects == "llbc":
-            from . import llbc_accounting, llbc_effects
-            from .execution import write_json
-            ir = llbc_effects.extract(scan)
-            write_json(out / "effects-llbc.json", ir)
-            extra["llbc_effects"] = llbc_effects.differential(ir, scan, resolved, closures, sorted(selected))
-            drafts, extra["storage_inference"] = llbc_effects.analyze(
-                scan, resolved, closures, sorted(selected), ir=ir)
-            bridge = _aeneas_bridge_dir(library)
-            acct_rows = llbc_accounting.infer(
-                ir.get("endpoints", {}),
-                aeneas_bridge_dir=bridge,
-                check_lean=bridge is not None,
-                selected=sorted(selected),
-                scan=scan,
-            )
-            observations = [r for r in observations if r.get("kind") != "accounting"]
-            observations.extend(acct_rows)
-            if any(p.get("lazy_aeneas") for p in scan.get("packages", {}).values()):
-                from . import scan as scan_mod
-                needed = ({ep for r in drafts for ep in r["entrypoints"]}
-                          | {ep for r in acct_rows for ep in r["entrypoints"]}
-                          | {ep for r, _ in models for ep in r["entrypoints"]})
-                if needed:
-                    scan_mod.retry_endpoints(scan, needed)
-        else:
-            drafts, extra["storage_inference"] = state_candidates.analyze(scan, resolved, closures, sorted(selected))
+        from . import llbc_accounting, llbc_effects
+        from .execution import write_json
+        ir = llbc_effects.extract(scan)
+        write_json(out / "effects-llbc.json", ir)
+        drafts, extra["storage_inference"] = llbc_effects.analyze(
+            scan, resolved, closures, sorted(selected), ir=ir)
+        bridge = _aeneas_bridge_dir(library)
+        acct_rows = llbc_accounting.infer(
+            ir.get("endpoints", {}),
+            aeneas_bridge_dir=bridge,
+            check_lean=bridge is not None,
+            selected=sorted(selected),
+            scan=scan,
+        )
+        observations = [r for r in observations if r.get("kind") != "accounting"]
+        observations.extend(acct_rows)
+        if any(p.get("lazy_aeneas") for p in scan.get("packages", {}).values()):
+            from . import scan as scan_mod
+            needed = ({ep for r in drafts for ep in r["entrypoints"]}
+                      | {ep for r in acct_rows for ep in r["entrypoints"]}
+                      | {ep for r, _ in models for ep in r["entrypoints"]})
+            if needed:
+                scan_mod.retry_endpoints(scan, needed)
         from . import map_drafts
         map_drafts.discharge(drafts, resolved, out, library, closures, scan, router=router)
         from . import keyed_drafts
         keyed_drafts.discharge(drafts, out, library)
         from . import draft_bridge
-        draft_bridge.discharge(drafts, scan, out, library, ir=ir if effects == "llbc" else None)
+        draft_bridge.discharge(drafts, scan, out, library, ir=ir)
         observations.extend(drafts)
     for ordinal, row in enumerate(observations):
         require(row["source"] == "inferred" and row["intent"] == "inferred" and

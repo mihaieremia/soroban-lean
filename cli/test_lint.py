@@ -76,7 +76,6 @@ ALLOWED_HANDLERS = {
     "slot_operands.py::review": (1, EXTERNAL),
     "source_resolution.py::resolve": (1, EXTERNAL),
     "stateful.py::stateful": (1, COMMAND),
-    "storage_helpers.py::forwarded": (1, EXTERNAL),
     "storage_invariants.py::check_effects": (1, PER_CANDIDATE),
     "storage_invariants.py::verify": (1, PER_CANDIDATE),
     "storage_operations.py::project": (1, EXTERNAL),

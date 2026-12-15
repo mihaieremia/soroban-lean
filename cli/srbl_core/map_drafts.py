@@ -779,6 +779,7 @@ def custody_proof(fn, prog, witness, predicate):
   all_goals (try (simp [*] at *))
   all_goals (try (split_ifs at * <;> (try simp only [Option.some.injEq] at *) <;> (try subst_vars) <;> (try simp at *) <;> omega))
   all_goals (try (simp only [Prod.ext_iff] at *; omega))
+  all_goals (try (split_ifs at * <;> (try contradiction) <;> simp_all <;> omega))
   all_goals (try omega)"""
     if witness is None:
         return f"""  intro pre {names} cpool t {hyps}
@@ -810,7 +811,9 @@ def proof(fn, prog, witness, predicate=None):
   repeat' split at h
   all_goals (first | contradiction | (injection h with h; subst h; intros; simp only [upd] at *; repeat' split))
   all_goals (try simp_all)
-  all_goals (try (simp only [Prod.ext_iff] at *; omega))"""
+  all_goals (try (simp only [Prod.ext_iff] at *; omega))
+  all_goals (try (simp_all; omega))
+  all_goals (try omega)"""
     if not prog["opaque"] and not prog["record"]:
         premises = " (by decide)" * len(prog.get("guards", []))
         return f"""  intro h
@@ -1131,33 +1134,14 @@ def drafts_for(rows, resolutions, closures=None, scan=None):
                                                       "record_tracks_custody")
                 or predicate["collection"]["kind"] != "map" or row["dependencies"].get("helper_calls")):
             continue
-        if row["dependencies"].get("source") == "llbc" and scan is not None:
-            from . import llbc_effects
-            if llbc_ir is None:
-                llbc_ir = llbc_effects.extract(scan)
-            ctx = llbc_effects.draft_context(llbc_ir, scan, row)
-            if ctx is not None:
-                yield row, *ctx
+        if row["dependencies"].get("source") != "llbc" or scan is None:
             continue
-        target, = row["entrypoints"]
-        name = target.split("::")[-1]
-        site = resolutions[target]
-        # Re-extract exactly as state_candidates did; the effects fingerprint binds the result.
-        analysis, _, inlined = state_candidates.extract(_source(site), name, (closures or {}).get(target, {}),
-                                                        bool(site.get("guards")))
-        if inlined != row["dependencies"].get("inlined_helpers", []):
-            continue
-        if fingerprint(analysis) != row["dependencies"]["effects_sha256"]:
-            continue
-        method = analysis["endpoints"][name]
-        bare = {k: v for k, v in predicate.items() if k != "result"}
-        self_auth = row["dependencies"].get("self_auth_exclusion", False)
-        if not any(p == bare for p, _ in state_candidates._goals(method, analysis["fields"], self_auth)):
-            continue
-        field = next((f for f, v in analysis["fields"].items()
-                      if v["key"] == predicate["collection"]["field"]
-                      and v["storage"] == predicate["collection"]["storage"]), None)
-        yield row, method, analysis["fields"], field
+        from . import llbc_effects
+        if llbc_ir is None:
+            llbc_ir = llbc_effects.extract(scan)
+        ctx = llbc_effects.draft_context(llbc_ir, scan, row)
+        if ctx is not None:
+            yield row, *ctx
 
 
 def _check(directory, library, name, body, signature):

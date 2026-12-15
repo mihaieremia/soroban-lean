@@ -1542,49 +1542,20 @@ def accesses(row):
     return out
 
 
-def _text_accesses(analysis, name):
-    row = (analysis or {}).get("endpoints", {}).get(name)
-    if not analysis or analysis.get("status") != "supported" or not row:
-        return None
-    out = set()
-    for effect in row.get("effects", []):
-        if effect.get("op") in ("get", "has", "set", "remove"):
-            out.add((effect["op"], effect["field"]))
-    return out
-
-
-def differential(ir, scan, resolved, closures, selected):
-    """Per endpoint: same, llbc_only, text_only or both_differ over storage (op, field) pairs.
-
-    text_only means the text reader has a result the extractor lost; the goal is zero.
-    """
+def intent_context(ir, scan, target):
+    """Build (analysis, method, fields) for `intent_settlement` from extracted LLBC IR, or None."""
     from . import state_candidates
-    rows, counts = {}, {}
-    for target in selected:
-        site = resolved.get(target, {})
-        text = None
-        if site.get("status") == "resolved":
-            source = site["method"]
-            if site.get("trait_impl") and source.startswith("fn"):
-                source = "pub " + source
-            try:
-                text, _, _ = state_candidates.extract(source, target.split("::", 1)[1],
-                                                      closures.get(target, {}), bool(site.get("guards")))
-            except Exception as error:  # the text reader's own failure is its result
-                text = dict(status="blocked", diagnostics=[f"{type(error).__name__}: {error}"], endpoints={})
-        llbc = accesses(ir["endpoints"].get(target))
-        mine = _text_accesses(text, target.split("::", 1)[1])
-        if llbc is None and mine is None:
-            verdict = "neither"
-        elif mine is None:
-            verdict = "llbc_only"
-        elif llbc is None:
-            verdict = "text_only"
-        else:
-            verdict = "same" if llbc == mine else ("llbc_superset" if mine <= llbc else "both_differ")
-        rows[target] = dict(verdict=verdict, llbc=sorted(llbc) if llbc is not None else None,
-                            text=sorted(mine) if mine is not None else None,
-                            llbc_status=(ir["endpoints"].get(target) or {}).get("status"),
-                            llbc_issues=(ir["endpoints"].get(target) or {}).get("issues"))
-        counts[verdict] = counts.get(verdict, 0) + 1
-    return dict(format=FORMAT + "-differential", counts=counts, endpoints=rows)
+    ep = (ir or {}).get("endpoints", {}).get(target)
+    if not ep or ep.get("status") != "extracted" or not ep.get("paths"):
+        return None
+    inventory = state_candidates._inventory(scan)
+    if target not in inventory:
+        return None
+    abi = inventory[target]
+    name = target.split("::", 1)[1]
+    for path, recs in records(ep):
+        if path.get("outcome") == "err":
+            continue
+        method, fields = _endpoint_context(abi, ep, path, recs)
+        return dict(status="supported", fields=fields, endpoints={name: method}), method, fields
+    return None
