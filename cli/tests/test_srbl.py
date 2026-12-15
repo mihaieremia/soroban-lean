@@ -148,7 +148,7 @@ class CliTests(unittest.TestCase):
                 agents.proof_tactics(json.dumps([tactic]))
 
     def test_suite_rejects_a_regression_command_that_runs_zero_tests(self):
-        fixture = json.loads((ROOT / "cli/pilots/net-settlement.json").read_text())
+        fixture = json.loads((ROOT / "cli/tests/fixtures/net-settlement.json").read_text())
         fixture.pop("extraction")
         fixture.pop("statement_lock")
         with tempfile.TemporaryDirectory() as work:
@@ -187,7 +187,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(report["properties"]["committed_positions_and_totals"]["status"], "unchecked")
 
     def test_suite_validates_compiled_replay_pins(self):
-        fixture = json.loads((ROOT / "cli/pilots/net-settlement.json").read_text())
+        fixture = json.loads((ROOT / "cli/tests/fixtures/net-settlement.json").read_text())
         fixture.pop("extraction")
         fixture.pop("statement_lock")
         fixture.pop("standins")
