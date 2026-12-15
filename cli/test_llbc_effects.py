@@ -516,6 +516,21 @@ class LlbcEffectsTest(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertEqual(coverage["pkg::initialize"]["status"], "no_supported_update")
 
+    def test_scalar_signed_integer_ty_str_and_record_members(self):
+        types = [
+            {"def_id": 1, "item_meta": {"name": [_ident("soroban_sdk"), _ident("address"), _ident("Address")]},
+             "kind": {"Struct": []}},
+            {"def_id": 2, "item_meta": {"name": [_ident("soroban_sdk"), _ident("map"), _ident("Map")]},
+             "kind": {"Struct": []}},
+            {"def_id": 3, "item_meta": {"name": [_ident("pkg"), _ident("Market")]},
+             "kind": {"Struct": [{"name": "cash", "ty": {"Scalar": {"Integer": {"Signed": "I128"}}}}]}},
+        ]
+        prog = llbc_effects._Program(self._base_llbc([], types))
+        map_ty = {"Adt": {"id": 2, "generics": {"types": [
+            {"Adt": {"id": 1}}, {"Scalar": {"Integer": {"Signed": "I128"}}}]}}}
+        self.assertEqual(prog.ty_str(map_ty), "Map<Address,i128>")
+        self.assertEqual(prog.record_members(), {"Market.cash": "i128"})
+
 
 if __name__ == "__main__":
     unittest.main()
