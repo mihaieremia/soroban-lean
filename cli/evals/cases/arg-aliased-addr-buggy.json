@@ -1,0 +1,107 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "arg-aliased-addr-buggy",
+  "description": "swap_exact omits from_token != to_token and stored-token checks, allowing self-swaps to overwrite pool balances.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/arg-guard-vault",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "cli/evals/fixtures/locks/arg-guard-vault.lock"
+      }
+    ],
+    "patches": [
+      {
+        "file": "src/lib.rs",
+        "old": "        #[cfg(not(feature = \"bug-aliased-addr\"))]\n        {\n            assert!(from_token != to_token);\n            let token_a: Address = inst.get(&DataKey::TokenA).unwrap();\n            let token_b: Address = inst.get(&DataKey::TokenB).unwrap();\n            assert!(\n                (from_token == token_a && to_token == token_b)\n                    || (from_token == token_b && to_token == token_a)\n            );\n        }\n",
+        "new": ""
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "obligations": [
+      {
+        "select": {
+          "operation": "argument_validation",
+          "id_prefix": "argval:arg-guard-vault::swap_exact::from_token::",
+          "reachability": "replayed"
+        },
+        "status": "refuted_confirmed"
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "operation": "argument_validation",
+          "id_prefix": "argval:arg-guard-vault::swap_exact::from_token::",
+          "reachability": "replayed"
+        },
+        "status": "refuted_confirmed"
+      }
+    ]
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:arg-guard-vault::swap_exact"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:arg-guard-vault::swap_exact"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "tags": [
+    "acceptance:argument-validation",
+    "acceptance:security-skills",
+    "acceptance:translation-coverage",
+    "corpus:synthetic"
+  ]
+}

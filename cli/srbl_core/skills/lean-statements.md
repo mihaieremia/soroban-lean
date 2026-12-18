@@ -5,7 +5,7 @@ description: Propose stage that drafts Lean 4 statements; how to state a require
 stages: [propose]
 classes: [lean-statements]
 triggers: ["lean 4", "lean statement", "theorem", "signatures.lean", ": prop", "srbl_hole", "{root}"]
-links: [cli/srbl_core/scalar.py, cli/srbl_core/map_drafts.py, cli/srbl_core/judge.py, cli/srbl_core/blend_proofs.py, aeneas-bridge/SorobanLeanAeneas/Rounding.lean, aeneas-bridge/SorobanLeanAeneas/OzGuards.lean, aeneas-bridge/SorobanLeanAeneas/CrossContract.lean]
+links: [cli/srbl_core/scalar.py, cli/srbl_core/map_drafts.py, cli/srbl_core/judge.py, cli/srbl_core/aeneas_module.py, aeneas-bridge/SorobanLeanAeneas/Rounding.lean, aeneas-bridge/SorobanLeanAeneas/OzGuards.lean, aeneas-bridge/SorobanLeanAeneas/CrossContract.lean]
 ---
 ## Checks
 1. Statement first, independent of the body: `def Name : Prop := ∀ args, {root} args ⦃ r => Rule args r ⦄`; `Rule` uses `.val` arithmetic on `Int`/`Nat`, never the extracted helpers.

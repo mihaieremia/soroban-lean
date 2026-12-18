@@ -16,9 +16,14 @@ import copy
 import json
 from pathlib import Path
 
-from .execution import digest, write_json
+from .execution import CheckError, digest, require, write_json
 
 RECORD = "contract.lower.json"
+ASSUMPTION = (
+    "Charon LLBC lowering: specialized static FnDef-to-FnPtr arguments, lowered local "
+    "const-initializer global reads to direct calls, and lowered nested-loop breaks/returns "
+    "before Aeneas translation."
+)
 
 _UNIT_TY = {
     "Adt": {
@@ -63,70 +68,14 @@ def _operand_local(op):
 
 
 def devirtualize_fnptr(data):
-    """Specialize static FnDef-to-FnPtr arguments and replace FnPtr types with Unit."""
+    """Specialize static FnDef-to-FnPtr arguments and replace rewritten FnPtr types with Unit."""
     tr = data["translated"]
     funs = {f["def_id"]: f for f in tr["fun_decls"] if f}
 
-    orphaned_types = {}
-    fnptr_ids = set()
-
-    def collect_nested_values(o):
-        if isinstance(o, dict):
-            v = o.get("Value")
-            if isinstance(v, list) and len(v) == 2 and isinstance(v[0], int):
-                orphaned_types.setdefault(v[0], v[1])
-            for key, val in o.items():
-                if key != "span":
-                    collect_nested_values(val)
-        elif isinstance(o, list):
-            for val in o:
-                collect_nested_values(val)
-
-    def find_fnptr_tys(o):
-        if isinstance(o, dict):
-            v = o.get("Value")
-            if isinstance(v, list) and len(v) == 2 and isinstance(v[1], dict) and "FnPtr" in v[1]:
-                fnptr_ids.add(v[0])
-                collect_nested_values(v[1])
-                v[1] = copy.deepcopy(_UNIT_TY)
-                return
-            for key, val in o.items():
-                if key != "span":
-                    find_fnptr_tys(val)
-        elif isinstance(o, list):
-            for val in o:
-                find_fnptr_tys(val)
-
-    find_fnptr_tys(tr)
-    if not fnptr_ids:
-        return 0
-
-    materialized = set()
-
-    def fix_orphans(o, in_span=False):
-        if in_span:
-            return
-        if isinstance(o, dict):
-            if len(o) == 1 and "Deduplicated" in o:
-                tid = o["Deduplicated"]
-                if tid in orphaned_types and tid not in materialized:
-                    materialized.add(tid)
-                    val = orphaned_types[tid]
-                    fix_orphans(val, False)
-                    del o["Deduplicated"]
-                    o["Value"] = [tid, val]
-                    return
-            for key, val in o.items():
-                fix_orphans(val, key == "span")
-        elif isinstance(o, list):
-            for val in o:
-                fix_orphans(val, False)
-
-    fix_orphans(tr)
-
     spec_map = {}
+    cast_assigns = {}
 
-    def scan_and_rewrite_casts(f):
+    def scan_casts(f):
         if not (isinstance(f.get("body"), dict) and "Structured" in f["body"]):
             return
         local_fndef = {}
@@ -145,8 +94,7 @@ def devirtualize_fnptr(data):
                                 fndef = val[0]["FnDef"]
                                 target = fndef.get("kind", {}).get("Fun")
                                 if target is not None and "Local" in pl["kind"]:
-                                    local_fndef[pl["kind"]["Local"]] = target
-                                    k["Assign"][1] = copy.deepcopy(_UNIT_AGG)
+                                    local_fndef[pl["kind"]["Local"]] = (target, k["Assign"])
                 elif isinstance(k, dict) and "Call" in k:
                     c = k["Call"]["call"]
                     callee = c.get("func", {}).get("Regular", {}).get("kind", {}).get("Fun")
@@ -154,7 +102,10 @@ def devirtualize_fnptr(data):
                         for idx, arg in enumerate(c["args"]):
                             loc = _operand_local(arg)
                             if loc in local_fndef:
-                                spec_map.setdefault((callee, idx + 1), set()).add(local_fndef[loc])
+                                target, assign_pair = local_fndef[loc]
+                                key = (callee, idx + 1)
+                                spec_map.setdefault(key, set()).add(target)
+                                cast_assigns.setdefault(key, []).append(assign_pair)
                 elif isinstance(k, dict) and "Switch" in k:
                     sw = k["Switch"]
                     if isinstance(sw, dict) and isinstance(sw.get("branches"), list):
@@ -166,13 +117,15 @@ def devirtualize_fnptr(data):
         walk(f["body"]["Structured"]["body"])
 
     for f in funs.values():
-        scan_and_rewrite_casts(f)
+        scan_casts(f)
+
+    eligible = {key: next(iter(targets)) for key, targets in spec_map.items() if len(targets) == 1}
+    if not eligible:
+        return 0
 
     rewritten = 0
-    for (callee_fid, arg_idx), targets in spec_map.items():
-        if len(targets) != 1:
-            continue
-        target_fid = next(iter(targets))
+    used_specs = set()
+    for (callee_fid, arg_idx), target_fid in eligible.items():
         f = funs.get(callee_fid)
         if not (f and isinstance(f.get("body"), dict) and "Structured" in f["body"]):
             continue
@@ -207,6 +160,7 @@ def devirtualize_fnptr(data):
                                 }
                             }
                             rewritten += 1
+                            used_specs.add((callee_fid, arg_idx))
                 elif isinstance(k, dict) and "Switch" in k:
                     sw = k["Switch"]
                     if isinstance(sw, dict) and isinstance(sw.get("branches"), list):
@@ -216,6 +170,73 @@ def devirtualize_fnptr(data):
                     prop(k["Loop"])
 
         prop(f["body"]["Structured"]["body"])
+
+    if not rewritten:
+        return 0
+
+    for key in used_specs:
+        for assign_pair in cast_assigns.get(key, ()):
+            assign_pair[1] = copy.deepcopy(_UNIT_AGG)
+
+    orphaned_types = {}
+
+    def collect_nested_values(o):
+        if isinstance(o, dict):
+            v = o.get("Value")
+            if isinstance(v, list) and len(v) == 2 and isinstance(v[0], int):
+                orphaned_types.setdefault(v[0], v[1])
+            for key, val in o.items():
+                if key != "span":
+                    collect_nested_values(val)
+        elif isinstance(o, list):
+            for val in o:
+                collect_nested_values(val)
+
+    def rewrite_fnptr_tys(o):
+        if isinstance(o, dict):
+            v = o.get("Value")
+            if isinstance(v, list) and len(v) == 2 and isinstance(v[1], dict) and "FnPtr" in v[1]:
+                collect_nested_values(v[1])
+                v[1] = copy.deepcopy(_UNIT_TY)
+                return
+            for key, val in o.items():
+                if key != "span":
+                    rewrite_fnptr_tys(val)
+        elif isinstance(o, list):
+            for val in o:
+                rewrite_fnptr_tys(val)
+
+    rewritten_callees = {callee for callee, _ in used_specs}
+    for fid in rewritten_callees:
+        f = funs.get(fid)
+        if f is not None:
+            rewrite_fnptr_tys(f)
+    for key in used_specs:
+        for assign_pair in cast_assigns.get(key, ()):
+            rewrite_fnptr_tys(assign_pair[0])
+
+    materialized = set()
+
+    def fix_orphans(o, in_span=False):
+        if in_span:
+            return
+        if isinstance(o, dict):
+            if len(o) == 1 and "Deduplicated" in o:
+                tid = o["Deduplicated"]
+                if tid in orphaned_types and tid not in materialized:
+                    materialized.add(tid)
+                    val = orphaned_types[tid]
+                    fix_orphans(val, False)
+                    del o["Deduplicated"]
+                    o["Value"] = [tid, val]
+                    return
+            for key, val in o.items():
+                fix_orphans(val, key == "span")
+        elif isinstance(o, list):
+            for val in o:
+                fix_orphans(val, False)
+
+    fix_orphans(tr)
     return rewritten
 
 
@@ -380,6 +401,9 @@ def _lower_fun_loops(fun, next_id):
             }
         })
 
+    class _UnsupportedLoop(Exception):
+        pass
+
     ret_flag = None
 
     def transform_block(blk, loop_depth, break_flags):
@@ -393,6 +417,8 @@ def _lower_fun_loops(fun, next_id):
                 out.append(mk_assign_bool(ret_flag, True))
                 out.append(mk_stmt({"Break": 0}))
                 continue
+            if isinstance(k, dict) and "Continue" in k and k["Continue"] > 0:
+                raise _UnsupportedLoop()
             if isinstance(k, dict) and "Break" in k and k["Break"] > 0:
                 target = loop_depth - 1 - k["Break"]
                 if target not in break_flags:
@@ -426,9 +452,17 @@ def _lower_fun_loops(fun, next_id):
         return {"span": blk["span"], "id": blk["id"], "statements": out}
 
     old_n = len(locs)
-    new_body = transform_block(body["body"], 0, {})
+    orig_body = copy.deepcopy(body["body"])
+    try:
+        new_body = transform_block(body["body"], 0, {})
+    except _UnsupportedLoop:
+        del locs[old_n:]
+        body["body"] = orig_body
+        return 0, next_id
     if len(locs) > old_n:
         lives = [mk_stmt({"StorageLive": i}) for i in range(old_n, len(locs))]
+        if ret_flag is not None:
+            lives.append(mk_assign_bool(ret_flag, False))
         new_body["statements"] = lives + new_body["statements"]
     body["body"] = new_body
     return 1, next_id
@@ -462,9 +496,27 @@ def lower(llbc):
     after_sha = digest(llbc)
     record = {
         "name": "llbc_lower",
+        "assumption": ASSUMPTION,
         "charon_llbc_sha256": before_sha,
         "lowered_llbc_sha256": after_sha,
         "counts": counts,
     }
     write_json(llbc.with_name(RECORD), record)
+    return record
+
+
+def recorded(llbc):
+    """Return the verified lowering record beside the rewritten LLBC file, or None if absent."""
+    llbc = Path(llbc)
+    path = llbc.with_name(RECORD)
+    if not path.exists():
+        return None
+    try:
+        record = json.loads(path.read_text())
+    except ValueError as error:
+        raise CheckError(f"unreadable LLBC lowering record {path}: {error}") from error
+    require(
+        isinstance(record, dict) and record.get("name") == "llbc_lower",
+        f"unexpected LLBC lowering record {path}",
+    )
     return record

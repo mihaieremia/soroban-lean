@@ -9,6 +9,7 @@ effect model, not compiled execution, and stay conditional on extraction.
 """
 from itertools import count
 from hashlib import sha256
+from pathlib import Path
 import re
 import subprocess
 
@@ -1161,7 +1162,7 @@ def _check(directory, library, name, body, signature):
 
 
 def discharge(rows, resolutions, out, library, closures=None, scan=None, router=None):
-    """Settle each supported map draft as checked or refuted under the extracted model."""
+    """Settle each supported map draft as checked or refuted under the model."""
     for i, (row, method, fields, field) in enumerate(drafts_for(rows, resolutions, closures, scan=scan)):
         replay_evidence = None
         try:
@@ -1200,7 +1201,7 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
             unchecked = _unchecked_reachability(prog, ignored, closure) if witness is not None else []
             if witness is not None and not unchecked and prog["guard_indexes"]:
                 row["reachability"] = "guards_encoded"
-            if unchecked:
+            if witness is not None and (unchecked or scan is not None):
                 if scan is None:
                     _open(row, "counterexample reachability unchecked: skipped guard/call " + "; ".join(unchecked),
                           "unchecked_counterexample", witness)
@@ -1209,7 +1210,10 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
                 package, name = target.split("::", 1)
                 endpoints = [ep["abi"] for ep in scan.get("packages", {}).get(package, {}).get("endpoints", [])
                              if ep.get("name") == name]
-                require(len(endpoints) == 1, "witness replay needs the scanned endpoint ABI")
+                if len(endpoints) != 1:
+                    _open(row, "counterexample reachability unconfirmed: witness replay requires endpoint ABI",
+                          "unchecked_counterexample", witness)
+                    continue
                 sources = {}
                 for label, ep in (("target", name), *(("initializer", n) for n in
                                                       ("init", "initialize", "__constructor"))):
@@ -1221,9 +1225,13 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
                             if isinstance(helper.get("path"), str) and isinstance(helper.get("source"), str):
                                 sources[f"{label}:{helper['path']}"] = helper["source"]
                 original = witness
-                witness, replay_evidence = _replay_with_refinement(
-                    row, prog, original, closure, scan, package, endpoints[0], method, fields, field, sources,
-                    out, router)
+                try:
+                    witness, replay_evidence = _replay_with_refinement(
+                        row, prog, original, closure, scan, package, endpoints[0], method, fields, field, sources,
+                        out, router)
+                except (Unsupported, CheckError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+                    _open(row, f"counterexample native replay unavailable: {error}", "unchecked_counterexample", original)
+                    continue
                 row["witness_replay"] = replay_evidence
                 if replay_evidence.get("status") != "confirmed":
                     reason = replay_evidence.get("reason") or "native replay produced no reason"
@@ -1235,6 +1243,10 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
                 # Preserve the fail-closed witness if the subsequent Lean
                 # refutation check itself cannot be completed.
                 row["unchecked_counterexample"] = witness
+            elif witness is not None:
+                _open(row, "counterexample reachability unconfirmed without native witness replay",
+                      "unchecked_counterexample", witness)
+                continue
             statement = claim("step", prog, row["predicate"])
             if witness is not None:
                 statement = refutation("step", prog, row["predicate"], witness)
@@ -1285,6 +1297,11 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
             extra.append(GUARDS_ENCODED)
         if prog["guard_labels"]:
             extra.append("Guards outside the encodable subset stay labels: " + "; ".join(prog["guard_labels"]) + ".")
+        if witness is None:
+            extra.append(
+                "checked_under_model covers the extracted IR effect model (correspondence = open, "
+                "not Funs.lean compiled execution; draft_bridge.discharge handles Funs.lean bridging where applicable)."
+            )
         row["assumptions"] = list(dict.fromkeys(row["assumptions"] + extra))
         report = dict(format="srbl-map-draft-v1", draft=row["id"], predicate_sha256=fingerprint(row["predicate"]),
                       verdict="refuted" if witness else "checked", counterexample=witness,
@@ -1296,12 +1313,23 @@ def discharge(rows, resolutions, out, library, closures=None, scan=None, router=
             report.update(reachability="guards_encoded")
         report["sha256"] = fingerprint(report)
         write_json(directory / "report.json", report)
-        status = "refuted_under_model" if witness else "checked_under_model"
-        row.update(status=status, proof=status, replay="passed", proposal_sha256=proposal,
-                   model_report=str((directory / "report.json").relative_to(out)), receipt=report["sha256"],
-                   theorem_types={theorem: statement_sha256})
-        if witness:
-            row["counterexample"] = witness
+        if witness is not None and replay_evidence is not None and replay_evidence.get("status") == "confirmed":
+            status = "refuted_under_model"
+            row.update(status=status, proof=status, replay="passed", proposal_sha256=proposal,
+                       model_report=str((directory / "report.json").relative_to(out)), receipt=report["sha256"],
+                       theorem_types={theorem: statement_sha256}, counterexample=witness)
+        elif witness is not None:
+            _open(row, "counterexample reachability unconfirmed without native witness replay",
+                  "unchecked_counterexample", witness)
+        else:
+            status = "checked_under_model"
+            row.update(status=status, proof=status, replay="passed", proposal_sha256=proposal,
+                       model_report=str((directory / "report.json").relative_to(out)), receipt=report["sha256"],
+                       theorem_types={theorem: statement_sha256})
+            row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + [
+                "map draft: checked_under_model covers the extracted IR effect model "
+                "(correspondence = open, not Funs.lean compiled execution; "
+                "draft_bridge.discharge handles Funs.lean bridging where applicable)"]))
         if replay_evidence is not None:
             row.pop("unchecked_counterexample", None)
             row["reachability"] = "replayed"

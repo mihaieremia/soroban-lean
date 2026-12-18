@@ -1,0 +1,21 @@
+[package]
+name = "math-vault"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bug-trunc-cast = []
+bug-div-before-mul = []
+
+[dependencies]
+soroban-sdk = "=28.0.0"
+
+[dev-dependencies]
+soroban-sdk = { version = "=28.0.0", features = ["testutils"] }
+
+[profile.release]
+overflow-checks = true

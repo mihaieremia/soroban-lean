@@ -58,46 +58,46 @@ class ContractImports(unittest.TestCase):
         out.write_bytes(b"\0asm" + stage.encode())
         return dict(status="passed", stage=stage, log=f"/logs/{stage}.log")
 
-    def blend(self):
-        self.crate("pool-factory", {"lib.rs": "", "test.rs": (
+    def chain(self):
+        self.crate("vault-registry", {"lib.rs": "", "test.rs": (
             '#[cfg(test)] mod x { soroban_sdk::contractimport!(file = '
-            '"../target/wasm32-unknown-unknown/optimized/pool.wasm"); }')})
-        backstop = self.crate("backstop", {"dependencies/pool_factory.rs": (
+            '"../target/wasm32-unknown-unknown/optimized/vault.wasm"); }')})
+        reserve = self.crate("reserve-guard", {"dependencies/vault_registry.rs": (
             'use soroban_sdk::contractimport;\n'
-            f'contractimport!(file = "{TARGET}pool_factory.wasm");'),
-            "dependencies/comet.rs": 'contractimport!(file = "../comet.wasm");'})
-        pool = self.crate("pool", {"dependencies/backstop.rs": (
+            f'contractimport!(file = "{TARGET}vault_registry.wasm");'),
+            "dependencies/oracle.rs": 'contractimport!(file = "../oracle.wasm");'})
+        vault = self.crate("vault", {"dependencies/reserve_guard.rs": (
             '// contractimport!(file = "../target/wasm32-unknown-unknown/release/fake.wasm");\n'
             'const S: &str = "contractimport!(file = \\"nope.wasm\\")";\n'
-            f'contractimport!(file = "{TARGET}backstop.wasm");')})
-        (self.root / "comet.wasm").write_bytes(b"\0asm-comet")
-        return pool, backstop
+            f'contractimport!(file = "{TARGET}reserve_guard.wasm");')})
+        (self.root / "oracle.wasm").write_bytes(b"\0asm-oracle")
+        return vault, reserve
 
     def test_members_build_first_at_the_referenced_path_and_are_pinned(self):
-        pool, _ = self.blend()
-        stale = self.root / "target/wasm32-unknown-unknown/release/backstop.wasm"
+        vault, _ = self.chain()
+        stale = self.root / "target/wasm32-unknown-unknown/release/reserve_guard.wasm"
         stale.parent.mkdir(parents=True)
         stale.write_bytes(b"stale")
         cache = {}
-        rows, failures = ci.prepare(self.metadata(), *pool, self.build, cache, self.rustc)
+        rows, failures = ci.prepare(self.metadata(), *vault, self.build, cache, self.rustc)
         self.assertEqual(failures, [])
         # Depth first: the import's own imports come before it; existing
         # artifacts are rebuilt, never trusted.
-        self.assertEqual([c[c.index("--package") + 1] for c in self.calls], ["pool-factory", "backstop"])
+        self.assertEqual([c[c.index("--package") + 1] for c in self.calls], ["vault-registry", "reserve-guard"])
         self.assertEqual(self.calls[0][:3], ["cargo", "build", "--locked"])
         self.assertIn("--release", self.calls[0])
         self.assertEqual(self.calls[0][self.calls[0].index("--target") + 1], "wasm32-unknown-unknown")
         by_literal = {r["literal"]: r for r in rows}
-        self.assertEqual(set(by_literal), {f"{TARGET}backstop.wasm", f"{TARGET}pool_factory.wasm",
-                                           "../comet.wasm",
-                                           "../target/wasm32-unknown-unknown/optimized/pool.wasm"})
-        member = by_literal[f"{TARGET}backstop.wasm"]
-        self.assertEqual((member["kind"], member["member"], member["importer"]), ("workspace_member", "backstop", "pool"))
+        self.assertEqual(set(by_literal), {f"{TARGET}reserve_guard.wasm", f"{TARGET}vault_registry.wasm",
+                                           "../oracle.wasm",
+                                           "../target/wasm32-unknown-unknown/optimized/vault.wasm"})
+        member = by_literal[f"{TARGET}reserve_guard.wasm"]
+        self.assertEqual((member["kind"], member["member"], member["importer"]), ("workspace_member", "reserve-guard", "vault"))
         self.assertEqual(member["sha256"], sha256(stale.read_bytes()).hexdigest())
         self.assertNotEqual(stale.read_bytes(), b"stale")
-        comet = by_literal["../comet.wasm"]
-        self.assertEqual((comet["kind"], comet["sha256"]), ("workspace_file", sha256(b"\0asm-comet").hexdigest()))
-        optimized = by_literal["../target/wasm32-unknown-unknown/optimized/pool.wasm"]
+        oracle = by_literal["../oracle.wasm"]
+        self.assertEqual((oracle["kind"], oracle["sha256"]), ("workspace_file", sha256(b"\0asm-oracle").hexdigest()))
+        optimized = by_literal["../target/wasm32-unknown-unknown/optimized/vault.wasm"]
         self.assertEqual(optimized["kind"], "not_a_cargo_output")
         self.assertNotIn("sha256", optimized)
         self.assertEqual(len(ci.explain(rows)), 1)
@@ -107,14 +107,14 @@ class ContractImports(unittest.TestCase):
             ci.recheck(rows, self.root, self.rustc)
         # A second importer in the same scan reuses the member builds.
         self.calls.clear()
-        backstop = next(p for p in self.packages if p["name"] == "backstop")
-        ci.prepare(self.metadata(), backstop, backstop["targets"][0], self.build, cache, self.rustc)
+        reserve = next(p for p in self.packages if p["name"] == "reserve-guard")
+        ci.prepare(self.metadata(), reserve, reserve["targets"][0], self.build, cache, self.rustc)
         self.assertEqual(self.calls, [])
 
     def test_rebuilt_pin_records_toolchain_and_goes_stale(self):
-        pool, _ = self.blend()
-        rows, _ = ci.prepare(self.metadata(), *pool, self.build, {}, self.rustc)
-        member = next(r for r in rows if r.get("member") == "backstop")
+        vault, _ = self.chain()
+        rows, _ = ci.prepare(self.metadata(), *vault, self.build, {}, self.rustc)
+        member = next(r for r in rows if r.get("member") == "reserve-guard")
         self.assertEqual(member["build"]["toolchain"],
                          dict(rustc=self.compiler, target="wasm32-unknown-unknown", profile="release"))
         self.assertNotIn("build", next(r for r in rows if r["kind"] == "workspace_file"))
@@ -129,22 +129,22 @@ class ContractImports(unittest.TestCase):
         self.assertEqual(len(info["commit-hash"]), 40)
 
     def test_existing_unreproducible_file_is_hashed_and_marked(self):
-        pool, _ = self.blend()
-        optimized = self.root / "target/wasm32-unknown-unknown/optimized/pool.wasm"
+        vault, _ = self.chain()
+        optimized = self.root / "target/wasm32-unknown-unknown/optimized/vault.wasm"
         optimized.parent.mkdir(parents=True)
         optimized.write_bytes(b"old")
-        rows, failures = ci.prepare(self.metadata(), *pool, self.build, {}, self.rustc)
+        rows, failures = ci.prepare(self.metadata(), *vault, self.build, {}, self.rustc)
         self.assertEqual(failures, [])
         row, = [r for r in rows if r["kind"] == "not_a_cargo_output"]
         self.assertEqual((row["origin"], row["sha256"]), ("unreproduced", sha256(b"old").hexdigest()))
 
     def test_failures_cycles_and_files_stay_visible(self):
-        pool, _ = self.blend()
-        self.fail.add("pool-factory")
-        rows, failures = ci.prepare(self.metadata(), *pool, self.build, {}, self.rustc)
-        self.assertEqual([r["member"] for r in failures], ["pool-factory"])
-        self.assertEqual(failures[0]["build"]["log"], "/logs/import-pool-factory-wasm32-unknown-unknown-release.log")
-        # backstop still builds; its importer decides whether a failed input matters.
+        vault, _ = self.chain()
+        self.fail.add("vault-registry")
+        rows, failures = ci.prepare(self.metadata(), *vault, self.build, {}, self.rustc)
+        self.assertEqual([r["member"] for r in failures], ["vault-registry"])
+        self.assertEqual(failures[0]["build"]["log"], "/logs/import-vault-registry-wasm32-unknown-unknown-release.log")
+        # reserve-guard still builds; its importer decides whether a failed input matters.
         self.assertEqual(len(self.calls), 2)
 
         self.packages.clear()

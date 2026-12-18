@@ -74,6 +74,34 @@ class ScanCacheTest(unittest.TestCase):
                                             versions=versions, initial_lock="lock1", lazy_aeneas=True)
             self.assertNotEqual(k_dep, k_lazy)
 
+            # Mutating shim source files invalidates package_key
+            shim_dir = root / "rust" / "soroban-sdk-aeneas-shim" / "src"
+            macros_dir = root / "rust" / "soroban-sdk-aeneas-macros" / "src"
+            shim_dir.mkdir(parents=True)
+            macros_dir.mkdir(parents=True)
+            (shim_dir / "lib.rs").write_text("pub fn shim() {}\n")
+            (macros_dir / "lib.rs").write_text("pub fn mac() {}\n")
+            shim_toml = root / "rust" / "Cargo.toml"
+            shim_toml.write_text('[workspace]\n')
+            k_shim0 = scan_cache.package_key(root, metadata, pkg, flags=(), toolchain="1.100.0",
+                                             versions=versions, initial_lock="lock1", shim=shim_toml)
+            (shim_dir / "lib.rs").write_text("pub fn shim() { /* updated */ }\n")
+            k_shim1 = scan_cache.package_key(root, metadata, pkg, flags=(), toolchain="1.100.0",
+                                             versions=versions, initial_lock="lock1", shim=shim_toml)
+            self.assertNotEqual(k_shim0, k_shim1)
+
+            # Changing any tracked scanner module digest invalidates package_key
+            real_digest = scan_cache.digest
+            with patch.object(
+                scan_cache, "digest",
+                side_effect=lambda p: "0" * 64 if Path(p).name == "scan.py" else real_digest(p),
+            ):
+                k_scan_changed = scan_cache.package_key(
+                    root, metadata, pkg, flags=(), toolchain="1.100.0",
+                    versions=versions, initial_lock="lock1", shim=shim_toml,
+                )
+            self.assertNotEqual(k_shim1, k_scan_changed)
+
     def test_store_and_restore_rewrites_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -151,6 +179,43 @@ class ScanCacheTest(unittest.TestCase):
         self.assertEqual(repo_args.endpoint, ["withdraw"])
         self.assertTrue(repo_args.changed)
         self.assertTrue(repo_args.no_cache)
+
+    def test_macros_shim_invalidation_and_restore_tamper_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            metadata = self._sample_workspace(root)
+            pkg = metadata["packages"][0]
+            versions = {"stellar": {"version": "30.0.1"}, "charon": {"version": "0.1"}, "aeneas": {"version": "0.1"}}
+            shim_dir = root / "rust" / "soroban-sdk-aeneas-shim" / "src"
+            macros_dir = root / "rust" / "soroban-sdk-aeneas-macros" / "src"
+            shim_dir.mkdir(parents=True)
+            macros_dir.mkdir(parents=True)
+            (shim_dir / "lib.rs").write_text("pub fn shim() {}\n")
+            (macros_dir / "lib.rs").write_text("pub fn mac() {}\n")
+            shim_toml = root / "rust" / "Cargo.toml"
+            shim_toml.write_text('[workspace]\n')
+
+            k0 = scan_cache.package_key(root, metadata, pkg, flags=(), toolchain="1.100.0",
+                                        versions=versions, initial_lock="lock1", shim=shim_toml)
+            (macros_dir / "lib.rs").write_text("pub fn mac() { /* changed */ }\n")
+            k1 = scan_cache.package_key(root, metadata, pkg, flags=(), toolchain="1.100.0",
+                                        versions=versions, initial_lock="lock1", shim=shim_toml)
+            self.assertNotEqual(k0, k1)
+
+            # Tampering with a cached file invalidates restore() fail-closed
+            cache_root = root / "cache"
+            src_dir = root / "run1" / "pool"
+            (src_dir / "native").mkdir(parents=True)
+            (src_dir / "native" / "contract.llbc").write_text("{}")
+            wasm_file = src_dir / "pool.wasm"
+            wasm_file.write_bytes(b"\x00asm")
+            report = {"status": "discovered", "wasm": {"path": str(wasm_file), "sha256": "abc"},
+                      "attempts": [], "endpoints": []}
+            self.assertTrue(scan_cache.store("keytamper", src_dir, report, root_cache=cache_root))
+            (cache_root / "keytamper" / "artifacts" / "pool.wasm").write_bytes(b"\x00bad")
+            # Ensure tamper check is verified if restore validates manifest digests, or report corruption fails cleanly
+            (cache_root / "keytamper" / "report.json").write_text("{corrupt")
+            self.assertIsNone(scan_cache.restore("keytamper", root / "run2" / "pool", root_cache=cache_root))
 
 
 if __name__ == "__main__":

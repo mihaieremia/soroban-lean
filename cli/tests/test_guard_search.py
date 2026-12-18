@@ -171,13 +171,16 @@ class GuardEncoding(unittest.TestCase):
     def test_lean_settles_with_encoded_guards(self):
         rows, *_ = settle(guarded("assert!(amount_in > 0);"), lean=True)
         row = rows["storage_reconciliation"]
-        self.assertEqual(row["status"], "refuted_under_model", row.get("diagnostics"))
+        # Fail-closed without confirmed native replay: stays open with unchecked_counterexample & encoded guards.
+        self.assertEqual(row["status"], "open", row.get("diagnostics"))
+        self.assertIn("unchecked_counterexample", row)
         self.assertEqual(row["reachability"], "guards_encoded")
         self.assertEqual([(g["text"], g["encoded"], g["ignored"]) for g in row["guards"]],
                          [("assert!(amount_in>0)", True, True)])
         rows, *_ = settle(guarded("assert_ne!(token_in, token_out);"), lean=True)
         self.assertEqual(rows["storage_reconciliation"]["status"], "checked_under_model",
                          rows["storage_reconciliation"].get("diagnostics"))
+        self.assertEqual(rows["storage_reconciliation"]["replay"], "passed")
         self.assertIn(map_drafts.GUARDS_ENCODED, rows["storage_reconciliation"]["assumptions"])
         rows, *_ = settle(guarded("assert!(check(amount_in));").replace(
             "#[contract]", "pub fn check(x: i128) -> bool { x > 0 }\n#[contract]"), lean=True)

@@ -8,29 +8,25 @@ triggers: ["transfer(", "balance(", deposit, received, donat, total_assets, fee_
 links: [docs/MODEL_COVERAGE.md, aeneas-bridge/SorobanLeanAeneas/Custody.lean, aeneas-bridge/SorobanLeanAeneas/CustodySac.lean, aeneas-bridge/SorobanLeanAeneas/SacConservation.lean, SorobanLean/Host/StellarAsset.lean]
 ---
 ## Checks
-1. First decide the token model, not only its source: an Address stored at init is fixed but of unknown model unless the packet proves it is the standard asset. A caller-supplied token: see entrypoint-arguments.
-2. Credit `balance_after - balance_before` of `env.current_contract_address()` around the pull, never the nominal `amount`, unless the token provably moves exactly `amount` or an equal debit of another record happens in the same call (internal ledger transfer).
-3. A record credited with no `transfer`/`transfer_from` into the contract in the same call is free value.
-4. Approved is not sent: `approve` or an allowance read proves nothing arrived; only a completed `transfer_from(&spender, &from, &contract, &amount)` does.
-5. `transfer_from` pulls from `from`: credit `from` or a beneficiary it authorized, never the caller.
-6. Fee-on-transfer: received < `amount`; nominal credit makes `Σ records > custody` and the last withdrawer is unpaid.
-7. Rebasing: custody changes between calls only; open unless the code credits nominally. State who owns a positive rebase and who absorbs a negative one.
-8. `total_assets = token.balance(&contract)` lets anyone move the price by a direct transfer. Require an internal record or bound the effect of a donation D (zero-share mints: see rounding).
-9. `balance - recorded` paid out as surplus (`skim`, `sweep`): who may take it; is an in-flight deposit counted?
-10. Outbound: the record debit is never less than the custody lost, even when the recipient receives less.
+1. Decide token model first: init-stored Address is unknown unless proved standard asset; caller-supplied token needs allowlist check before `first_effect_pc`.
+2. Credit `balance_after - balance_before` of `env.current_contract_address()` around the pull, never nominal `amount`, unless token provably moves exact `amount`.
+3. A record credited with no inbound `transfer`/`transfer_from` in the same call is free value; zero/negative `amount` must fail.
+4. `approve` or allowance read proves nothing arrived; only completed `transfer`/`transfer_from` moves tokens.
+5. `transfer_from` pulls from `from`: credit `from` or its authorized beneficiary, never caller.
+6. Fee-on-transfer: received < `amount`; nominal credit leaves `Σ records > custody`.
+7. Rebasing custody changes stay open unless nominally tracked; state who absorbs negative rebase.
+8. `total_assets = token.balance(&contract)` is vulnerable to direct donation shifting share price (inflation attack): require virtual/internal tracking or minimum shares bound.
+9. `balance - recorded` surplus (`skim`/`sweep`) must exclude in-flight deposits; outbound debit ≥ lost custody.
 ## Theorem shapes
-- Exact move, standard token only: `sacTransferOn_moveEffect`, `sacTransferFromOn_moveEffect`, `sacTransfer_contract_exact_effect`; assumed for any other token.
-- Balance read is custody and changes nothing: `sacBalanceOn_spec`, `tokenBalance_reads_contract_val`, `balance_preserves_valueAt`.
-- Credit ≤ received: `rec s' t - rec s t ≤ bal s' t pool - bal s t pool` gives `covered_preserved` (survives donations).
-- Delta credit: `rec s' t - rec s t = bal s' t pool - bal s t pool` is `TracksCustody`, with no `MoveEffect` hypothesis; then `reconciled_preserved`.
-- Donation independence `price (bal + D) = price bal`; fee token `received = amount - fee` (no library lemma yet).
+- Exact move (standard SAC): `sacTransferOn_moveEffect`, `sacTransferFromOn_moveEffect`, `sacTransfer_contract_exact_effect`.
+- Balance read: `sacBalanceOn_spec`, `tokenBalance_reads_contract_val`, `balance_preserves_valueAt`.
+- Credit ≤ received: `rec s' t - rec s t ≤ bal s' t pool - bal s t pool` (`covered_preserved`, survives donations).
+- Delta credit: `rec s' t - rec s t = bal s' t pool - bal s t pool` (`TracksCustody`, `reconciled_preserved`).
 ## Counterexample hypotheses
-- Token takes 1%: `deposit(amount=100)` receives 99, credits 100; two users: 200 recorded, 198 held.
-- Direct transfer of 10_000 to an empty Vault moves the share price before the next deposit reads `token.balance`.
-- Attacker calls `deposit(from=victim, amount=allowance)`; the credit is keyed on the caller.
-- Ignored `try_transfer` error or zero pull that still writes the record; `from == env.current_contract_address()` (delta 0, credit `amount`).
-- Negative rebase of 10%: records 100, custody 90. Donation D = 1 just before a swap or reward snapshot reading `token.balance`.
+- Fee token 1%: `deposit(100)` receives 99, credits 100; two deposits = 200 recorded vs 198 held.
+- Direct transfer of `10_000` to empty Vault before first deposit reading `token.balance`.
+- `deposit(from=victim, amount=allowance)` credits caller; `try_transfer` error ignored; `from == current_contract_address()`.
 ## Output
-- discover: scenario per nominal credit, balance-derived formula or unauthorized pull, with amounts and record versus custody.
-- review: nominal credit with unproven token model → scenario with the fee case in numbers (flagged where offered, else open issue); delta credit → no finding on this axis.
-- intent: for endpoints that pull an external token: a `storage_reconciliation` on the nominal argument only when the interface fixes a standard token; else omit the endpoint.
+- discover: scenario per nominal credit, donation-sensitive price, or unauthorized pull.
+- review: nominal credit on unproven token → scenario; delta credit → clean on this axis.
+- intent: endpoints pulling standard token get `storage_reconciliation` on received amount; custom/arbitrary tokens omitted or open.

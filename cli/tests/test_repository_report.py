@@ -186,12 +186,14 @@ class RepositoryViews(unittest.TestCase):
             (dict(replay=None), "replay_missing"),
             (dict(status="open"), "proof_open"),
             (dict(status="refuted"), "refuted"),
-            (dict(status="refuted_under_model"), "refuted")]
+            (dict(status="refuted_under_model"), "refuted_under_model"),
+            (dict(status="refuted_lean_only"), "refuted_lean_only")]
         self.report.update(exit_code=1, status="failed", obligations=[
             dict(self.row, id=reason, **fields) for fields, reason in variants])
         data, _, suite = self.render()
         self.assertEqual(data["counts"], {"endpoint_unresolved": 1, "predicate_missing": 1,
-                         "intent_open": 1, "replay_missing": 1, "proof_open": 1, "refuted": 2})
+                         "intent_open": 1, "replay_missing": 1, "proof_open": 1,
+                         "refuted": 1, "refuted_under_model": 1, "refuted_lean_only": 1})
         self.assertEqual(suite.get("failures"), str(len(variants)))
 
     def test_review_issues_and_xml_escaping(self):

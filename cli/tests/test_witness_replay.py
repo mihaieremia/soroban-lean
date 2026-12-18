@@ -372,6 +372,78 @@ class MultiModule(unittest.TestCase):
         self.assertIn("replay setup unavailable", result["reason"])
         self.assertEqual(result["setup"]["stage"], "replay_setup")
 
+    def test_contract_type_multi_param_traits_and_comments_with_braces(self):
+        src = '''
+#[contract]
+pub struct OtherVault;
+#[contract]
+pub struct OzVault;
+
+#[contractimpl]
+impl OtherVault {
+    pub fn withdraw(_env: Env) {}
+}
+
+#[contractimpl]
+impl VaultTrait<Address, u32> for OzVault {
+    pub fn deposit(_env: Env) {
+        let _s = "}";
+        // closing brace in comment: }
+        /* block brace { } */
+        let _ok = 1;
+    }
+    pub fn redeem_after_comments(_env: Env) {}
+}
+'''
+        self.assertEqual(witness_replay._contract_type(src, "deposit"), "OzVault")
+        self.assertEqual(witness_replay._contract_type(src, "redeem_after_comments"), "OzVault")
+        self.assertEqual(witness_replay._contract_type(src, "withdraw"), "OtherVault")
+
+    def test_replay_toolchain_sdk20_and_e0512_fallback_retry(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            (ws / "src").mkdir(parents=True)
+            (ws / "Cargo.toml").write_text(
+                '[package]\nname = "sample-vault"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dependencies]\nsoroban-sdk = "=20.5.0"\n'
+            )
+            (ws / "Cargo.lock").write_text(
+                'version = 3\n'
+                '[[package]]\nname = "sample-vault"\nversion = "0.1.0"\ndependencies = ["soroban-sdk"]\n'
+                '[[package]]\nname = "soroban-sdk"\nversion = "20.5.0"\n'
+            )
+            (ws / "src" / "lib.rs").write_text("pub fn ping() {}\n")
+
+            installed = {
+                "1.86.0-x86_64-unknown-linux-gnu": "1.86.0",
+                "1.100.1-x86_64-unknown-linux-gnu": "1.100.1",
+            }
+            with patch.object(witness_replay, "_installed_toolchains", return_value=installed):
+                tc = witness_replay._replay_toolchain(ws, package="sample-vault", sdk_version="20.5.0")
+            self.assertEqual(tc, "1.86.0-x86_64-unknown-linux-gnu")
+
+            seen_envs = []
+
+            def fake_subproc(cmd, *, cwd=None, text=None, capture_output=None, timeout=None, env=None):
+                used = (env or {}).get("RUSTUP_TOOLCHAIN")
+                seen_envs.append(used)
+                if len(seen_envs) == 1:
+                    return subprocess.CompletedProcess(
+                        cmd, 101, stdout="",
+                        stderr="error[E0512]: cannot transmute between types of different sizes in ethnum",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, stdout="test result: ok.\n", stderr="")
+
+            with patch.object(witness_replay, "_installed_toolchains", return_value=installed), \
+                 patch.object(witness_replay.subprocess, "run", side_effect=fake_subproc):
+                res = witness_replay.replay_snippet(
+                    ws, "sample-vault", "srbl_test_e0512", "#[test]\nfn srbl_test_e0512() {}\n",
+                    sdk_version="20.5.0", cache=Path(tmp) / "cache", toolchain="1.100.1-x86_64-unknown-linux-gnu",
+                )
+            self.assertEqual(res["status"], "confirmed")
+            self.assertEqual(seen_envs, ["1.100.1-x86_64-unknown-linux-gnu", "1.86.0-x86_64-unknown-linux-gnu"])
+
 
 class DraftedValues(unittest.TestCase):
     def test_drafted_values_give_a_rechecked_model_counterexample(self):

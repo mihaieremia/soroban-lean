@@ -68,7 +68,13 @@ run_cmd do
 
 
 def _project(library, prelude):
-    if re.search(r"(?m)^\s*import\s+(?:Aeneas|Mathlib|SorobanLeanAeneas)\b", prelude):
+    if re.search(r"(?m)^\s*import\s+(?:Aeneas|SorobanLeanAeneas)\b", prelude):
+        bridge = library / "aeneas-bridge"
+        fee_split = library / "examples/fee-split/lean"
+        if (bridge / "lakefile.lean").is_file() or (bridge / ".lake/packages/aeneas/backends/lean/.lake/build/lib/lean/Aeneas.olean").is_file() or not fee_split.is_dir():
+            return bridge
+        return fee_split
+    if re.search(r"(?m)^\s*import\s+Mathlib\b", prelude):
         return library / "examples/fee-split/lean"
     return library
 

@@ -1,0 +1,100 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "cross-call-unvalidated-callee-fixed",
+  "description": "caller-vault::flash_swap validates pool == stored_pool before granting authorize_as_current_contract and calling PoolClient::flash_loan.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/cross-vault",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "cli/evals/fixtures/locks/cross-vault.lock"
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "obligations": [
+      {
+        "select": {
+          "operation": "cross_contract",
+          "id_prefix": "xcall:caller-vault::flash_swap:"
+        },
+        "status": "proved_composed"
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "operation": "cross_contract",
+          "id_prefix": "xcall:caller-vault::flash_swap:"
+        },
+        "status": "proved_composed"
+      }
+    ]
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:caller-vault::flash_swap"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:caller-vault::flash_swap"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "tags": [
+    "acceptance:cross-contract",
+    "acceptance:security-skills",
+    "acceptance:translation-coverage",
+    "corpus:synthetic"
+  ]
+}

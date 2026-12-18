@@ -7,6 +7,8 @@
 #![no_std]
 
 extern crate self as stellar_oz_aeneas_shim;
+#[allow(unused_imports)]
+extern crate soroban_sdk_aeneas_shim as soroban_sdk;
 
 pub use soroban_sdk_aeneas_shim::Symbol;
 
@@ -979,7 +981,14 @@ pub mod pausable {
 // ---------------------------------------------------------------------------
 
 pub mod upgradeable {
-    use soroban_sdk_aeneas_shim::{contracttype, BytesN, ContractExecutable, Env};
+    use soroban_sdk_aeneas_shim::{
+        contractclient, contracttype, Address, BytesN, ContractExecutable, Env,
+    };
+
+    #[contractclient(name = "UpgradeableClient")]
+    pub trait Upgradeable {
+        fn upgrade(e: &Env, new_wasm_hash: BytesN<32>, operator: Address);
+    }
 
     #[contracttype]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2106,6 +2115,63 @@ pub mod fungible {
             Base::update(e, Some(from), None, amount);
             burnable::emit_burn(e, from, amount);
         }
+
+        pub fn total_supply(e: &Env) -> i128 {
+            total_supply::total_supply(e)
+        }
+    }
+
+    pub trait ContractOverrides {
+        fn total_supply(e: &Env) -> i128 {
+            Base::total_supply(e)
+        }
+        fn balance(e: &Env, account: &Address) -> i128 {
+            Base::balance(e, account)
+        }
+        fn allowance(e: &Env, owner: &Address, spender: &Address) -> i128 {
+            Base::allowance(e, owner, spender)
+        }
+        fn transfer(e: &Env, from: &Address, to: &MuxedAddress, amount: i128) {
+            Base::transfer(e, from, to, amount);
+        }
+        fn transfer_from(
+            e: &Env,
+            spender: &Address,
+            from: &Address,
+            to: &Address,
+            amount: i128,
+        ) {
+            Base::transfer_from(e, spender, from, to, amount);
+        }
+        fn approve(
+            e: &Env,
+            owner: &Address,
+            spender: &Address,
+            amount: i128,
+            live_until_ledger: u32,
+        ) {
+            Base::approve(e, owner, spender, amount, live_until_ledger);
+        }
+        fn decimals(e: &Env) -> u32 {
+            Base::decimals(e)
+        }
+        fn name(e: &Env) -> String {
+            Base::name(e)
+        }
+        fn symbol(e: &Env) -> String {
+            Base::symbol(e)
+        }
+    }
+
+    impl ContractOverrides for Base {}
+
+    pub mod combinations {
+        use core::marker::PhantomData;
+        use super::ContractOverrides;
+
+        pub struct Compose<T>(PhantomData<T>);
+
+        impl<T> ContractOverrides for Compose<T> {}
     }
 
     pub mod total_supply {
@@ -2222,6 +2288,12 @@ pub mod fungible {
             }
         }
 
+        impl super::ContractOverrides for TotalSupply {
+            fn total_supply(e: &Env) -> i128 {
+                total_supply(e)
+            }
+        }
+
         #[contracttrait]
         pub trait FungibleTotalSupply {
             fn total_supply(e: &Env) -> i128 {
@@ -2291,6 +2363,12 @@ pub mod fungible {
             }
             pub fn burn_from(e: &Env, spender: &Address, from: &Address, amount: i128) {
                 TotalSupply::burn_from(e, spender, from, amount);
+            }
+        }
+
+        impl super::ContractOverrides for Capped {
+            fn total_supply(e: &Env) -> i128 {
+                total_supply(e)
             }
         }
 
@@ -2451,6 +2529,30 @@ pub mod fungible {
             }
         }
 
+        impl super::ContractOverrides for AllowList {
+            fn transfer(e: &Env, from: &Address, to: &MuxedAddress, amount: i128) {
+                AllowList::transfer(e, from, to, amount);
+            }
+            fn transfer_from(
+                e: &Env,
+                spender: &Address,
+                from: &Address,
+                to: &Address,
+                amount: i128,
+            ) {
+                AllowList::transfer_from(e, spender, from, to, amount);
+            }
+            fn approve(
+                e: &Env,
+                owner: &Address,
+                spender: &Address,
+                amount: i128,
+                live_until_ledger: u32,
+            ) {
+                AllowList::approve(e, owner, spender, amount, live_until_ledger);
+            }
+        }
+
         #[contracttrait]
         pub trait FungibleAllowList {
             fn allowed(e: &Env, account: Address) -> bool {
@@ -2576,6 +2678,30 @@ pub mod fungible {
             }
         }
 
+        impl super::ContractOverrides for BlockList {
+            fn transfer(e: &Env, from: &Address, to: &MuxedAddress, amount: i128) {
+                BlockList::transfer(e, from, to, amount);
+            }
+            fn transfer_from(
+                e: &Env,
+                spender: &Address,
+                from: &Address,
+                to: &Address,
+                amount: i128,
+            ) {
+                BlockList::transfer_from(e, spender, from, to, amount);
+            }
+            fn approve(
+                e: &Env,
+                owner: &Address,
+                spender: &Address,
+                amount: i128,
+                live_until_ledger: u32,
+            ) {
+                BlockList::approve(e, owner, spender, amount, live_until_ledger);
+            }
+        }
+
         #[contracttrait]
         pub trait FungibleBlockList {
             fn blocked(e: &Env, account: Address) -> bool {
@@ -2588,17 +2714,22 @@ pub mod fungible {
 
     #[contracttrait]
     pub trait FungibleToken {
+        type ContractType: ContractOverrides;
+
+        fn total_supply(e: &Env) -> i128 {
+            Self::ContractType::total_supply(e)
+        }
         fn balance(e: &Env, account: Address) -> i128 {
-            Base::balance(e, &account)
+            Self::ContractType::balance(e, &account)
         }
         fn allowance(e: &Env, owner: Address, spender: Address) -> i128 {
-            Base::allowance(e, &owner, &spender)
+            Self::ContractType::allowance(e, &owner, &spender)
         }
         fn transfer(e: &Env, from: Address, to: MuxedAddress, amount: i128) {
-            Base::transfer(e, &from, &to, amount);
+            Self::ContractType::transfer(e, &from, &to, amount);
         }
         fn transfer_from(e: &Env, spender: Address, from: Address, to: Address, amount: i128) {
-            Base::transfer_from(e, &spender, &from, &to, amount);
+            Self::ContractType::transfer_from(e, &spender, &from, &to, amount);
         }
         fn approve(
             e: &Env,
@@ -2607,16 +2738,16 @@ pub mod fungible {
             amount: i128,
             live_until_ledger: u32,
         ) {
-            Base::approve(e, &owner, &spender, amount, live_until_ledger);
+            Self::ContractType::approve(e, &owner, &spender, amount, live_until_ledger);
         }
         fn decimals(e: &Env) -> u32 {
-            Base::decimals(e)
+            Self::ContractType::decimals(e)
         }
         fn name(e: &Env) -> String {
-            Base::name(e)
+            Self::ContractType::name(e)
         }
         fn symbol(e: &Env) -> String {
-            Base::symbol(e)
+            Self::ContractType::symbol(e)
         }
     }
 }
@@ -3898,6 +4029,15 @@ pub mod vault {
         }
     }
 
+    impl crate::fungible::ContractOverrides for Vault {
+        fn total_supply(e: &Env) -> i128 {
+            Vault::total_supply(e)
+        }
+        fn decimals(e: &Env) -> u32 {
+            Vault::decimals(e)
+        }
+    }
+
     pub struct CappedVault;
 
     impl CappedVault {
@@ -4117,6 +4257,20 @@ pub mod _macro_compile_smoke {
     #[contractimpl(contracttrait)]
     impl NonFungibleToken for SmokeOzContract {
         type ContractType = Enumerable;
+    }
+
+    #[contract]
+    pub struct SmokeVaultContract;
+
+    #[contractimpl(contracttrait)]
+    impl crate::fungible::FungibleToken for SmokeVaultContract {
+        type ContractType = crate::vault::Vault;
+    }
+
+    #[soroban_sdk_aeneas_shim::contractevent]
+    #[derive(Clone, Debug)]
+    pub enum SmokeEnumEvent<T> {
+        Ping(#[topic] Address, T),
     }
 }
 

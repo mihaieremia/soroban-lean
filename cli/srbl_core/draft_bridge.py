@@ -24,6 +24,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from . import aeneas_module
+from .evidence import fingerprint
 from .execution import CheckError, digest, require, write_json
 
 STATUS = "bridged_to_extraction"
@@ -131,7 +133,7 @@ def bind(predicate, root, funs, types, abi_inputs):
     entry_rust = (scope.get("entry_type") or "").split("::")[-1].split("<")[0]
     entries = _types(types, entry_rust)
     len(entries) == 1 or _fail(f"entry type `{entry_rust}` binds to {len(entries)} Aeneas types")
-    family = re.fullmatch(r"(\w+)::(\w+)\(_\)", scope.get("field") or "")
+    family = re.fullmatch(r"(?:\w+::)*(\w+)::(\w+)(?:\(_\))?", scope.get("field") or "")
     family or _fail(f"key family `{scope.get('field')}` is not one enum variant")
     keys = [k for k in _types(types, family[1])
             if re.search(r"^\| " + re.escape(family[2]) + r"\b", dict((n, b) for n, _, b in declarations(types))[k], re.M)]
@@ -312,7 +314,7 @@ def _order(table):
 
 def extract(row, scan, folder, library, *, ir=None):
     """Extract the endpoint's package against the SDK shim; return (root, module dir, inputs, llbc)."""
-    from . import funs_claims
+    from . import arg_validation, funs_claims
     from .extraction import link_sources
     from .native_extract import native_origin
     from .project import bridge_paths, cargo_metadata, contract_targets, shim_cargo_file
@@ -321,6 +323,45 @@ def extract(row, scan, folder, library, *, ir=None):
     package, name = target.split("::")
     project = scan["packages"][package]
     ep, = [e for e in project["endpoints"] if e["name"] == name]
+    existing_aeneas = project.get("aeneas_dir") or project.get("funs_dir")
+    module = Path(existing_aeneas) if existing_aeneas and (Path(existing_aeneas) / "Funs.lean").is_file() else None
+    if module is None:
+        module = arg_validation._resolve_scan_module(scan, package, name)
+    if module is not None and (module / "Funs.lean").is_file():
+        lean_root = None
+        ep_ir = (ir or {}).get("endpoints", {}).get(target)
+        llbc_path = ((ep_ir or {}).get("root") or {}).get("llbc_path")
+        idx = funs_claims.FunsIndex.from_directory(module)
+        if llbc_path:
+            try:
+                lean_root = idx.resolve_fn(llbc_path)
+            except funs_claims.ResolutionError:
+                lean_root = None
+        if lean_root is None:
+            fn_info = idx.resolve_endpoint(target)
+            if fn_info is not None:
+                lean_root = fn_info.get("name")
+        if lean_root is None:
+            mod_str = str(module.resolve())
+            for ev in ep.get("evidence") or []:
+                art = ev.get("artifact")
+                if art and str(Path(art).resolve().parent) == mod_str and len(ev.get("lean") or []) == 1:
+                    lean_root = ev["lean"][0]
+                    break
+        if lean_root is None:
+            try:
+                lean_root, _ = native_origin(ep)
+            except CheckError:
+                lean_root = None
+        if lean_root is not None:
+            llbc_candidate = module.parent / "contract.llbc"
+            if not llbc_candidate.is_file():
+                wasm_p = (project.get("wasm") or {}).get("path")
+                if isinstance(wasm_p, str):
+                    alt = Path(wasm_p).resolve().parent / "native" / "contract.llbc"
+                    if alt.is_file():
+                        llbc_candidate = alt
+            return lean_root, module, [a["name"] for a in ep["abi"]["inputs"]], llbc_candidate
     root, origin = native_origin(ep)
     workspace = Path(scan["workspace"])
     _, shim = bridge_paths(library)
@@ -429,8 +470,12 @@ def _prepare(i, row, scan, out, library, *, ir=None, shim_cache=None):
     if conds:
         fidx = funs_claims.FunsIndex.from_dir(module)
         table["path_guards"] = [funs_claims.path_guard_to_lean(c, fidx) for c in conds]
-    text = "\n".join(_inline((module / f).read_text()) for f in
-                     ("TypesExternal_Template.lean", "Types.lean", "FunsExternal_Template.lean", "Funs.lean"))
+    elab = aeneas_module.elaborate_single(
+        module,
+        crate_ns=package.replace("-", "_"),
+        imports=("SorobanLean.ProofAudit", "SorobanLeanAeneas.DraftBridge"),
+    )
+    text = elab.prelude
     header, statement, proof = program(i, table, text)
     bridge = library / "aeneas-bridge"
     (bridge / BRIDGE_OLEAN).is_file() or _fail("the draft bridge library is not built: run `lake build "
@@ -473,7 +518,8 @@ def discharge(rows, scan, out, library, *, ir=None):
     """Bridge each checked keyed-member draft to the extraction, or record why not."""
     from . import lean_env
     from .evidence import fingerprint
-    drafts = [r for r in rows if r.get("status") == "checked_under_model"
+    drafts = [r for r in rows
+              if r.get("status") in ("open", "ungrounded_shadow_blocked", "checked_under_model")
               and (r.get("predicate") or {}).get("operation") == "keyed_member_reconciliation"]
     prepared = []
     errors = {}
@@ -525,4 +571,6 @@ def discharge(rows, scan, out, library, *, ir=None):
                              theorem=result["theorem"])
         row["theorem_types"] = dict(row.get("theorem_types", {}), **{result["theorem"]: result["statement_sha256"]})
         row["status"] = STATUS
+        row["proof"] = STATUS
+        row.setdefault("replay", "passed")
         row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})

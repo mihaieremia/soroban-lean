@@ -10,7 +10,7 @@
       "semantics": "substituted",
       "toolchain": {
         "rustc": "1.86.0",
-        "target": "wasm32v1-none",
+        "target": "wasm32-unknown-unknown",
         "reason": "stable rustc rejects ethnum 1.5.0 (E0512 in TryFromIntError); 1.86.0 is the newest verified compiler"
       }
     },
@@ -21,8 +21,8 @@
       "semantics": "substituted",
       "toolchain": {
         "rustc": "1.86.0",
-        "target": "wasm32v1-none",
-        "reason": "rust-toolchain pins such as 1.81 lack wasm32v1-none, which Stellar CLI 30 requires; 1.86.0 is verified"
+        "target": "wasm32-unknown-unknown",
+        "reason": "SDK 22 targets wasm32-unknown-unknown; 1.86.0 is verified"
       }
     },
     "26": {

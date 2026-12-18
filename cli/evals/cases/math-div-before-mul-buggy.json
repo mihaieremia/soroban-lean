@@ -1,0 +1,104 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "math-div-before-mul-buggy",
+  "description": "mul_before_div divides amount by scale before multiplying by price, truncating sub-scale amounts to zero.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/math-vault",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "cli/evals/fixtures/locks/math-vault.lock"
+      }
+    ],
+    "patches": [
+      {
+        "file": "src/lib.rs",
+        "old": "        #[cfg(not(feature = \"bug-div-before-mul\"))]\n        let out = I256::from_i128(&env, amount)\n            .mul(&I256::from_i128(&env, price))\n            .div(&I256::from_i128(&env, scale))\n            .to_i128()\n            .unwrap();\n        #[cfg(feature = \"bug-div-before-mul\")]\n        let out = (amount / scale) * price;\n",
+        "new": "        let out = (amount / scale) * price;\n"
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "obligations": [
+      {
+        "select": {
+          "id_prefix": "accounting-math-vault-mul_before_div-",
+          "reachability": "replayed"
+        },
+        "status": "refuted"
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "id_prefix": "accounting-math-vault-mul_before_div-",
+          "reachability": "replayed"
+        },
+        "status": "refuted"
+      }
+    ]
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:math-vault::mul_before_div"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:math-vault::mul_before_div"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "tags": [
+    "acceptance:security-skills",
+    "acceptance:translation-coverage",
+    "corpus:synthetic"
+  ]
+}

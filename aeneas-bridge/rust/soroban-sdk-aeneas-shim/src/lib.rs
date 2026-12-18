@@ -106,6 +106,18 @@ macro_rules! vec {
     }};
 }
 
+#[macro_export]
+macro_rules! map {
+    ($env:expr $(,)?) => {{
+        $crate::Map::new($env)
+    }};
+    ($env:expr, $(($k:expr, $v:expr)),+ $(,)?) => {{
+        let mut m = $crate::Map::new($env);
+        $(m.set($k, $v);)*
+        m
+    }};
+}
+
 // ---------------------------------------------------------------------------
 // 256-bit integers
 // ---------------------------------------------------------------------------
@@ -407,7 +419,7 @@ impl Address {
     pub fn exists(&self) -> bool {
         unimplemented!("host function")
     }
-    pub fn from_string(_env: &Env, _strkey: &String) -> Address {
+    pub fn from_string(_strkey: &String) -> Address {
         unimplemented!("host function")
     }
     pub fn from_string_bytes(_env: &Env, _strkey: &Bytes) -> Address {
@@ -698,7 +710,10 @@ impl<T> Vec<T> {
     pub fn iter(&self) -> VecIter<T> {
         unimplemented!("host function")
     }
-    pub fn contains(&self, _x: &T) -> bool {
+    pub fn contains(&self, _x: impl core::borrow::Borrow<T>) -> bool {
+        unimplemented!("host function")
+    }
+    pub fn first_index_of(&self, _x: impl core::borrow::Borrow<T>) -> Option<u32> {
         unimplemented!("host function")
     }
 }
@@ -778,6 +793,22 @@ impl<K, V> PartialEq for Map<K, V> {
     }
 }
 impl<K, V> Eq for Map<K, V> {}
+
+impl<K, V> IntoIterator for Map<K, V> {
+    type Item = (K, V);
+    type IntoIter = VecIter<(K, V)>;
+    fn into_iter(self) -> VecIter<(K, V)> {
+        unimplemented!("host function")
+    }
+}
+
+impl<K, V> IntoIterator for &Map<K, V> {
+    type Item = (K, V);
+    type IntoIter = VecIter<(K, V)>;
+    fn into_iter(self) -> VecIter<(K, V)> {
+        unimplemented!("host function")
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Storage, Events, Ledger, Crypto, Env methods
@@ -1789,3 +1820,7 @@ impl Bytes {
         unimplemented!("host function")
     }
 }
+
+pub use soroban_sdk_aeneas_macros::{
+    contractimpl_trait_default_fns_not_overridden, contractimport,
+};

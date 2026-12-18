@@ -1,5 +1,6 @@
 """Conservative promotion and unchanged claim checks for extended projections."""
 from copy import deepcopy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -20,6 +21,7 @@ class Extensions(unittest.TestCase):
         with TemporaryDirectory() as work:
             folder = Path(work)
             write_json(folder / "reviewed.json", dict(data, sha256=fingerprint(data)))
+
             def compare(rows, root="root", plan="plan"):
                 return workflow._compare_baseline(folder, {"sha256": root}, plan, rows)
 
@@ -35,19 +37,63 @@ class Extensions(unittest.TestCase):
                 with self.assertRaises(CheckError):
                     compare(*args)
 
-    def test_conditional_binder_cannot_promote(self):
-        row = dict(translation="adapter_required", codec_translation=dict(status="conditional"))
-        for scope in ("source", "model", "conditional"):
+    def test_conditional_candidates_synthesize_uniformly_and_never_promote(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod_dir = root / "EndpointScan"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "TypesExternal_Template.lean").write_text("axiom ExtEnv : Type\n")
+            (mod_dir / "Types.lean").write_text("namespace vault\nend vault\n")
+            (mod_dir / "FunsExternal_Template.lean").write_text(
+                "open Aeneas\naxiom read_cfg (e : ExtEnv) : Result Std.U32\n"
+            )
+            (mod_dir / "Funs.lean").write_text(
+                "namespace vault\n"
+                "/-- [vault::get_config] -/\n"
+                "def get_config (e : ExtEnv) : Result Std.U32 := read_cfg e\n"
+                "end vault\n"
+            )
+            (root / "contract.llbc").write_text(json.dumps({"translated": {"functions": []}}))
+
+            endpoint = dict(
+                translation="adapter_required",
+                codec_translation=dict(status="conditional"),
+                closure=dict(root=dict(path="vault::get_config")),
+            )
+            scan = {
+                "packages": {
+                    "vault": {
+                        "attempts": [
+                            {
+                                "endpoint": "get_config",
+                                "mode": "codec",
+                                "status": "generated",
+                                "lean": str(mod_dir / "Funs.lean"),
+                            }
+                        ]
+                    }
+                }
+            }
             issues = []
-            with patch.object(ext, "import_module") as loader:
-                loader.return_value.candidates.return_value = [dict(scope=scope)]
-                choices = list(ext.candidates({}, "pool::get_config", {}, row, diagnostics=issues))
-                self.assertEqual(bool(choices), scope == "conditional")
-                self.assertEqual(bool(issues), scope != "conditional")
-        self.assertEqual(ext._modules("pool::get_admin", dict(translation="translated")), ())
-        # The unit and enum recoveries are retired: their targets translate natively.
-        for target in ("pool-factory::deploy", "backstop::__constructor", "pool::accept_admin"):
-            self.assertEqual(ext._modules(target, dict(translation="adapter_required")), ())
+            with patch("srbl_core.diverging_calls.attach", return_value=None):
+                choices = list(ext.candidates(scan, "vault::get_config", {}, endpoint, diagnostics=issues))
+            self.assertEqual(len(choices), 1)
+            self.assertEqual(choices[0]["scope"], "conditional")
+            self.assertEqual(issues, [])
+
+            # Native-translated endpoints do not emit conditional extensions.
+            self.assertEqual(
+                list(ext.candidates(scan, "vault::get_admin", {}, dict(translation="translated"))),
+                [],
+            )
+
+            # Broken module artifacts record a diagnostic and fail closed.
+            (mod_dir / "TypesExternal_Template.lean").write_text("axiom Broken : UnsupportedSort\n")
+            err_issues = []
+            choices_err = list(ext.candidates(scan, "vault::get_config", {}, endpoint, diagnostics=err_issues))
+            self.assertEqual(choices_err, [])
+            self.assertEqual(len(err_issues), 1)
+            self.assertIn("aeneas_module", err_issues[0])
 
     def test_conditional_review_requires_exact_model(self):
         record = dict(ai_review={"status": "matched"}, hypothesis={"references": [0]})

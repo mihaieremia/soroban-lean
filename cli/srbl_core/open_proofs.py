@@ -14,7 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from . import freeform_proof, reviewed_replay
+from . import aeneas_module, freeform_proof, reviewed_replay
 from .demo import new_run, offline
 from .evidence import fingerprint
 from .execution import CheckError, require, write_json
@@ -90,24 +90,37 @@ def _claims(reviewed, selected, reprove):
 def _subject(folder):
     """The frozen statement and SRBL's rendered prelude, cross-checked against their pins."""
     frozen = read(folder / "frozen.json")
-    inputs = read(folder / "lean" / "inputs.json")
     require(isinstance(frozen, dict) and frozen.get("format") == "srbl-frozen-functional-claim-v1"
             and all(isinstance(frozen.get(k), str) for k in ("statement", "statement_sha256", "target", "sha256"))
             and isinstance(frozen.get("bindings"), dict), "unexpected frozen claim")
-    require(isinstance(inputs, dict) and isinstance(inputs.get("prelude"), str)
-            and isinstance(inputs.get("statements"), dict) and len(inputs["statements"]) == 1,
-            "expected one frozen statement and its prelude")
-    (name, statement), = inputs["statements"].items()
+    inputs_path = folder / "lean" / "inputs.json"
+    if inputs_path.is_file():
+        inputs = read(inputs_path)
+        require(isinstance(inputs, dict) and isinstance(inputs.get("prelude"), str)
+                and isinstance(inputs.get("statements"), dict) and len(inputs["statements"]) == 1,
+                "expected one frozen statement and its prelude")
+        (name, statement), = inputs["statements"].items()
+        prelude = inputs["prelude"]
+    else:
+        receipt_path = folder / "receipt.json"
+        require(receipt_path.is_file(), "expected lean/inputs.json or receipt.json in claim folder")
+        receipt = read(receipt_path)
+        name = receipt.get("name") or ""
+        statement = frozen["statement"]
+        mod_dir = frozen["bindings"].get("module_dir")
+        require(isinstance(name, str) and name and isinstance(mod_dir, str) and (Path(mod_dir) / "Funs.lean").is_file(),
+                "cannot reconstruct prelude without lean/inputs.json or module_dir")
+        crate_ns = frozen["target"].split("::", 1)[0].replace("-", "_")
+        prelude = aeneas_module.elaborate_single(Path(mod_dir), crate_ns=crate_ns).prelude
     require(statement == frozen["statement"] and
             sha256(statement.encode()).hexdigest() == frozen["statement_sha256"],
             "statement differs from the frozen claim")
-    prelude = inputs["prelude"]
     require(frozen["bindings"].get("prelude_sha256") == sha256(prelude.encode()).hexdigest(),
             "prelude differs from the frozen claim")
     return frozen, name, statement, prelude
 
 
-def _attempt(library, folder, frozen, name, statement, prelude, router, attempts):
+def _attempt(library, folder, frozen, name, statement, prelude, router, attempts, *, extra_ctx=None):
     row = dict(claim=folder.name, target=frozen["target"], scope=frozen["scope"], theorem=name,
                frozen_sha256=frozen["sha256"], statement_sha256=frozen["statement_sha256"])
     try:
@@ -134,7 +147,14 @@ def _attempt(library, folder, frozen, name, statement, prelude, router, attempts
                 "elaborated statement differs from the frozen statement")
         return dict(directory=directory.name, receipt_sha256=receipt["sha256"])
 
-    context = freeform_proof.excerpt(prelude, statement)
+    extra = extra_ctx or {}
+    context = freeform_proof.unified_context(
+        prelude,
+        statement,
+        llbc_effects=extra.get("llbc_effects"),
+        arg_validation=extra.get("arg_validation"),
+        cross_contract=extra.get("cross_contract"),
+    )
     record = freeform_proof.search(router, name, statement, context, check, attempts=attempts)
     write_json(folder / "search.json", record)
     row.update(status="open", attempts=len(record["attempts"]), search="search.json")
@@ -162,6 +182,21 @@ def execute(args):
     args.soroban_lean = library
     require(1 <= args.attempts <= 8, "attempts must be between 1 and 8")
     router = _router(args, out)
+    llbc_map = {}
+    arg_val_rows = []
+    cc_graph = None
+    for base_dir in (reviewed, reviewed.parent):
+        eff_path = base_dir / "effects-llbc.json"
+        if eff_path.is_file() and not llbc_map:
+            llbc_doc = json.loads(eff_path.read_text())
+            llbc_map = llbc_doc.get("endpoints") or {}
+        repo_path = base_dir / "repository.json"
+        if repo_path.is_file():
+            repo_doc = json.loads(repo_path.read_text())
+            if not arg_val_rows:
+                arg_val_rows = repo_doc.get("arg_validation") or []
+            if cc_graph is None:
+                cc_graph = repo_doc.get("cross_contract")
     rows = []
     for folder, proved in _claims(reviewed, set(args.claim), args.reprove):
         work = out / folder.name
@@ -169,7 +204,13 @@ def execute(args):
         try:
             frozen, name, statement, prelude = _subject(folder)
             write_json(work / "frozen.json", frozen)
-            row = _attempt(library, work, frozen, name, statement, prelude, router, args.attempts)
+            target = frozen["target"]
+            extra_ctx = {
+                "llbc_effects": llbc_map.get(target),
+                "arg_validation": [r for r in arg_val_rows if target in (r.get("entrypoints") or [])] or None,
+                "cross_contract": cc_graph,
+            }
+            row = _attempt(library, work, frozen, name, statement, prelude, router, args.attempts, extra_ctx=extra_ctx)
         except FAILURES as error:
             row = dict(claim=folder.name, status="error", reason=str(error)[:600])
         row["template_proved"] = proved

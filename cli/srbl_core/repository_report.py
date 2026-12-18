@@ -14,8 +14,12 @@ CHECKED = ("checked_under_model", "bridged_to_extraction")
 
 def _disposition(row, judge):
     status = row["status"]
-    if status in ("refuted", "refuted_under_model"):
+    if status in ("refuted", "refuted_confirmed"):
         return "refuted"
+    if status in ("refuted_lean_only", "refuted_under_model"):
+        return status
+    if status in ("ungrounded_shadow_blocked", "open_unverified"):
+        return "proof_open"
     if not row["entrypoints"]:
         return "endpoint_unresolved"
     if row.get("hypothesis"):
@@ -108,8 +112,10 @@ def accounting(report):
             if row.get("kind") != "accounting" and row.get("source") not in ("storage", "transfer"):
                 continue
             status = row["status"]
-            if status in ("refuted", "refuted_under_model"):
+            if status in ("refuted", "refuted_confirmed"):
                 outcome = "refuted"
+            elif status in ("refuted_lean_only", "refuted_under_model"):
+                outcome = "open"
             elif (group == "inference" and status == "proved" and row.get("lean_checks")
                   and all(c.get("ok") for c in row["lean_checks"])):
                 outcome = "proved"
@@ -181,7 +187,8 @@ def summary(report):
     advice = [_entry(row, False) for row in repository["inferences"]]
     inventory = sorted(repository["inventory"])
     covered = {target for goal in goals for target in goal["entrypoints"]}
-    scope = {k: repository[k] for k in ("packages", "excluded_packages", "storage_inference", "llbc_effects")
+    scope = {k: repository[k] for k in ("packages", "excluded_packages", "storage_inference",
+                                        "llbc_effects", "arg_validation", "cross_contract")
              if k in repository}
     if "strict" in report:
         scope["strict"] = report["strict"]
@@ -482,6 +489,47 @@ def _markdown(data):
                      row.get("description") or "—")
             lines.append("| " + " | ".join(map(_cell, cells)) + " |")
         lines.append("")
+    if data.get("arg_validation"):
+        lines.extend(["## Parameter Validation Matrix", "",
+                      "| Endpoint | Parameter | Type | Class | Guard Order | Status | Missing Checks | Native Replay |",
+                      "|---|---|---|---|---|---|---|---|"])
+        for row in data["arg_validation"]:
+            ep_name = ", ".join(row.get("entrypoints") or [])
+            missing = ", ".join(row.get("missing_checks") or []) or "—"
+            rep_status = (row.get("witness_replay") or {}).get("status", "skipped")
+            cells = (ep_name, row.get("parameter", "—"), row.get("parameter_type", "—"),
+                     row.get("finding_class", "—"), row.get("guard_order", "—"),
+                     row.get("status", "open_unverified"), missing, rep_status)
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+        lines.append("")
+    if data.get("cross_contract"):
+        cc = data["cross_contract"]
+        edges = cc.get("verified_edges") or cc.get("edges") or []
+        lines.extend(["## Cross-Contract Verification Graph", "",
+                      f"Contracts {len(cc.get('contracts') or [])} · Edges {len(edges)}", ""])
+        if edges:
+            lines.extend(["| Edge ID | Caller | Callee | Dispatch Kind | Status |", "|---|---|---|---|---|"])
+            for edge in edges:
+                caller_lbl = (f"{edge['caller_pkg']}::{edge['caller_ep']}" if edge.get("caller_pkg") and edge.get("caller_ep")
+                              else edge.get("caller_endpoint") or edge.get("caller") or "—")
+                callee_lbl = (f"{edge.get('callee_pkg') or edge.get('callee_kind') or '?'}::{edge['callee_ep']}"
+                              if edge.get("callee_ep") else
+                              f"{edge.get('callee_contract', '?')}::{edge.get('callee_endpoint', '?')}")
+                cells = (edge.get("edge_id") or edge.get("id") or "—",
+                         caller_lbl,
+                         callee_lbl,
+                         edge.get("dispatch_kind") or edge.get("callee_kind") or "direct",
+                         edge.get("status", "open"))
+                lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+            lines.append("")
+    blocked = [r for r in data["requirements"] + data["advisory"]
+               if r.get("status") in ("ungrounded_shadow_blocked", "open_unverified")]
+    if blocked:
+        lines.extend(["## Fail-Closed Blocked & Open Diagnostics", ""])
+        for row in blocked:
+            lines.append(f"- **{_cell(row['id'])}** (`{_cell(row['status'])}`): "
+                         + _cell("; ".join(row.get("diagnostics") or ["no Funs.lean proof binding"])))
+        lines.append("")
     if data.get("lean_receipts"):
         lines.extend(["## Lean standard-axiom receipts", "",
                       "| Claim | Endpoint | Origin | Theorem / Check | Status | Pin | Axioms |",
@@ -558,6 +606,8 @@ def render(out, report):
     data = summary(report)
     paths = out / "repository.json", out / "repository.md", out / "junit.xml"
     write_json(paths[0], data)
-    paths[1].write_text(_markdown(data), encoding="utf-8")
+    md_text = _markdown(data)
+    paths[1].write_text(md_text, encoding="utf-8")
+    (out / "REPORT.md").write_text(md_text, encoding="utf-8")
     _junit(data).write(paths[2], encoding="utf-8", xml_declaration=True)
     return paths

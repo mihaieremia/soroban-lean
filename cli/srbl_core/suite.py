@@ -10,7 +10,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
+from . import aeneas_module, cross_contract, cross_contract_proofs
 from .execution import (
     CheckError, Stages, binaries, commit_info, digest, doctor, lean_inputs, require, run, write_json,
 )
@@ -365,3 +367,176 @@ def run_suite(manifest, workspace, output):
         (out / "report.md").write_text("\n".join(lines))
     return {"status": report["status"], "report": str(out / "report.json"),
             **({"error": report["error"]} if "error" in report else {})}
+
+
+def _crate_features_for(scan_report: dict, pkg_name: str, manifest_path: Path) -> list[str]:
+    pkg_rep = (scan_report.get("packages") or {}).get(pkg_name) or {}
+    proj = pkg_rep.get("project") or {}
+    requested = list(proj.get("features") or ())
+    flags = proj.get("feature_flags") or ()
+    for i, flag in enumerate(flags):
+        if flag == "--features" and i + 1 < len(flags):
+            requested.extend(f.strip() for f in flags[i + 1].split(",") if f.strip())
+    if not requested or not manifest_path.is_file():
+        return []
+    try:
+        parsed = tomllib.loads(manifest_path.read_text())
+    except (OSError, ValueError):
+        return []
+    declared = parsed.get("features") if isinstance(parsed, dict) else None
+    if not isinstance(declared, dict):
+        return []
+    return [f for f in dict.fromkeys(requested) if f in declared]
+
+
+def verify_workspace(
+    scan_report: dict,
+    workspace: Path,
+    lean_lib: Path,
+    out: Path,
+    *,
+    run_replay: bool = False,
+    pairs: list[tuple[str, str | None]] | None = None,
+    timeout: int = 600,
+) -> dict:
+    """Run M3 cross-contract workspace discovery, per-crate Aeneas extraction, and composed proof/refutation."""
+    workspace = Path(workspace).resolve()
+    lean_lib = Path(lean_lib).resolve()
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+
+    graph = cross_contract.discover_workspace_graph(scan_report, workspace)
+    write_json(out / "cross_contract_graph.json", graph)
+
+    edges = list(graph.get("edges") or ())
+    if pairs is not None:
+        pair_set = set(pairs)
+        edges = [e for e in edges if (e.get("caller_pkg"), e.get("callee_pkg")) in pair_set]
+
+    contracts = graph.get("contracts") or {}
+    needed_crates: list[str] = []
+    seen_crates: set[str] = set()
+    for e in edges:
+        for role_key in ("caller_pkg", "callee_pkg"):
+            pkg = e.get(role_key)
+            if pkg and pkg in contracts and pkg not in seen_crates:
+                if role_key == "caller_pkg" or e.get("callee_kind") == "workspace_contract":
+                    seen_crates.add(pkg)
+                    needed_crates.append(pkg)
+
+    lean_dest = out / "lean"
+    lean_dest.mkdir(parents=True, exist_ok=True)
+    shims_by_pkg = {
+        pkg: cross_contract.per_crate_shim_names(pkg, Path(contracts[pkg]["manifest_path"]))
+        for pkg in needed_crates
+    }
+    if shims_by_pkg:
+        cross_contract._assert_no_shim_collisions(list(shims_by_pkg.values()))
+
+    elabs: dict[str, aeneas_module.ElaboratedModule] = {}
+    extractions: dict[str, dict] = {}
+    extraction_errors: dict[str, str] = {}
+    crate_feats: dict[str, list[str]] = {}
+    for pkg in needed_crates:
+        manifest_path = Path(contracts[pkg]["manifest_path"])
+        feats = _crate_features_for(scan_report, pkg, manifest_path)
+        crate_feats[pkg] = feats
+        try:
+            res = cross_contract.extract_contract_crate(
+                pkg,
+                workspace,
+                lean_lib,
+                out / "extract" / pkg,
+                features=feats,
+                timeout=timeout,
+                shims=shims_by_pkg[pkg],
+                lean_dest=lean_dest,
+            )
+            extractions[pkg] = res
+            elabs[pkg] = aeneas_module.elaborate_single(
+                Path(res["module_dir"]),
+                crate_ns=res["crate_ns"],
+            )
+        except CheckError as err:
+            extraction_errors[pkg] = str(err)
+
+    edge_results: list[dict] = []
+    for idx, edge in enumerate(edges):
+        caller_pkg = edge["caller_pkg"]
+        callee_pkg = edge.get("callee_pkg")
+        caller_elab = elabs.get(caller_pkg)
+        callee_elab = elabs.get(callee_pkg) if callee_pkg else None
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", edge["id"])
+        edge_out = out / "edges" / f"{idx:02d}_{safe_id}"
+        res = cross_contract_proofs.verify_edge(
+            edge,
+            caller_elab,
+            callee_elab,
+            lean_lib,
+            out_dir=edge_out,
+            workspace=workspace,
+            features=crate_feats.get(caller_pkg, []),
+            run_replay=run_replay,
+            timeout=timeout,
+        )
+        if res.get("status") == "open_unverified":
+            errs = [
+                f"{p}: {extraction_errors[p]}"
+                for p in (caller_pkg, callee_pkg)
+                if p and p in extraction_errors
+            ]
+            if errs:
+                res["reason"] = f"{res.get('reason', '')} ({'; '.join(errs)})".strip()
+        edge_results.append(res)
+
+    confirmed_refuted_statuses = {"refuted", "refuted_confirmed", "refuted_unchecked_try", "refuted_untrusted_callee"}
+    proved = sum(1 for r in edge_results if r["status"] == "proved_composed" and r.get("axioms_ok"))
+    refuted = sum(1 for r in edge_results if r.get("status") in confirmed_refuted_statuses)
+    refuted_lean_only = sum(1 for r in edge_results if r.get("status") == "refuted_lean_only")
+    open_cnt = sum(1 for r in edge_results if str(r["status"]).startswith("open_"))
+    if refuted > 0:
+        overall = "refuted"
+    elif refuted_lean_only > 0:
+        overall = "refuted_lean_only"
+    elif not edge_results:
+        overall = "empty"
+    elif open_cnt == 0 and proved == len(edge_results):
+        overall = "proved"
+    else:
+        overall = "open"
+
+    counts = {
+        "edges": len(edge_results),
+        "proved": proved,
+        "refuted": refuted,
+        "open": open_cnt,
+    }
+    if refuted_lean_only:
+        counts["refuted_lean_only"] = refuted_lean_only
+
+    report = {
+        "format": "srbl-workspace-cross-contract-v1",
+        "status": overall,
+        "workspace": str(workspace),
+        "counts": counts,
+        "graph": str(out / "cross_contract_graph.json"),
+        "extractions": {k: {"crate_ns": v["crate_ns"], "module_dir": v["module_dir"]} for k, v in extractions.items()},
+        **({"extraction_errors": extraction_errors} if extraction_errors else {}),
+        "edges": edge_results,
+    }
+    write_json(out / "cross_contract_report.json", report)
+    extra_refuted = f", {refuted_lean_only} refuted_lean_only" if refuted_lean_only else ""
+    lines = [
+        "# srbl cross-contract workspace report",
+        "",
+        f"Result: **{overall}** ({proved} proved, {refuted} refuted{extra_refuted}, {open_cnt} open)",
+        "",
+    ]
+    for r in edge_results:
+        lines.append(
+            f"- `{r['edge_id']}` ({r['caller_pkg']}::{r['caller_ep']} -> "
+            f"{r.get('callee_pkg') or r['callee_kind']}): **{r['status']}** "
+            f"(axioms_ok={r.get('axioms_ok')})"
+        )
+    (out / "cross_contract_report.md").write_text("\n".join(lines) + "\n")
+    return report

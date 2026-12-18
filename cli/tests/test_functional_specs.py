@@ -20,25 +20,25 @@ class FunctionalSpecs(unittest.TestCase):
         self.path.write_text("""#[contractimpl]
 impl Pool {
     pub fn deposit(e: Env, from: Address, pool: Address, amount: i128) -> i128 {
-        // from.require_auth(); backstop::execute_deposit(&e, &pool, &from, amount)
+        // from.require_auth(); treasury::execute_deposit(&e, &pool, &from, amount)
         from.require_auth();
-        let shares = backstop::execute_deposit(&e, &from, &pool, amount);
+        let shares = treasury::execute_deposit(&e, &from, &pool, amount);
         shares
     }
 }
 """)
-        self.target = "backstop::deposit"
-        fn = dict(path="backstop::deposit", line=3, local=True, body_available=True, file="src/lib.rs")
+        self.target = "treasury::deposit"
+        fn = dict(path="treasury::deposit", line=3, local=True, body_available=True, file="src/lib.rs")
         self.abi = dict(name="deposit", inputs=[dict(name=n, type=t) for n, t in
                         [("from", "address"), ("pool", "address"), ("amount", "i128")]], outputs=["i128"])
         ep = dict(name="deposit", abi=self.abi, generated_roots=[fn])
         package = dict(project=dict(source="src/lib.rs"), endpoints=[ep])
-        self.scan = dict(workspace=str(self.root), packages={"backstop": package})
+        self.scan = dict(workspace=str(self.root), packages={"treasury": package})
         source = source_resolution.receipt(source_resolution.resolve(self.scan)[self.target])
-        self.helper = src / "backstop.rs"
+        self.helper = src / "treasury.rs"
         text = "pub fn execute_deposit(e:&Env,a:&Address,b:&Address,x:i128)->i128 {x}"
         self.helper.write_text(text)
-        site = dict(path="backstop::backstop::execute_deposit", file="src/backstop.rs",
+        site = dict(path="treasury::treasury::execute_deposit", file="src/treasury.rs",
                     span=dict(beg=dict(line=1, col=0), end=dict(line=1, col=len(text))))
         h = helper_closure._source(self.root, site, {})
         h.pop("source")
@@ -60,7 +60,7 @@ impl Pool {
         self.assertEqual(self.args, original)
         self.assertEqual(spec["signature"], dict(inputs=["&Env", "&Address", "&Address", "i128"],
                                                 output="i128"))
-        self.assertEqual(spec["call"], dict(path="backstop::execute_deposit", line=6,
+        self.assertEqual(spec["call"], dict(path="treasury::execute_deposit", line=6,
                                            args=[["&", "e"], ["&", "from"], ["&", "pool"], ["amount"]]))
         self.assertEqual(spec["authorization"], [dict(address="from", line=5)])
         self.assertEqual(spec["result"], dict(kind="return"))
@@ -116,13 +116,13 @@ impl Pool {
         self.assertEqual(row["call"]["args"][-1], ["false"])
 
     def test_balance_projection_keeps_the_key(self):
-        method = """fn get_balance(e: Env, token: Address) -> i128 {
+        method = """fn read_balance(e: Env, token: Address) -> i128 {
             let val = read_record(&e).get(token).unwrap_optimized();
             val.balance
         }"""
-        abi = dict(name="get_balance", inputs=[dict(name="token", type="address")], outputs=["i128"])
+        abi = dict(name="read_balance", inputs=[dict(name="token", type="address")], outputs=["i128"])
         helper = "fn read_record(e:&Env)->Map<Address,Record> {unimplemented!()}"
-        row = specs._derive("contracts::get_balance", abi, method, helper, 10)
+        row = specs._derive("contracts::read_balance", abi, method, helper, 10)
         self.assertEqual(row["result"]["key"], "token")
         with self.assertRaises(CheckError):
-            specs._derive("contracts::get_balance", abi, method.replace("get(token)", "get(other)"), helper, 10)
+            specs._derive("contracts::read_balance", abi, method.replace("get(token)", "get(other)"), helper, 10)

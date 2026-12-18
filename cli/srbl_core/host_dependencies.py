@@ -241,3 +241,64 @@ def inventory(host_root: Path, compiler=False, features=()):
                              "THIR mode follows local function references and closures before monomorphization.",
                              "Dispatch and method roots are independently indexed, not proved linked.",
                              "External calls, trait selection, implicit drops and indirect calls need separate evidence."])
+
+
+CROSS_CONTRACT_HOST_IMPORTS = {
+    "call": {
+        "import_id": "d._",
+        "lean_sdk": "SorobanLean.SDK.CrossContract.strict",
+        "lean_bridge": "SorobanLeanAeneas.CrossContract.liftDispatch",
+        "role": "strict_invoke",
+    },
+    "try_call": {
+        "import_id": "d.0",
+        "lean_sdk": "SorobanLean.SDK.CrossContract.attempt",
+        "lean_bridge": "SorobanLeanAeneas.CrossContract.liftDispatchRecoverable",
+        "role": "recoverable_invoke",
+    },
+    "authorize_as_curr_contract": {
+        "import_id": "a.3",
+        "lean_sdk": "SorobanLean.SDK.CrossContract.withAuthGrants",
+        "lean_bridge": "SorobanLeanAeneas.CrossContract.addInvokerTransferGrant",
+        "role": "scoped_auth_grants",
+    },
+    "require_auth": {
+        "import_id": "a.0",
+        "lean_sdk": "SorobanLean.SDK.Invocation.requireAuth",
+        "lean_bridge": "SorobanLeanAeneas.HostBridge.requireAuth",
+        "role": "auth_check",
+    },
+    "require_auth_for_args": {
+        "import_id": "a._",
+        "lean_sdk": "SorobanLean.SDK.AddressBindings.requireAuthForArgs",
+        "lean_bridge": "SorobanLeanAeneas.HostBridge.requireAuthForArgs",
+        "role": "auth_args_check",
+    },
+}
+
+
+def cross_contract_host_surface(host_root: Path | None = None, *, inventory_report: dict | None = None) -> dict:
+    """Summarize protocol-30 cross-contract dispatch & auth host primitives."""
+    if inventory_report is None and host_root is not None:
+        inventory_report = inventory(host_root)
+    if inventory_report is not None:
+        by_name = {row["name"]: row for row in inventory_report.get("imports", [])}
+    else:
+        by_name = {row["name"]: row for row in host.report()["imports"]}
+
+    surface = {}
+    for name, meta in CROSS_CONTRACT_HOST_IMPORTS.items():
+        row = by_name.get(name) or {}
+        surface[name] = {
+            **meta,
+            "present": bool(row),
+            "status": row.get("status", "catalog_only"),
+            "lean_model": row.get("lean_model") or row.get("lean"),
+            "limitations": list(row.get("limitations") or ()),
+            "host_correspondence": row.get("host_correspondence", "open"),
+        }
+    return {
+        "format": "srbl-cross-contract-host-surface-v1",
+        "primitives": surface,
+        "all_present": all(item["present"] for item in surface.values()),
+    }

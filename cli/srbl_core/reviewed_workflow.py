@@ -66,21 +66,6 @@ def _inventory(run, out, supplement):
     return report, config, scan, plan_path, plan
 
 
-# Curated source projections. A new review of a different narrative at the
-# same endpoint can still receive independent source credit, never attribution
-# to these hypotheses. These pins cover the response, including helper references.
-_REVIEWED = {
-    "backstop::backstop_token": "4afc4f4ce2e1c62ef7b24e8e44fbffac6e6de4a53b3fbb7a2c141ef9db3639ee",
-    "backstop::reward_zone": "0580139dcdcf447b0ec5e959d1aef07b685b57cb00d7550369d809bbf45543f7",
-    "contracts::get_controller": "9d3a1bf9f5ed556a05562d74d7ac12d1b86aa32145f3279bffb32bc1eea3b52e",
-    "contracts::get_total_supply": "3267bddba5be4c277fb9398d6f43696e10d6067d0a552da3544d1d592a5355b9",
-    "contracts::set_freeze_status": "e91ccbe23d6039ac06b361fff3fb90de5d8bf2f571cd6664bcde528d138f23cb",
-    "factory::is_c_pool": "c21fc3e0f061a2324c22535d5a21d446dbb3cf0c8c7a04d4df859220552d1dfa",
-    "pool-factory::is_pool": "81ca9d8bbc3837f37f02d070de63c8742b17b59f145a93160734a69d255dc2e5",
-    "pool::propose_admin": "d710eff4658dfe621bd964d9a2395a42299d2a218672d0370367d20ce11f3902"
-}
-
-
 def mapped(record, candidate, endpoint=None):
     if not record.get("hypothesis") or record.get("ai_review", {}).get("status") != "matched":
         return False
@@ -98,8 +83,7 @@ def mapped(record, candidate, endpoint=None):
             if model_pin == frozen["sha256"]:
                 return True
         require(False, "conditional projection references a different frozen model")
-    target, = record["entrypoints"]
-    return _REVIEWED.get(target) == fingerprint(record["hypothesis"])
+    return False
 
 
 def _freeze(target, endpoint, record, candidate):
@@ -114,7 +98,7 @@ def _freeze(target, endpoint, record, candidate):
 
 
 def _prepare(scan, index, plan, out, diagnostics, *, extended=False):
-    from . import blend_proofs, comet_proofs, reviewed_claims
+    from . import reviewed_claims
     records = defaultdict(list)
     for record in plan["obligations"]:
         obligations._check(record)
@@ -126,12 +110,7 @@ def _prepare(scan, index, plan, out, diagnostics, *, extended=False):
             diagnostics[target].append("Expected one discovery record for this endpoint.")
             continue
         record, = records[target]
-        package = target.split("::")[0]
-        builders = []
-        if package in ("pool", "pool-factory", "backstop"):
-            builders.append(blend_proofs.candidates)
-        if package in ("contracts", "factory"):
-            builders.append(comet_proofs.candidates)
+        builders = [reviewed_claims.source_candidates]
         if record.get("ai_review", {}).get("status") == "matched" and record.get("hypothesis"):
             builders.append(lambda s, t, r, e: reviewed_claims.models(r, e))
         if extended:

@@ -299,7 +299,10 @@ def discharge(rows, out, library):
                       proof_sha256=proof_sha256, assumptions=row["assumptions"])
         report["sha256"] = fingerprint(report)
         write_json(directory / "report.json", report)
-        row.update(status="checked_under_model", proof="checked_under_model", replay="passed",
+        row.update(status="ungrounded_shadow_blocked", proof="ungrounded_shadow_blocked", replay="shadow_only",
                    proposal_sha256=proposal, model_report=str((directory / "report.json").relative_to(out)),
                    receipt=report["sha256"], theorem_types={theorem: statement_sha256})
+        row["diagnostics"] = list(dict.fromkeys(row.get("diagnostics", []) + [
+            "keyed draft: standalone Int -> Int shadow model checked without Funs.lean binding "
+            "(awaiting draft_bridge over Funs.lean)"]))
         row["sha256"] = fingerprint({k: v for k, v in row.items() if k != "sha256"})

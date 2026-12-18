@@ -58,7 +58,6 @@ ALLOWED_HANDLERS = {
     "qualification.py::qualify": (1, EXTERNAL),
     "reviewed_claims.py::freeze": (1, EXTERNAL),
     "reviewed_claims.py::freeze_source": (1, EXTERNAL),
-    "reviewed_claims.py::models": (1, EXTERNAL),
     "reviewed_extensions.py::candidates": (1, PER_CANDIDATE),
     "reviewed_extensions.py::specifications": (1, PER_CANDIDATE),
     "reviewed_replay.py::validate": (1, EXTERNAL),

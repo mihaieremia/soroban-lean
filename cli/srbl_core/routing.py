@@ -291,7 +291,7 @@ class Router:
         on each event but kept out of the cache key, so an offline miss after a
         rendering change is reported as such instead of as a plain miss.
         """
-        require(feedback is None or (callable(feedback) and callable(validate) and stage in ("propose", "discover")),
+        require(feedback is None or (callable(feedback) and callable(validate) and stage in ("propose", "discover", "proof")),
                 "feedback requires proposal validation")
         require(isinstance(stage, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,63}", stage)
                 and isinstance(packet, dict), "expected stage and packet object")

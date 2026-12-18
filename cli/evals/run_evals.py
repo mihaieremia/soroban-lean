@@ -45,11 +45,18 @@ ARMS = ("offline", "claude", "codex", "claude-intent", "codex-intent")
 # name it; a case opts in through the live arm it replays.
 JOURNAL_ARM = "journal"
 STATUSES = ("open", "checked_under_model", "bridged_to_extraction", "refuted_under_model", "proved", "refuted",
-            "conditional", "checked", "settled")
+            "conditional", "checked", "settled", "proved_guarded", "refuted_confirmed", "refuted_lean_only",
+            "open_unverified", "ungrounded_shadow_blocked", "proved_composed", "refuted_untrusted_callee",
+            "refuted_unchecked_try", "open_external_callee")
 # An expected short status accepts its scoped forms.
-STATUS_ALIASES = {"refuted": {"refuted", "refuted_under_model"}, "checked": {"checked_under_model", "bridged_to_extraction", "proved"},
-                  "settled": {"refuted", "refuted_under_model", "checked_under_model", "bridged_to_extraction",
-                              "proved"}}
+STATUS_ALIASES = {
+    "refuted": {"refuted", "refuted_under_model", "refuted_confirmed", "refuted_lean_only",
+                "refuted_untrusted_callee", "refuted_unchecked_try"},
+    "checked": {"checked_under_model", "bridged_to_extraction", "proved", "proved_guarded", "proved_composed"},
+    "settled": {"refuted", "refuted_under_model", "refuted_confirmed", "refuted_lean_only",
+                "refuted_untrusted_callee", "refuted_unchecked_try", "checked_under_model",
+                "bridged_to_extraction", "proved", "proved_guarded", "proved_composed"},
+}
 ACCEPTANCE_FORMAT = "srbl-acceptance-v1"
 HOST_ASSUMPTION = ("Production host correspondence is assumed, not checked: every verdict concerns the "
                    "extracted model of the pinned sources.")
@@ -278,17 +285,28 @@ def git(*args, cwd=ROOT):
     return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
+def _wheel_skip(name):
+    parts = Path(name).parts
+    if not parts:
+        return True
+    if any(p in {".srbl", ".lake", "target", "__pycache__", ".pytest_cache"} or p.endswith(".egg-info") for p in parts):
+        return True
+    if len(parts) >= 2 and parts[0] == "cli" and parts[1] in {"build", "dist"}:
+        return True
+    return False
+
+
 def build_wheel(dest, allow_dirty):
-    """Build the wheel from committed files, or from tracked working files when allowed."""
+    """Build the wheel from committed files, or from tracked and untracked working files when allowed."""
     head = git("rev-parse", "HEAD")
-    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    dirty = bool(git("status", "--porcelain"))
     need(not dirty or allow_dirty, "uncommitted changes: commit them, pass --wheel, or pass --allow-dirty")
     with tempfile.TemporaryDirectory(prefix="srbl-eval-wheel-") as tmp:
         tree = Path(tmp) / "src"
         tree.mkdir()
         if dirty:
-            for name in git("ls-files", "-z").split("\0"):
-                if name and (ROOT / name).is_file():
+            for name in git("ls-files", "-z", "-c", "-o", "--exclude-standard").split("\0"):
+                if name and not _wheel_skip(name) and (ROOT / name).is_file():
                     (tree / name).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(ROOT / name, tree / name)
         else:
@@ -310,22 +328,49 @@ LEAN_PATHS = ("SorobanLean", "SorobanLean.lean", "aeneas-bridge", "lakefile.toml
               "lean-toolchain")
 
 
-def prime_library(cache, seed):
-    """A primed soroban-lean checkout per commit, shared read-only across cases."""
+def _lean_working_files():
+    files = []
+    for name in git("ls-files", "-z", "-c", "-o", "--exclude-standard", "--", *LEAN_PATHS).split("\0"):
+        if not name or _wheel_skip(name):
+            continue
+        base = Path(name).name
+        if base.startswith("tmp") and base.endswith(".lean"):
+            continue
+        if (ROOT / name).is_file():
+            files.append(name)
+    return sorted(set(files))
+
+
+def prime_library(cache, seed, allow_dirty=False):
+    """A primed soroban-lean checkout per commit (or working tree when allow_dirty), shared read-only across cases."""
     head = git("rev-parse", "HEAD")
-    key = digest(git("ls-tree", "-r", "HEAD", "--", *LEAN_PATHS).encode())[:20]
+    dirty_lean = bool(git("status", "--porcelain", "--", *LEAN_PATHS)) if allow_dirty else False
+    if allow_dirty:
+        lean_files = _lean_working_files()
+        manifest = "\n".join(f"{name}\0{digest((ROOT / name).read_bytes())}" for name in lean_files)
+        key = digest(manifest.encode())[:20]
+    else:
+        lean_files = None
+        key = digest(git("ls-tree", "-r", "HEAD", "--", *LEAN_PATHS).encode())[:20]
     target = cache / "lean" / key
-    if not (target / ".primed").is_file():
+    if not ((target / ".primed").is_file() and (target / "examples/fee-split/lean/lake-manifest.json").is_file()):
         cache.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix="prime-", dir=cache))
         archive = subprocess.run(["git", "-C", ROOT, "archive", "--format=tar", head], capture_output=True,
                                  check=True).stdout
         subprocess.run(["tar", "-xf", "-", "-C", work], input=archive, check=True)
+        if allow_dirty:
+            for deleted in git("ls-files", "-z", "--deleted", "--", *LEAN_PATHS).split("\0"):
+                if deleted:
+                    (work / deleted).unlink(missing_ok=True)
+            for name in lean_files:
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / name, work / name)
         if seed and (seed / ".lake").is_dir():
             shutil.copytree(seed / ".lake", work / ".lake", symlinks=True)
         proc = subprocess.run(["lake", "build"], cwd=work, capture_output=True, text=True)
         need(proc.returncode == 0, "lake build failed in the primed library:\n" + proc.stdout[-2000:])
-        (work / ".primed").write_text(head + "\n")
+        (work / ".primed").write_text((f"{head}-dirty" if dirty_lean else head) + "\n")
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             shutil.rmtree(target)
@@ -334,8 +379,13 @@ def prime_library(cache, seed):
     return target, dict(lean_tree_sha256=key, primed_from_commit=(target / ".primed").read_text().strip())
 
 
-# Custody claims and draft bridges import these modules.
-BRIDGE_MODULES = ("SorobanLeanAeneas.Custody", "SorobanLeanAeneas.DraftBridge")
+# Custody claims, draft bridges, fixed-point specs, and cross-contract proofs import these modules.
+BRIDGE_MODULES = (
+    "SorobanLeanAeneas.Custody",
+    "SorobanLeanAeneas.DraftBridge",
+    "SorobanLeanAeneas.FixedPointMathSpecs",
+    "SorobanLeanAeneas.CrossContract",
+)
 
 
 def prime_bridge(library, seed):
@@ -439,9 +489,18 @@ def rows_from(result, repository):
             review = [d.split(": ", 1)[1] for d in row["diagnostics"] if d.startswith("Source review: ")]
             if review:
                 row["review"] = review[0]
-            if source.get("reachability"):
-                row["reachability"] = source["reachability"]
+            reach = source.get("reachability") or rec.get("reachability")
+            if reach:
+                row["reachability"] = reach
             row.update(catch_evidence(source, rec))
+            if not row.get("reachability"):
+                wr = row.get("witness_replay")
+                if (
+                    (isinstance(wr, dict) and wr.get("status") == "confirmed")
+                    or source.get("replay") == "confirmed"
+                    or rec.get("replay") == "confirmed"
+                ):
+                    row["reachability"] = "replayed"
             if "unchecked_counterexample" in source:
                 row["unchecked"] = True
             if "counterexample" in source:
@@ -451,6 +510,54 @@ def rows_from(result, repository):
             if "sdk_semantics" in rec:
                 row["sdk_semantics"] = rec["sdk_semantics"]
                 row["sdk_assumptions"] = sorted(a for a in rec.get("assumptions", [])
+                                                if "semantics not modeled" in a or "is unsupported" in a)
+            rows.append(row)
+    arg_val = repository.get("arg_validation")
+    if arg_val is None:
+        arg_val = (result.get("repository") or {}).get("arg_validation")
+    for av_row in arg_val or []:
+        row = dict(
+            id=av_row["id"],
+            group=av_row.get("group", "requirement"),
+            operation=av_row.get("kind", "argument_validation"),
+            status=av_row.get("status", "open_unverified"),
+            disposition=av_row.get("finding_class"),
+            entrypoints=av_row.get("entrypoints", []),
+            diagnostics=av_row.get("missing_checks", []),
+        )
+        if av_row.get("witness_args") is not None:
+            row["counterexample"] = {"arguments": av_row["witness_args"]}
+        if isinstance(av_row.get("witness_replay"), dict):
+            row["witness_replay"] = av_row["witness_replay"]
+            if av_row["witness_replay"].get("status") == "confirmed":
+                row["reachability"] = "replayed"
+        if "sdk_semantics" in av_row:
+            row["sdk_semantics"] = av_row["sdk_semantics"]
+            row["sdk_assumptions"] = sorted(a for a in av_row.get("assumptions", [])
+                                            if "semantics not modeled" in a or "is unsupported" in a)
+        rows.append(row)
+    cc_graph = repository.get("cross_contract")
+    if cc_graph is None:
+        cc_graph = (result.get("repository") or {}).get("cross_contract")
+    if isinstance(cc_graph, dict):
+        for edge in cc_graph.get("verified_edges") or []:
+            ep = f"{edge.get('caller_pkg', '?')}::{edge.get('caller_ep', '?')}"
+            row = dict(
+                id=edge["edge_id"],
+                group="advisory",
+                operation="cross_contract",
+                status=edge.get("status", "open_unverified"),
+                disposition=edge.get("callee_kind"),
+                entrypoints=[ep],
+                diagnostics=[],
+            )
+            if isinstance(edge.get("witness_replay"), dict):
+                row["witness_replay"] = edge["witness_replay"]
+                if edge["witness_replay"].get("status") == "confirmed":
+                    row["reachability"] = "replayed"
+            if "sdk_semantics" in edge:
+                row["sdk_semantics"] = edge["sdk_semantics"]
+                row["sdk_assumptions"] = sorted(a for a in edge.get("assumptions", [])
                                                 if "semantics not modeled" in a or "is unsupported" in a)
             rows.append(row)
     return rows
@@ -502,6 +609,8 @@ def catch_evidence(source, record):
     if assumptions:
         out["assumptions"] = list(assumptions)
     replay = source.get("witness_replay")
+    if not isinstance(replay, dict):
+        replay = record.get("witness_replay")
     if isinstance(replay, dict):
         evidence = {k: replay[k] for k in _REPLAY_KEYS if k in replay}
         if replay.get("status") == "not_reached":
@@ -519,8 +628,17 @@ def catch_evidence(source, record):
     return out
 
 
+_CAUGHT_STATUSES = (
+    "refuted",
+    "refuted_under_model",
+    "refuted_confirmed",
+    "refuted_unchecked_try",
+    "refuted_untrusted_callee",
+)
+
+
 def _caught(row):
-    return row["status"] in ("refuted", "refuted_under_model") or row.get("unchecked")
+    return row["status"] in _CAUGHT_STATUSES or row.get("unchecked")
 
 
 def catch_markdown(receipts):
@@ -529,7 +647,7 @@ def catch_markdown(receipts):
     found = False
     for r in sorted(receipts, key=lambda r: (r["case"], r["arm"])):
         rows = sorted((row for row in r["rows"] if _caught(row)),
-                      key=lambda row: (row["status"] not in ("refuted", "refuted_under_model"), row["id"]))
+                      key=lambda row: (row["status"] not in _CAUGHT_STATUSES, row["id"]))
         if not rows:
             continue
         found = True
@@ -734,7 +852,15 @@ def evaluate(expect, outcome, *, exhaustive_default=True):
     if "sdk" in expect:
         failures += sdk_failures(expect["sdk"], outcome.get("sdk", {}), rows)
     if expect.get("exhaustive", False) and exhaustive_default and expect.get("obligations"):
-        extra = sorted(r["id"] for r in rows if r["id"] not in used)
+        checks_extended = any(
+            any(k in w["select"] and str(w["select"][k]).startswith(("argval:", "xcall:", "argument_validation", "cross_contract"))
+                for k in ("id", "id_prefix", "operation"))
+            for w in expect.get("obligations", [])
+        )
+        extra = sorted(
+            r["id"] for r in rows
+            if r["id"] not in used and (checks_extended or not r["id"].startswith(("argval:", "xcall:")))
+        )
         if extra:
             failures.append(f"unexpected rows: {extra}")
     return failures, used
@@ -1146,7 +1272,7 @@ def main(argv=None):
         seed = args.seed_lake
         if seed is None:
             seed = next((r for r in sorted(repo_roots()) if (r / ".lake").is_dir()), None)
-        library, library_info = prime_library(args.cache.resolve(), seed and Path(seed).resolve())
+        library, library_info = prime_library(args.cache.resolve(), seed and Path(seed).resolve(), allow_dirty=args.allow_dirty)
     timing["setup_seconds"] = round(time.monotonic() - started, 3)
     out.mkdir(parents=True)
     environment = dict(wheel=wheel.name, wheel_sha256=digest(wheel.read_bytes()), source=source,

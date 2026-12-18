@@ -288,21 +288,57 @@ class TestLlbcPaths(unittest.TestCase):
         self.assertIsNone(opaques[0]["loop_summary"])
 
     def test_path_cap_fails_closed(self):
-        # 5 sequential branches => 2^5 = 32 <= 32 paths (extracted)
-        stmts_32 = [_switch_val(2, [_case_int(k, 0)], [_block(), _block()], fallback=1) for k in range(5)]
-        stmts_32.append(_ret())
-        prog_32 = llbc_paths.Program(_base_llbc([_fun(100, "p::ok32", _block(*stmts_32), arg_count=2, locals_extra=2)]))
-        res_32 = llbc_paths.enumerate_paths(prog_32, 100)
-        self.assertEqual(res_32["status"], "extracted")
-        self.assertEqual(len(res_32["paths"]), 32)
-        # 6 sequential branches => 2^6 = 64 > 32 paths (too_many_paths)
-        stmts_64 = [_switch_val(2, [_case_int(k, 0)], [_block(), _block()], fallback=1) for k in range(6)]
-        stmts_64.append(_ret())
-        prog_64 = llbc_paths.Program(_base_llbc([_fun(100, "p::many", _block(*stmts_64), arg_count=2, locals_extra=2)]))
-        res_64 = llbc_paths.enumerate_paths(prog_64, 100)
-        self.assertEqual(res_64["status"], "too_many_paths")
-        self.assertIsNone(res_64["paths"])
-        self.assertIn("more than 32 paths", res_64["issues"])
+        # 5 sequential pure diamond branches merge into 1 state via _merge_diamond
+        stmts_diamond = [_switch_val(2, [_case_int(k, 0)], [_block(), _block()], fallback=1) for k in range(6)]
+        stmts_diamond.append(_ret())
+        prog_diamond = llbc_paths.Program(_base_llbc([_fun(100, "p::diamond", _block(*stmts_diamond), arg_count=2, locals_extra=2)]))
+        res_diamond = llbc_paths.enumerate_paths(prog_diamond, 100)
+        self.assertEqual(res_diamond["status"], "extracted")
+        self.assertEqual(len(res_diamond["paths"]), 1)
+
+        # Distinct storage writes on independent params prevent diamond merging:
+        # 8 branches => 2^8 = 256 <= MAX_PATHS (full enumeration)
+        def _distinct_switches(count):
+            out = [
+                _call(1, [_copy(1)], 12),
+                _call(2, [_copy(12)], 13),
+            ]
+            for k in range(count):
+                cond_var = 2 + k
+                c0 = 14 + 2 * k
+                c1 = 15 + 2 * k
+                out.append(_switch_val(cond_var, [_case_int(k, 0)], [
+                    _block(_assign_const(c0, _const_int(k + 1)), _call(4, [_copy(13), _copy(2), _copy(c0)], 0)),
+                    _block(_assign_const(c1, _const_int(k + 100)), _call(4, [_copy(13), _copy(2), _copy(c1)], 0)),
+                ], fallback=1))
+            out.append(_ret())
+            return out
+
+        stmts_256 = _distinct_switches(8)
+        prog_256 = llbc_paths.Program(_base_llbc([_fun(100, "p::ok256", _block(*stmts_256), arg_count=11, locals_extra=24)]))
+        res_256 = llbc_paths.enumerate_paths(prog_256, 100)
+        self.assertEqual(res_256["status"], "extracted")
+        self.assertFalse(res_256.get("path_summarized"))
+        self.assertEqual(len(res_256["paths"]), 256)
+
+        # 9 distinct-write branches => 2^9 = 512 > MAX_PATHS (256) -> bounded CFG summarization
+        stmts_512 = _distinct_switches(9)
+        prog_512 = llbc_paths.Program(_base_llbc([_fun(100, "p::many", _block(*stmts_512), arg_count=11, locals_extra=24)]))
+        res_512 = llbc_paths.enumerate_paths(prog_512, 100)
+        self.assertEqual(res_512["status"], "extracted")
+        self.assertTrue(res_512.get("path_summarized"))
+        self.assertEqual(len(res_512["paths"]), 1)
+        self.assertTrue(res_512["paths"][0].get("path_summarized"))
+        writes = [e for e in res_512["paths"][0]["effects"] if e["effect"] == "write"]
+        self.assertEqual(len(writes), 18)
+
+    def test_close_preserves_scalars_at_zero_budget(self):
+        st = llbc_effects._State()
+        self.assertEqual(llbc_paths._close(42, st, _budget=[0]), 42)
+        self.assertEqual(llbc_paths._close("keep", st, _budget=[1]), "keep")
+        closed = llbc_paths._close({"scalar": 7, "nested": {"x": 1}}, st, _budget=[2])
+        self.assertEqual(closed["scalar"], 7)
+        self.assertEqual(closed["nested"], {"opaque": "deep term"})
 
     def test_real_pool_llbc_loops_and_try(self):
         llbc_path = Path("/home/truststaking/.cache/lending-audit-harness/srbl/work-90NllZ/run/scan/pool/native/contract.llbc")
@@ -461,7 +497,7 @@ class TestLlbcPaths(unittest.TestCase):
         self.assertLess(len(ep["paths"]), 128)
 
     def test_endpoint_step_budget_fails_closed(self):
-        # Exceeding MAX_STEPS fails closed to unsupported ('too many paths')
+        # Exceeding MAX_STEPS in full path enumeration falls back to bounded _cfg_summarize_endpoint.
         stmts = [{"kind": {"Assign": [_local(2), _const_int(1)]}} for _ in range(10)]
         stmts.append(_ret())
         llbc = _base_llbc([_fun(100, "p::budget", _block(*stmts), arg_count=1, locals_extra=3)])
@@ -471,8 +507,10 @@ class TestLlbcPaths(unittest.TestCase):
             ep = llbc_effects.extract_llbc(llbc, {"budget": 100})["budget"]
         finally:
             llbc_effects.MAX_STEPS = old_steps
-        self.assertEqual(ep["status"], "unsupported")
-        self.assertEqual(ep["issues"], ["too many paths"])
+        self.assertEqual(ep["status"], "extracted")
+        self.assertTrue(ep.get("path_summarized"))
+        self.assertEqual(len(ep["paths"]), 1)
+        self.assertTrue(ep["paths"][0].get("path_summarized"))
 
     def test_helper_return_dedup_collapses_identical_states(self):
         # Inner helper (depth > 0) with 2 switches returning identical tuple/effects -> collapsed to 1 state
@@ -576,6 +614,34 @@ class TestLlbcPaths(unittest.TestCase):
         predicate, _ = goals[0]
         self.assertEqual(predicate["operation"], "keyed_member_reconciliation")
         self.assertEqual(predicate["collection"]["member"], "cash")
+
+    def test_close_resolves_nested_ref_chain(self):
+        st = llbc_effects._State()
+        st.memory = {1: {"ref": [2, []]}, 2: {"arg": "amount"}}
+        self.assertEqual(llbc_paths._close({"ref": [1, []]}, st), {"arg": "amount"})
+
+    def test_linear_extractor_preserves_loop_writes_storage(self):
+        # Path-capped endpoint containing a storage-writing loop keeps loop_writes_storage issue.
+        def _distinct_switches(count):
+            out = [_call(1, [_copy(1)], 12), _call(2, [_copy(12)], 13)]
+            for k in range(count):
+                cond_var = 2 + k
+                c0 = 14 + 2 * k
+                c1 = 15 + 2 * k
+                out.append(_switch_val(cond_var, [_case_int(k, 0)], [
+                    _block(_assign_const(c0, _const_int(k + 1)), _call(4, [_copy(13), _copy(2), _copy(c0)], 0)),
+                    _block(_assign_const(c1, _const_int(k + 100)), _call(4, [_copy(13), _copy(2), _copy(c1)], 0)),
+                ], fallback=1))
+            out.append(_loop(_call(4, [_copy(13), _copy(2), _copy(2)], 0), _break(0)))
+            out.append(_ret())
+            return out
+
+        stmts = _distinct_switches(9)
+        prog = llbc_paths.Program(_base_llbc([_fun(100, "p::loop_cap", _block(*stmts), arg_count=11, locals_extra=24)]))
+        res = llbc_paths.enumerate_paths(prog, 100)
+        self.assertEqual(res["status"], "extracted")
+        self.assertTrue(res.get("path_summarized"))
+        self.assertIn("loop_writes_storage", res["issues"])
 
 
 if __name__ == "__main__":

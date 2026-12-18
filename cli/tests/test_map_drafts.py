@@ -160,6 +160,7 @@ class MapDrafts(unittest.TestCase):
     @unittest.skipUnless(shutil.which("lake"), "requires the pinned Lean toolchain")
     def test_lean_settles_buggy_and_fixed(self):
         verdicts = {}
+        witnesses = {}
         for label, text in (("buggy", BUGGY), ("fixed", FIXED)):
             rows, resolved, scan, ir = drafts(text)
             items = list(rows.values())
@@ -169,16 +170,22 @@ class MapDrafts(unittest.TestCase):
                     for row in items:
                         self.assertEqual(row["sha256"], fingerprint({k: v for k, v in row.items() if k != "sha256"}))
                         verdicts[label, row["predicate"]["operation"]] = row["status"]
+                        if "unchecked_counterexample" in row:
+                            witnesses[label, row["predicate"]["operation"]] = row["unchecked_counterexample"]
                         if row["status"] != "open":
-                            self.assertEqual(row["replay"], "passed")
+                            want_replay = "shadow_only" if row["status"] == "ungrounded_shadow_blocked" else "passed"
+                            self.assertEqual(row["replay"], want_replay)
                             self.assertTrue(Path(out, row["model_report"]).is_file())
             finally:
                 shutil.rmtree(scan["workspace"], ignore_errors=True)
+        # Non-refuted IR-extracted drafts settle to checked_under_model; without confirmed
+        # native witness_replay, buggy counterexample stays fail-closed open with witness recorded.
         self.assertEqual(verdicts, {
             ("buggy", "storage_frame"): "checked_under_model",
-            ("buggy", "storage_reconciliation"): "refuted_under_model",
+            ("buggy", "storage_reconciliation"): "open",
             ("fixed", "storage_frame"): "checked_under_model",
             ("fixed", "storage_reconciliation"): "checked_under_model"})
+        self.assertIn(("buggy", "storage_reconciliation"), witnesses)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,100 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "arg-zero-neg-amount-fixed",
+  "description": "withdraw enforces amount > 0 before subtracting from held balance.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/arg-guard-vault",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "cli/evals/fixtures/locks/arg-guard-vault.lock"
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "obligations": [
+      {
+        "select": {
+          "operation": "argument_validation",
+          "id_prefix": "argval:arg-guard-vault::withdraw::amount::"
+        },
+        "status": "proved_guarded"
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "operation": "argument_validation",
+          "id_prefix": "argval:arg-guard-vault::withdraw::amount::"
+        },
+        "status": "proved_guarded"
+      }
+    ]
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:arg-guard-vault::withdraw"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:arg-guard-vault::withdraw"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "tags": [
+    "acceptance:argument-validation",
+    "acceptance:security-skills",
+    "acceptance:translation-coverage",
+    "corpus:synthetic"
+  ]
+}

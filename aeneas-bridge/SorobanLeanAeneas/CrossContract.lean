@@ -1,6 +1,8 @@
 import SorobanLeanAeneas.HostBridge
 import SorobanLeanAeneas.SacConservation
 import SorobanLeanAeneas.ResultLemmas
+import SorobanLeanAeneas.Audit
+import SorobanLean.SDK.CrossContract
 
 /-! # Protocol-Agnostic Cross-Contract Invocation & Multi-Contract Combinators
 
@@ -1401,4 +1403,468 @@ theorem nestedRequireAuth_error {baseCtx : LedgerState.Context} {who : StellarAs
     (nestedRequireAuth baseCtx who).run st = (.error e, st) := by
   simp [ExceptT.run, nestedRequireAuth, hA]
 
+/-! ## 5. Dispatch Action Lifting & Formal Cross-Contract Bridge -/
+
+/-- Lift a frame-balanced host `Dispatch.Action` into Aeneas `Result` over `EnvState`.
+Any `HostError` traps as `.fail .panic`, matching strict Soroban host calls. -/
+def liftDispatch {α : Type} (act : Dispatch.Action α) (env : EnvState) :
+    Result (α × EnvState) :=
+  let (res, st) := act.run env.state
+  liftHost (res.map (·, { env with state := st }))
+
+/-- Lift a frame-balanced host `Dispatch.Action` into Aeneas `Result` with Soroban
+`try_call` error recovery: recoverable `HostError`s become `.ok (.error InvokeError, nextEnv)`,
+while non-recoverable host errors (`InternalError`, `ExceededLimit`, `unsupportedValue`)
+still trap as `.fail .panic`. -/
+def liftDispatchRecoverable {α : Type} (act : Dispatch.Action α) (env : EnvState) :
+    Result (Except InvokeError α × EnvState) :=
+  match act.run env.state with
+  | (.ok val, st) => ok (.ok val, { env with state := st })
+  | (.error err, st) =>
+    match HostError.recoveryCode err with
+    | some _ => ok (.error (InvokeError.ofHostError err), { env with state := st })
+    | none => fail .panic
+
+/-- Run a `Dispatch.Action` transactionally against `EnvState` via `LedgerState.runTx`,
+rolling back to `rollbackChild env.state failed` on error. -/
+def runTxEnv {β : Type} (act : Dispatch.Action β) (env : EnvState) :
+    Except HostError β × EnvState :=
+  let (rv, st) := LedgerState.runTx act.toLedger env.state
+  (rv, { env with state := st })
+
+/-- Convert a `SorobanLeanAeneas.InvokeError` into the corresponding `ScError`
+produced by `HostError.recoveryCode`. -/
+def InvokeError.toScError : InvokeError → ScError
+  | .contract code => ⟨0, code⟩
+  | .abort => ⟨2, 6⟩
+
+/-- Embed `SorobanLeanAeneas.InvokeError` into `TypedInvocation.InvokeError`. -/
+def InvokeError.toTyped : InvokeError → TypedInvocation.InvokeError
+  | .abort => .abort
+  | .contract code => .contract code
+
+private theorem recoveryCode_toScError {err : HostError} {sc : ScError}
+    (hRec : HostError.recoveryCode err = some sc) :
+    InvokeError.toScError (InvokeError.ofHostError err) = sc := by
+  cases err with
+  | contractError code =>
+    simp only [HostError.recoveryCode, Option.some.injEq] at hRec
+    subst hRec
+    rfl
+  | unsupportedValue =>
+    simp [HostError.recoveryCode] at hRec
+  | hostError kind code =>
+    by_cases hk : kind = 0
+    · simp only [HostError.recoveryCode, hk, ↓reduceIte, Option.some.injEq] at hRec
+      subst hRec
+      simp [InvokeError.ofHostError, HostError.recoveryCode, hk, InvokeError.toScError]
+    · by_cases hbad : code = 7 ∨ code = 5 ∧ (kind = 3 ∨ kind = 7)
+      · simp [HostError.recoveryCode, hk, hbad] at hRec
+      · simp only [HostError.recoveryCode, hk, ↓reduceIte, hbad, Option.some.injEq] at hRec
+        subst hRec
+        simp [InvokeError.ofHostError, HostError.recoveryCode, hk, hbad, InvokeError.toScError]
+
+theorem liftDispatch_ok_iff {α : Type} {act : Dispatch.Action α} {env next : EnvState} {val : α} :
+    liftDispatch act env = ok (val, next) ↔
+      ∃ st, act.run env.state = (.ok val, st) ∧ next = { env with state := st } := by
+  unfold liftDispatch liftHost
+  cases h : act.run env.state with
+  | mk res st =>
+    cases res with
+    | error e => simp [Except.map, Result.fail_eq_vis]
+    | ok v =>
+      simp only [Except.map, ok.injEq, Prod.mk.injEq, Except.ok.injEq]
+      constructor
+      · rintro ⟨rfl, rfl⟩
+        exact ⟨st, ⟨rfl, rfl⟩, rfl⟩
+      · rintro ⟨st', ⟨rfl, rfl⟩, rfl⟩
+        exact ⟨rfl, rfl⟩
+
+theorem liftDispatch_preserves_ctx {α : Type} {act : Dispatch.Action α}
+    {env next : EnvState} {val : α}
+    (h : liftDispatch act env = ok (val, next)) :
+    next.ctx = env.ctx := by
+  obtain ⟨_, _, rfl⟩ := liftDispatch_ok_iff.mp h
+  rfl
+
+theorem liftDispatchRecoverable_preserves_ctx {α : Type} {act : Dispatch.Action α}
+    {env next : EnvState} {res : Except InvokeError α}
+    (h : liftDispatchRecoverable act env = ok (res, next)) :
+    next.ctx = env.ctx := by
+  unfold liftDispatchRecoverable at h
+  cases hRun : act.run env.state with
+  | mk out st =>
+    cases out with
+    | ok v =>
+      simp only [hRun, ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨_, rfl⟩ := h
+      rfl
+    | error e =>
+      simp only [hRun] at h
+      cases hRec : HostError.recoveryCode e with
+      | none => simp [hRec, Result.fail_eq_vis] at h
+      | some sc =>
+        simp only [hRec, ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨_, rfl⟩ := h
+        rfl
+
+/-- `liftDispatchRecoverable (Dispatch.invoke ...)` coincides exactly with `HostBridge.tryInvokeContract`
+once dispatch preflight succeeds. -/
+theorem liftDispatchRecoverable_invoke_eq
+    (registry : Dispatch.Registry) (env : EnvState) (target : Dispatch.Target)
+    {body : Dispatch.Action RuntimeVal}
+    (hPrep : Dispatch.prepare registry env.ctx env.state target = .ok body) :
+    liftDispatchRecoverable (Dispatch.invoke registry env.ctx target) env =
+      tryInvokeContract env target.contract target.function target.args
+        (fun s => (Dispatch.exitResult (body.run s).1, (body.run s).2)) := by
+  unfold liftDispatchRecoverable Dispatch.invoke tryInvokeContract
+  simp only [hPrep]
+  rw [Dispatch.enter_eq_call env.state target body (SorobanLean.SDK.CrossContract.prepared_reentry hPrep)]
+  cases LedgerState.call LedgerState.ReentryMode.prohibited target.contract target.function
+      target.args (fun s => (Dispatch.exitResult (body.run s).1, (body.run s).2)) env.state with
+  | mk out st =>
+    cases out with
+    | ok val => rfl
+    | error err => cases HostError.recoveryCode err <;> rfl
+
+/-- Formal bridge theorem: lifting `SorobanLean.SDK.CrossContract.strict` agrees with
+`HostBridge.invokeContract` followed by caller-side typed decoding once dispatch
+preflight succeeds. -/
+theorem liftDispatch_strict_eq
+    {α δ : Type} (registry : Dispatch.Registry) (env : EnvState) (target : Dispatch.Target)
+    (decode : RuntimeVal → Except δ α) (panic : HostError)
+    {body : Dispatch.Action RuntimeVal}
+    (hPrep : Dispatch.prepare registry env.ctx env.state target = .ok body) :
+    liftDispatch (SorobanLean.SDK.CrossContract.strict registry env.ctx target decode panic) env =
+      (do
+        let (raw, env1) ← invokeContract env target.contract target.function target.args
+          (fun s => (Dispatch.exitResult (body.run s).1, (body.run s).2))
+        match decode raw with
+        | .ok val => ok (val, env1)
+        | .error _ => fail .panic) := by
+  let execBody : ExceptT HostError (StateM LedgerState.State) RuntimeVal :=
+    fun s => (Dispatch.exitResult (body.run s).1, (body.run s).2)
+  unfold liftDispatch SorobanLean.SDK.CrossContract.strict Dispatch.invoke invokeContract
+  simp only [hPrep]
+  rw [Dispatch.enter_eq_call env.state target body (SorobanLean.SDK.CrossContract.prepared_reentry hPrep)]
+  cases hCall : LedgerState.call .prohibited target.contract target.function target.args execBody env.state with
+  | mk out st =>
+    cases out with
+    | error err =>
+      simp [liftHost, Except.map, Except.bind]
+    | ok raw =>
+      simp only [liftHost, Except.map, Except.bind, bind_ok]
+      cases hDec : decode raw <;> simp [Except.mapError, hDec]
+
+theorem liftDispatch_strict_prepare_error
+    {α δ : Type} (registry : Dispatch.Registry) (env : EnvState) (target : Dispatch.Target)
+    (decode : RuntimeVal → Except δ α) (panic err : HostError)
+    (hPrep : Dispatch.prepare registry env.ctx env.state target = .error err) :
+    liftDispatch (SorobanLean.SDK.CrossContract.strict registry env.ctx target decode panic) env =
+      .fail .panic := by
+  simp [liftDispatch, SorobanLean.SDK.CrossContract.strict, Dispatch.invoke, hPrep, liftHost, Except.map,
+    Except.bind]
+
+/-- Formal bridge theorem: lifting `SorobanLean.SDK.CrossContract.attempt` agrees with
+`HostBridge.tryInvokeContract` followed by caller-side `TryResult` decoding and
+`InvokeError` conversion once dispatch preflight succeeds. -/
+theorem liftDispatch_attempt_eq
+    {α δ ε : Type} (registry : Dispatch.Registry) (env : EnvState) (target : Dispatch.Target)
+    (decode : RuntimeVal → Except δ α)
+    (error : ScError → Except TypedInvocation.InvokeError ε)
+    {body : Dispatch.Action RuntimeVal}
+    (hPrep : Dispatch.prepare registry env.ctx env.state target = .ok body) :
+    liftDispatch (SorobanLean.SDK.CrossContract.attempt registry env.ctx target decode error) env =
+      (do
+        let (res, env1) ← tryInvokeContract env target.contract target.function target.args
+          (fun s => (Dispatch.exitResult (body.run s).1, (body.run s).2))
+        match res with
+        | .ok raw => ok (.ok (decode raw), env1)
+        | .error invErr => ok (.error (error (InvokeError.toScError invErr)), env1)) := by
+  let execBody : ExceptT HostError (StateM LedgerState.State) RuntimeVal :=
+    fun s => (Dispatch.exitResult (body.run s).1, (body.run s).2)
+  have hOrdinary :
+      ∀ val st,
+        LedgerState.call .prohibited target.contract target.function target.args execBody env.state =
+          (.ok val, st) →
+        ∀ sc, val ≠ .error sc := by
+    intro val st hCall sc hEq
+    subst hEq
+    have okInv : (Dispatch.invoke registry env.ctx target).run env.state = (.ok (.error sc), st) := by
+      simp only [Dispatch.invoke, hPrep]
+      rw [Dispatch.enter_eq_call env.state target body (SorobanLean.SDK.CrossContract.prepared_reentry hPrep)]
+      exact hCall
+    exact SorobanLean.SDK.CrossContract.ordinary_return okInv sc rfl
+  unfold liftDispatch SorobanLean.SDK.CrossContract.attempt Dispatch.tryInvoke Dispatch.invoke tryInvokeContract
+  simp only [hPrep]
+  rw [Dispatch.enter_eq_call env.state target body (SorobanLean.SDK.CrossContract.prepared_reentry hPrep)]
+  cases hCall : LedgerState.call .prohibited target.contract target.function target.args execBody env.state with
+  | mk out st =>
+    cases out with
+    | ok raw =>
+      have hNe := hOrdinary raw st hCall
+      simp only [Dispatch.recover, Except.map, liftHost, bind_ok]
+      cases raw with
+      | error sc => exact False.elim (hNe sc rfl)
+      | _ => simp [TypedInvocation.convert]
+    | error err =>
+      cases hRec : HostError.recoveryCode err with
+      | none =>
+        simp [Dispatch.recover, hRec, Except.map, liftHost]
+      | some sc =>
+        have hSc : InvokeError.toScError (InvokeError.ofHostError err) = sc :=
+          recoveryCode_toScError hRec
+        simp [Dispatch.recover, hRec, Except.map, liftHost,
+          TypedInvocation.convert, hSc]
+
+theorem liftDispatch_attempt_prepare_error
+    {α δ ε : Type} (registry : Dispatch.Registry) (env : EnvState) (target : Dispatch.Target)
+    (decode : RuntimeVal → Except δ α)
+    (error : ScError → Except TypedInvocation.InvokeError ε)
+    {err : HostError}
+    (hPrep : Dispatch.prepare registry env.ctx env.state target = .error err) :
+    liftDispatch (SorobanLean.SDK.CrossContract.attempt registry env.ctx target decode error) env =
+      match err.recoveryCode with
+      | some sc => ok (Except.error (error sc), env)
+      | none => .fail .panic := by
+  simp only [liftDispatch, SorobanLean.SDK.CrossContract.attempt, Dispatch.tryInvoke, Dispatch.invoke,
+    hPrep, Dispatch.recover]
+  cases hRec : err.recoveryCode with
+  | none => simp [liftHost, Except.map]
+  | some sc => simp [liftHost, Except.map, TypedInvocation.convert]
+
+/-- From `SorobanLean.SDK.CrossContract.prepared_reentry`: if `env.ctx.contractId` already
+occupies a contract frame on `env.state.activeFrames`, a prepared `.prohibited`
+cross-contract call target must be a different contract (`target.contract ≠ env.ctx.contractId`). -/
+theorem prepared_non_self
+    {registry : Dispatch.Registry} {env : EnvState} {target : Dispatch.Target}
+    {body : Dispatch.Action RuntimeVal}
+    (hPrep : Dispatch.prepare registry env.ctx env.state target = .ok body)
+    (hCallerFrame : (LedgerState.reentryDistance env.state.activeFrames env.ctx.contractId).isSome) :
+    target.contract ≠ env.ctx.contractId := by
+  intro hEq
+  have hCheck := SorobanLean.SDK.CrossContract.prepared_reentry hPrep
+  rw [hEq] at hCheck
+  unfold LedgerState.checkReentry at hCheck
+  cases hDist : LedgerState.reentryDistance env.state.activeFrames env.ctx.contractId with
+  | none => simp [hDist] at hCallerFrame
+  | some d => simp [hDist] at hCheck
+
+/-- Host `Dispatch.Action.put` scoped to `ctx.forContract target.contract` preserves
+every storage slot whose owner is not `target.contract`. -/
+theorem dispatch_put_preserves_other_contracts
+    (ctx : LedgerState.Context) (targetId : Auth.ContractId)
+    (dur : SorobanLean.Host.Storage.Durability) (key val : RuntimeVal)
+    (s : LedgerState.State)
+    (slot : SorobanLean.Host.Storage.Slot Auth.ContractId RuntimeVal)
+    (hNe : slot.contract ≠ targetId) :
+    ((Dispatch.Action.put (ctx.forContract targetId) dur key val).run s).2.store slot = s.store slot := by
+  simp only [Dispatch.Action.put]
+  cases hPut : LedgerState.putContractData (ctx.forContract targetId) s dur key val with
+  | error _ => rfl
+  | ok s' =>
+    simp only
+    unfold LedgerState.putContractData ContractTtl.putContractDataVal at hPut
+    cases hVal : ContractTtl.validatePutContractData (ctx.forContract targetId).ttlContext
+        s.contractTtl dur key val with
+    | error _ =>
+      simp [hVal, Bind.bind, Except.bind, Except.mapError] at hPut
+    | ok _ =>
+      simp only [hVal, Bind.bind, Except.bind] at hPut
+      cases hSt : SorobanLean.Host.Storage.putContractData (ctx.forContract targetId).storage
+          s.store dur key val with
+      | error _ => simp [hSt, Except.mapError] at hPut
+      | ok store' =>
+        simp only [hSt, Except.mapError, Pure.pure, Except.pure, Except.ok.injEq] at hPut
+        subst hPut
+        have hEff := SorobanLean.Host.Storage.put_contract_data_effect _ _ _ _ _ _ hSt
+        apply hEff.2.2 slot
+        intro hEq
+        apply hNe
+        simpa [LedgerState.Context.forContract, SorobanLean.Host.Storage.Context.slot] using
+          congrArg SorobanLean.Host.Storage.Slot.contract hEq
+
+/-- Caller storage isolation from `SorobanLean.SDK.CrossContract.prepared_reentry`:
+if `env.ctx.contractId` is on `env.state.activeFrames` and a prepared cross-contract
+callee only mutates `target.contract`'s own storage slots, then no outcome of
+executing `Dispatch.invoke registry env.ctx target` (success, recoverable rollback,
+or failure) can modify any caller storage slot `slot` with `slot.contract = env.ctx.contractId`. -/
+theorem crossCall_preserves_caller_storage
+    (registry : Dispatch.Registry) (env : EnvState) (target : Dispatch.Target)
+    {body : Dispatch.Action RuntimeVal}
+    (hPrep : Dispatch.prepare registry env.ctx env.state target = .ok body)
+    (hCallerFrame : (LedgerState.reentryDistance env.state.activeFrames env.ctx.contractId).isSome)
+    (hBodyScoped : ∀ s slot, slot.contract ≠ target.contract →
+      (body.run s).2.store slot = s.store slot)
+    (slot : SorobanLean.Host.Storage.Slot Auth.ContractId RuntimeVal)
+    (hCallerSlot : slot.contract = env.ctx.contractId) :
+    ((Dispatch.invoke registry env.ctx target).run env.state).2.store slot =
+      env.state.store slot := by
+  have hNonSelf : target.contract ≠ env.ctx.contractId :=
+    prepared_non_self hPrep hCallerFrame
+  have hNotCallee : slot.contract ≠ target.contract :=
+    fun h => hNonSelf (hCallerSlot ▸ h).symm
+  unfold Dispatch.invoke Dispatch.enter Dispatch.finish
+  simp only [hPrep]
+  cases hExit : Dispatch.exitResult (body.run (LedgerState.pushAuthFrame target env.state)).1 with
+  | error _ =>
+    simp [LedgerState.rollbackChild]
+  | ok _ =>
+    simp only [LedgerState.popAuthFrame]
+    exact hBodyScoped (LedgerState.pushAuthFrame target env.state) slot hNotCallee
+
+/-- Corollary of `crossCall_preserves_caller_storage` lifted via `liftDispatch` for
+both `strict` and `attempt`: any non-panicking `liftDispatch` call preserves every
+caller storage slot `env.ctx.storage.slot dur key`. -/
+theorem liftDispatch_crossCall_preserves_caller_storage
+    {α : Type} (registry : Dispatch.Registry) (env next : EnvState) (target : Dispatch.Target)
+    {body : Dispatch.Action RuntimeVal}
+    (hPrep : Dispatch.prepare registry env.ctx env.state target = .ok body)
+    (hCallerFrame : (LedgerState.reentryDistance env.state.activeFrames env.ctx.contractId).isSome)
+    (hBodyScoped : ∀ s slot, slot.contract ≠ target.contract →
+      (body.run s).2.store slot = s.store slot)
+    {act : Dispatch.Action α}
+    (hState : (act.run env.state).2 = ((Dispatch.invoke registry env.ctx target).run env.state).2)
+    {val : α} (hOk : liftDispatch act env = ok (val, next))
+    (dur : SorobanLean.Host.Storage.Durability) (key : RuntimeVal) :
+    next.state.store (env.ctx.storage.slot dur key) =
+      env.state.store (env.ctx.storage.slot dur key) := by
+  obtain ⟨st, hRun, rfl⟩ := liftDispatch_ok_iff.mp hOk
+  have hSt : st = ((Dispatch.invoke registry env.ctx target).run env.state).2 := by
+    have := congrArg Prod.snd hRun
+    exact this.symm.trans hState
+  rw [hSt]
+  exact crossCall_preserves_caller_storage registry env target hPrep hCallerFrame hBodyScoped
+    (env.ctx.storage.slot dur key) rfl
+
+/-- Lift `SorobanLean.SDK.CrossContract.strict_preserves` to `EnvState` invariants stable under `Rollback`. -/
+theorem strict_preserves_env
+    {α β δ : Type} (registry : Dispatch.Registry) (target : Dispatch.Target) (env : EnvState)
+    (decode : RuntimeVal → Except δ α) (panic : HostError)
+    (resume : α → Dispatch.Action β)
+    (inv : EnvState → Prop)
+    (post : EnvState → RuntimeVal → EnvState → Prop)
+    (callee : SorobanLean.SDK.CrossContract.Satisfies registry env.ctx target
+      (fun s => inv { env with state := s })
+      (fun s val t => post { env with state := s } val { env with state := t }))
+    (rollback : ∀ u w, inv u → LedgerState.Rollback u.state w → inv { u with state := w })
+    (success : ∀ u val w x result out,
+      u.ctx = env.ctx → w.ctx = env.ctx →
+      inv u → post u val w → decode val = .ok x →
+      (resume x).run w.state = (.ok result, out) →
+      inv { env with state := out })
+    (initial : inv env) :
+    inv (runTxEnv ((SorobanLean.SDK.CrossContract.strict registry env.ctx target decode panic).bind resume) env).2 := by
+  let invS : LedgerState.State → Prop := fun st => inv { env with state := st }
+  let postS : LedgerState.State → RuntimeVal → LedgerState.State → Prop :=
+    fun s val t => post { env with state := s } val { env with state := t }
+  change invS (LedgerState.runTx
+    ((SorobanLean.SDK.CrossContract.strict registry env.ctx target decode panic).bind resume).toLedger env.state).2
+  apply SorobanLean.SDK.CrossContract.strict_preserves decode panic resume invS postS callee
+  · intro u w hu hRoll
+    exact rollback { env with state := u } w hu hRoll
+  · intro u val w x result out hu hpost hdec hrun
+    exact success { env with state := u } val { env with state := w } x result out
+      rfl rfl hu hpost hdec hrun
+  · exact initial
+
+/-- Lift `SorobanLean.SDK.CrossContract.attempt_preserves` to `EnvState` invariants stable under `Rollback`. -/
+theorem attempt_preserves_env
+    {α β δ ε : Type} (registry : Dispatch.Registry) (target : Dispatch.Target) (env : EnvState)
+    (decode : RuntimeVal → Except δ α)
+    (error : ScError → Except TypedInvocation.InvokeError ε)
+    (resume : TypedInvocation.TryResult α δ ε → Dispatch.Action β)
+    (inv : EnvState → Prop)
+    (post : EnvState → RuntimeVal → EnvState → Prop)
+    (callee : SorobanLean.SDK.CrossContract.Satisfies registry env.ctx target
+      (fun s => inv { env with state := s })
+      (fun s val t => post { env with state := s } val { env with state := t }))
+    (rollback : ∀ u w, inv u → LedgerState.Rollback u.state w → inv { u with state := w })
+    (success : ∀ u val w result out,
+      u.ctx = env.ctx → w.ctx = env.ctx →
+      inv u → post u val w →
+      (resume (.ok (decode val))).run w.state = (.ok result, out) →
+      inv { env with state := out })
+    (recovered : ∀ w code result out,
+      w.ctx = env.ctx → inv w →
+      (resume (.error (error code))).run w.state = (.ok result, out) →
+      inv { env with state := out })
+    (initial : inv env) :
+    inv (runTxEnv ((SorobanLean.SDK.CrossContract.attempt registry env.ctx target decode error).bind resume) env).2 := by
+  let invS : LedgerState.State → Prop := fun st => inv { env with state := st }
+  let postS : LedgerState.State → RuntimeVal → LedgerState.State → Prop :=
+    fun s val t => post { env with state := s } val { env with state := t }
+  change invS (LedgerState.runTx
+    ((SorobanLean.SDK.CrossContract.attempt registry env.ctx target decode error).bind resume).toLedger env.state).2
+  apply SorobanLean.SDK.CrossContract.attempt_preserves decode error resume invS postS callee
+  · intro u w hu hRoll
+    exact rollback { env with state := u } w hu hRoll
+  · intro u val w result out hu hpost hrun
+    exact success { env with state := u } val { env with state := w } result out
+      rfl rfl hu hpost hrun
+  · intro w code result out hw hrun
+    exact recovered { env with state := w } code result out rfl hw hrun
+  · exact initial
+
+/-- Aeneas `liftDispatch` corollary of `strict_preserves_env` for non-panicking completions. -/
+theorem liftDispatch_strict_preserves_env
+    {α β δ : Type} (registry : Dispatch.Registry) (target : Dispatch.Target)
+    {env next : EnvState} {result : β}
+    (decode : RuntimeVal → Except δ α) (panic : HostError)
+    (resume : α → Dispatch.Action β)
+    (inv : EnvState → Prop)
+    (post : EnvState → RuntimeVal → EnvState → Prop)
+    (callee : SorobanLean.SDK.CrossContract.Satisfies registry env.ctx target
+      (fun s => inv { env with state := s })
+      (fun s val t => post { env with state := s } val { env with state := t }))
+    (rollback : ∀ u w, inv u → LedgerState.Rollback u.state w → inv { u with state := w })
+    (success : ∀ u val w x result' out,
+      u.ctx = env.ctx → w.ctx = env.ctx →
+      inv u → post u val w → decode val = .ok x →
+      (resume x).run w.state = (.ok result', out) →
+      inv { env with state := out })
+    (initial : inv env)
+    (hOk : liftDispatch
+      ((SorobanLean.SDK.CrossContract.strict registry env.ctx target decode panic).bind resume) env =
+      ok (result, next)) :
+    inv next := by
+  obtain ⟨st, hRun, rfl⟩ := liftDispatch_ok_iff.mp hOk
+  have hTx := strict_preserves_env registry target env decode panic resume inv post
+    callee rollback success initial
+  simpa [runTxEnv, LedgerState.runTx, Dispatch.Action.toLedger, ExceptT.run, hRun] using hTx
+
+/-- Aeneas `liftDispatch` corollary of `attempt_preserves_env` for non-panicking completions. -/
+theorem liftDispatch_attempt_preserves_env
+    {α β δ ε : Type} (registry : Dispatch.Registry) (target : Dispatch.Target)
+    {env next : EnvState} {result : β}
+    (decode : RuntimeVal → Except δ α)
+    (error : ScError → Except TypedInvocation.InvokeError ε)
+    (resume : TypedInvocation.TryResult α δ ε → Dispatch.Action β)
+    (inv : EnvState → Prop)
+    (post : EnvState → RuntimeVal → EnvState → Prop)
+    (callee : SorobanLean.SDK.CrossContract.Satisfies registry env.ctx target
+      (fun s => inv { env with state := s })
+      (fun s val t => post { env with state := s } val { env with state := t }))
+    (rollback : ∀ u w, inv u → LedgerState.Rollback u.state w → inv { u with state := w })
+    (success : ∀ u val w result' out,
+      u.ctx = env.ctx → w.ctx = env.ctx →
+      inv u → post u val w →
+      (resume (.ok (decode val))).run w.state = (.ok result', out) →
+      inv { env with state := out })
+    (recovered : ∀ w code result' out,
+      w.ctx = env.ctx → inv w →
+      (resume (.error (error code))).run w.state = (.ok result', out) →
+      inv { env with state := out })
+    (initial : inv env)
+    (hOk : liftDispatch
+      ((SorobanLean.SDK.CrossContract.attempt registry env.ctx target decode error).bind resume) env =
+      ok (result, next)) :
+    inv next := by
+  obtain ⟨st, hRun, rfl⟩ := liftDispatch_ok_iff.mp hOk
+  have hTx := attempt_preserves_env registry target env decode error resume inv post
+    callee rollback success recovered initial
+  simpa [runTxEnv, LedgerState.runTx, Dispatch.Action.toLedger, ExceptT.run, hRun] using hTx
+
 end SorobanLeanAeneas.CrossContract
+
+#assert_module_standard_axioms

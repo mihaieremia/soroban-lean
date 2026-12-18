@@ -5,7 +5,7 @@ description: Proof stage over a frozen statement about extracted code; how to cl
 stages: [proof]
 classes: [lean-proof]
 triggers: []
-links: [cli/srbl_core/proof_repair.py, cli/srbl_core/freeform_proof.py, cli/srbl_core/blend_proofs.py, cli/srbl_core/agents.py, aeneas-bridge/SorobanLeanAeneas/Rounding.lean, aeneas-bridge/SorobanLeanAeneas/RoundingSigned.lean]
+links: [cli/srbl_core/proof_repair.py, cli/srbl_core/freeform_proof.py, cli/srbl_core/aeneas_module.py, cli/srbl_core/agents.py, aeneas-bridge/SorobanLeanAeneas/Rounding.lean, aeneas-bridge/SorobanLeanAeneas/RoundingSigned.lean]
 ---
 ## Checks
 1. The statement is frozen. Prove exactly it: never restate, weaken, add premises or declarations. If it is false, keep the claim open: no proof is the correct answer.
@@ -21,7 +21,7 @@ links: [cli/srbl_core/proof_repair.py, cli/srbl_core/freeform_proof.py, cli/srbl
 11. Read the Lean error: `unsolved goals` shows the residual goal, fix that step; `unknown identifier` means the name is not in scope; `motive is not type correct` means `rw` hit a dependent term, use `simp only`.
 12. Keep proofs short and deterministic; avoid `decide` on large values and unbounded `repeat` without `first`.
 ## Theorem shapes
-- Conditional projection: `intro ... h0 .. hn` then `simp only [bind_ok, method, helper, h0, .., hn]` (blend_proofs `_result`).
+- Conditional projection: `intro ... h0 .. hn` then `simp only [bind_ok, method, helper, h0, .., hn]` (`aeneas_module` `[<Ns>SDK]` binder).
 - Floor/ceil quotient: `IsFloor n d q` via `ediv_isFloor`; signed `floorDivSigned_isFloorSigned`; mul-div `I128FixedPoint.mul_div_floor_spec` (bridge import only).
 - Map draft: `simp only [step, upd]; repeat' split; all_goals (try simp_all) <;> (try omega)`.
 ## Counterexample hypotheses

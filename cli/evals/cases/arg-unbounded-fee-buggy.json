@@ -1,0 +1,107 @@
+{
+  "format": "srbl-eval-case-v1",
+  "id": "arg-unbounded-fee-buggy",
+  "description": "set_fee lacks an upper-bound check (fee_bps <= 1000), permitting fees exceeding 100%.",
+  "source": {
+    "kind": "path",
+    "path": "../fixtures/arg-guard-vault",
+    "files": [
+      {
+        "dest": "Cargo.lock",
+        "from_repo": "cli/evals/fixtures/locks/arg-guard-vault.lock"
+      }
+    ],
+    "patches": [
+      {
+        "file": "src/lib.rs",
+        "old": "        #[cfg(not(feature = \"bug-unbounded-fee\"))]\n        assert!(fee_bps <= MAX_FEE_BPS);\n        #[cfg(feature = \"bug-unbounded-fee\")]\n        let _ = fee_bps;\n",
+        "new": "        let _ = fee_bps;\n"
+      }
+    ]
+  },
+  "toolchain": {
+    "env": {
+      "RUSTUP_TOOLCHAIN": "stable"
+    },
+    "require": {
+      "rustc": "rustc 1.100."
+    }
+  },
+  "command": [
+    "repo",
+    "--jobs",
+    "2"
+  ],
+  "arms": [
+    "offline",
+    "claude",
+    "codex"
+  ],
+  "timeout_seconds": 1800,
+  "expect": {
+    "exit_code": 3,
+    "status": "incomplete",
+    "obligations": [
+      {
+        "select": {
+          "operation": "argument_validation",
+          "id_prefix": "argval:arg-guard-vault::set_fee::fee_bps::",
+          "reachability": "replayed"
+        },
+        "status": "refuted_confirmed"
+      }
+    ]
+  },
+  "goal": {
+    "obligations": [
+      {
+        "select": {
+          "operation": "argument_validation",
+          "id_prefix": "argval:arg-guard-vault::set_fee::fee_bps::",
+          "reachability": "replayed"
+        },
+        "status": "refuted_confirmed"
+      }
+    ]
+  },
+  "arm_goal": {
+    "claude": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:arg-guard-vault::set_fee"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          }
+        }
+      ]
+    },
+    "codex": {
+      "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:arg-guard-vault::set_fee"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "flagged_hypothesis"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "tags": [
+    "acceptance:argument-validation",
+    "acceptance:security-skills",
+    "acceptance:translation-coverage",
+    "corpus:synthetic"
+  ]
+}

@@ -14,8 +14,11 @@ never adds a declaration. Soundness rests on Lean alone:
 A rejected or failing body is a result: the claim stays open with the reason.
 """
 from hashlib import sha256
+import json
+from pathlib import Path
 import re
 
+from . import aeneas_module
 from .evidence import fingerprint
 from .execution import CheckError, require
 
@@ -125,12 +128,44 @@ def diagnostics(text, limit=3000):
     return re.sub(r"(?:/[^/\s:]+)+/", "", body)[-limit:]
 
 
-def packet(name, statement, context, *, previous=None, feedback="", attempt=1):
-    return dict(instruction=INSTRUCTION, format=FORMAT, theorem=name, statement=statement,
+def unified_context(prelude, statement, *, funs_dir=None, crate_ns=None, llbc_effects=None,
+                    arg_validation=None, cross_contract=None, limit=40000):
+    """Build Lean context via `aeneas_module` + `Funs.lean` excerpt + bounded IR/findings summaries."""
+    text = prelude or ""
+    if funs_dir is not None and (Path(funs_dir) / "Funs.lean").is_file():
+        ns = crate_ns or Path(funs_dir).parent.name.replace("-", "_") or "Contract"
+        elab = aeneas_module.elaborate_single(Path(funs_dir), crate_ns=ns)
+        text = elab.prelude
+    lean_excerpt = excerpt(text, statement, limit=min(limit, 32000))
+    extras = {}
+    if llbc_effects is not None:
+        extras["llbc_effects"] = llbc_effects
+    if arg_validation is not None:
+        extras["arg_validation"] = arg_validation
+    if cross_contract is not None:
+        extras["cross_contract"] = cross_contract
+    if not extras:
+        return lean_excerpt
+    suffix = "\n-- SRBL CONTEXT SUMMARY --\n" + json.dumps(extras, sort_keys=True)
+    budget = max(0, limit - len(lean_excerpt))
+    return lean_excerpt + suffix[:budget]
+
+
+def packet(name, statement, context, *, previous=None, feedback="", attempt=1,
+           llbc_effects=None, arg_validation=None, cross_contract=None):
+    data = dict(instruction=INSTRUCTION, format=FORMAT, theorem=name, statement=statement,
                 context=context, previous=previous, diagnostics=feedback, attempt=attempt)
+    if llbc_effects is not None:
+        data["llbc_effects"] = llbc_effects
+    if arg_validation is not None:
+        data["arg_validation"] = arg_validation
+    if cross_contract is not None:
+        data["cross_contract"] = cross_contract
+    return data
 
 
-def search(router, name, statement, context, check, *, attempts=3):
+def search(router, name, statement, context, check, *, attempts=3,
+           llbc_effects=None, arg_validation=None, cross_contract=None):
     """Ask for up to `attempts` bodies. `check(body)` returns evidence or raises CheckError
     with Lean feedback. Returns a record; status is candidate_checked or open, never raises
     for a failed proof. Budget errors from the router end the search with the claim open."""
@@ -139,7 +174,8 @@ def search(router, name, statement, context, check, *, attempts=3):
                   statement_text_sha256=sha256(statement.encode()).hexdigest())
     previous, feedback, seen = None, "", set()
     for number in range(1, attempts + 1):
-        request = packet(name, statement, context, previous=previous, feedback=feedback, attempt=number)
+        request = packet(name, statement, context, previous=previous, feedback=feedback, attempt=number,
+                         llbc_effects=llbc_effects, arg_validation=arg_validation, cross_contract=cross_contract)
         row = dict(number=number, packet_sha256=fingerprint(request), status="rejected")
         record["attempts"].append(row)
         try:
@@ -171,3 +207,28 @@ def search(router, name, statement, context, check, *, attempts=3):
         return record
     record.setdefault("reason", record["attempts"][-1].get("diagnostic", "no attempt") if record["attempts"] else "no attempt")
     return record
+
+
+def elaborate_and_search(router, library, out_dir, funs_dir, crate_ns, name, statement, *,
+                         llbc_effects=None, arg_validation=None, cross_contract=None, attempts=3):
+    """Elaborate `funs_dir` via `aeneas_module` and run bounded Lean diagnostic repair."""
+    elab = aeneas_module.elaborate_single(Path(funs_dir), crate_ns=crate_ns)
+    context = unified_context(
+        elab.prelude, statement, llbc_effects=llbc_effects,
+        arg_validation=arg_validation, cross_contract=cross_contract,
+    )
+    counter = iter(range(1, 100))
+
+    def check(body):
+        attempt_dir = Path(out_dir) / f"attempt-{next(counter)}"
+        res = aeneas_module.verify_theorem(
+            Path(library), attempt_dir, elab, name, statement, body, local=True
+        )
+        if not (res.get("axioms_ok") or res.get("ok")):
+            raise CheckError(diagnostics(res.get("output", "")) or "Lean verification failed")
+        return res
+
+    return search(
+        router, name, statement, context, check, attempts=attempts,
+        llbc_effects=llbc_effects, arg_validation=arg_validation, cross_contract=cross_contract,
+    )

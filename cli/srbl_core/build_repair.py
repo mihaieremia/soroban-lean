@@ -15,7 +15,7 @@ from .evidence import fingerprint
 from . import diverging_calls
 from .execution import CheckError, digest, require, run, write_json
 from .extraction import call_graph, link_sources
-from .project import contract_targets
+from .project import contract_targets, detect_wasm_target
 from .scan import scan_extract
 
 
@@ -72,27 +72,64 @@ def _copy(root, dest, files):
 
 def _prebuild(root, log, diagnostics, timeout):
     """Generate an explicitly missing sibling import from its own locked sources."""
-    names = set(re.findall(r"target/wasm32v1-none/release/([A-Za-z_0-9]+)\.wasm\b", diagnostics))
-    require(len(names) == 1, "need one unambiguous generated Wasm path")
-    name, = names
-    meta = json.loads(run(["cargo", "metadata", "--locked", "--offline", "--no-deps",
-                           "--format-version", "1"], root, timeout=timeout))
+    hits = set(
+        re.findall(
+            r"target/(wasm32v1-none|wasm32-unknown-unknown)/(release|optimized)/([A-Za-z_0-9]+)\.wasm\b",
+            diagnostics,
+        )
+    )
+    require(len(hits) == 1, "need one unambiguous generated Wasm path")
+    (triple, profile, name), = hits
+    meta = json.loads(
+        run(
+            ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
+            root,
+            env=dict(os.environ, RUSTC_WRAPPER=""),
+            timeout=timeout,
+        )
+    )
     matches = [pkg for pkg, target in contract_targets(meta) if target["name"].replace("-", "_") == name]
-    require(len(matches) == 1 and Path(matches[0]["manifest_path"]).resolve().is_relative_to(root),
-            "missing Wasm has no unique workspace cdylib")
+    require(
+        len(matches) == 1 and Path(matches[0]["manifest_path"]).resolve().is_relative_to(root),
+        "missing Wasm has no unique workspace cdylib",
+    )
     package = matches[0]["name"]
-    # SDK 28 requires stellar-cli to set up contract specification metadata.
-    if any(dep["name"] == "soroban-sdk" for dep in matches[0]["dependencies"]):
-        command = ["stellar", "contract", "build", "--package", package, "--locked", "--optimize=false"]
+    has_sdk = any(dep["name"] == "soroban-sdk" for dep in matches[0].get("dependencies", []))
+    target_triple = triple or detect_wasm_target(meta, package=matches[0])
+    # SDK 23+ uses stellar contract build; SDK <= 22 uses cargo build --target wasm32-unknown-unknown (or stellar optimize).
+    if has_sdk and target_triple == "wasm32v1-none":
+        optimize_flag = "--optimize=true" if profile == "optimized" else "--optimize=false"
+        command = ["stellar", "contract", "build", "--package", package, "--locked", optimize_flag]
+    elif has_sdk and profile == "optimized":
+        command = ["stellar", "contract", "build", "--package", package, "--locked", "--optimize=true"]
     else:
-        command = ["cargo", "build", "--package", package, "--locked", "--offline", "--lib",
-                   "--release", "--target", "wasm32v1-none"]
-    env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(root / "target"))
+        command = [
+            "cargo",
+            "build",
+            "--package",
+            package,
+            "--locked",
+            "--offline",
+            "--lib",
+            "--release",
+            "--target",
+            target_triple,
+        ]
+    env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(root / "target"), RUSTC_WRAPPER="")
     run(command, root, log, env=env, timeout=timeout)
-    artifact = root / "target/wasm32v1-none/release" / (name + ".wasm")
+    artifact = root / "target" / target_triple / profile / (name + ".wasm")
+    if not artifact.is_file() and profile == "optimized":
+        release_artifact = root / "target" / target_triple / "release" / (name + ".wasm")
+        if release_artifact.is_file():
+            artifact = release_artifact
     require(artifact.is_file(), "failed to materialize the missing Wasm import")
-    return dict(package=package, builder=command[0], artifact=artifact.relative_to(root).as_posix(),
-                sha256=digest(artifact))
+    return dict(
+        package=package,
+        builder=command[0],
+        target=target_triple,
+        artifact=artifact.relative_to(root).as_posix(),
+        sha256=digest(artifact),
+    )
 
 
 def _choose(stage, kind, choices, router):

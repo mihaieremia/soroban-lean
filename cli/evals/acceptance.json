@@ -69,6 +69,28 @@
       "expected": "met",
       "min_cases": 6,
       "note": "Per-package SDK and host detection with the selected toolchain and semantics disposition: public map-ledger twins at SDK 20.5.0, 22.0.7 and 30.0.0, and private strict runs on real contracts at SDK 20, 22 and 28. Every claim of a non-modeled package carries the substitution assumption."
+    },
+    {
+      "id": "argument-validation",
+      "title": "6. Endpoint argument validation",
+      "tag": "acceptance:argument-validation",
+      "suites": [
+        "public"
+      ],
+      "expected": "met",
+      "min_cases": 4,
+      "note": "Execution-order-aware pre-effect parameter validation directly over Funs.lean and native replay."
+    },
+    {
+      "id": "cross-contract-verification",
+      "title": "7. Cross-contract verification",
+      "tag": "acceptance:cross-contract",
+      "suites": [
+        "public"
+      ],
+      "expected": "met",
+      "min_cases": 4,
+      "note": "Compositional cross-contract Lean 4 proofs and multi-contract testutils replay over per-crate Funs.lean."
     }
   ]
 }

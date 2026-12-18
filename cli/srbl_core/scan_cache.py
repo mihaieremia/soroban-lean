@@ -61,7 +61,7 @@ def package_key(root, metadata, pkg, *, flags, toolchain, versions, initial_lock
                 shim=None, strict_preflight=False, endpoints=(), contract_imports=(),
                 lazy_aeneas=False):
     """Deterministic content-addressed key for one contract package's scan artifacts."""
-    root = Path(root)
+    root = Path(root).resolve()
     pkg_dir = Path(pkg["manifest_path"]).resolve().parent
     crate_dirs = [pkg_dir, *[d for d in _member_dep_dirs(metadata, pkg) if d != pkg_dir]]
 
@@ -69,6 +69,45 @@ def package_key(root, metadata, pkg, *, flags, toolchain, versions, initial_lock
     for d in crate_dirs:
         source_files.extend(_tree_digests(root, d))
     root_toml = root / "Cargo.toml"
+    core_dir = Path(__file__).resolve().parent
+    scanner_modules = (
+        "scan.py",
+        "project.py",
+        "macro_keys.py",
+        "source_resolution.py",
+        "contract_imports.py",
+        "diverging_calls.py",
+        "fn_item_eta.py",
+        "llbc_lower.py",
+        "extraction.py",
+        "sdk_versions.py",
+        "sdk_lines.json",
+    )
+    scanner_files = {
+        name: digest(core_dir / name)
+        for name in scanner_modules
+        if (core_dir / name).is_file()
+    }
+    shim_digests = {}
+    if shim:
+        shim_path = Path(shim).resolve()
+        rust_root = shim_path if (shim_path / "soroban-sdk-aeneas-shim").is_dir() else shim_path.parent
+        for sub in (
+            "soroban-sdk-aeneas-shim",
+            "soroban-sdk-aeneas-macros",
+            "stellar-macros-aeneas-shim",
+            "stellar-oz-aeneas-shim",
+            "fixed-point-math-1.3.0",
+            "soroban-host-trait",
+        ):
+            subdir = rust_root / sub
+            if not subdir.is_dir():
+                continue
+            for p in sorted(subdir.rglob("*")):
+                if not p.is_file() or "target" in p.relative_to(subdir).parts:
+                    continue
+                if p.suffix == ".rs" or p.name == "Cargo.toml":
+                    shim_digests[p.relative_to(rust_root).as_posix()] = digest(p)
     payload = {
         "format": CACHE_FORMAT,
         "package": pkg["name"],
@@ -81,6 +120,8 @@ def package_key(root, metadata, pkg, *, flags, toolchain, versions, initial_lock
         "lockfile": initial_lock,
         "root_toml": digest(root_toml) if root_toml.is_file() else None,
         "shim": str(shim) if shim else None,
+        "scanner": scanner_files,
+        "shim_sources": shim_digests,
         "contract_imports": [(r.get("path"), r.get("sha256")) for r in contract_imports],
         "sources": source_files,
     }
@@ -116,6 +157,17 @@ def restore(key, dest, *, root_cache=None):
     orig_dir = meta.get("orig_dir")
     if not isinstance(orig_dir, str) or report.get("status") != "discovered":
         return None
+    manifest = meta.get("manifest")
+    if manifest is not None:
+        if not isinstance(manifest, dict):
+            return None
+        actual = {
+            p.relative_to(artifacts).as_posix(): digest(p)
+            for p in sorted(artifacts.rglob("*"))
+            if p.is_file()
+        }
+        if actual != manifest:
+            return None
     dest = Path(dest)
     if dest.exists():
         shutil.rmtree(dest)
@@ -140,14 +192,23 @@ def store(key, directory, report, *, root_cache=None):
     tmp = Path(tempfile.mkdtemp(prefix=f"{key[:12]}.", dir=base))
     try:
         shutil.copytree(directory, tmp / "artifacts")
+        manifest = {
+            p.relative_to(tmp / "artifacts").as_posix(): digest(p)
+            for p in sorted((tmp / "artifacts").rglob("*"))
+            if p.is_file()
+        }
         to_save = dict(report)
         to_save.pop("cache", None)
         write_json(tmp / "report.json", to_save)
-        write_json(tmp / "meta.json", {"format": CACHE_FORMAT, "orig_dir": str(directory)})
+        write_json(tmp / "meta.json", {"format": CACHE_FORMAT, "orig_dir": str(directory), "manifest": manifest})
         if target.exists():
             shutil.rmtree(tmp, ignore_errors=True)
             return True
-        os.replace(tmp, target)
+        try:
+            os.replace(tmp, target)
+        except OSError:
+            shutil.rmtree(tmp, ignore_errors=True)
+            return (target / "report.json").is_file() and (target / "artifacts").is_dir()
         return True
     except OSError:
         shutil.rmtree(tmp, ignore_errors=True)

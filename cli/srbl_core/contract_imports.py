@@ -74,6 +74,8 @@ def classify(row, root, target_dir, members, profiles):
     if row["path"] is None:
         return dict(kind="unsupported_literal",
                     detail="contractimport! without a literal `file = \"...\"` path")
+    root = Path(root)
+    target_dir = Path(target_dir)
     path = Path(row["path"])
     if path.is_relative_to(target_dir):
         parts = path.relative_to(target_dir).parts
@@ -107,7 +109,8 @@ def build_command(row, root):
 
 def toolchain(root):
     """Return the rustc that Cargo uses in `root`, honouring rust-toolchain files and RUSTUP_TOOLCHAIN."""
-    fields = dict(line.split(": ", 1) for line in run(["rustc", "-vV"], root).splitlines()[1:] if ": " in line)
+    env = dict(os.environ, RUSTC_WRAPPER="")
+    fields = dict(line.split(": ", 1) for line in run(["rustc", "-vV"], root, env=env).splitlines()[1:] if ": " in line)
     require(fields.get("release") and fields.get("commit-hash"), "rustc -vV did not report release and commit-hash")
     return {k: fields[k] for k in ("release", "commit-hash", "host", "LLVM version") if k in fields}
 
@@ -195,5 +198,75 @@ def explain(rows):
     return [f"{r['importer']} {r['file']}:{r['line']} {r['literal']!r}: {r['kind']}"
             + (f" ({r['detail']})" if r.get("detail") else "")
             for r in rows if "sha256" not in r]
+
+
+def workspace_cdylibs(metadata):
+    """Map normalized cdylib stem -> {package, target, manifest_path, crate_dir} for workspace members."""
+    members = set(metadata.get("workspace_members") or ())
+    out = {}
+    for pkg in metadata.get("packages") or ():
+        if pkg.get("id") not in members:
+            continue
+        for t in pkg.get("targets") or ():
+            if "cdylib" in (t.get("crate_types") or ()):
+                stem = t["name"].replace("-", "_")
+                out[stem] = {
+                    "package": pkg["name"],
+                    "target": t["name"],
+                    "manifest_path": pkg["manifest_path"],
+                    "crate_dir": str(Path(pkg["manifest_path"]).parent),
+                }
+    return out
+
+
+def link_imports(metadata, *, rows=None, packages=None):
+    """Link `contractimport!(file = "...")` artifacts back to workspace Cargo members or opaque Wasm.
+
+    Does not build anything; attaches `callee_kind` (`workspace_contract` vs `external_opaque_wasm`),
+    `callee_pkg` (workspace Cargo package name or None), and `wasm_stem`.
+    """
+    root = Path(metadata["workspace_root"])
+    target_dir = Path(metadata["target_directory"])
+    cdylibs = workspace_cdylibs(metadata)
+    members = {stem: info["package"] for stem, info in cdylibs.items()}
+    profiles = _profiles(root)
+
+    if rows is None:
+        selected = set(packages) if packages is not None else None
+        workspace_ids = set(metadata.get("workspace_members") or ())
+        raw_rows = []
+        for pkg in metadata.get("packages") or ():
+            if pkg.get("id") not in workspace_ids:
+                continue
+            if selected is not None and pkg["name"] not in selected:
+                continue
+            for t in pkg.get("targets") or ():
+                if "cdylib" not in (t.get("crate_types") or ()):
+                    continue
+                for item in package_imports(pkg, t):
+                    row = dict(importer=pkg["name"], **item)
+                    row.update(classify(row, root, target_dir, members, profiles))
+                    raw_rows.append(row)
+    else:
+        raw_rows = [dict(r) for r in rows]
+
+    linked = []
+    for row in raw_rows:
+        if "kind" not in row:
+            row.update(classify(row, root, target_dir, members, profiles))
+        path_val = row.get("path")
+        stem = Path(path_val).stem if isinstance(path_val, str) and path_val.endswith(".wasm") else None
+        member = row.get("member")
+        if member is None and stem and row.get("kind") in ("workspace_member", "not_a_cargo_output", "unsupported_target"):
+            member = members.get(stem)
+        if member and row.get("kind") in ("workspace_member", "not_a_cargo_output"):
+            row["callee_kind"] = "workspace_contract"
+            row["callee_pkg"] = member
+        else:
+            row["callee_kind"] = "external_opaque_wasm"
+            row["callee_pkg"] = None
+        row["wasm_stem"] = stem
+        linked.append(row)
+    return linked
 
 

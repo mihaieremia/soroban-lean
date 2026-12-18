@@ -84,13 +84,7 @@ def _native(target, ep, endpoint, scan, bindings, *, premises=False):
     require(ep["generated_roots"] == [root] and
             all(evidence[k] == root[k] for k in ("file", "line")) and evidence["rust"] == root["path"]
             and not evidence["missing_function_ids"], "different native method or incomplete call graph")
-    # These three methods expose a single FnOnce dictionary application.
-    # Require the binding generated from the actual dictionary and closure.
-    resolved = (target in {"backstop::reward_zone", "backstop::drop", "pool::get_reserve_list"}
-                and graph["status"] == "partial" and not graph["generated"]
-                and graph["unresolved"] == [package + "::storage::get_persistent_default: 1 unresolved calls"]
-                and evidence["unresolved_calls"] == 1 and "resolved_call_sha256" in bindings)
-    require(premises or resolved or (graph["status"] == "complete" and not evidence["unresolved_calls"]),
+    require(premises or (graph["status"] == "complete" and not evidence["unresolved_calls"]),
             "unresolved helper call without a concrete binding")
     artifact = Path(evidence["artifact"]).resolve(strict=True)
     attempts = [a for a in project["attempts"] if a.get("lean") == str(artifact) and a["status"] == "generated"]
@@ -252,15 +246,7 @@ def _verify(receipt, ep, record, endpoint, scan, library, run, artifacts, extens
     elif scope == "conditional":
         candidates = extensions()
     else:
-        package = target.split("::")[0]
-        if package in ("pool", "pool-factory", "backstop"):
-            from . import blend_proofs
-            candidates = blend_proofs.candidates(scan, target, record, endpoint)
-        elif package in ("contracts", "factory"):
-            from . import comet_proofs
-            candidates = comet_proofs.candidates(scan, target, record, endpoint)
-        else:
-            candidates = ()
+        candidates = reviewed_claims.source_candidates(scan, target, record, endpoint)
 
     def matches(rows):
         return any(_match(c, frozen, name, inputs, record, endpoint) for c in rows)

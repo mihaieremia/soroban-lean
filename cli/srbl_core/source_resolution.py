@@ -38,28 +38,73 @@ _SCALARS = {"u32", "u64", "u128", "i32", "i64", "i128", "bool", "Address", "Byte
             "String", "Symbol", "U256", "I256", "Timepoint", "Duration"}
 
 
-# stellar-macros 0.8.0 (src/lib.rs, helpers.rs, pausable.rs) re-emits the
-# function with its signature and remaining attributes and prepends one call
-# on the Env argument to the original block. Nothing else changes.
+# stellar-macros 0.7.x and 0.8.x+ re-emit the function with its signature and
+# remaining attributes and prepend one or more calls on the Env (and role account)
+# argument to the original block. Nothing else changes.
 _GUARD_CRATE = "stellar-macros"
-_GUARD_VERSIONS = {"0.8.0"}
+_GUARD_VERSION_RE = re.compile(r"^0\.(?:[7-9]|[1-9]\d+)\.\d+(?:[-+].*)?$")
+_GUARD_VERSIONS_DESC = ">=0.7.0 (0.7.x / 0.8.x+)"
 _GUARDS = {
     "only_owner": dict(
-        assumption="owner_auth", call="stellar_access::ownable::enforce_owner_auth",
+        assumption="owner_auth",
+        call="stellar_access::ownable::enforce_owner_auth",
+        require_auth=True,
         precondition="the instance-storage Ownable owner is set and authorizes this invocation",
-        model="SorobanLean.OpenZeppelin.Ownable.withOnlyOwner"),
+        model="SorobanLean.OpenZeppelin.Ownable.withOnlyOwner",
+    ),
+    "only_admin": dict(
+        assumption="admin_auth",
+        call="stellar_access::access_control::enforce_admin_auth",
+        require_auth=True,
+        precondition="the instance-storage AccessControl admin is set and authorizes this invocation",
+        model="SorobanLean.OpenZeppelin.AccessControl.withOnlyAdmin",
+    ),
+    "only_role": dict(
+        assumption="role_auth",
+        call="stellar_access::access_control::ensure_role",
+        require_auth=True,
+        precondition="the specified account holds the required role and authorizes this invocation",
+        model="SorobanLean.OpenZeppelin.AccessControl.withOnlyRole",
+    ),
+    "has_role": dict(
+        assumption="role_membership",
+        call="stellar_access::access_control::ensure_role",
+        require_auth=False,
+        precondition="the specified account holds the required role (caller authorization is separate)",
+        model="SorobanLean.OpenZeppelin.AccessControl.withHasRole",
+    ),
+    "only_any_role": dict(
+        assumption="any_role_auth",
+        call="stellar_access::access_control::has_role",
+        require_auth=True,
+        precondition="the specified account holds at least one listed role and authorizes this invocation",
+        model="SorobanLean.OpenZeppelin.AccessControl.withOnlyAnyRole",
+    ),
+    "has_any_role": dict(
+        assumption="any_role_membership",
+        call="stellar_access::access_control::has_role",
+        require_auth=False,
+        precondition="the specified account holds at least one listed role (caller authorization is separate)",
+        model="SorobanLean.OpenZeppelin.AccessControl.withHasAnyRole",
+    ),
     "when_not_paused": dict(
-        assumption="not_paused", call="stellar_contract_utils::pausable::when_not_paused",
+        assumption="not_paused",
+        call="stellar_contract_utils::pausable::when_not_paused",
+        require_auth=False,
         precondition="the instance-storage Pausable flag is absent or false",
-        model="SorobanLean.OpenZeppelin.Pausable.withWhenNotPaused"),
+        model="SorobanLean.OpenZeppelin.Pausable.withWhenNotPaused",
+    ),
     "when_paused": dict(
-        assumption="paused", call="stellar_contract_utils::pausable::when_paused",
+        assumption="paused",
+        call="stellar_contract_utils::pausable::when_paused",
+        require_auth=False,
         precondition="the instance-storage Pausable flag is true",
-        model="SorobanLean.OpenZeppelin.Pausable.withWhenPaused"),
+        model="SorobanLean.OpenZeppelin.Pausable.withWhenPaused",
+    ),
 }
 # Attributes that never rewrite a method body.
 _INERT = {"doc", "allow", "warn", "deny", "forbid", "expect", "inline", "must_use", "cold",
-          "track_caller", "deprecated", "cfg"}
+          "track_caller", "deprecated", "cfg", "default_impl"}
 
 
 def _attribute_name(tokens):
@@ -100,6 +145,7 @@ class _File:
         self.macros = []
         self.modules = []
         self.includes = []
+        self.contracttrait_impls = []
         self._scope(0, len(self.tokens), (), True)
 
     def _line(self, i):
@@ -233,9 +279,17 @@ class _File:
                 elif active:
                     self.modules.append((modules, directories, name, path))
             elif block and t[i] == "impl" and impl is None:
-                contract = any((len(a) == 1 and a[0] in aliases) or
-                               (len(a) == 3 and a[0] in sdk_paths and a[1:] == ["::", "contractimpl"])
-                               for a in attrs)
+                contract = any(
+                    (a and a[0] in aliases and (len(a) == 1 or a[1] == "("))
+                    or (len(a) >= 3 and a[0] in sdk_paths and a[1:3] == ["::", "contractimpl"]
+                        and (len(a) == 3 or a[3] == "("))
+                    for a in attrs
+                )
+                contracttrait = any(
+                    ("(" in a and "contracttrait" in a)
+                    and ((a[0] in aliases) or (len(a) >= 3 and a[0] in sdk_paths and a[1:3] == ["::", "contractimpl"]))
+                    for a in attrs
+                )
                 # Ignore higher-ranked "for" bounds inside impl<T: ...>
                 # and in trailing where clauses when identifying trait impls.
                 depth, trait = 0, False
@@ -246,6 +300,8 @@ class _File:
                         trait = True
                     depth += (token == "<") - (token == ">")
                 self._scope(j+1, last, modules, active and contract, trait, guards=guards)
+                if active and contracttrait and trait:
+                    self.contracttrait_impls.append((start, last, modules))
             elif block and impl is not None and (public or impl) and t[i] == "fn" and t[i+2] == "(":
                 self.methods.append((t[i+1], start, last, i+2, j, modules, active, impl,
                                      start if first is None else first,
@@ -278,9 +334,9 @@ class _File:
         for a in outer:
             if a[:1] and a[0] in _INERT or a[:1] in (["rustfmt"], ["clippy"]) and a[1:2] == ["::"]:
                 continue
-            if len(a) == 1 and a[0] in guards:
+            if a and a[0] in guards and (len(a) == 1 or a[1] == "("):
                 found.append(guards[a[0]])
-            elif len(a) == 3 and a[:2] == ["stellar_macros", "::"] and a[2] in _GUARDS:
+            elif len(a) >= 3 and a[:2] == ["stellar_macros", "::"] and a[2] in _GUARDS and (len(a) == 3 or a[3] == "("):
                 found.append(a[2])
             else:
                 unknown.append(_attribute_name(a))
@@ -307,8 +363,7 @@ class _File:
                 continue
             if guards and guard_pin is None:
                 yield _open("method guard " + ", ".join(f"#[{g}]" for g in guards) +
-                            f" needs a locked crates.io {_GUARD_CRATE} release in "
-                            + ", ".join(sorted(_GUARD_VERSIONS)),
+                            f" needs a locked crates.io {_GUARD_CRATE} release matching {_GUARD_VERSIONS_DESC}",
                             evidence="attribute_macro", attributes=guards, **location)
                 continue
             method = self._text(first, last)
@@ -344,7 +399,7 @@ class _Package:
         except (OSError, ValueError):
             return None
         rows = [p for p in lock.get("package", []) if p.get("name") == _GUARD_CRATE]
-        if len(rows) != 1 or rows[0].get("version") not in _GUARD_VERSIONS:
+        if len(rows) != 1 or not _GUARD_VERSION_RE.fullmatch(rows[0].get("version") or ""):
             return None
         if rows[0].get("source") != "registry+https://github.com/rust-lang/crates.io-index":
             return None
@@ -410,6 +465,11 @@ class _Package:
                                      file=rust.file, source_sha256=rust.digest, line=rust._line(first),
                                      end_line=rust._line(last), macro_sha256=_hash(rust._text(first, last)),
                                      evidence="macro")
+                for first, last, _modules in rust.contracttrait_impls:
+                    if rust._line(first) <= line <= rust._line(last):
+                        return _open("endpoint is supplied by #[contractimpl(contracttrait)] trait default",
+                                     file=rust.file, source_sha256=rust.digest, line=rust._line(first),
+                                     end_line=rust._line(last), evidence="contracttrait")
                 return _open("dispatcher span and ABI do not identify a method",
                              file=rust.file, source_sha256=rust.digest, line=line)
         else:

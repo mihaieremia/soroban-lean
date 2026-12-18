@@ -8,33 +8,27 @@ triggers: [transfer, "transfer(", transfer_from, mint, burn, reserve, deposit, w
 links: [docs/MODEL_COVERAGE.md, aeneas-bridge/SorobanLeanAeneas/Custody.lean, aeneas-bridge/SorobanLeanAeneas/CustodySac.lean, aeneas-bridge/SorobanLeanAeneas/SacConservation.lean]
 ---
 ## Checks
-1. First write the flow table from the interface: per endpoint, each token, direction, counterparty, amount source and the record that must move with it.
-2. An endpoint absent from the table moves no tokens and changes no balance record; a `transfer` there is a finding.
-3. Inflow: `token.transfer(&from, &contract, &amount)` already requires `from`'s auth inside the token; the dangerous pull is `transfer_from` with spender = this contract: then `from` must authorize or the credit must go to `from`. Credit the same token and amount.
-4. Outflow needs a prior debit of at least that amount from the recipient's own record, which must not go negative.
-5. The recipient is the debited party, not a free `to` argument, unless that party authorized it.
-6. `token` comes from storage or is checked against it; a caller-chosen token credited to another token's record mints value.
-7. Record (`env.storage().persistent().get(&key)`) and custody (`token.balance(&env.current_contract_address())`) differ: say which each formula reads.
-8. Per token: `Σ user records + fees + reserves ≤ custody` after every call; any surplus has a named owner.
-9. Each per-user write has the matching total write (`total_supply`, `total_debt`): same sign, amount and call.
-10. Across contracts, value leaving A arrives in B or at a user in the same call.
-11. Sweep, rescue and fee-recipient paths are outflows: state the cap on what they can take from user records.
-12. Stellar custody loss: SAC issuer clawback or deauthorization decreases custody with no call (SAC is never fee-on-transfer); who absorbs it?
+1. Write the flow table from interface + `llbc_effects` token/storage sites: token, direction, counterparty, amount source, and matching balance record.
+2. Endpoints absent from the flow table must not move tokens or mutate balance records.
+3. Inflow: `token.transfer(&from, &contract, &amount)` needs `from` auth inside token; `transfer_from` with spender = contract needs `from` auth or credit strictly to `from`.
+4. Outflow needs a prior debit ≥ `amount` from recipient's own non-negative record; zero/negative `amount` must fail pre-effect.
+5. Recipient must be the debited party unless authorized; `token` must match stored token allowlist.
+6. Record (`storage().get(&key)`) and custody (`token.balance(&current_contract_address())`) differ: keep `Σ user records + fees + reserves ≤ custody`.
+7. Each per-user write must have matching total write (`total_supply`, `total_debt`) with exact same sign and rounding bias.
+8. Across contracts, value leaving A must arrive in B or user in the same call without unmodeled loss.
+9. Sweep, rescue and fee paths must cap what they take below user-owned records; Stellar SAC clawback/deauth decreases custody externally.
 ## Theorem shapes
 - `TracksCustody rec bal pool t s s'` via `tracksCustody_iff_of_trace`: `rec s' t - rec s t = custodyDelta (Step.moves steps) t pool`.
-- Histories: `reconciled_preserved` (record = custody), `covered_preserved` (record ≤ custody), `TracksCustody.trans`.
-- Token call = `Move ⟨token, src, dst, amount⟩`: `sacTransferOn_moveEffect`, `sacTransferFromOn_moveEffect`, `ozTransfer_moveEffect`, `ozTransferFrom_moveEffect`; record writes `storageSetOn_frame`.
-- Conservation over `sumBalances`: `sacTransfer_conserves_sum`, `tokenTransferFrom_contract_conserves_sum`; sender bound `sacTransfer_contract_amt_le`.
-- Aliasing: `Move.delta_self`, `custodyDelta_swap_aliased`, `staleSwapUpdate_breaks_tracking`, `swapStale_not_tracking`; sound: `swapFresh_tracks`.
-- `total = Σ entries`; cross-contract `out A = in B` (no library lemma yet).
+- Histories: `reconciled_preserved`, `covered_preserved`, `TracksCustody.trans`.
+- Token call = `Move ⟨token, src, dst, amount⟩`: `sacTransferOn_moveEffect`, `sacTransferFromOn_moveEffect`, `ozTransfer_moveEffect`, `ozTransferFrom_moveEffect`.
+- Conservation: `sacTransfer_conserves_sum`, `tokenTransferFrom_contract_conserves_sum`, `sacTransfer_contract_amt_le`.
+- Aliasing: `Move.delta_self`, `custodyDelta_swap_aliased`, `staleSwapUpdate_breaks_tracking`, `swapStale_not_tracking`, `swapFresh_tracks`.
 ## Counterexample hypotheses
-- Swap with `token_in == token_out`, a=100, b=40: stale write moves the record -40, custody +60.
-- `from == env.current_contract_address()`: custody +0, record +`amount`.
-- Gross credited while a fee is paid out: record +100, custody +97. Debit on one of two exit paths only.
-- `withdraw(to=attacker)` debiting `user`; `claim` twice; full-record withdraw when custody is lower.
-- Issuer claws back 10 of custody 100: records still sum to 100, the last withdrawer is unpaid.
-- Token B deposited and credited in the Token A record; total written but the user entry not, or the reverse.
+- Swap with `token_in == token_out`, a=100, b=40: stale write moves record -40, custody +60.
+- `from == env.current_contract_address()`: custody +0, record +`amount`; or `amount = -1`.
+- Gross credited while fee paid out; `withdraw(to=attacker)` debiting `user`; `claim` twice.
+- Token B deposited and credited in Token A record; user write without total write.
 ## Output
 - discover: one scenario per broken row of the flow table with tokens, parties and amounts.
-- review: record delta ≠ custody delta under any aliasing, unauthorized inflow source, free recipient, unpaired total write → scenario (flagged where offered, else open issue); unresolved token or callee → open.
-- intent: per balance map one `storage_reconciliation` with every credited (+1) and debited (-1) Address argument, plus a `storage_frame` excluding exactly those.
+- review: record delta ≠ custody delta, missing auth, wrong rounding, or negative amount → scenario; unresolved token/callee → open.
+- intent: per balance map one `storage_reconciliation` with credited (+1) and debited (-1) Address args, plus `storage_frame`.

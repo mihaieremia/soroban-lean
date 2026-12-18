@@ -8,17 +8,17 @@ triggers: []
 links: [cli/srbl_core/witness_replay.py]
 ---
 ## Checks
-1. Read the initializer source first: list every check it makes (bounds on weights, fees, decimals, lengths, sums, minimum balances) and choose values strictly inside them.
-2. Make the target endpoint callable: if it reads flags or configuration set by other endpoints (finalize, public swap, unpause, set price), add those calls after the initializer.
-3. Fund every account the initializer or a call transfers from: mint each token to it first, at least the amount transferred.
-4. Use realistic magnitudes for the contract's fixed-point scale (if amounts are scaled by 10^7 or 10^18, use scaled values), not 0 or 1.
-5. List tokens in the order the target endpoint indexes its storage by token; the first tokens are bound to the counterexample's token keys.
-6. Never call the target endpoint, never invent endpoints, and give every argument of every call, typed as the ABI says.
-7. The setup must be honest: a configuration a real deployer would use. Do not pick values that disable checks the target relies on.
+1. Read the initializer source (`__constructor`, `init`, `initialize`, `setup`, `create`) including `impl Trait for Contract` and multi-file `mod` trees: choose values strictly inside its bounds.
+2. Make the target endpoint callable: if it reads flags or configuration set by other endpoints (finalize, unpause, set_oracle), add those calls after the initializer.
+3. Fund every account/contract the setup transfers from: mint each token first; declare external sibling contracts under `contracts` when needed.
+4. Support full ABI types (`Address`, `bool`, `i/u{32,64,128}`, `I256`/`U256`, `Symbol`, `String`, `Bytes`, `BytesN`, `Option`, `Vec`, `Map`, `#[contracttype]` structs/enums).
+5. List tokens in the order the target endpoint indexes storage by token; first tokens bind to the counterexample's token keys.
+6. Replays always execute offline in an isolated temp workspace copy with original lockfiles (`--offline`, `RUSTC_WRAPPER=""`), never mutating workspace files.
+7. Never call the target endpoint inside setup calls, never invent endpoints, and give every argument typed as the ABI specifies.
 ## Theorem shapes
-- None: the setup is validated by executing it; a failing call makes the replay not reached, never a refutation.
+- None: the setup is validated by executing it natively; failed setup calls return `not_reached`, never a refutation.
 ## Counterexample hypotheses
-- Initializer rejects zero or equal weights, fees above a cap, too few tokens, unfunded controller.
-- Target guarded by a flag that only another endpoint sets.
+- Initializer rejects zero/equal weights, out-of-range fees, empty vectors, or unfunded accounts.
+- Target requires sibling/mock callee contract setup or flag initialization before invocation.
 ## Output
-- Exactly the stage's JSON object: accounts, tokens, mint, calls. No prose, no extra fields.
+- Exactly the stage's JSON object: `accounts`, `tokens`, optional `contracts`, `mint`, `transfer`, `calls`, optional `target` and `assertions`. No prose, no extra fields.

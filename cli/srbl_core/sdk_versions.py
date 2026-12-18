@@ -208,7 +208,7 @@ def package_selection(lockfile, package, toolchains=None):
 
 def build_env(selection, override=None):
     """Environment for stellar contract build: the selected toolchain overrides rust-toolchain files."""
-    env = dict(os.environ)
+    env = dict(os.environ, RUSTC_WRAPPER="")
     if override:
         env["RUSTUP_TOOLCHAIN"] = override
     elif selection and selection.get("toolchain"):

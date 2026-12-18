@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,6 +26,11 @@ OPEN = dict(id="abi:p::m", group="requirement", operation=None, status="open", d
 SECURITY = {"rounding-redeem-ceil", "rounding-redeem-floor", "auth-missing-spender", "auth-spender-required",
             "owner-missing-fee-check", "owner-checked-fee", "received-nominal-credit", "received-measured-credit",
             "approval-residual", "approval-revoked"}
+MATH_TWINS = {"math-trunc-cast-buggy", "math-trunc-cast-fixed", "math-div-before-mul-buggy", "math-div-before-mul-fixed"}
+ARG_TWINS = {"arg-unbounded-fee-buggy", "arg-unbounded-fee-fixed", "arg-zero-neg-amount-buggy",
+             "arg-zero-neg-amount-fixed", "arg-aliased-addr-buggy", "arg-aliased-addr-fixed"}
+CROSS_TWINS = {"cross-call-unchecked-try-buggy", "cross-call-unchecked-try-fixed",
+               "cross-call-unvalidated-callee-buggy", "cross-call-unvalidated-callee-fixed"}
 
 
 class Cases(unittest.TestCase):
@@ -35,12 +41,13 @@ class Cases(unittest.TestCase):
                          {"map-alias-stale-read", "map-alias-fresh-read", "map-mutant-sign-flip",
                           "map-mutant-dropped-write", "sdk20-map-ledger", "sdk22-map-ledger", "sdk30-map-ledger",
                           "self-custody-deposit", "keyed-cash-bridge",
-                          *SECURITY} | {"map-intent-" + s for s in shapes})
+                          *SECURITY, *MATH_TWINS, *ARG_TWINS, *CROSS_TWINS} | {"map-intent-" + s for s in shapes})
         for case in cases:
             if case["id"] == "keyed-cash-bridge":
                 continue
-            self.assertTrue(case["expect"]["exhaustive"])
             self.assertTrue(case["goal"]["obligations"])
+            if not case["id"].startswith(("math-", "arg-", "cross-")):
+                self.assertTrue(case["expect"]["exhaustive"])
             declared = case["id"].startswith("map-intent-")
             self.assertEqual("_spec" in case, declared)
             if case["id"].startswith("map-"):
@@ -52,11 +59,24 @@ class Cases(unittest.TestCase):
         pairs = [("rounding-redeem-ceil", "rounding-redeem-floor"), ("auth-missing-spender", "auth-spender-required"),
                  ("owner-missing-fee-check", "owner-checked-fee"), ("received-nominal-credit", "received-measured-credit"),
                  ("approval-residual", "approval-revoked")]
+        new_pairs = [("math-trunc-cast-buggy", "math-trunc-cast-fixed"),
+                     ("math-div-before-mul-buggy", "math-div-before-mul-fixed"),
+                     ("arg-unbounded-fee-buggy", "arg-unbounded-fee-fixed"),
+                     ("arg-zero-neg-amount-buggy", "arg-zero-neg-amount-fixed"),
+                     ("arg-aliased-addr-buggy", "arg-aliased-addr-fixed"),
+                     ("cross-call-unchecked-try-buggy", "cross-call-unchecked-try-fixed"),
+                     ("cross-call-unvalidated-callee-buggy", "cross-call-unvalidated-callee-fixed")]
         for bug, fixed in pairs:
             self.assertEqual(len(cases[bug]["source"]["patches"]), 1)
             self.assertNotIn("patches", cases[fixed]["source"])
             ids = [{o["select"]["id"] for o in cases[c]["expect"]["obligations"]} for c in (bug, fixed)]
             self.assertNotEqual(*ids)  # Offline evidence already tells the twins apart.
+            for name, want in ((bug, ["flagged_hypothesis"]), (fixed, ["advisory_hypothesis", "predicate_missing"])):
+                for arm, goal in cases[name]["arm_goal"].items():
+                    self.assertEqual(goal["obligations"][0]["reason"]["disposition"], want, (name, arm))
+        for bug, fixed in new_pairs:
+            self.assertEqual(len(cases[bug]["source"]["patches"]), 1)
+            self.assertNotIn("patches", cases[fixed]["source"])
             for name, want in ((bug, ["flagged_hypothesis"]), (fixed, ["advisory_hypothesis", "predicate_missing"])):
                 for arm, goal in cases[name]["arm_goal"].items():
                     self.assertEqual(goal["obligations"][0]["reason"]["disposition"], want, (name, arm))
@@ -98,6 +118,8 @@ class Cases(unittest.TestCase):
         refined_text = run_evals.catch_markdown([dict(case="c", arm="codex", goal=dict(met=True), rows=[row3])])
         self.assertIn("Setup refinement: first response `1111111111111111` failed (`call aborted: x`), "
                       "revised setup drafted response `cdcdcdcdcdcdcdcd`.", refined_text)
+        for st in ("refuted_confirmed", "refuted_unchecked_try", "refuted_untrusted_callee"):
+            self.assertTrue(run_evals._caught({"status": st}))
 
     def test_journal_arm_replays_offline(self):
         from argparse import Namespace
@@ -107,7 +129,12 @@ class Cases(unittest.TestCase):
     def test_primed_bridge_matches_the_custody_library(self):
         from srbl_core import draft_bridge, map_drafts
         oleans = {".lake/build/lib/lean/" + m.replace(".", "/") + ".olean" for m in run_evals.BRIDGE_MODULES}
-        self.assertEqual(oleans, {map_drafts.CUSTODY_OLEAN, draft_bridge.BRIDGE_OLEAN})
+        self.assertEqual(oleans, {
+            map_drafts.CUSTODY_OLEAN,
+            draft_bridge.BRIDGE_OLEAN,
+            ".lake/build/lib/lean/SorobanLeanAeneas/FixedPointMathSpecs.olean",
+            ".lake/build/lib/lean/SorobanLeanAeneas/CrossContract.olean",
+        })
         with tempfile.TemporaryDirectory() as tmp:
             library = Path(tmp)
             run_evals.prime_bridge(library, None)  # no bridge directory: nothing to build
@@ -166,6 +193,32 @@ class Cases(unittest.TestCase):
         case["source"]["patches"][0]["old"] = "not present"
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(run_evals.EvalError, "exactly once"):
             run_evals.materialize(case, Path(tmp, "ws"))
+
+    def test_prime_library_allow_dirty_copies_working_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            real_run = subprocess.run
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                if cmd and cmd[0] == "lake":
+                    calls.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return real_run(cmd, **kwargs)
+
+            with patch.object(run_evals.subprocess, "run", side_effect=fake_run), \
+                 patch.object(run_evals, "prime_bridge") as mock_bridge:
+                target, info = run_evals.prime_library(cache, None, allow_dirty=True)
+            self.assertTrue((target / ".primed").is_file())
+            self.assertTrue((target / "examples/fee-split/lean/lake-manifest.json").is_file())
+            self.assertTrue((target / "SorobanLean/SDK/CrossContract.lean").is_file())
+            self.assertTrue((target / "aeneas-bridge/SorobanLeanAeneas/CrossContract.lean").is_file())
+            self.assertTrue(info["primed_from_commit"].endswith("-dirty") or info["lean_tree_sha256"])
+            self.assertIn(["lake", "build"], calls)
+            mock_bridge.assert_called_once_with(target, None)
+            # Transient tmp*.lean files are excluded by _lean_working_files to avoid TOCTOU races.
+            with patch.object(run_evals, "git", return_value="aeneas-bridge/tmpABC123.lean\0SorobanLean.lean\0"):
+                self.assertEqual(run_evals._lean_working_files(), ["SorobanLean.lean"])
 
 
 class Scoring(unittest.TestCase):
@@ -283,10 +336,11 @@ class Scoring(unittest.TestCase):
         definition = run_evals.load_acceptance(HERE / "evals/acceptance.json")
         self.assertEqual([s["id"] for s in definition["steps"]],
                          ["real-contract-catch", "lending-accounting", "security-skills", "translation-coverage",
-                          "sdk-versions"])
+                          "sdk-versions", "argument-validation", "cross-contract-verification"])
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SRBL_PRIVATE_EVALS=tmp):
             tagged = {c["id"] for c in run_evals.acceptance_cases(definition)}
-        self.assertEqual(tagged, {"map-alias-fresh-read", "blend-v2-translation", "rs-lending-pool-translation", *SECURITY,
+        self.assertEqual(tagged, {"map-alias-fresh-read", "blend-v2-translation", "rs-lending-pool-translation",
+                                  *SECURITY, *MATH_TWINS, *ARG_TWINS, *CROSS_TWINS,
                                   "sdk20-map-ledger", "sdk22-map-ledger", "sdk30-map-ledger"})
         self.assertNotIn("blend-v2-translation", {c["id"] for c in run_evals.discover("public", set())})
         self.assertEqual([c["id"] for c in run_evals.discover("public", {"blend-v2-translation"})],
@@ -299,11 +353,15 @@ class Scoring(unittest.TestCase):
                                              "corpus:synthetic"], met=False,
                             translation=dict(translated_natively=1, codec_conditional=0, adapter_required=0))
                     for name in sorted(SECURITY)]
+        arg_cases = [receipt(name, "public", ["acceptance:argument-validation"], met=True)
+                     for name in sorted(ARG_TWINS)[:4]]
+        cross_cases = [receipt(name, "public", ["acceptance:cross-contract"], met=True)
+                       for name in sorted(CROSS_TWINS)]
         receipts = [receipt("p1", "private", ["acceptance:real-contract-catch", "acceptance:translation-coverage",
                                               "corpus:private"],
                             translation=dict(translated_natively=7, codec_conditional=2, adapter_required=21)),
                     receipt("p1", "private", ["acceptance:real-contract-catch"], arm="journal"),
-                    receipt("p2", "private", ["acceptance:lending-cash-drafts"]), *security,
+                    receipt("p2", "private", ["acceptance:lending-cash-drafts"]), *security, *arg_cases, *cross_cases,
                     *(receipt(f"{corpus}-case", "public", ["acceptance:translation-coverage", f"corpus:{corpus}"],
                               translation=dict(translated_natively=44, codec_conditional=0, adapter_required=0))
                       for corpus in ("blend", "rs-lending"))]
@@ -315,8 +373,9 @@ class Scoring(unittest.TestCase):
         actual = {s["id"]: (s["actual"], s["as_expected"]) for s in report["steps"]}
         self.assertEqual(actual, {"real-contract-catch": ("met", True), "lending-accounting": ("met", True),
                                   "security-skills": ("met", True), "translation-coverage": ("met", True),
-                                  "sdk-versions": ("met", True)})
-        self.assertEqual((report["met"], report["exit_code"]), (5, 0))
+                                  "sdk-versions": ("met", True), "argument-validation": ("met", True),
+                                  "cross-contract-verification": ("met", True)})
+        self.assertEqual((report["met"], report["exit_code"]), (7, 0))
         partial = run_evals.acceptance_report(definition, [r for r in receipts if r not in private_sdk], repeats)
         step = next(s for s in partial["steps"] if s["id"] == "sdk-versions")
         self.assertEqual((step["actual"], step["as_expected"], partial["exit_code"]), ("unmet", False, 1))
@@ -404,6 +463,81 @@ class Scoring(unittest.TestCase):
         self.assertIn('tests="4" failures="0" skipped="1"', xml)
         self.assertNotIn("time=", xml)
         self.assertIn("unmet 1", run_evals.markdown(summary))
+
+
+    def test_rows_from_arg_validation_and_cross_contract_and_exhaustive_compat(self):
+        repo = dict(
+            requirements=[
+                dict(
+                    id="accounting-math-vault-mul_before_div-rounding",
+                    group="requirement",
+                    kind="accounting",
+                    status="refuted",
+                    entrypoints=["math-vault::mul_before_div"],
+                    witness_replay={"status": "confirmed"},
+                ),
+                dict(
+                    id="accounting-math-vault-other-rounding",
+                    group="requirement",
+                    kind="accounting",
+                    status="refuted",
+                    entrypoints=["math-vault::other"],
+                    replay="not_reached",
+                ),
+            ],
+            advisory=[],
+            arg_validation=[dict(
+                id="argval:vault::withdraw::amount::unvalidated",
+                group="requirement",
+                kind="argument_validation",
+                status="refuted_confirmed",
+                finding_class="unvalidated_negative_or_zero_signed_amount",
+                entrypoints=["vault::withdraw"],
+                missing_checks=["amount_gt_or_ge_zero"],
+                witness_args={"amount": "-50"},
+                witness_replay={"status": "confirmed"},
+                sdk_semantics=[dict(package="vault", semantics="assumed")],
+                assumptions=["soroban-sdk 22.0.0 semantics not modeled", "unrelated note"],
+            )],
+            cross_contract=dict(
+                verified_edges=[dict(
+                    edge_id="xcall:caller::invest:L10",
+                    caller_pkg="caller",
+                    caller_ep="invest",
+                    callee_kind="workspace_contract",
+                    status="refuted_unchecked_try",
+                    witness_replay={"status": "confirmed"},
+                    sdk_semantics=[dict(package="caller", semantics="assumed")],
+                    assumptions=["soroban-sdk 20.0.0 is unsupported"],
+                )]
+            ),
+        )
+        rows = run_evals.rows_from({}, repo)
+        self.assertEqual(
+            [r["id"] for r in rows],
+            [
+                "accounting-math-vault-mul_before_div-rounding",
+                "accounting-math-vault-other-rounding",
+                "argval:vault::withdraw::amount::unvalidated",
+                "xcall:caller::invest:L10",
+            ],
+        )
+        self.assertEqual(rows[0]["reachability"], "replayed")
+        self.assertNotIn("reachability", rows[1])
+        self.assertEqual(rows[2]["reachability"], "replayed")
+        self.assertEqual(rows[3]["reachability"], "replayed")
+        self.assertEqual(rows[2]["sdk_assumptions"], ["soroban-sdk 22.0.0 semantics not modeled"])
+        self.assertEqual(rows[3]["sdk_assumptions"], ["soroban-sdk 20.0.0 is unsupported"])
+        # Legacy exhaustive expectations on requirement/advisory rows ignore unrequested argval/xcall rows.
+        legacy_expect = dict(exit_code=3, status="incomplete", exhaustive=True,
+                             obligations=[dict(select=dict(id="abi:p::m"), status="open")])
+        self.assertEqual(run_evals.evaluate(legacy_expect, dict(exit_code=3, status="incomplete", rows=[OPEN, *rows[2:]]))[0], [])
+        # Requiring reachability="replayed" fails when replay did not confirm.
+        unconfirmed_expect = dict(obligations=[dict(select=dict(id_prefix="accounting-math-vault-other-", reachability="replayed"), status="refuted")])
+        self.assertTrue(run_evals.evaluate(unconfirmed_expect, dict(exit_code=3, status="incomplete", rows=rows))[0])
+        # New exhaustive expectations selecting argval/xcall rows still enforce exhaustiveness.
+        arg_expect = dict(exhaustive=True, obligations=[dict(select=dict(id_prefix="argval:"), status="refuted_confirmed")])
+        self.assertEqual(run_evals.evaluate(arg_expect, dict(exit_code=3, status="incomplete", rows=[rows[2]]))[0], [])
 
 
 class Privacy(unittest.TestCase):

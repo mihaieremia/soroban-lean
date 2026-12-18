@@ -1,12 +1,15 @@
 """Portable controls for the distinction between review, models and source."""
 from copy import deepcopy
 from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from srbl_core import obligations, reviewed_claims as claims, reviewed_replay
 from srbl_core.evidence import fingerprint
-from srbl_core.execution import CheckError
+from srbl_core.execution import CheckError, digest
 
 
 TARGET = "contracts::allowance"
@@ -39,28 +42,33 @@ def _sample():
 class FrozenClaims(unittest.TestCase):
     def setUp(self):
         self.record, self.endpoint = _sample()
-        mapping = patch.dict(claims._REVIEWED, {TARGET: fingerprint(self.record["hypothesis"])})
-        mapping.start()
-        self.addCleanup(mapping.stop)
-        self.model, = claims.models(self.record, self.endpoint)
-        self.fields = {k: self.model[k] for k in ("statement", "scope", "assumptions", "coverage", "bindings")}
+        self.prelude = "def allowance_ok : Prop := True"
+        self.statement = "allowance_ok"
+        self.fields = dict(
+            statement=self.statement,
+            scope="model",
+            assumptions=["Model-only projection over extracted state."],
+            coverage="Allowance lookup returns bounded non-negative balance.",
+            bindings={"prelude_sha256": sha256(self.prelude.encode()).hexdigest()},
+        )
 
     def test_exact_projection_and_review(self):
+        self.assertEqual(claims.models(self.record, self.endpoint), [])
         frozen = claims.freeze(self.record, self.endpoint, **self.fields)
         self.assertEqual(frozen["origin"], "reviewed_hypothesis")
         self.assertEqual(frozen["scope"], "model")
         self.assertEqual(frozen["intent"], "inferred")
         self.assertEqual(frozen["correspondence"], "open")
         self.assertEqual(frozen["citations"], self.record["dependencies"]["discovery"]["sources"])
-        self.assertEqual(frozen["bindings"]["prelude_sha256"], sha256(self.model["prelude"].encode()).hexdigest())
-        self.assertEqual(frozen["statement_sha256"], sha256(self.model["statement"].encode()).hexdigest())
+        self.assertEqual(frozen["bindings"]["prelude_sha256"], sha256(self.prelude.encode()).hexdigest())
+        self.assertEqual(frozen["statement_sha256"], sha256(self.statement.encode()).hexdigest())
         claims.validate(frozen, self.record, self.endpoint)
         self.record["hypothesis"]["references"].clear()
         self.fields["assumptions"].clear()
         self.assertEqual(frozen["hypothesis"]["references"], [0, 1])
         self.assertTrue(frozen["assumptions"])
 
-    def test_unmatched_and_unmapped_are_not_compiled(self):
+    def test_unmatched_and_invalid_reviews_cannot_freeze(self):
         for changed in (dict(self.record, ai_review=dict(status="open", issues=["unseen helper"])),
                         dict(self.record, hypothesis=dict(hypothesis="The opposite behavior.", references=[0, 1])),
                         dict(self.record, hypothesis=dict(self.record["hypothesis"], references=[0]))):
@@ -70,37 +78,37 @@ class FrozenClaims(unittest.TestCase):
                 claims.freeze(changed, self.endpoint, **self.fields)
 
     def test_only_empty_counter_scenarios_reach_a_projection(self):
-        for scenarios, expected in (([], 1), (["owner equals spender"], 0)):
+        for scenarios, expected in (([], True), (["owner equals spender"], False)):
             changed = deepcopy(self.record)
             hypothesis = dict(changed["hypothesis"], scenarios=scenarios)
             changed["hypothesis"] = hypothesis
             for key in ("response_sha256", "claim_sha256"):
                 changed["resolution"][key] = fingerprint(hypothesis)
             changed = obligations._seal(changed)
-            with patch.dict(claims._REVIEWED, {TARGET: fingerprint(hypothesis)}):
-                if expected:
-                    self.assertEqual(len(claims.models(changed, self.endpoint)), 1)
-                else:
-                    with self.assertRaisesRegex(CheckError, "projection inputs|hypothesis"):
-                        claims.models(changed, self.endpoint)
+            if expected:
+                frozen = claims.freeze(changed, self.endpoint, **self.fields)
+                self.assertEqual(frozen["origin"], "reviewed_hypothesis")
+            else:
+                with self.assertRaisesRegex(CheckError, "reviewed projection|hypothesis"):
+                    claims.freeze(changed, self.endpoint, **self.fields)
 
     def test_review_pins_citations_and_typed_abi(self):
         for key in ("context_sha256", "claim_sha256", "response_sha256", "review_sha256"):
             changed = deepcopy(self.record)
             changed["resolution"][key] = "0"*64
             with self.assertRaises(CheckError):
-                claims.models(obligations._seal(changed), self.endpoint)
+                claims.freeze(obligations._seal(changed), self.endpoint, **self.fields)
         changed = deepcopy(self.record)
         abi = changed["abi"][TARGET]
         abi["outputs"] = ["u32"]
         with self.assertRaisesRegex(CheckError, "ABI"):
-            claims.models(obligations._seal(changed), dict(self.endpoint, abi_sha256=fingerprint(abi)))
+            claims.freeze(obligations._seal(changed), self.endpoint, **self.fields)
         changed = deepcopy(self.record)
         ctx = changed["dependencies"]["discovery"]
         ctx["sources"][1]["method_sha256"] = "0"*64
         changed["resolution"]["context_sha256"] = fingerprint(ctx)
         with self.assertRaisesRegex(CheckError, "source context"):
-            claims.models(obligations._seal(changed), self.endpoint)
+            claims.freeze(obligations._seal(changed), self.endpoint, **self.fields)
 
     def test_cannot_relabel_or_rebind(self):
         frozen = claims.freeze(self.record, self.endpoint, **self.fields)
@@ -126,12 +134,49 @@ class FrozenClaims(unittest.TestCase):
         with self.assertRaises(CheckError):
             claims.validate_source(frozen, endpoint, "contracts::other")
 
-    def test_all_templates_accepted_by_offline_renderer(self):
-        names = {k: "SrblProjection.check_" + k for k in claims._CASES}
-        inputs = dict(prelude=claims._PRELUDE,
-                      statements={names[k]: v[5] for k, v in claims._CASES.items()},
-                      proofs={names[k]: v[6] for k, v in claims._CASES.items()})
-        signatures, proof = reviewed_replay._render(inputs)
-        for name in names.values():
-            self.assertIn("def " + name + " : Prop", signatures)
-            self.assertIn("theorem " + name + " :", proof)
+    def test_source_candidates_synthesize_from_aeneas_module(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod_dir = root / "EndpointScan"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "TypesExternal_Template.lean").write_text("axiom ExtEnv : Type\n")
+            (mod_dir / "Types.lean").write_text("namespace contracts\nend contracts\n")
+            (mod_dir / "FunsExternal_Template.lean").write_text(
+                "open Aeneas\naxiom host_read (e : ExtEnv) : Result Std.I128\n"
+            )
+            (mod_dir / "Funs.lean").write_text(
+                "namespace contracts\n"
+                "/-- [contracts::bank::allowance] -/\n"
+                "def allowance (e : ExtEnv) : Result Std.I128 := host_read e\n"
+                "end contracts\n"
+            )
+            llbc = root / "contract.llbc"
+            llbc.write_text(json.dumps({"translated": {"functions": []}}))
+            endpoint = dict(self.endpoint, translation="translated")
+            scan = {
+                "packages": {
+                    "contracts": {
+                        "endpoints": [
+                            {"name": "allowance", "evidence": [{"mode": "native", "artifact": str(mod_dir / "Funs.lean")}]}
+                        ]
+                    }
+                }
+            }
+            with patch("srbl_core.diverging_calls.attach", return_value=None):
+                candidates = claims.source_candidates(scan, TARGET, self.record, endpoint)
+            self.assertEqual(len(candidates), 1)
+            cand = candidates[0]
+            self.assertEqual(cand["scope"], "source")
+            self.assertIn("class ContractsSDK", cand["prelude"])
+            self.assertNotIn("axiom ", cand["prelude"])
+            self.assertEqual(cand["bindings"]["llbc_sha256"], digest(llbc))
+            self.assertEqual(cand["bindings"]["funs_sha256"], digest(mod_dir / "Funs.lean"))
+            signatures, proof = reviewed_replay._render(
+                dict(
+                    prelude=cand["prelude"],
+                    statements={cand["name"]: cand["statement"]},
+                    proofs={cand["name"]: cand["proof"]},
+                )
+            )
+            self.assertIn(f"def {cand['name']} : Prop", signatures)
+            self.assertIn(f"theorem {cand['name']} :", proof)

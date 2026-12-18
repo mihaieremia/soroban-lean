@@ -4,33 +4,29 @@ version: 1
 description: Packet does integer arithmetic on amounts, rates, decimals or timestamps; find the inputs where it overflows, traps, wraps or scales wrongly.
 stages: [discover, review, propose]
 classes: [arithmetic]
-triggers: [u128, i256, u256, checked_, wrapping_, saturating_, " as ", pow, decimals, "*", "/", wad, bps, scale, overflow]
-links: [aeneas-bridge/SorobanLeanAeneas/Int256Specs.lean, aeneas-bridge/SorobanLeanAeneas/Rounding.lean, SorobanLean/OpenZeppelin/Math.lean, SorobanLean/Host/StellarAsset.lean]
+triggers: [i64, u64, u128, i256, u256, checked_, wrapping_, saturating_, " as ", pow, decimals, "*", "/", wad, bps, scale, overflow]
+links: [aeneas-bridge/SorobanLeanAeneas/FixedPointMathSpecs.lean, aeneas-bridge/SorobanLeanAeneas/Int256Specs.lean, aeneas-bridge/SorobanLeanAeneas/Rounding.lean, SorobanLean/OpenZeppelin/Math.lean, SorobanLean/Host/StellarAsset.lean]
 ---
 ## Checks
-1. First bound every quantity from type and role: amounts `0 ≤ x ≤ i128::MAX`, bps ≤ `10_000`. An unstated bound on a caller argument is a missing check; stored values inherit bounds from their writes.
-2. For each `+ - *` and `pow`, find in-bound inputs whose true result leaves the type. Plain ops with overflow checks panic and roll back: an overflow panic that only rejects the call → open issue.
-3. `wrapping_*`/`saturating_*` storing a wrong number, or funds permanently locked from reachable state → scenario. The build profile is not in the packet: never claim a wrap from it.
-4. `checked_*` returning `None` must fail the call; `unwrap_or(0)`, MAX or a skipped branch is a silent loss.
-5. Each `as` cast claims fit: negative `i128 as u128`, `u128 as i128` above `2^127 - 1`, `as u64`/`as u32` truncation. Require `try_from` or a bound.
-6. Each divisor is nonzero in every reachable state (empty Pool, zero supply, zero price); a trap there can lock funds.
-7. Multiply before divide (`a / b * c` loses up to `c` units), then show `a * b` fits below `2^127 ≈ 1.7 * 10^38`; else require a widening mul-div (i256).
-8. Decimals: conversion uses `10^(d_out - d_in)`; check both signs of the exponent, `10.pow` overflow, and that scales cancel exactly once.
-9. BPS, WAD, RAY: a product of two scaled values is divided by the scale once; a quotient multiplied once. Count the factors.
-10. A tiny denominator (1 share, 1 unit of liquidity) makes `x * total / denom` explode; bound the ratio.
-11. `a - b` with `b > a` traps (unsigned) or goes negative; `MIN / -1`, `-MIN`, `abs()` of MIN overflow.
+1. Bound every quantity across `i32`/`u32`/`i64`/`u64`/`i128`/`u128`/`I256`/`U256`: amounts `0 ≤ x ≤ MAX`, bps ≤ `10_000`. Missing caller bound is an `arg_validation` finding.
+2. For each `+ - *`, `checked_*`, `pow`, find in-bound inputs whose result overflows or returns `None`.
+3. `wrapping_*`/`saturating_*` storing a corrupted number or locking funds → scenario. Never guess overflow-checks build settings without Cargo.toml.
+4. `checked_*` returning `None` must fail; `unwrap_or(0)`, MAX or skipped branch is silent loss.
+5. Each lossy cast (`i128 as u64`, `u128 as i128`, `i64 as u32`, etc.) must use `try_into`/`try_from` or an explicit range guard before `first_effect_pc`.
+6. Every divisor/denominator/scale in `i64`/`u64`/`i128`/`u128`/`I256`/`U256` must be proved nonzero (`> 0` / `!= 0`) across reachable states.
+7. Multiply before divide (`a * b / d`), widening to `I256`/`U256` or `mul_div` when intermediate `a * b` can overflow `i64`/`u64`/`i128`/`u128`.
+8. Decimals: `10^(d_out - d_in)` checks both exponent signs and factor cancellation.
+9. BPS, WAD, RAY: product divided by scale once; quotient multiplied by scale once.
+10. Tiny denominator (`1` share / `1` liquidity) amplifies ratio error; bound ratio and check `a - b` underflow (`u64`/`u128`/`U256`) and `MIN / -1`.
 ## Theorem shapes
 - In range: `InRange (a * b) → mul a b ⦃ r => r = a * b ⦄` (`SdkI256.mul_spec`, `add_spec`, `sub_spec`, `pow_spec`, `checked_mul_spec`).
-- Out of range fails: `SdkI256.mul_overflow`, `add_overflow`, `sub_overflow`, `div_by_zero`, `div_min_neg_one`, `SdkU256.sub_underflow`.
-- Narrowing: `to_i128_spec` under `-2^127 ≤ v ∧ v < 2^127`, else `to_i128_none`; `FitsI128`, `i128_mul_fitsI256`.
-- Widened mul-div succeeds iff the quotient fits: `mul_div_floor_phantom_overflow_total`, `checkedMulDivI128_eq_some_iff`.
-- `as` under a bound; scaling by `10^(d_out - d_in)` (no library lemma yet).
+- Out of range fails: `SdkI256.mul_overflow`, `add_overflow`, `div_by_zero`, `i64_mul_div_floor_div_zero`, `u64_mul_div_floor_overflow`, `u128_mul_div_floor_mul_overflow`, `u256_mul_div_floor_div_zero`.
+- Narrowing: `to_i128_spec` under `-2^127 ≤ v ∧ v < 2^127`, `FitsI128`, `i128_mul_fitsI256`.
+- FixedPoint specs across `i64`/`u64`/`i128`/`u128`/`i256`/`u256` via `FixedPointMathSpecs.lean`.
 ## Counterexample hypotheses
-- `a = b = 10^20`: `a * b = 10^40 > 2^127`; plain `*` panics though `a * b / 10^27` fits.
-- `amount as u64` with `amount = 2^64 + 5` stores 5; `x as i128` with `x: u128 = 2^127` is negative.
-- Token of 7 decimals against one of 18: factor `10^11` applied twice or inverted; `d_in > d_out` with unsigned exponent.
-- Divisor `total_shares = 0` or `price = 0`; `now == last_update`; an index after 10^6 accruals.
+- `a = b = 10^20` in `i128`; `amount as u64` with `amount = 2^64 + 5`; `x as i128` with `x: u128 = 2^127`.
+- Token decimals 7 vs 18; `divisor = 0` (`total_shares = 0`); negative sign mismatch in `i64`/`i128` cast.
 ## Output
-- discover: a wrong stored number, locked funds or scale error → hypothesis form with scenarios; pure arithmetic with no defect → predicate with domain "representable" and every intermediate bound.
-- review: claim omitting an intermediate bound, divisor condition or cast range → open; wrong stored number or reversed sign → scenario (flagged where offered, else open issue).
-- propose: discharge bounds from hypotheses; never add `InRange` or `d ≠ 0` assumptions the statement lacks.
+- discover: wrong stored number, lossy cast, or scale error → hypothesis form with scenarios.
+- review: omitted intermediate bound, divisor nonzero check, or cast range → open (`unchecked_lossy_cast_or_overflow` / `zero_divisor_or_denominator`).
+- propose: discharge bounds from extracted hypotheses without weakening or adding unchecked `InRange` premises.

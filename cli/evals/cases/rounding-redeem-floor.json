@@ -8,7 +8,7 @@
     "files": [
       {
         "dest": "Cargo.lock",
-        "from_repo": "experiments/wasm/fee.lock",
+        "from_repo": "cli/evals/fixtures/locks/sdk28.0.0-base.lock",
         "replace": [
           [
             "fee-split-contract",
@@ -70,9 +70,9 @@
           "id": "accounting-share-vault-redeem-token_transfer",
           "operation": "token_transfer"
         },
-        "status": "open",
+        "status": "proved",
         "reason": {
-          "disposition": "proof_open"
+          "disposition": "replay_missing"
         }
       },
       {
@@ -233,9 +233,9 @@
           "id": "accounting-share-vault-redeem-rounding",
           "operation": "rounding"
         },
-        "status": "open",
+        "status": "proved",
         "reason": {
-          "disposition": "proof_open"
+          "disposition": "replay_missing"
         },
         "note": "Added for --effects llbc default."
       }
@@ -265,6 +265,19 @@
         {
           "select": {
             "group": "requirement",
+            "id": "abi:share-vault::__constructor"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
             "id": "abi:share-vault::redeem"
           },
           "status": "open",
@@ -280,6 +293,19 @@
     },
     "codex": {
       "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::__constructor"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
         {
           "select": {
             "group": "requirement",
@@ -301,6 +327,19 @@
         {
           "select": {
             "group": "requirement",
+            "id": "abi:share-vault::__constructor"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
+        {
+          "select": {
+            "group": "requirement",
             "id": "abi:share-vault::redeem"
           },
           "status": "open",
@@ -316,6 +355,19 @@
     },
     "codex-intent": {
       "obligations": [
+        {
+          "select": {
+            "group": "requirement",
+            "id": "abi:share-vault::__constructor"
+          },
+          "status": "open",
+          "reason": {
+            "disposition": [
+              "advisory_hypothesis",
+              "predicate_missing"
+            ]
+          }
+        },
         {
           "select": {
             "group": "requirement",

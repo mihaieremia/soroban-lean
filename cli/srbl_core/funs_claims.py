@@ -42,6 +42,7 @@ class Decl:
     lean_name: str
     kind: str
     block: str
+    namespace: str = ""
     llbc_path: str | None = None
     source_span: tuple[str, int, int, int, int] | None = None
     params: list[tuple[str, str]] = field(default_factory=list)
@@ -210,6 +211,10 @@ class FunsIndex:
                 ext_parts.append(p.read_text())
         return cls(funs, types, "\n".join(ext_parts))
 
+    @classmethod
+    def from_directory(cls, module_dir: Path | str) -> "FunsIndex":
+        return cls.from_dir(module_dir)
+
     def _load(self, text: str) -> None:
         if not text:
             return
@@ -222,10 +227,16 @@ class FunsIndex:
             params, ret_ty = _parse_params_and_ret(kind, block)
             fields = _parse_fields(block) if kind == "structure" else []
             variants = _parse_variants(block) if kind == "inductive" else []
+            ns_match = ""
+            for ns in sorted(self.namespaces, key=len, reverse=True):
+                if lean_name.startswith(ns + "."):
+                    ns_match = ns
+                    break
             decl = Decl(
                 lean_name=lean_name,
                 kind=kind,
                 block=block,
+                namespace=ns_match,
                 llbc_path=llbc_path,
                 source_span=span,
                 params=params,
@@ -264,6 +275,68 @@ class FunsIndex:
             if len(cand) == 1:
                 return cand[0]
         raise ResolutionError(f"LLBC function `{llbc_path}` not found in Funs.lean")
+
+    def _qualify_type(self, ty: str, ns: str) -> str:
+        if not ty or not ns:
+            return ty
+
+        def _repl(match):
+            tok = match.group(0)
+            if tok in self.decls:
+                return tok
+            cand = f"{ns}.{tok}"
+            if cand in self.decls:
+                return cand
+            return tok
+
+        return re.sub(_IDENT, _repl, ty)
+
+    def resolve_endpoint(self, ep_name: str) -> dict | None:
+        """Resolve an endpoint (`pkg::ep` or short name) to declaration metadata, or None."""
+        try:
+            lean_name = self.resolve_fn(ep_name)
+        except ResolutionError:
+            pkg_raw = ep_name.split("::", 1)[0] if "::" in ep_name else ""
+            pkg_ns = pkg_raw.replace("-", "_")
+            short = ep_name.split("::")[-1]
+            matches = [
+                d for d in self.decls.values()
+                if d.kind in ("def", "opaque", "axiom", "abbrev")
+                and (
+                    (d.llbc_path and (d.llbc_path == ep_name or d.llbc_path.endswith("::" + short)))
+                    or d.lean_name == short
+                    or d.lean_name.endswith("." + short)
+                )
+            ]
+            if len(matches) > 1 and pkg_ns:
+                pkg_matches = [
+                    d for d in matches
+                    if d.lean_name.startswith(pkg_ns + ".")
+                    or (d.llbc_path and d.llbc_path.startswith(pkg_raw + "::"))
+                ]
+                if pkg_matches:
+                    matches = pkg_matches
+            if len(matches) > 1:
+                impl_matches = [
+                    d for d in matches
+                    if ".Insts." in d.lean_name or (d.llbc_path and "{impl " in d.llbc_path)
+                ]
+                if len(impl_matches) == 1:
+                    matches = impl_matches
+            if len(matches) != 1:
+                return None
+            lean_name = matches[0].lean_name
+        decl = self.decls.get(lean_name)
+        if decl is None:
+            return None
+        q_params = [(p, self._qualify_type(ty, decl.namespace)) for p, ty in decl.params]
+        q_ret = self._qualify_type(decl.return_ty, decl.namespace) if decl.return_ty else None
+        return {
+            "name": decl.lean_name,
+            "short_name": ep_name.split("::")[-1],
+            "params": q_params,
+            "return_ty": q_ret,
+        }
 
     def resolve_type(self, llbc_path: str) -> str:
         """Resolve a Charon LLBC type path to its exact Lean structure/inductive name."""
@@ -326,62 +399,188 @@ class FunsIndex:
         return order
 
 
+_CMP_OPS = frozenset({"eq", "ne", "lt", "le", "gt", "ge", "and", "or", "not"})
+
+
+def _const_to_lean(val, ty: str) -> str:
+    low = str(ty or "").lower()
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    for suffix in ("i128", "u128", "i64", "u64", "i32", "u32"):
+        if suffix in low:
+            return f"({val}#{suffix})"
+    return f"({val} : Int)"
+
+
+def _infer_arg_is_bool(term: dict, index: FunsIndex | None) -> bool:
+    if not isinstance(term, dict) or index is None:
+        return False
+    arg_name = term.get("arg") or term.get("name")
+    if not arg_name:
+        return False
+    for decl in index.decls.values():
+        for pname, pty in decl.params:
+            if pname == arg_name and pty == "Bool":
+                return True
+    return False
+
+
 def term_to_lean(term: dict, index: FunsIndex | None = None, read_vars: dict[str, str] | None = None) -> str:
-    """Translate a `SPEC.md` IR `Term` into a Lean expression over `Funs` binders."""
-    if not isinstance(term, dict):
+    """Translate a `SPEC.md` or `llbc_effects` IR `Term` into a Lean expression over `Funs` binders."""
+    if not isinstance(term, dict) or not term:
         raise ResolutionError(f"invalid term: {term!r}")
-    kind = term.get("kind") or next(iter(term))
-    if kind == "Arg":
-        name = term["name"]
+    kind = term.get("kind")
+    # 1. Argument reference: PascalCase {"kind": "Arg", "name": ...} or lowercase {"arg": ...}
+    if kind == "Arg" or "arg" in term:
+        name = term["arg"] if "arg" in term else term["name"]
         path = term.get("path") or []
         return ".".join([name, *path])
-    if kind == "Const":
-        val = term["value"]
+    # 2. Constant: PascalCase {"kind": "Const", "value": ...} or lowercase {"const": ...}
+    if kind == "Const" or "const" in term:
+        val = term["const"] if "const" in term else term["value"]
         ty = str(term.get("ty", ""))
-        if isinstance(val, bool):
-            return "true" if val else "false"
-        if "i128" in ty.lower():
-            return f"({val}#i128)"
-        if "u128" in ty.lower():
-            return f"({val}#u128)"
-        if "u32" in ty.lower():
-            return f"({val}#u32)"
-        if "u64" in ty.lower():
-            return f"({val}#u64)"
-        return f"({val} : Int)"
-    if kind == "Ctor":
-        adt = term["adt"]
-        variant = term["variant"]
-        ctor = index.resolve_ctor(adt, variant) if index else f"{adt}.{variant}"
-        fields = [term_to_lean(f, index, read_vars) for f in term.get("fields", [])]
+        return _const_to_lean(val, ty)
+    # 3. Constructor: PascalCase {"kind": "Ctor", ...} or lowercase {"ctor": ..., "variant": ..., "fields": ...}
+    if kind == "Ctor" or "ctor" in term:
+        adt = term.get("adt") if kind == "Ctor" else term.get("ctor")
+        variant = term.get("variant")
+        raw_fields = term.get("fields", [])
+        field_list = list(raw_fields.values()) if isinstance(raw_fields, dict) else list(raw_fields)
+        fields = [term_to_lean(f, index, read_vars) for f in field_list]
+        if adt == "tuple":
+            return f"({', '.join(fields)})" if fields else "()"
+        if variant:
+            if index:
+                try:
+                    ctor = index.resolve_ctor(adt, variant)
+                except ResolutionError:
+                    short = str(adt).split("::")[-1].split("<")[0]
+                    ctor = f"{short}.{variant}"
+            else:
+                short = str(adt).split("::")[-1].split("<")[0]
+                ctor = f"{short}.{variant}" if "::" in str(adt) else f"{adt}.{variant}"
+        else:
+            if index:
+                try:
+                    ctor = index.resolve_type(adt) + ".mk"
+                except ResolutionError:
+                    ctor = str(adt).split("::")[-1].split("<")[0] + ".mk"
+            else:
+                ctor = str(adt).split("::")[-1].split("<")[0] + ".mk"
         return f"({ctor} {' '.join(fields)})" if fields else ctor
-    if kind == "Field":
-        base = term_to_lean(term["term"], index, read_vars)
+    # 4. Field projection: PascalCase {"kind": "Field", "term": ...} or lowercase {"field": ..., "of": ...}
+    if kind == "Field" or ("field" in term and ("of" in term or "term" in term)):
+        inner = term["of"] if "of" in term else term["term"]
+        base = term_to_lean(inner, index, read_vars)
         return f"({base}).{term['field']}"
-    if kind == "Read":
-        eid = term["effect_id"]
+    # 5. Storage read: PascalCase {"kind": "Read", "effect_id": ...} or lowercase {"read": ...}
+    if kind == "Read" or "read" in term:
+        eid = term["read"] if "read" in term else term["effect_id"]
         if read_vars and eid in read_vars:
             return read_vars[eid]
+        if read_vars and str(eid) in read_vars:
+            return read_vars[str(eid)]
         return f"read_{eid}"
-    if kind == "Op":
-        op = term["op"]
+    # 6. Operator: PascalCase {"kind": "Op", ...} or lowercase {"op": ..., "args": ...}
+    if kind == "Op" or ("op" in term and "args" in term):
+        op = str(term["op"]).lower()
         args = [term_to_lean(a, index, read_vars) for a in term.get("args", [])]
-        op_map = {"add": "+", "sub": "-", "mul": "*", "div": "/", "eq": "=", "ne": "≠",
-                  "lt": "<", "le": "≤", "gt": ">", "ge": "≥", "and": "&&", "or": "||"}
+        if op == "not" and len(args) == 1:
+            return f"(! ({args[0]}))"
+        if op == "neg" and len(args) == 1:
+            return f"(- ({args[0]}))"
+        if op == "cast" and len(args) == 1:
+            return args[0]
+        op_map = {"add": "+", "sub": "-", "mul": "*", "div": "/", "rem": "%",
+                  "eq": "=", "ne": "≠", "lt": "<", "le": "≤", "gt": ">", "ge": "≥",
+                  "and": "&&", "or": "||"}
         sym = op_map.get(op)
         if not sym or len(args) != 2:
             raise ResolutionError(f"unsupported Op `{op}`")
         return f"({args[0]} {sym} {args[1]})"
-    if kind == "Unwrap":
-        return term_to_lean(term["term"], index, read_vars)
-    raise ResolutionError(f"unsupported IR term kind `{kind}`")
+    # 7. Unwrap: PascalCase {"kind": "Unwrap", "term": ...} or lowercase {"unwrap": ...}
+    if kind == "Unwrap" or "unwrap" in term:
+        inner = term["unwrap"] if "unwrap" in term else term["term"]
+        return term_to_lean(inner, index, read_vars)
+    # 8. Discriminant / Call / Current contract (lowercase IR)
+    if "discriminant" in term:
+        return term_to_lean(term["discriminant"], index, read_vars)
+    if "current_contract" in term:
+        return "current_contract_address"
+    if "call" in term:
+        callee = str(term["call"])
+        fn_name = callee.rsplit("::", 1)[-1]
+        if index:
+            try:
+                fn_name = index.resolve_fn(callee)
+            except ResolutionError:
+                pass
+        cargs = [term_to_lean(a, index, read_vars) for a in term.get("args", [])]
+        return f"({fn_name} {' '.join(cargs)})" if cargs else fn_name
+    raise ResolutionError(f"unsupported IR term kind `{kind or next(iter(term))}`")
+
+
+def _literal_to_lean(val, *, is_bool: bool = False) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if is_bool and val in (0, 1):
+        return "true" if val == 1 else "false"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, str):
+        return f".{val}"
+    return str(val)
 
 
 def path_guard_to_lean(cond: dict, index: FunsIndex | None = None, read_vars: dict[str, str] | None = None) -> str:
-    """Translate a `SPEC.md` `Path.conditions` entry `{term, holds}` into a Lean `Prop`."""
-    expr = term_to_lean(cond["term"], index, read_vars)
-    holds = cond.get("holds", True)
-    return expr if holds else f"¬ ({expr})"
+    """Translate a `SPEC.md` (`{term, holds}`) or `llbc_effects` (`{term, equals|not_in|in}`) condition into a Lean `Prop`."""
+    if not isinstance(cond, dict) or "term" not in cond:
+        raise ResolutionError(f"invalid path guard: {cond!r}")
+    term = cond["term"]
+    # Handle `not` wrapper cleanly for boolean conditions
+    negated = False
+    if isinstance(term, dict) and term.get("op") == "not" and len(term.get("args") or []) == 1:
+        term = term["args"][0]
+        negated = True
+    expr = term_to_lean(term, index, read_vars)
+    is_cmp = isinstance(term, dict) and str(term.get("op", "")).lower() in _CMP_OPS
+    is_bool = is_cmp or _infer_arg_is_bool(term, index)
+
+    if "holds" in cond:
+        holds = bool(cond["holds"])
+        if negated:
+            holds = not holds
+        return expr if holds else f"¬ ({expr})"
+    if "equals" in cond:
+        val = cond["equals"]
+        if is_cmp and val in (0, 1, False, True):
+            truthy = val in (1, True)
+            if negated:
+                truthy = not truthy
+            return expr if truthy else f"¬ ({expr})"
+        lit = _literal_to_lean(val, is_bool=is_bool)
+        eq_expr = f"({expr} = {lit})"
+        return f"¬ ({eq_expr})" if negated else eq_expr
+    if "not_in" in cond:
+        excluded = list(cond["not_in"] or [])
+        if not excluded:
+            return "True"
+        if is_cmp and len(excluded) == 1 and excluded[0] in (0, 1, False, True):
+            truthy = excluded[0] in (0, False)
+            if negated:
+                truthy = not truthy
+            return expr if truthy else f"¬ ({expr})"
+        clauses = [f"({expr} ≠ {_literal_to_lean(v, is_bool=is_bool)})" for v in excluded]
+        joined = " ∧ ".join(clauses)
+        return f"¬ ({joined})" if negated else joined
+    if "in" in cond:
+        included = list(cond["in"] or [])
+        if not included:
+            return "False"
+        clauses = [f"({expr} = {_literal_to_lean(v, is_bool=is_bool)})" for v in included]
+        joined = " ∨ ".join(clauses)
+        return f"¬ ({joined})" if negated else joined
+    raise ResolutionError(f"unsupported path guard format: {cond!r}")
 
 
 def build_outcome_claim(
@@ -430,6 +629,52 @@ def build_outcome_claim(
         tactics.append("  try omega")
     proof = "\n".join(tactics)
     return statement, proof
+
+
+def elaborate_dir(
+    module_dir: Path | str,
+    *,
+    crate_ns: str = "Contract",
+    imports: tuple[str, ...] | list[str] = (),
+    scan_report: dict | Path | None = None,
+):
+    """Elaborate an Aeneas module directory without axioms via `aeneas_module.elaborate_single`."""
+    from . import aeneas_module
+    return aeneas_module.elaborate_single(
+        Path(module_dir),
+        crate_ns=crate_ns,
+        imports=tuple(imports),
+        scan_report=scan_report,
+    )
+
+
+def verify_claims_on_module(
+    claims: dict[str, tuple[str, str]],
+    module_dir: Path | str,
+    library: Path | str,
+    out_dir: Path | str,
+    *,
+    crate_ns: str = "Contract",
+    imports: tuple[str, ...] | list[str] = ("SorobanLeanAeneas.DraftBridge",),
+    local: bool = True,
+) -> dict[str, dict]:
+    """Elaborate `module_dir` via `aeneas_module` (zero axioms) and verify each `(stmt, proof)`."""
+    from . import aeneas_module
+    elab = elaborate_dir(module_dir, crate_ns=crate_ns, imports=imports)
+    lib_path = Path(library).resolve()
+    out_root = Path(out_dir).resolve()
+    results = {}
+    for cid, (stmt, proof) in claims.items():
+        claim_out = out_root / re.sub(r"[^A-Za-z0-9_.-]+", "_", cid)
+        thm_name = re.sub(r"[^A-Za-z0-9_]", "_", f"srbl_claim_{cid}")
+        try:
+            receipt = aeneas_module.verify_theorem(
+                lib_path, claim_out, elab, thm_name, stmt, proof, local=local
+            )
+            results[cid] = dict(ok=True, **receipt)
+        except CheckError as error:
+            results[cid] = dict(ok=False, error=str(error), name=thm_name)
+    return results
 
 
 def verify_claims_batch(

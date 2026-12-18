@@ -1000,6 +1000,83 @@ class LlbcEffectsTest(unittest.TestCase):
         guard_texts = [r.text for r in recs if r.op == "opaque" and r.kind == "guard"]
         self.assertIn("assert!(v1>0i128)", guard_texts)
 
+    def test_to_records_renders_loop_effect_as_parseable_call_opaque(self):
+        ep_row = {"params": ["env"], "effects": []}
+        path = {
+            "index": 0,
+            "conditions": [],
+            "effects": [{"effect": "loop", "loop_id": "items_0", "summary": {"per_item_paths": []}}],
+        }
+        recs = llbc_effects.to_records(ep_row, path)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0].op, "opaque")
+        self.assertEqual(recs[0].kind, "call")
+        self.assertEqual(recs[0].text, "for_each(items_0)")
+        reparsed = [effect_records.parse(effect_records.to_dict(r)) for r in recs]
+        self.assertEqual(reparsed, recs)
+
+    def test_freeze_deterministic_across_insertion_order_over_budget(self):
+        # >4096 nodes with identical keys/values in opposite insertion order must freeze identically.
+        d1 = {f"k{i:04d}": {"nested": [i, i + 1]} for i in range(1500)}
+        d2 = {f"k{i:04d}": {"nested": [i, i + 1]} for i in reversed(range(1500))}
+        self.assertEqual(llbc_effects._freeze(d1), llbc_effects._freeze(d2))
+
+    def test_extract_sub_extraction_fallback_and_to_records_resilience(self):
+        import json
+        from unittest.mock import patch
+        from srbl_core import diverging_calls, helper_graph
+        from srbl_core.execution import CheckError
+
+        # 1. Scalar and None-conditions paths degrade cleanly without raising TypeError.
+        self.assertEqual(llbc_effects.to_records({}, 42), [])
+        self.assertEqual(llbc_effects.to_records({}, {"effects": [], "conditions": None}), [])
+
+        # 2. extract() falls back to _candidate_llbc_paths only when diverging_calls.recorded succeeds.
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = Path(td)
+            wasm = pkg_dir / "pkg.wasm"
+            wasm.write_bytes(b"")
+            bad_sub = pkg_dir / "endpoint-0" / "contract.llbc"
+            good_sub = pkg_dir / "endpoint-1" / "contract.llbc"
+            bad_sub.parent.mkdir()
+            good_sub.parent.mkdir()
+
+            base_llbc = self._base_llbc([
+                _fun(1, ["pkg", "__ep", "deposit"], statements=[_call_stmt(0, 2, [_copy(1)])]),
+                _fun(2, ["pkg", "deposit"], statements=None),
+            ])
+            sub_llbc = {
+                "translated": self._base_llbc([
+                    _fun(1, ["pkg", "__ep", "deposit"], statements=[_call_stmt(0, 2, [_copy(1)])]),
+                    _fun(2, ["pkg", "deposit"], statements=[_assign(0, _const_int(7)), _ret()]),
+                ])
+            }
+            bad_sub.write_text(json.dumps(sub_llbc))
+            good_sub.write_text(json.dumps(sub_llbc))
+
+            scan = {
+                "packages": {
+                    "pkg": {
+                        "wasm": {"path": str(wasm)},
+                        "endpoints": [{"name": "deposit"}],
+                        "attempts": [],
+                    }
+                }
+            }
+            base_inv = helper_graph._Inventory(base_llbc)
+
+            def fake_recorded(path):
+                if Path(path).resolve() == bad_sub.resolve():
+                    raise CheckError("unrecorded rewrite")
+                return {}
+
+            with patch.object(helper_graph, "_load", return_value=(base_inv, "basepin")), \
+                 patch.object(diverging_calls, "recorded", side_effect=fake_recorded):
+                res = llbc_effects.extract(scan)
+            ep_row = res["endpoints"]["pkg::deposit"]
+            self.assertEqual(ep_row["status"], "extracted")
+            self.assertEqual(Path(ep_row["llbc_source"]).resolve(), good_sub.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

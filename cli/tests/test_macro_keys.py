@@ -69,8 +69,11 @@ class MacroKeys(unittest.TestCase):
 
     def test_unknown_or_changed_macros_fail_closed(self):
         self.version = "27.0.0"
+        _, record = self.prepare("a")
+        self.assertEqual(record["version"], "27.0.0")
+        self.version = "19.0.0"
         with self.assertRaisesRegex(CheckError, "unsupported"):
-            self.prepare("a")
+            self.prepare("a-old")
         self.version, self.source = "28.0.0", "git+https://example.invalid/sdk"
         with self.assertRaisesRegex(CheckError, "unsupported"):
             self.prepare("b")
@@ -123,12 +126,40 @@ class MacroKeys(unittest.TestCase):
         self.assertEqual(calls[0][1][1], "--config")
         self.assertEqual(calls[0][2], dict(start_from=["p::f"], opaque=["p::g"], includes=[]))
         self.assertEqual(first["macro_override"]["version"], "28.0.0")
-        self.version = "27.0.0"
+        self.version = "19.0.0"
         broken = {}
         with patch.object(mk, "run", side_effect=self.metadata), \
                 patch.object(mk, "cache_root", return_value=self.root / "cache"):
             self.assertIsNone(scan._retry_keys(self.ws, self.root / "other", broken, failed, 30, [], self.root / "k3"))
         self.assertIn("unsupported", failed["keys_error"])
+
+    def test_registry_mirror_path_reuses_cached_override(self):
+        import shutil
+        _, first = self.prepare("shared")
+        mirror = self.root / "mirror" / "soroban-sdk-macros-28.0.0"
+        shutil.copytree(self.registry, mirror)
+        self.registry = mirror
+        args, second = self.prepare("shared")
+        self.assertEqual(second["path"], first["path"])
+        self.assertEqual(second["tree_sha256"], first["tree_sha256"])
+        self.assertEqual(second["files"], first["files"])
+        self.assertNotEqual(second["source"], first["source"])
+        self.assertEqual(args, ("--config", "paths=" + json.dumps([first["path"]])))
+
+    def test_deleted_mirror_switches_to_new_registry(self):
+        import shutil
+        mirror1 = self.root / "mirror1" / "soroban-sdk-macros-28.0.0"
+        mirror2 = self.root / "mirror2" / "soroban-sdk-macros-28.0.0"
+        shutil.copytree(self.registry, mirror1)
+        shutil.copytree(self.registry, mirror2)
+        self.registry = mirror1
+        _, first = self.prepare("shared_deleted")
+        shutil.rmtree(mirror1)
+        self.registry = mirror2
+        args, second = self.prepare("shared_deleted")
+        self.assertEqual(second["path"], first["path"])
+        self.assertEqual(second["source"], str(mirror2))
+        self.assertEqual(args, ("--config", "paths=" + json.dumps([first["path"]])))
 
 
 if __name__ == "__main__":

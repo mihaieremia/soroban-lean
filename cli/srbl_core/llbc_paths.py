@@ -17,10 +17,10 @@ import json
 
 from .evidence import fingerprint
 
-FORMAT = "srbl-llbc-effects-v1"
-MAX_PATHS = 32
-MAX_STATES = 1024
-MAX_LOOP_STATES = 1024
+FORMAT = "srbl-llbc-effects-v2"
+MAX_PATHS = 256
+MAX_STATES = 8192
+MAX_LOOP_STATES = 4096
 MAX_DEPTH = 16
 
 _UNWRAPS = {
@@ -120,7 +120,7 @@ def build_cfg(block, program=None):
                 edges.append({"src": cur, "dst": fail_node, "label": {"assert": not expected}})
                 cur = ok_node
                 continue
-            if tag in ("Return", "Panic", "Abort", "UndefinedBehavior", "Break", "Continue"):
+            if tag in ("Return", "Panic", "Abort", "UndefinedBehavior", "Diverge", "Break", "Continue"):
                 term_node = new_node(tag.lower())
                 edges.append({"src": cur, "dst": term_node, "label": {"terminator": tag.lower()}})
                 return None
@@ -191,6 +191,8 @@ def _set(term, path, value):
 def _known_variant(term):
     if isinstance(term, dict) and "ctor" in term:
         return term.get("variant")
+    if isinstance(term, dict) and "external_ok" in term:
+        return None
     return None
 
 
@@ -200,19 +202,38 @@ def _known_value(term):
     return None
 
 
-def _close(term, state, depth=0):
-    if depth > 64:
-        return _opaque("deep term")
+def _deref_ref_val(term, state, seen=None):
+    """Dereference nested `{'ref': [cell, path]}` chains inside `term`."""
+    if seen is None:
+        seen = set()
+    while isinstance(term, dict) and "ref" in term:
+        cell, path = term["ref"]
+        key = (cell, tuple(path) if isinstance(path, (list, tuple)) else path)
+        if key in seen:
+            return _opaque("cyclic ref")
+        seen.add(key)
+        inner = state.memory.get(cell)
+        for field in path:
+            inner = _deref_ref_val(inner, state, seen)
+            inner = _get(inner, field)
+        term = inner
+    return term
+
+
+def _close(term, state, depth=0, _budget=None):
+    if not isinstance(term, (dict, list)):
+        return term
+    if _budget is None:
+        _budget = [4096]
+    _budget[0] -= 1
+    if depth > 24 or _budget[0] <= 0:
+        return [_opaque("deep term")] if isinstance(term, list) else _opaque("deep term")
     if isinstance(term, dict):
         if "ref" in term:
-            cell, path = term["ref"]
-            inner = state.memory.get(cell)
-            for field in path:
-                inner = _get(inner, field)
-            return _close(inner, state, depth + 1)
-        return {k: _close(v, state, depth + 1) for k, v in term.items()}
+            return _close(_deref_ref_val(term, state), state, depth + 1, _budget)
+        return {k: _close(v, state, depth + 1, _budget) for k, v in term.items()}
     if isinstance(term, list):
-        return [_close(v, state, depth + 1) for v in term]
+        return [_close(v, state, depth + 1, _budget) for v in term]
     return term
 
 
@@ -298,12 +319,20 @@ def _unwrap_fork(kind, arg, state):
 
 
 def _try_switch_arms(scrutinee_term, case_values, state):
-    """Resolve ControlFlow::Continue vs Break for a Try::branch scrutinee."""
+    """Resolve ControlFlow::Continue vs Break for a Try::branch scrutinee.
+
+    Handles both single-layer Option/Result and nested Result<Result<T, E1>, E2>
+    returned by `Env::try_invoke_contract`.
+    """
     inner = scrutinee_term["try_branch"]
     kind = scrutinee_term.get("kind", "result")
     ok_var = "Some" if kind == "option" else "Ok"
     err_var = "None" if kind == "option" else "Err"
     known = _known_variant(inner)
+    is_nested_invoke = isinstance(inner, dict) and (
+        ("external_result" in inner and inner.get("fallible"))
+        or "external_ok" in inner
+    )
     results = []
     for case, idx in case_values:
         is_continue = case in ("Continue", 0)
@@ -315,12 +344,25 @@ def _try_switch_arms(scrutinee_term, case_values, state):
         if is_continue:
             if known is None:
                 branch.conditions.append({"term": {"discriminant": inner}, "equals": ok_var})
-            val = (inner.get("fields") or {}).get("0") if known == ok_var else {"unwrap": inner, "kind": "try"}
+            if known == ok_var:
+                val = (inner.get("fields") or {}).get("0")
+            elif isinstance(inner, dict) and "external_result" in inner and inner.get("fallible"):
+                # Outer Ok of try_invoke_contract yields inner Result<T, ConversionError>.
+                val = {"external_ok": inner["external_result"], "unwrap": inner, "kind": "try_invoke_outer"}
+            elif isinstance(inner, dict) and "external_ok" in inner:
+                # Inner Ok of try_invoke_contract yields decoded T.
+                val = {"unwrap": inner, "kind": "try_invoke_inner", "external_id": inner["external_ok"]}
+            else:
+                val = {"unwrap": inner, "kind": "try"}
             cf_term = {"ctor": "ControlFlow", "variant": "Continue", "fields": {"0": val}}
         elif is_break:
             if known is None:
                 branch.conditions.append({"term": {"discriminant": inner}, "equals": err_var})
-            cf_term = {"ctor": "ControlFlow", "variant": "Break", "fields": {"0": inner}}
+            if is_nested_invoke:
+                err_payload = {"external_err": inner.get("external_result", inner.get("external_ok")), "source": inner}
+                cf_term = {"ctor": "ControlFlow", "variant": "Break", "fields": {"0": err_payload}}
+            else:
+                cf_term = {"ctor": "ControlFlow", "variant": "Break", "fields": {"0": inner}}
         else:
             cf_term = None
         results.append((idx, branch, cf_term))
@@ -367,10 +409,20 @@ def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=No
         loop_id = f"loop_{n}"
     probe = state.fork()
     probe.effects = []
+    probe.effect_pcs = []
     probe.conditions = []
+    probe.condition_pcs = []
+    probe.asserts = []
+    probe.math_ops = []
     probe.modified_cells = set()
     saved_panics = getattr(extractor, "_panics", 0)
     extractor._panics = 0
+    acc_eff_list = getattr(extractor, "_acc_eff", None)
+    acc_eff_start = len(acc_eff_list) if isinstance(acc_eff_list, list) else 0
+    acc_epc_start = len(getattr(extractor, "_acc_epc", []))
+    acc_a_start = len(getattr(extractor, "_acc_asserts", []))
+    acc_m_start = len(getattr(extractor, "_acc_math", []))
+    acc_c_start = len(getattr(extractor, "_acc_conds", []))
     try:
         body_states = extractor._block(loop_block, frame, [probe], depth, stack)
         loop_panics = extractor._panics
@@ -396,7 +448,22 @@ def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=No
             "loop_summary": None,
         })
         return [state]
-    all_effects = [e for s in body_states for e in s.effects]
+    harvested_effects = (
+        list(extractor._acc_eff[acc_eff_start:]) if isinstance(acc_eff_list, list) else []
+    )
+    all_effects = harvested_effects + [e for s in body_states for e in s.effects]
+    all_epcs = (list(extractor._acc_epc[acc_epc_start:]) if hasattr(extractor, "_acc_epc") else []) + [
+        epc for s in body_states for epc in s.effect_pcs
+    ]
+    all_asserts = (list(extractor._acc_asserts[acc_a_start:]) if hasattr(extractor, "_acc_asserts") else []) + [
+        a for s in body_states for a in s.asserts
+    ]
+    all_math = (list(extractor._acc_math[acc_m_start:]) if hasattr(extractor, "_acc_math") else []) + [
+        m for s in body_states for m in s.math_ops
+    ]
+    all_conds = (list(extractor._acc_conds[acc_c_start:]) if hasattr(extractor, "_acc_conds") else []) + [
+        c for s in body_states for c in s.condition_pcs
+    ]
     writes = [e for e in all_effects if _effect_may_write(e)]
     opaques_mw = [e for e in all_effects if e.get("effect") == "opaque" and e.get("may_write", True)]
     outer_jumps = [s for s in body_states if s.outcome in ("break", "continue") and s.jump_depth > 0]
@@ -452,6 +519,10 @@ def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=No
             if cell in state.memory:
                 state.memory[cell] = {"opaque": "loop_value", "loop_id": loop_id}
                 state.modified_cells.add(cell)
+        state.effect_pcs.extend(all_epcs)
+        state.asserts.extend(all_asserts)
+        state.math_ops.extend(all_math)
+        state.condition_pcs.extend(all_conds)
         state.effects.append({
             "effect": "loop",
             "loop_id": loop_id,
@@ -474,24 +545,42 @@ def summarize_loop(loop_block, frame, state, extractor, depth, stack, loop_id=No
             state.effects.append(dict(eff, id=len(state.effects)))
         else:
             state.effects.append(eff)
+    for target_list, src_list in (
+        (state.effect_pcs, all_epcs),
+        (state.asserts, all_asserts),
+        (state.math_ops, all_math),
+        (state.condition_pcs, all_conds),
+    ):
+        seen_t = {fingerprint(x) for x in target_list}
+        for item in src_list:
+            fp = fingerprint(item)
+            if fp not in seen_t:
+                seen_t.add(fp)
+                target_list.append(item)
+    has_exit = any(s.outcome == "break" and s.jump_depth == 0 for s in body_states)
+    has_return = any(s.outcome == "return" for s in body_states)
     modified = set()
     for s in body_states:
         modified.update(s.modified_cells)
-    for cell in modified:
-        if cell in state.memory:
-            state.memory[cell] = {"opaque": "loop_value", "loop_id": loop_id}
-            state.modified_cells.add(cell)
-    has_exit = any(s.outcome == "break" and s.jump_depth == 0 for s in body_states)
-    has_return = any(s.outcome == "return" for s in body_states)
     out = []
+    if has_return:
+        for s in body_states:
+            if s.outcome == "return":
+                ret_state = state.fork()
+                for cell in modified:
+                    if cell in ret_state.memory:
+                        ret_state.memory[cell] = {"opaque": "loop_value", "loop_id": loop_id}
+                        ret_state.modified_cells.add(cell)
+                ret_state.outcome = "return"
+                ret_state.ret = s.ret
+                out.append(ret_state)
     if has_exit or not has_return:
-        out.append(state)
-    for s in body_states:
-        if s.outcome == "return":
-            ret_state = state.fork()
-            ret_state.outcome = "return"
-            ret_state.ret = s.ret
-            out.append(ret_state)
+        exit_state = state.fork() if has_return else state
+        for cell in modified:
+            if cell in exit_state.memory:
+                exit_state.memory[cell] = {"opaque": "loop_value", "loop_id": loop_id}
+                exit_state.modified_cells.add(cell)
+        out.insert(0, exit_state)
     return out or [state]
 
 

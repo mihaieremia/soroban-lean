@@ -89,10 +89,28 @@ class LlbcAccountingTests(unittest.TestCase):
         }
         rows = {r["id"]: r for r in acct.infer(ir, aeneas_bridge_dir=AENEAS_BRIDGE, check_lean=True)}
         redeem_r = rows["accounting-pool-redeem-rounding"]
-        self.assertEqual(redeem_r["status"], "refuted")
-        self.assertEqual(redeem_r["proof"], "lean_refuted")
-        self.assertEqual(redeem_r["replay"], "unconfirmed")
+        self.assertEqual(redeem_r["status"], "open")
+        self.assertEqual(redeem_r["proof"], "open")
+        self.assertEqual(redeem_r["replay"], "replay_unconfirmed")
         self.assertTrue(redeem_r["lean_checks"][0]["ok"])
+
+        import tempfile
+        from unittest.mock import patch
+        from srbl_core import witness_replay
+        scan = {"packages": {"pool": {"endpoints": [
+            {"name": "redeem", "abi": {"name": "redeem", "inputs": [
+                {"name": "shares", "type": "i128"},
+                {"name": "assets", "type": "i128"},
+                {"name": "supply", "type": "i128"},
+            ], "outputs": []}},
+        ]}}}
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(witness_replay, "replay_call", return_value={"status": "confirmed"}):
+            c_rows = {r["id"]: r for r in acct.infer(ir, aeneas_bridge_dir=AENEAS_BRIDGE, check_lean=True, scan=scan, out_dir=Path(td))}
+        c_r = c_rows["accounting-pool-redeem-rounding"]
+        self.assertEqual(c_r["status"], "refuted")
+        self.assertEqual(c_r["proof"], "lean_refuted")
+        self.assertEqual(c_r["replay"], "confirmed")
 
     def test_field_delta_and_token_transfer_from_llbc_ir(self):
         ir = {
@@ -256,3 +274,188 @@ class LlbcAccountingTests(unittest.TestCase):
             self.assertEqual(repository._aeneas_bridge_dir(root), bridge.resolve())
             self.assertEqual(repository._aeneas_bridge_dir(sub), bridge.resolve())
             self.assertIsNone(repository._aeneas_bridge_dir(root / "missing" / "nested"))
+
+    def test_nested_fixed_point_div_not_flagged_as_div_before_mul(self):
+        nested_div = _fixed_call(_FP_I128, "fixed_div_floor", {"arg": "amount"}, {"arg": "scale"}, {"const": 1})
+        scaled_mul = _fixed_call(_FP_I128, "fixed_mul_floor", nested_div, {"arg": "price"}, {"const": 1})
+        inline_mul = {"op": "mul", "args": [nested_div, {"arg": "price"}]}
+        ir = {
+            "pool::quote": {
+                "paths": [{
+                    "index": 0,
+                    "outcome": "ok",
+                    "effects": [],
+                    "return": {"op": "add", "args": [scaled_mul, inline_mul]},
+                }],
+            },
+        }
+        rows = {r["id"]: r for r in acct.infer(ir, aeneas_bridge_dir=AENEAS_BRIDGE, check_lean=True)}
+        self.assertNotIn("accounting-pool-quote-div_before_mul", rows)
+
+    def test_raw_div_theorem_spec_generation(self):
+        spec_signed_floor = acct._rounding_spec("i128", "RawDiv", "div", "truncate", "floor")
+        self.assertIsNotNone(spec_signed_floor)
+        self.assertEqual(spec_signed_floor[3], "srbl_raw_div_floor_refutation")
+        self.assertIn("IScalar.div", spec_signed_floor[4])
+
+        spec_unsigned_floor = acct._rounding_spec("u128", "RawDiv", "div", "truncate", "floor")
+        self.assertIsNotNone(spec_unsigned_floor)
+        self.assertEqual(spec_unsigned_floor[3], "srbl_raw_div_spec")
+        self.assertIn("UScalar.div", spec_unsigned_floor[4])
+
+        spec_ceil = acct._rounding_spec("u64", "RawDiv", "div", "truncate", "ceil")
+        self.assertIsNotNone(spec_ceil)
+        self.assertEqual(spec_ceil[3], "srbl_raw_div_ceil_refutation")
+        self.assertIn("UScalar.div", spec_ceil[4])
+
+    def test_mixed_floor_ceil_suppressed_without_replay(self):
+        q_floor = _fixed_call(_FP_I128, "fixed_mul_floor", {"arg": "shares"}, {"arg": "assets"}, {"arg": "supply"})
+        q_ceil = _fixed_call(_FP_I128, "fixed_mul_ceil", {"arg": "fee"}, {"arg": "assets"}, {"arg": "supply"})
+        # Heuristic-only (non-sink-proven) mixed floor/ceil suppresses required_direction and verifies actual ops.
+        ir = {
+            "pool::redeem": {
+                "paths": [{
+                    "index": 0,
+                    "outcome": "ok",
+                    "effects": [],
+                    "return": {"op": "add", "args": [q_floor, q_ceil]},
+                }],
+            },
+        }
+        rows = {r["id"]: r for r in acct.infer(ir, aeneas_bridge_dir=AENEAS_BRIDGE, check_lean=True)}
+        r = rows["accounting-pool-redeem-rounding"]
+        self.assertEqual(r["status"], "proved")
+        self.assertTrue(r["lean_checks"] and all(c["ok"] for c in r["lean_checks"]))
+        for obs in r["predicate"]["observations"]:
+            self.assertIsNone(obs["required_direction"])
+            self.assertIn("mixed floor/ceil", obs.get("rationale", ""))
+
+    def test_raw_div_ceil_refutation_compiles_all_widths_without_tmp_leaks(self):
+        before_tmps = set(AENEAS_BRIDGE.glob("tmp*.lean"))
+        specs = {}
+        for ty in ("i32", "u32", "i64", "u64", "i128", "u128"):
+            spec = acct._rounding_spec(ty, "RawDiv", "div", "truncate", "ceil")
+            self.assertIsNotNone(spec, ty)
+            specs[("raw_ceil", ty)] = spec
+        results = acct.run_lean_batch(specs, AENEAS_BRIDGE)
+        after_tmps = set(AENEAS_BRIDGE.glob("tmp*.lean"))
+        self.assertEqual(after_tmps - before_tmps, set())
+        for ty in ("i32", "u32", "i64", "u64", "i128", "u128"):
+            ok, axioms, diag = results[("raw_ceil", ty)]
+            self.assertTrue(ok, f"{ty} RawDiv ceil refutation failed: {diag}")
+            self.assertTrue(set(axioms) <= {"propext", "Quot.sound", "Classical.choice"}, (ty, axioms))
+
+    def test_raw_div_u64_floor_proves_cleanly(self):
+        raw_div = {"op": "div", "ty": "u64", "args": [{"arg": "shares"}, {"arg": "supply"}]}
+        ir = {
+            "pool::redeem": {
+                "paths": [{
+                    "index": 0,
+                    "outcome": "ok",
+                    "effects": [
+                        {"effect": "token", "method": "transfer", "token": {"arg": "token"},
+                         "args": [_CONTRACT_ADDR, {"arg": "user"}, raw_div]},
+                    ],
+                }],
+            },
+        }
+        rows = {r["id"]: r for r in acct.infer(ir, aeneas_bridge_dir=AENEAS_BRIDGE, check_lean=True)}
+        r = rows["accounting-pool-redeem-rounding"]
+        self.assertEqual(r["status"], "proved")
+        self.assertEqual(r["proof"], "lean")
+        self.assertTrue(r["lean_checks"] and all(c["ok"] for c in r["lean_checks"]))
+
+    def test_two_arg_div_floor_and_checked_mul_detected_as_div_before_mul(self):
+        two_arg_div = {
+            "call": "soroban_fixed_point_math::i128::div_floor",
+            "args": [{"arg": "amount"}, {"arg": "scale"}],
+        }
+        expr1 = {"op": "mul", "args": [two_arg_div, {"arg": "price"}]}
+        expr2 = {
+            "call": "core::num::impl::checked_mul",
+            "args": [{"op": "div", "args": [{"arg": "amount"}, {"arg": "scale"}]}, {"arg": "price"}],
+        }
+        for idx, expr in enumerate((expr1, expr2)):
+            ir = {
+                f"pool::calc_{idx}": {
+                    "paths": [{"index": 0, "outcome": "ok", "effects": [], "return": expr}],
+                }
+            }
+            rows = {r["id"]: r for r in acct.infer(ir, aeneas_bridge_dir=AENEAS_BRIDGE, check_lean=True)}
+            row = rows[f"accounting-pool-calc_{idx}-div_before_mul"]
+            self.assertEqual(row["status"], "open", (idx, row))
+            self.assertEqual(row["proof"], "open")
+            self.assertEqual(row["replay"], "replay_unconfirmed")
+            self.assertTrue(row["lean_checks"] and all(c["ok"] for c in row["lean_checks"]))
+            self.assertEqual(row["predicate"]["operation"], "div_before_mul")
+
+        import tempfile
+        from unittest.mock import patch
+        from srbl_core import witness_replay
+        scan = {"packages": {"pool": {"endpoints": [
+            {"name": "calc_0", "abi": {"name": "calc_0", "inputs": [
+                {"name": "amount", "type": "i128"},
+                {"name": "price", "type": "i128"},
+                {"name": "scale", "type": "i128"},
+            ], "outputs": []}},
+        ]}}}
+        ir_one = {"pool::calc_0": {"paths": [{"index": 0, "outcome": "ok", "effects": [], "return": expr1}]}}
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(witness_replay, "replay_call", return_value={"status": "confirmed"}):
+            c_rows = {r["id"]: r for r in acct.infer(ir_one, aeneas_bridge_dir=AENEAS_BRIDGE, check_lean=True, scan=scan, out_dir=Path(td))}
+        c_row = c_rows["accounting-pool-calc_0-div_before_mul"]
+        self.assertEqual(c_row["status"], "refuted")
+        self.assertEqual(c_row["proof"], "lean_refuted")
+        self.assertEqual(c_row["replay"], "confirmed")
+
+    def test_failed_funs_binding_fails_closed_all_accounting_builders(self):
+        bad_fb = {"status": "open", "axioms_ok": False}
+        good_fb = {"status": "bound", "axioms_ok": True}
+
+        r_site = [{
+            "method": "fixed_mul_floor", "direction": "floor", "required_direction": "floor",
+            "scalar_ty": "i128", "trait_kind": "FixedPoint", "op_kind": "mul",
+        }]
+        r_batch = {("rounding", "pool::ep", 0): (True, ["propext"], None)}
+        r_bad = acct._build_rounding_row("pool::ep", r_site, r_batch, funs_binding=bad_fb)
+        r_good = acct._build_rounding_row("pool::ep", r_site, r_batch, funs_binding=good_fb)
+        self.assertEqual((r_bad["status"], r_bad["proof"]), ("open", "open"))
+        self.assertEqual((r_good["status"], r_good["proof"]), ("proved", "lean"))
+
+        dbm_site = [{
+            "kind": "mul_before_div", "method": "i256_mul_then_div",
+            "direction": "mul_before_div", "required_direction": "mul_before_div", "expr": "x",
+        }]
+        dbm_batch = {("dbm", "pool::ep", 0): (True, ["propext"], None)}
+        d_bad = acct._build_div_before_mul_row("pool::ep", dbm_site, dbm_batch, funs_binding=bad_fb)
+        d_good = acct._build_div_before_mul_row("pool::ep", dbm_site, dbm_batch, funs_binding=good_fb)
+        self.assertEqual((d_bad["status"], d_bad["proof"]), ("open", "open"))
+        self.assertEqual((d_good["status"], d_good["proof"]), ("proved", "lean"))
+
+        delta_site = [{"field": "Bal", "change": "add", "amount": "x", "lhs": "y", "path_index": 0}]
+        delta_batch = {("delta", "pool::ep", "add"): (True, ["propext"], None)}
+        fd_bad = acct._build_delta_row("pool::ep", delta_site, delta_batch, funs_binding=bad_fb)
+        fd_good = acct._build_delta_row("pool::ep", delta_site, delta_batch, funs_binding=good_fb)
+        self.assertEqual((fd_bad["status"], fd_bad["proof"]), ("open", "open"))
+        self.assertEqual((fd_good["status"], fd_good["proof"]), ("proved", "lean"))
+
+    def test_const_val_inline_ceil_parse_fixed_call(self):
+        one = {"const": 1, "ty": "i128"}
+        cast_one = {"op": "cast", "args": [{"const": "1i128"}]}
+        self.assertEqual(acct._const_val(one), 1)
+        self.assertEqual(acct._const_val(cast_one), 1)
+
+        x = {"arg": "shares"}
+        d = {"arg": "total_shares"}
+        # Form 1: ((x + d) - 1) / d
+        expr1 = {"op": "div", "ty": "i128", "args": [{"op": "sub", "args": [{"op": "add", "args": [x, d]}, one]}, d]}
+        # Form 2: (x + (d - 1)) / d
+        expr2 = {"op": "div", "ty": "i128", "args": [{"op": "add", "args": [x, {"op": "sub", "args": [d, one]}]}, d]}
+        for expr in (expr1, expr2):
+            parsed = acct._parse_fixed_call(expr)
+            self.assertIsNotNone(parsed, expr)
+            self.assertEqual(parsed["trait_kind"], "InlineCeil")
+            self.assertEqual(parsed["method"], "inline_div_ceil")
+            self.assertEqual(parsed["direction"], "ceil")
+            self.assertEqual(parsed["numerator"], [x])
+            self.assertEqual(parsed["denominator"], d)

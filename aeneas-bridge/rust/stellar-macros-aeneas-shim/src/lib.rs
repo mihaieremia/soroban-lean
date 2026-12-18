@@ -324,7 +324,12 @@ fn inject_single_role_guard(
     item: TokenStream,
     require_auth: bool,
 ) -> TokenStream {
-    let attr_tokens: Vec<TokenTree> = attr.into_iter().collect();
+    let raw_attr: Vec<TokenTree> = attr.into_iter().collect();
+    let attr_tokens = if matches!(raw_attr.last(), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
+        &raw_attr[..raw_attr.len() - 1]
+    } else {
+        &raw_attr[..]
+    };
     let shape = "expected `(account, \"role\")`";
     if attr_tokens.len() != 3 {
         return reject(macro_name, shape, item);
@@ -370,7 +375,12 @@ fn inject_any_role_guard(
     item: TokenStream,
     require_auth: bool,
 ) -> TokenStream {
-    let attr_tokens: Vec<TokenTree> = attr.into_iter().collect();
+    let raw_attr: Vec<TokenTree> = attr.into_iter().collect();
+    let attr_tokens = if matches!(raw_attr.last(), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
+        &raw_attr[..raw_attr.len() - 1]
+    } else {
+        &raw_attr[..]
+    };
     let shape = "expected `(account, [\"role\", ...])` with at least one string literal role";
     if attr_tokens.len() != 3 {
         return reject(macro_name, shape, item);

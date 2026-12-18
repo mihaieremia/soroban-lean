@@ -1,10 +1,13 @@
 """Discover one workspace and keep protocol inference separate from declared intent."""
+import importlib.util
 import os
 from pathlib import Path
+import re
+import subprocess
 
-from . import hybrid_models, parallelism
+from . import arg_validation, hybrid_models, parallelism
 from .evidence import fingerprint
-from .execution import require
+from .execution import CheckError, require
 
 
 SCAN_TIMEOUT = 600
@@ -148,23 +151,98 @@ def collect(scan, plan, models, library, out, *, index=None, router=None):
         write_json(out / "effects-llbc.json", ir)
         drafts, extra["storage_inference"] = llbc_effects.analyze(
             scan, resolved, closures, sorted(selected), ir=ir)
+        if any(p.get("lazy_aeneas") for p in scan.get("packages", {}).values()):
+            from . import scan as scan_mod
+            needed = ({ep for r in drafts for ep in r["entrypoints"]}
+                      | {ep for r, _ in models for ep in r["entrypoints"]}
+                      | set(selected))
+            if needed:
+                scan_mod.retry_endpoints(scan, needed)
         bridge = _aeneas_bridge_dir(library)
+        lib_root = bridge.parent if bridge is not None and bridge.name == "aeneas-bridge" else (
+            Path(library).resolve().parent if Path(library).resolve().name == "SorobanLean" else Path(library).resolve()
+        )
         acct_rows = llbc_accounting.infer(
             ir.get("endpoints", {}),
             aeneas_bridge_dir=bridge,
             check_lean=bridge is not None,
             selected=sorted(selected),
             scan=scan,
+            out_dir=out,
         )
         observations = [r for r in observations if r.get("kind") != "accounting"]
         observations.extend(acct_rows)
-        if any(p.get("lazy_aeneas") for p in scan.get("packages", {}).values()):
-            from . import scan as scan_mod
-            needed = ({ep for r in drafts for ep in r["entrypoints"]}
-                      | {ep for r in acct_rows for ep in r["entrypoints"]}
-                      | {ep for r, _ in models for ep in r["entrypoints"]})
-            if needed:
-                scan_mod.retry_endpoints(scan, needed)
+        extra["arg_validation"] = arg_validation.audit_package(
+            None,
+            ir.get("endpoints", {}),
+            scan=scan,
+            library=lib_root,
+            out_dir=out / "arg-validation",
+            cache=out / "replay-cache",
+            check_lean=bridge is not None,
+            replay_refutations=True,
+        )
+        if importlib.util.find_spec("srbl_core.cross_contract") is not None:
+            from . import aeneas_module, cross_contract
+            graph = cross_contract.discover_workspace_graph(scan, root)
+            if importlib.util.find_spec("srbl_core.cross_contract_proofs") is not None:
+                from . import cross_contract_proofs
+                edges = graph.get("edges", [])
+                needed_pkgs = sorted({
+                    pkg for edge in edges
+                    for pkg in (edge.get("caller_pkg"), edge.get("callee_pkg"))
+                    if pkg
+                })
+                elab_map = {}
+                for pkg_name in needed_pkgs:
+                    mod_dir = arg_validation._resolve_scan_module(scan, pkg_name)
+                    crate_ns = pkg_name.replace("-", "_")
+                    if bridge is not None and (root / "Cargo.toml").is_file():
+                        try:
+                            ext_res = cross_contract.extract_contract_crate(
+                                pkg_name,
+                                root,
+                                lib_root,
+                                out / "cross-contract" / "extract" / pkg_name,
+                                use_heavy=True,
+                            )
+                            mod_dir = Path(ext_res["module_dir"])
+                            crate_ns = ext_res["crate_ns"]
+                        except (CheckError, OSError, subprocess.TimeoutExpired):
+                            pass
+                    if mod_dir is not None and (Path(mod_dir) / "Funs.lean").is_file():
+                        try:
+                            elab_map[pkg_name] = aeneas_module.elaborate_single(
+                                Path(mod_dir), crate_ns=crate_ns
+                            )
+                        except (CheckError, OSError):
+                            pass
+                verified_edges = []
+                for edge in edges:
+                    try:
+                        verified_edges.append(cross_contract_proofs.verify_edge(
+                            edge,
+                            elab_map.get(edge.get("caller_pkg")),
+                            elab_map.get(edge.get("callee_pkg")),
+                            lib_root,
+                            out_dir=out / "cross-contract" / re.sub(r"[^A-Za-z0-9_.-]", "_", str(edge.get("id", "edge"))),
+                            workspace=root,
+                            run_replay=True,
+                        ))
+                    except (CheckError, OSError, subprocess.TimeoutExpired, ValueError) as err:
+                        verified_edges.append({
+                            "edge_id": edge.get("id"),
+                            "caller_pkg": edge.get("caller_pkg"),
+                            "caller_ep": edge.get("caller_ep"),
+                            "callee_kind": edge.get("callee_kind"),
+                            "callee_pkg": edge.get("callee_pkg"),
+                            "callee_ep": edge.get("callee_ep"),
+                            "status": "open_verify_failed",
+                            "axioms_ok": False,
+                            "reason": str(err)[:400],
+                        })
+                graph = dict(graph, verified_edges=verified_edges)
+            extra["cross_contract"] = graph
         from . import map_drafts
         map_drafts.discharge(drafts, resolved, out, library, closures, scan, router=router)
         from . import keyed_drafts
@@ -190,6 +268,33 @@ def collect(scan, plan, models, library, out, *, index=None, router=None):
             row.pop("sha256", None)
             row["sha256"] = fingerprint(row)
         inferences.append(row)
-    from . import slot_drafts
+    from . import sdk_versions, slot_drafts
     slot_drafts.discharge(inferences, out, library)
+    sdk_rows = sdk_versions.summary(scan)
+    if sdk_rows:
+        affected_sdk = {name: sel for name, sel in sdk_rows.items() if sel["semantics"] != "modeled"}
+        for row in extra.get("arg_validation") or []:
+            names = sorted({target.split("::")[0] for target in row.get("entrypoints", [])})
+            row["sdk_semantics"] = [
+                {"package": name, "sdk": sdk_rows[name]["sdk"], "semantics": sdk_rows[name]["semantics"]}
+                for name in names if name in sdk_rows
+            ]
+            for name in names:
+                sel = affected_sdk.get(name)
+                if sel and sel.get("assumption") and sel["assumption"] not in row.setdefault("assumptions", []):
+                    row["assumptions"].append(sel["assumption"])
+            row.pop("sha256", None)
+            row["sha256"] = fingerprint(row)
+        cc_graph = extra.get("cross_contract")
+        if isinstance(cc_graph, dict):
+            for edge in cc_graph.get("verified_edges") or []:
+                names = sorted({p for p in (edge.get("caller_pkg"), edge.get("callee_pkg")) if p})
+                edge["sdk_semantics"] = [
+                    {"package": name, "sdk": sdk_rows[name]["sdk"], "semantics": sdk_rows[name]["semantics"]}
+                    for name in names if name in sdk_rows
+                ]
+                for name in names:
+                    sel = affected_sdk.get(name)
+                    if sel and sel.get("assumption") and sel["assumption"] not in edge.setdefault("assumptions", []):
+                        edge["assumptions"].append(sel["assumption"])
     return dict(inventory=inventory, selected=sorted(selected), inferences=inferences, **extra)

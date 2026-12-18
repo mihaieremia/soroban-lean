@@ -1,6 +1,7 @@
 """Build and extract workspace endpoints, retaining partial results."""
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -11,7 +12,8 @@ from .execution import CheckError, commit_info, digest, doctor, require, run, wr
 from .extraction import call_graph, extract_commands, inventory, link_sources, linked_inventory, source_inventory
 from .manifest import load, project_path
 from .project import (bridge_paths, cargo_metadata, contract_targets, feature_selection,
-                      project_paths, resolve_project, shim_cargo_file)
+                      is_test_mock_package, prepare_shim_sources, project_paths, resolve_project,
+                      shim_cargo_file)
 
 
 def blocker(stage, detail, log=None):
@@ -49,8 +51,9 @@ def blocker(stage, detail, log=None):
 
 def scan_stage(stage, argv, cwd, out, timeout, env=None):
     log = out / f"{stage}.log"
+    merged_env = dict(os.environ if env is None else env, RUSTC_WRAPPER="")
     try:
-        run(argv, cwd, log, env=env, timeout=timeout)
+        run(argv, cwd, log, env=merged_env, timeout=timeout)
     except (OSError, CheckError, subprocess.TimeoutExpired) as error:
         lines = log.read_text(errors="replace").splitlines() if log.exists() else []
         lines = [re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip() for line in lines]
@@ -115,9 +118,13 @@ def scan_ethnum_compatibility(root, out, timeout):
 
 
 def _llbc_pins(out):
-    """Pin contract.llbc and, after a rewrite, Charon's original and the rewrite record."""
+    """Pin contract.llbc and, after a rewrite/lowering, Charon's original and rewrite/lowering records."""
     llbc = out / "contract.llbc"
-    return {p.name: h for p, h in {llbc: digest(llbc), **diverging_calls.pins(llbc)}.items()}
+    pins = {p.name: h for p, h in {llbc: digest(llbc), **diverging_calls.pins(llbc)}.items()}
+    lower_path = out / llbc_lower.RECORD
+    if lower_path.is_file():
+        pins[lower_path.name] = digest(lower_path)
+    return pins
 
 
 def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_from=None, includes=(), opaque=()):
@@ -176,37 +183,44 @@ def scan_extract(mode, cwd, out, timeout, cargo_args=(), settings=None, start_fr
                         shutil.copy2(out / diverging_calls.RECORD, rec_bak)
                     if (out / "aeneas.log").is_file():
                         shutil.copy2(out / "aeneas.log", log_bak)
-                    shutil.move(str(candidate), str(out / "contract.llbc"))
-                    shutil.move(str(candidate.with_name(llbc_lower.RECORD)), str(out / llbc_lower.RECORD))
-                    out.joinpath(diverging_calls.ORIGINAL).unlink(missing_ok=True)
-                    out.joinpath(diverging_calls.RECORD).unlink(missing_ok=True)
-                    rewrite = diverging_calls.terminate(out / "contract.llbc")
-                    retry = scan_stage(stage, argv, cwd, out, timeout)
-                    if retry["status"] == "passed":
-                        attempt["llbc_lower"] = lower_rec
-                        if rewrite:
-                            attempt["llbc_rewrite"] = rewrite
-                        else:
-                            attempt.pop("llbc_rewrite", None)
-                        attempt["artifacts"] = _llbc_pins(out)
-                        attempt["stages"][-1] = retry
-                        result = retry
-                    else:
-                        shutil.move(str(backup), str(out / "contract.llbc"))
-                        out.joinpath(llbc_lower.RECORD).unlink(missing_ok=True)
-                        if orig_bak.is_file():
-                            shutil.move(str(orig_bak), str(src_llbc))
-                        if rec_bak.is_file():
-                            shutil.move(str(rec_bak), str(out / diverging_calls.RECORD))
-                        if log_bak.is_file():
-                            shutil.move(str(log_bak), str(out / "aeneas.log"))
-                    backup.unlink(missing_ok=True)
-                    orig_bak.unlink(missing_ok=True)
-                    rec_bak.unlink(missing_ok=True)
-                    log_bak.unlink(missing_ok=True)
+                    restored = False
+                    try:
+                        shutil.move(str(candidate), str(out / "contract.llbc"))
+                        shutil.move(str(candidate.with_name(llbc_lower.RECORD)), str(out / llbc_lower.RECORD))
+                        out.joinpath(diverging_calls.ORIGINAL).unlink(missing_ok=True)
+                        out.joinpath(diverging_calls.RECORD).unlink(missing_ok=True)
+                        rewrite = diverging_calls.terminate(out / "contract.llbc")
+                        retry = scan_stage(stage, argv, cwd, out, timeout)
+                        if retry["status"] == "passed":
+                            attempt["llbc_lower"] = lower_rec
+                            if rewrite:
+                                attempt["llbc_rewrite"] = rewrite
+                            else:
+                                attempt.pop("llbc_rewrite", None)
+                            attempt["artifacts"] = _llbc_pins(out)
+                            attempt["stages"][-1] = retry
+                            result = retry
+                            restored = True
+                    finally:
+                        if not restored:
+                            if backup.is_file():
+                                shutil.move(str(backup), str(out / "contract.llbc"))
+                            out.joinpath(llbc_lower.RECORD).unlink(missing_ok=True)
+                            if orig_bak.is_file():
+                                shutil.move(str(orig_bak), str(src_llbc))
+                            if rec_bak.is_file():
+                                shutil.move(str(rec_bak), str(out / diverging_calls.RECORD))
+                            if log_bak.is_file():
+                                shutil.move(str(log_bak), str(out / "aeneas.log"))
+                        backup.unlink(missing_ok=True)
+                        orig_bak.unlink(missing_ok=True)
+                        rec_bak.unlink(missing_ok=True)
+                        log_bak.unlink(missing_ok=True)
+                        candidate.unlink(missing_ok=True)
+                        candidate.with_name(llbc_lower.RECORD).unlink(missing_ok=True)
                 else:
                     candidate.unlink(missing_ok=True)
-            except (OSError, ValueError, CheckError):
+            except (OSError, ValueError, CheckError, subprocess.TimeoutExpired):
                 pass
         if result["status"] == "failed":
             attempt["status"] = "failed"
@@ -275,6 +289,10 @@ def annotate_rewrite(evidence, attempt):
         fn_item_eta.merge(evidence, attempt["source_copy"])
     if attempt.get("macro_crate"):
         macro_keys.merge(evidence, attempt["macro_crate"])
+    lower_rec = attempt.get("llbc_lower")
+    if lower_rec:
+        evidence.setdefault("assumptions", []).append(llbc_lower.ASSUMPTION)
+        evidence["llbc_lower"] = lower_rec
     rewrite = attempt.get("llbc_rewrite")
     if rewrite:
         # Any function in this LLBC may be reached indirectly, so the assumption
@@ -497,6 +515,30 @@ def _retry_package_endpoints(report, root, directory, metadata, timeout, cargo_a
                     if "compatibility" in attempt:
                         eta_attempt["compatibility"] = attempt["compatibility"]
                     _apply_attempt(report, eta_attempt, eta_functions, endpoints={endpoint}, root_fn=root_fn)
+                    if row["status"] == "adapter_required" and _codec_failure(eta_attempt):
+                        eta_copy = Path(eta_attempt["source_copy"])
+                        shared_dir = ["--config", "build.target-dir=" + json.dumps(str(metadata["target_directory"]))]
+                        eta_keys = _retry_keys(
+                            eta_copy,
+                            directory,
+                            {},
+                            eta_attempt,
+                            timeout,
+                            [*cargo_args, *shared_dir],
+                            directory / f"eta-keys-{index + 1}",
+                        )
+                        if eta_keys is not None:
+                            ek_attempt, ek_functions = eta_keys
+                            ek_attempt.update(
+                                endpoint=endpoint,
+                                selector=root_fn["selector"],
+                                opaque_entrypoints=opaque,
+                                source_copy=eta_attempt["source_copy"],
+                                source_rewrite=eta_attempt["source_rewrite"],
+                            )
+                            if "compatibility" in attempt:
+                                ek_attempt["compatibility"] = attempt["compatibility"]
+                            _apply_attempt(report, ek_attempt, ek_functions, endpoints={endpoint}, root_fn=root_fn)
             if row["status"] == "adapter_required" and _codec_failure(body):
                 keys = _retry_keys(root, directory, keys_override, body, timeout,
                                    cargo_args, directory / f"keys-{index + 1}")
@@ -506,6 +548,27 @@ def _retry_package_endpoints(report, root, directory, metadata, timeout, cargo_a
                     if "compatibility" in attempt:
                         keys_attempt["compatibility"] = attempt["compatibility"]
                     _apply_attempt(report, keys_attempt, keys_functions, endpoints={endpoint}, root_fn=root_fn)
+                    if row["status"] == "adapter_required" and fn_item_eta.failed_shims(keys_attempt) and "args" in keys_override:
+                        keys_eta = _retry_eta(
+                            root,
+                            directory / f"keys-eta-{index + 1}",
+                            metadata,
+                            keys_attempt,
+                            timeout,
+                            [*cargo_args, *keys_override["args"]],
+                        )
+                        if keys_eta is not None:
+                            ke_attempt, ke_functions = keys_eta
+                            ke_attempt.update(
+                                endpoint=endpoint,
+                                selector=root_fn["selector"],
+                                opaque_entrypoints=opaque,
+                                macro_crate=keys_attempt["macro_crate"],
+                                macro_override=keys_attempt["macro_override"],
+                            )
+                            if "compatibility" in attempt:
+                                ke_attempt["compatibility"] = attempt["compatibility"]
+                            _apply_attempt(report, ke_attempt, ke_functions, endpoints={endpoint}, root_fn=root_fn)
             if row["status"] != "adapter_required":
                 continue
             if _codec_failure(body):
@@ -602,7 +665,12 @@ def scan_workspace(args):
     initial_lock = digest(lockfile) if lockfile.is_file() else None
     targets = contract_targets(metadata)
     names = {package["name"] for package, _ in targets}
-    selected = set(args.package) or names
+    default_names = {
+        package["name"]
+        for package, _ in targets
+        if not is_test_mock_package(metadata, package)
+    }
+    selected = set(args.package) or (default_names or names)
     endpoint_filter = set(getattr(args, "endpoint", None) or ())
     if getattr(args, "changed", False) and not args.package:
         changed = scan_cache.changed_packages(root, metadata, targets)
@@ -745,10 +813,25 @@ def scan_workspace(args):
             report = packages[name]
             directory = out / name
             directory.mkdir(exist_ok=True)
-            build = scan_stage(f"wasm-{len(report['builds']) + 1}", [
-                "stellar", "contract", "build", "--manifest-path", contract, "--package", name,
-                "--locked", "--optimize=false", "--out-dir", directory, *flags[name],
-            ], root, directory, args.timeout, env=_build_env(report))
+            triple = report["project"].get("target") or "wasm32v1-none"
+            if triple == "wasm32-unknown-unknown":
+                build_cmd = [
+                    "cargo", "build", "--manifest-path", contract, "--package", name,
+                    "--locked", "--offline", "--lib", "--release", "--target", triple, *flags[name],
+                ]
+            else:
+                build_cmd = [
+                    "stellar", "contract", "build", "--manifest-path", contract, "--package", name,
+                    "--locked", "--optimize=false", "--out-dir", directory, *flags[name],
+                ]
+            build = scan_stage(
+                f"wasm-{len(report['builds']) + 1}",
+                build_cmd,
+                root,
+                directory,
+                args.timeout,
+                env=_build_env(report),
+            )
             report["builds"].append(build)
             if build["status"] != "passed":
                 retry.append((pkg, target))
@@ -760,7 +843,12 @@ def scan_workspace(args):
                 report["blockers"].append(dict(kind="contract_import", detail=str(error),
                                                recovery="Repeat the scan without concurrent builds."))
                 continue
-            wasm = directory / (target["name"].replace("-", "_") + ".wasm")
+            crate_ident = target["name"].replace("-", "_")
+            wasm = directory / (crate_ident + ".wasm")
+            if triple == "wasm32-unknown-unknown" and not wasm.is_file():
+                built_wasm = Path(report["project"]["target_directory"]) / triple / "release" / (crate_ident + ".wasm")
+                if built_wasm.is_file():
+                    shutil.copy2(built_wasm, wasm)
             try:
                 endpoints = inventory(wasm)
                 if endpoint_filter:
@@ -857,12 +945,30 @@ def scan_workspace(args):
             try:
                 require(not flags[name] and not report["project"]["features"],
                         "automatic shim extraction does not reproduce active Cargo features")
-                manifest = shim_cargo_file(pkg, Path(target["src_path"]), shim, scratch)
-            except CheckError as error:
+                manifest = shim_cargo_file(
+                    pkg,
+                    Path(target["src_path"]),
+                    shim,
+                    scratch,
+                    active_features=report["project"].get("features") or (),
+                )
+                scratch.mkdir()
+                shim_source, dep_overrides = prepare_shim_sources(
+                    pkg, Path(target["src_path"]), scratch, shim=shim, timeout=args.timeout
+                )
+                if dep_overrides or shim_source != Path(target["src_path"]).resolve():
+                    manifest = shim_cargo_file(
+                        pkg,
+                        shim_source,
+                        shim,
+                        scratch,
+                        active_features=report["project"].get("features") or (),
+                        dep_overrides=dep_overrides,
+                    )
+                (scratch / "Cargo.toml").write_text(manifest)
+            except (CheckError, OSError, subprocess.TimeoutExpired) as error:
                 apply(report, {"mode": "shim", "status": "unavailable", "error": str(error)}, [], endpoints=unresolved)
             else:
-                scratch.mkdir()
-                (scratch / "Cargo.toml").write_text(manifest)
                 apply(report, *scan_extract("shim", scratch, scratch, args.timeout), endpoints=unresolved)
         if use_cache and name in cache_keys:
             scan_cache.store(cache_keys[name], directory, report)
